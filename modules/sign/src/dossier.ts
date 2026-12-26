@@ -52,9 +52,10 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   if (ACCEPTANCE_TITLE_PREFIX_RE.test(norm)) return true;
   return ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm);
 }
-const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat|thue vat)\b/i;
-const INVOICE_NON_FINAL_NFC_RE = /\b(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|hóa\s+đơn\s+(?:nháp|tạm|chiếu\s+lệ)|nháp\s+hóa\s+đơn)\b/i;
-const INVOICE_NON_FINAL_ASCII_RE = /\b(?:hoa\s+don\s+(?:nhap|tam)(?=$|\s*(?:[._/-]|\d|tinh\b))|hoa\s+don\s+chieu\s+le|nhap\s+hoa\s+don)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
+const INVOICE_NON_FINAL_NFC_RE = /(?<![\p{L}\p{N}])(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|h(?:óa|oá)\s+đơn\s+(?:nháp|tạm|chiếu\s+lệ)|nháp\s+h(?:óa|oá)\s+đơn)(?![\p{L}\p{N}])/iu;
+const INVOICE_NON_FINAL_ALWAYS_RE = /\b(?:hoa\s+don\s+chieu\s+le|nhap\s+hoa\s+don)\b/i;
+const INVOICE_NON_FINAL_ASCII_RE = /\bhoa\s+don\s+(?:nhap|tam)(?=$|\s*(?:[._/-]|\d|tinh\b))/i;
 const INVOICE_DOC_CONTEXT_EXCLUDE_RE = /\b(?:bao gia|bang gia|quotation|to khai|don dat hang|chua\s+(?:gom\s+|bao gom\s+)?vat|(?:huy|thu hoi|dieu chinh)\s+hoa don)\b/i;
 const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:(?:xuat|thanh toan|chuyen khoan)\s+)?(?:(?:tien|theo|cho|cac)\s+)?(?:hoa don|hoadon|gtgt|e ?invoice|invoice)|payment\s+request|(?:invoice|vat)\s+(?:request|info|information)|huong dan\s+(?:thanh toan|xuat\s+hoa don))\b/i;
 const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|quantities)|(?:delivery|goods|warehouse) receipt)\b/i;
@@ -72,6 +73,18 @@ const COMBINED_INVOICE_AND_BANK_RE = new RegExp(
   'i',
 );
 
+function isNonFinalInvoicePart(rawPart: string | null | undefined): boolean {
+  if (!rawPart) return false;
+  const nfcPart = rawPart.normalize('NFC').toLowerCase().replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const normPart = normalizeLabelText(rawPart.replace(/\./g, ' '));
+  if (!normPart) return false;
+  if (INVOICE_NON_FINAL_NFC_RE.test(nfcPart) || INVOICE_NON_FINAL_ALWAYS_RE.test(normPart)) {
+    return true;
+  }
+  const hasDiacritics = /[\u0300-\u036fđ]/.test(nfcPart.normalize('NFD'));
+  return !hasDiacritics && INVOICE_NON_FINAL_ASCII_RE.test(normPart);
+}
+
 export function classifyTaxAttachmentEvidence(
   label: string | null | undefined,
   filename: string | null | undefined,
@@ -83,7 +96,6 @@ export function classifyTaxAttachmentEvidence(
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
   const descNoDots = nfcLower.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const hasDiacritics = /[\u0300-\u036fđ]/.test(nfcLower.normalize('NFD'));
   if (BANK_REQUEST_EXCLUDE_RE.test(desc)) {
     return { isInvoice: false, isBankProof: false };
   }
@@ -92,8 +104,10 @@ export function classifyTaxAttachmentEvidence(
     hasBankToken &&
     (BANK_STRONG_PROOF_RE.test(desc) || !BANK_INSTRUCTION_EXCLUDE_RE.test(desc));
   const isNonFinalInvoice =
+    isNonFinalInvoicePart(label) ||
+    isNonFinalInvoicePart(filename) ||
     INVOICE_NON_FINAL_NFC_RE.test(descNoDots) ||
-    (!hasDiacritics && INVOICE_NON_FINAL_ASCII_RE.test(desc));
+    INVOICE_NON_FINAL_ALWAYS_RE.test(desc);
   if (
     INVOICE_REQUEST_EXCLUDE_RE.test(desc) ||
     isNonFinalInvoice ||

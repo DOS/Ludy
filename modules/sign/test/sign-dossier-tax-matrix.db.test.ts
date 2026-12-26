@@ -585,6 +585,26 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isInvoice: false,
       isBankProof: false,
     });
+    expect(classifyTaxAttachmentEvidence(null, 'Hoá đơn nháp.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Hóa đơn chiếu lệ.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence('Hóa đơn', 'hoa-don-nhap.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Hợp đồng thuê vật tư.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'thue-vat-lieu.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
     expect(classifyTaxAttachmentEvidence(null, 'Hóa đơn Tâm An 001.pdf')).toEqual({
       isInvoice: true,
       isBankProof: false,
