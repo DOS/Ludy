@@ -235,7 +235,7 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
     await adminClient.connect();
     try {
       await adminClient.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Dry Run Buyer', 'dryrun@example.com', '0909888777')`,
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Dry Run Buyer', 'dryrun@example.com', '0901234567')`,
         [orgId, partyId],
       );
     } finally {
