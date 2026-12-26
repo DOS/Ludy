@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security invariants for Wave J1 (#13108): Outbound Ad Conversions API Feedback Loop
+// (Meta CAPI, Google Offline Conversions, TikTok Events).
+// Pins:
+//   1. Cross-org RLS isolation across conversion_destination, conversion_event_log, party_conversion_consent.
+//   2. MACHINERY definer-only enforcement on conversion_destination_secret (zero table grants to ludy_app/ludy_worker,
+//      definer role/org/actor guards, worker-only secret retrieval refused to ludy_app).
+//   3. VN PDPL consent gate: contacts without explicit 'granted' consent are deterministically skipped with ZERO
+//      hashed PII or click_id stored; revoking consent or running PDPL erasure scrubs queued rows and click_ids.
+//   4. Idempotent deduplication per (org_id, destination_id, source_type, source_id) and decimal-string money.
+//   5. Zero-PII MCP read `ads.mcp.conversions_health` restricted to owner/admin company grants only.
+//   6. R2 proposal-only twin `ads.conversion.destination_action_approved` requires human approval before changing state.
+//   7. `ludy_kernel.org_purge` deletes all 4 tables for a purged org without affecting another org.
+// Part of the invariant suite: imports only package code under test and ./fixtures/*, never helpers outside test/invariant/.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { AdsConversionDestinationView, AdsConversionHealthSummary } from '@ludy/kernel-contract';
+import { CredentialVault, DomainError, parseVaultKey, Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
+import { adsCommands, adsManifest, adsQueries, hashEmailForCapi, hashPhoneForCapi } from '@ludy/mod-ads';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const SYSTEM: SystemActor = { type: 'system', component: 'ads-conversions-invariant' };
+
+suite('outbound Ad Conversions API security invariants (#13108)', () => {
+  const dbName = `ludy_test_ads_conv_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let runtime: Runtime;
+  let workerRuntime: Runtime;
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+
+  let orgA = '';
+  let orgB = '';
+  const users = { owner: '', admin: '', member: '', viewer: '', foreign: '' };
+  type RoleKey = keyof typeof users;
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) =>
+    admin((c) => c.query<R>(text, params));
+
+  let grantCounter = 0;
+  async function insertGrant(
+    org: string,
+    userId: string,
+    kind: 'company' | 'member',
+    scopes: readonly string[],
+  ): Promise<UserActor> {
+    const id = randomUUID();
+    grantCounter += 1;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Uy CAPI Test', 'mcp.example.com', $5, $6, clock_timestamp(), now() + interval '30 days', $3, $7, $8)`,
+      [org, id, userId, `client-${grantCounter}-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
+    );
+    return {
+      type: 'user',
+      userId,
+      aal: 'aal1',
+      mcp: { grantId: id, clientId: `client-${grantCounter}`, clientName: 'Uy CAPI Test', scopes, kind },
+    };
+  }
+
+  const asUser = (who: RoleKey, mfa = false): UserActor => ({
+    type: 'user',
+    userId: users[who],
+    aal: mfa ? 'aal2' : 'aal1',
+    ...(mfa ? { mfaAt: Math.floor(Date.now() / 1000) } : {}),
+    sessionId: randomUUID(),
+  });
+
+  async function refusal(promise: Promise<unknown>): Promise<DomainError> {
+    try {
+      await promise;
+    } catch (err) {
+      expect(err).toBeInstanceOf(DomainError);
+      return err as DomainError;
+    }
+    throw new Error('expected a DomainError refusal');
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(
+      adminUrl,
+      { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' },
+      dbIds,
+    );
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = dbIds.role('app');
+    appUrl.password = 'test-app-pw';
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 5 }, dbIds);
+    pools.push(appPool);
+    const appDb = createDb(appPool);
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds.role('worker');
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 5 }, dbIds);
+    pools.push(workerPool);
+    const workerDb = createDb(workerPool);
+
+    const manifests = [...TEST_MANIFESTS, adsManifest.tables];
+    const defs = {
+      commands: [...kernelCommands, ...adsCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries, ...crmQueries],
+    };
+    runtime = new Runtime(appDb, { manifests }).register(defs);
+    workerRuntime = new Runtime(workerDb, { manifests }).register(defs);
+
+    for (const key of ['owner', 'admin', 'member', 'viewer', 'foreign'] as const) {
+      users[key] = await upsertIdentity(appDb, {
+        issuer: 'ads-conv-inv',
+        subject: key,
+        email: `${key}@ads-conv-inv.test`,
+        name: `User ${key}`,
+      });
+    }
+
+    orgA = (await createOrg(runtime, asUser('owner'), 'Org CAPI A')).orgId;
+    orgB = (await createOrg(runtime, asUser('foreign'), 'Org CAPI B')).orgId;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgA, users.admin, users.member, users.viewer],
+    );
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+  });
+
+  afterAll(async () => {
+    for (const p of pools) await p.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('enforces MACHINERY definer-only secret storage and blocks direct reads/writes and cross-org access', async () => {
+    const destId = randomUUID();
+    const sealed = vault.seal(
+      'CANARY-META-SECRET-TOKEN-13108',
+      { orgId: orgA, provider: 'ads_conversion_destination', externalAccountId: destId },
+    );
+    const saved = await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: destId,
+        platform: 'meta_capi',
+        label: 'Meta Main Pixel',
+        pixelOrDatasetId: '123456789012345',
+        testMode: true,
+        testEventCode: 'TEST13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: true,
+        triggerBookingScheduled: true,
+        secretKeyId: sealed.keyId,
+        secretEnvelopeBase64: sealed.envelope.toString('base64'),
+        maskedTokenSuffix: '...3108',
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(saved.hasSecret).toBe(true);
+    expect(saved.maskedTokenSuffix).toBe('...3108');
+    expect(JSON.stringify(saved)).not.toContain('CANARY-META-SECRET-TOKEN-13108');
+
+    // Direct SELECT on ludy_ads.conversion_destination_secret MUST fail for both ludy_app and ludy_worker.
+    await expect(appPool.query('SELECT * FROM ludy_ads.conversion_destination_secret')).rejects.toThrow(/permission denied/i);
+    await expect(workerPool.query('SELECT * FROM ludy_ads.conversion_destination_secret')).rejects.toThrow(/permission denied/i);
+
+    // Worker-only secret getter MUST be refused to ludy_app.
+    await expect(
+      appPool.query('SELECT * FROM ludy_ads.conversion_destination_secret_worker_get($1::uuid, $2::uuid)', [orgA, destId]),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Worker can fetch sealed envelope only for matching (orgA, destId), never for Org B.
+    const workerHit = await workerPool.query<{ key_id: string; envelope: Buffer }>(
+      'SELECT key_id, envelope FROM ludy_ads.conversion_destination_secret_worker_get($1::uuid, $2::uuid)',
+      [orgA, destId],
+    );
+    expect(workerHit.rows).toHaveLength(1);
+    const opened = vault.open(
+      { keyId: workerHit.rows[0]!.key_id, envelope: workerHit.rows[0]!.envelope },
+      { orgId: orgA, provider: 'ads_conversion_destination', externalAccountId: destId },
+    );
+    expect(opened).toBe('CANARY-META-SECRET-TOKEN-13108');
+
+    const crossOrgHit = await workerPool.query(
+      'SELECT key_id FROM ludy_ads.conversion_destination_secret_worker_get($1::uuid, $2::uuid)',
+      [orgB, destId],
+    );
+    expect(crossOrgHit.rows).toHaveLength(0);
+
+    // Org B cannot see Org A's destination via query.
+    const orgBDests = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asUser('foreign'), orgId: orgB },
+    );
+    expect(orgBDests).toEqual([]);
+
+    // Member cannot create or modify destinations.
+    await refusal(
+      runtime.execute(
+        'ads.conversion.destination_save',
+        {
+          platform: 'tiktok_events',
+          label: 'Unauthorized',
+          pixelOrDatasetId: 'TT999',
+          testMode: true,
+          enabled: false,
+          triggerSalesOrderPaid: true,
+          triggerDealWon: false,
+          triggerBookingScheduled: false,
+        },
+        { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+  });
+
+  it('enforces VN PDPL consent gate, idempotent dedupe, consent revocation, and PDPL erasure scrubbing', async () => {
+    const partyConsented = randomUUID();
+    const partyUnconsented = randomUUID();
+    const canaryEmail = 'khach.hang.13108@example.com';
+    const canaryPhone = '0901234567';
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone)
+       VALUES ($1, $2, 'person', 'Consented Customer', $4, $5),
+              ($1, $3, 'person', 'No-Consent Customer', 'noconsent@example.com', '0912345678')`,
+      [orgA, partyConsented, partyUnconsented, canaryEmail, canaryPhone],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, source, channel, click_id, click_id_kind)
+       VALUES ($1, $2, $3, 'meta', 'paid_social', 'fb_click_canary_13108', 'fbclid'),
+              ($1, $4, $5, 'meta', 'paid_social', 'fb_click_unconsented_13108', 'fbclid')`,
+      [orgA, randomUUID(), partyConsented, randomUUID(), partyUnconsented],
+    );
+
+    // 1. Without consent -> skipped_no_consent with ZERO hashes or click_id stored.
+    const orderUnconsented = randomUUID();
+    const skipRes = await workerRuntime.execute<{ enqueued: number; skippedNoConsent: number }>(
+      'ads.conversion.enqueue_from_event',
+      {
+        sourceType: 'sales_order',
+        sourceId: orderUnconsented,
+        partyId: partyUnconsented,
+        valueAmount: '450000.00',
+        currency: 'VND',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(skipRes.enqueued).toBe(0);
+    expect(skipRes.skippedNoConsent).toBe(1);
+
+    const skippedRows = await sqlAdmin<{
+      status: string;
+      email_sha256: string | null;
+      phone_sha256: string | null;
+      click_id: string | null;
+    }>(
+      `SELECT status, email_sha256, phone_sha256, click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, orderUnconsented],
+    );
+    expect(skippedRows.rows).toHaveLength(1);
+    expect(skippedRows.rows[0]).toEqual({
+      status: 'skipped_no_consent',
+      email_sha256: null,
+      phone_sha256: null,
+      click_id: null,
+    });
+
+    // 2. Grant PDPL consent -> enqueues queued event with exact SHA-256 hashes, click_id, and decimal value.
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyConsented, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const orderConsented = randomUUID();
+    const first = await workerRuntime.execute<{ enqueued: number; skippedNoConsent: number }>(
+      'ads.conversion.enqueue_from_event',
+      {
+        sourceType: 'sales_order',
+        sourceId: orderConsented,
+        partyId: partyConsented,
+        valueAmount: '1250000.50',
+        currency: 'VND',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(first.enqueued).toBe(1);
+
+    // Duplicate enqueue of the exact same (org, destination, source_type, source_id) is idempotently ignored.
+    const dup = await workerRuntime.execute<{ enqueued: number; skippedNoConsent: number }>(
+      'ads.conversion.enqueue_from_event',
+      {
+        sourceType: 'sales_order',
+        sourceId: orderConsented,
+        partyId: partyConsented,
+        valueAmount: '1250000.50',
+        currency: 'VND',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(dup.enqueued).toBe(0);
+
+    const queuedRows = await sqlAdmin<{
+      status: string;
+      email_sha256: string | null;
+      phone_sha256: string | null;
+      click_id: string | null;
+      value_amount: string;
+    }>(
+      `SELECT status, email_sha256, phone_sha256, click_id, value_amount::text FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, orderConsented],
+    );
+    expect(queuedRows.rows).toHaveLength(1);
+    expect(queuedRows.rows[0]?.status).toBe('queued');
+    expect(queuedRows.rows[0]?.email_sha256).toBe(hashEmailForCapi(canaryEmail));
+    expect(queuedRows.rows[0]?.phone_sha256).toBe(hashPhoneForCapi(canaryPhone));
+    expect(queuedRows.rows[0]?.click_id).toBe('fb_click_canary_13108');
+    expect(queuedRows.rows[0]?.value_amount).toBe('1250000.5000');
+
+    // 3. Revoking consent immediately scrubs queued rows for that party.
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyConsented, consentStatus: 'revoked', consentSource: 'crm_manual' },
+      { actor: asUser('admin'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const afterRevoke = await sqlAdmin<{
+      status: string;
+      email_sha256: string | null;
+      phone_sha256: string | null;
+      click_id: string | null;
+    }>(
+      `SELECT status, email_sha256, phone_sha256, click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, orderConsented],
+    );
+    expect(afterRevoke.rows[0]).toEqual({
+      status: 'skipped_no_consent',
+      email_sha256: null,
+      phone_sha256: null,
+      click_id: null,
+    });
+
+    // 4. Re-grant, enqueue a new deal, then run PDPL erasure -> revokes consent and scrubs click_ids + queued events.
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyConsented, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const dealId = randomUUID();
+    await workerRuntime.execute(
+      'ads.conversion.enqueue_from_event',
+      {
+        sourceType: 'deal',
+        sourceId: dealId,
+        partyId: partyConsented,
+        valueAmount: '900000',
+        currency: 'VND',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'kernel.personal_data.erase',
+      { value: canaryEmail },
+      { orgId: orgA, actor: asUser('owner', true), idempotencyKey: randomUUID() },
+    );
+
+    const consentAfterErase = await sqlAdmin<{ consent_status: string; consent_source: string }>(
+      `SELECT consent_status, consent_source FROM ludy_ads.party_conversion_consent WHERE org_id = $1 AND party_id = $2`,
+      [orgA, partyConsented],
+    );
+    expect(consentAfterErase.rows[0]).toEqual({ consent_status: 'revoked', consent_source: 'pdpl_erasure' });
+
+    const touchAfterErase = await sqlAdmin<{ click_id: string | null }>(
+      `SELECT click_id FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2`,
+      [orgA, partyConsented],
+    );
+    expect(touchAfterErase.rows.every((r) => r.click_id === null)).toBe(true);
+
+    const dealLogAfterErase = await sqlAdmin<{ status: string; email_sha256: string | null; click_id: string | null }>(
+      `SELECT status, email_sha256, click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, dealId],
+    );
+    expect(dealLogAfterErase.rows[0]).toEqual({
+      status: 'skipped_no_consent',
+      email_sha256: null,
+      click_id: null,
+    });
+  });
+
+  it('enforces zero-PII MCP health access gates and R2 proposal-only destination action approval', async () => {
+    const ownerGrant = await insertGrant(orgA, users.owner, 'company', ['ludy.read', 'ludy.ads.draft']);
+    const memberGrant = await insertGrant(orgA, users.member, 'company', ['ludy.read']);
+    const personalGrant = await insertGrant(orgA, users.owner, 'member', ['ludy.read']);
+
+    const health = await runtime.query<AdsConversionHealthSummary & { tainted: boolean }>(
+      'ads.mcp.conversions_health',
+      { days: 30 },
+      { actor: ownerGrant, orgId: orgA },
+    );
+    expect(health.tainted).toBe(true);
+    expect(health.totalDestinations).toBe(1);
+    const serialized = JSON.stringify(health);
+    expect(serialized).not.toContain('CANARY-META-SECRET-TOKEN-13108');
+    expect(serialized).not.toContain('khach.hang.13108@example.vn');
+    expect(serialized).not.toContain('fb_click_canary_13108');
+
+    // Member role or member-bound grant MUST be refused on ads.mcp.conversions_health.
+    await refusal(runtime.query('ads.mcp.conversions_health', { days: 30 }, { actor: memberGrant, orgId: orgA }));
+    await refusal(runtime.query('ads.mcp.conversions_health', { days: 30 }, { actor: personalGrant, orgId: orgA }));
+
+    // R2 proposal twin pauses destination ONLY after a human approves (and never before).
+    const destId = health.destinations[0]!.destinationId;
+    const proposed = await runtime.execute<{ proposalId: string; status: string }>(
+      'ads.conversion.destination_action_approved',
+      { payload: { destinationId: destId, action: 'pause', reason: 'High error rate on Meta Pixel' } },
+      { actor: ownerGrant, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(proposed.status).toBe('pending');
+
+    const beforeApprove = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    expect(beforeApprove[0]?.enabled).toBe(true);
+
+    // Admin approves (four-eyes against owner who created the MCP grant).
+    await runtime.execute(
+      'kernel.proposal.approve',
+      { proposalId: proposed.proposalId },
+      { actor: asUser('admin', true), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const afterApprove = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    expect(afterApprove[0]?.enabled).toBe(false);
+  });
+
+  it('purges all 4 conversion tables in ludy_kernel.org_purge without touching Org B', async () => {
+    // Seed a destination in Org B first.
+    await runtime.execute(
+      'ads.conversion.destination_save',
+      {
+        platform: 'google_offline',
+        label: 'Org B Google Offline',
+        pixelOrDatasetId: '9998887776',
+        conversionActionId: '112233',
+        testMode: true,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+      },
+      { actor: asUser('foreign'), orgId: orgB, idempotencyKey: randomUUID() },
+    );
+
+    await sqlAdmin(`SELECT ludy_kernel.org_purge($1::uuid)`, [orgA]);
+
+    for (const table of [
+      'ludy_ads.conversion_destination',
+      'ludy_ads.conversion_destination_secret',
+      'ludy_ads.conversion_event_log',
+      'ludy_ads.party_conversion_consent',
+    ]) {
+      const aCount = await sqlAdmin<{ c: string }>(`SELECT count(*)::text AS c FROM ${table} WHERE org_id = $1`, [orgA]);
+      expect(aCount.rows[0]?.c, table).toBe('0');
+    }
+    const bCount = await sqlAdmin<{ c: string }>(`SELECT count(*)::text AS c FROM ludy_ads.conversion_destination WHERE org_id = $1`, [orgB]);
+    expect(bCount.rows[0]?.c).toBe('1');
+  });
+});

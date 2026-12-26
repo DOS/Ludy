@@ -2,8 +2,22 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
-  zId,
-} from './schemas.ts';
+  zAdsConversionAdvisorInput,
+  zAdsConversionAdvisorResult,
+  zAdsConversionConsentSetInput,
+  zAdsConversionConsentView,
+  zAdsConversionDestinationApplyActionInput,
+  zAdsConversionDestinationDeleteInput,
+  zAdsConversionDestinationSaveRpcInput,
+  zAdsConversionDestinationView,
+  zAdsConversionEventLogListInput,
+  zAdsConversionEventLogView,
+  zAdsConversionHealthInput,
+  zAdsConversionHealthSummary,
+  zAdsConversionRetryInput,
+  zAdsConversionSendTestInput,
+} from './ads-conversions.ts';
+import { zId } from './schemas.ts';
 import {
   zProjectProofArchiveInput,
   zProjectProofArchiveResult,
@@ -1481,6 +1495,38 @@ export const adsContract = {
   invoices: oc.input(zAdsInvoicesListInput).output(z.array(zAdInvoiceView)),
   // What Accounting reads to propose one stored platform invoice's expense voucher (owners, admins and members; #9129).
   invoicePostingSource: oc.input(zAdsInvoicePostingSourceInput).output(zAdInvoicePostingSource),
+  // Wave J1 (#13108): Outbound Ad Conversions API Feedback Loop (Meta CAPI, Google Offline, TikTok Events).
+  conversionsDestinations: oc.output(z.array(zAdsConversionDestinationView)),
+  conversionsSaveDestination: oc
+    .input(zAdsConversionDestinationSaveRpcInput)
+    .output(zAdsConversionDestinationView),
+  conversionsDeleteDestination: oc
+    .input(zAdsConversionDestinationDeleteInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ destinationId: zId, deleted: z.literal(true) })),
+  conversionsApplyDestinationAction: oc
+    .input(zAdsConversionDestinationApplyActionInput.extend({ idempotencyKey: zId }))
+    .output(zAdsConversionDestinationView),
+  conversionsSendTest: oc
+    .input(zAdsConversionSendTestInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ eventLogId: zId, eventId: z.string(), status: z.string() })),
+  conversionsRetryEvent: oc
+    .input(zAdsConversionRetryInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ eventLogId: zId, status: z.string() })),
+  conversionsEvents: oc
+    .input(zAdsConversionEventLogListInput)
+    .output(z.array(zAdsConversionEventLogView)),
+  conversionsHealth: oc
+    .input(zAdsConversionHealthInput)
+    .output(zAdsConversionHealthSummary),
+  conversionsAdvisor: oc
+    .input(zAdsConversionAdvisorInput)
+    .output(zAdsConversionAdvisorResult),
+  conversionsPartyConsentGet: oc
+    .input(z.strictObject({ partyId: zId }))
+    .output(zAdsConversionConsentView),
+  conversionsPartyConsentSet: oc
+    .input(zAdsConversionConsentSetInput.extend({ idempotencyKey: zId }))
+    .output(zAdsConversionConsentView),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.

@@ -359,6 +359,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.lifecycle_reminder.party_id',
       // Restock waitlist entries (#12849, Wave I5) link to the canonical customer party without reading party.kind in SQL.
       'ludy_crm.restock_waitlist.party_id',
+      // Outbound Ad Conversions API per-party VN PDPL consent state (#13108, Wave J1) links to a canonical party without reading party.kind in SQL.
+      'ludy_ads.party_conversion_consent.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

@@ -701,6 +701,15 @@ export const dealMove = defineCommand({
     if (before.stage_kind === 'won' && stage.kind !== 'won') {
       await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
     }
+    if (!sameClosedKind && stage.kind === 'won') {
+      ctx.emit('crm.deal.won', {
+        deal_id: input.dealId,
+        party_id: before.party_id,
+        value_amount: before.amount !== null && money(before.amount).gt(0) ? money(before.amount).toFixed() : '0',
+        currency: before.currency,
+        won_at: ctx.now.toISOString(),
+      });
+    }
     if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
       const linkedOrder = await ctx.trx
         .selectFrom('ludy_crm.sales_order')

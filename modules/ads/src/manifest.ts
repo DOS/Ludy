@@ -97,6 +97,23 @@ export const adsManifest = defineModule({
       ),
       // The sealed copy of that token, kept at most 7 days and opened by the revoke worker alone: definer-only machinery, no grant to any role.
       ad_token_seal: columns(['org_id', 'revoke_id', 'key_id', 'sealed_at', 'lease_until', 'lease_token'], { envelope: 'sensitive' }),
+      // Outbound Ad Conversions API destinations (Wave J1, #13108): org-scoped pixel/dataset config, milestone toggles, test-event mode, and health counters; tokens live in conversion_destination_secret.
+      conversion_destination: columns([
+        'org_id', 'id', 'ad_account_id', 'platform', 'label', 'pixel_or_dataset_id', 'conversion_action_id', 'test_mode', 'test_event_code', 'enabled',
+        'trigger_sales_order_paid', 'trigger_deal_won', 'trigger_booking_scheduled', 'has_secret', 'masked_token_suffix', 'consecutive_failures', 'last_sent_at', 'last_error_code',
+        'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      // Definer-only MACHINERY table holding CredentialBroker-sealed API access tokens for outbound Ad Conversions API destinations (#13108).
+      conversion_destination_secret: columns(['org_id', 'id', 'destination_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // Idempotent hashed outbound Ad Conversions API delivery log (#13108): SHA-256 hashed normalized phone/email, optional click ID, decimal NUMERIC value, VN PDPL consent gate status, sanitized response summary.
+      conversion_event_log: columns([
+        'org_id', 'id', 'destination_id', 'source_type', 'source_id', 'party_id', 'event_id', 'event_name', 'event_time', 'value_amount', 'currency',
+        'email_sha256', 'phone_sha256', 'click_id', 'click_id_kind', 'has_email_hash', 'has_phone_hash', 'has_click_id',
+        'status', 'transport_mode', 'attempt_count', 'next_attempt_at', 'sent_at', 'response_status', 'response_summary', 'last_error_code',
+        'created_at', 'updated_at',
+      ]),
+      // Explicit per-party VN PDPL marketing/analytics consent state for outbound Ad Conversions API transmission (#13108).
+      party_conversion_consent: columns(['org_id', 'id', 'party_id', 'consent_status', 'consent_source', 'recorded_by', 'granted_at', 'revoked_at', 'created_at', 'updated_at']),
       // Meta's data deletion requests (plan section 9): a global machinery table, no org_id and nothing about an org; only the
       // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id;
       // request_hash is a keyed hash of the signed request (replay refusal, #2312), classed like it.
@@ -121,6 +138,8 @@ export const adsManifest = defineModule({
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },
     // The change of a running ad, which the manage job's two commands name as their audit target (W4).
     { type: 'ads.ad_manage_change', table: 'ad_manage_change', legalEntityScoped: true, audit: 'command' },
+    // Outbound Ad Conversions API destination (Wave J1, #13108).
+    { type: 'ads.conversion_destination', table: 'conversion_destination', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.ads,

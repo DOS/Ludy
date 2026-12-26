@@ -159,6 +159,8 @@ export async function engageAboutOf(
       return launchAbout(trx, orgId, command, p);
     case 'ads.manage.cancel_approved':
       return changeAbout(trx, orgId, p);
+    case 'ads.conversion.destination_action_approved':
+      return conversionDestinationAbout(trx, orgId, p);
     default:
       return [];
   }
@@ -1892,6 +1894,42 @@ async function crmLifecycleReminderAbout(trx: Transaction<Database>, orgId: stri
       (row.party_email_trust === 'unverified' && partyEmail !== null && targetEmail.toLowerCase() === partyEmail.toLowerCase()))
   ) {
     push(out, 'contactEmailTrust', 'unverified');
+  }
+  return out;
+}
+
+async function conversionDestinationAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const destinationId = idOf(p.destinationId);
+  if (!destinationId) return [];
+  const { rows } = await sql<{
+    label: string | null;
+    platform: string | null;
+    enabled: boolean;
+    test_mode: boolean;
+    consecutive_failures: number;
+  }>`
+    SELECT label, platform, enabled, test_mode, consecutive_failures
+    FROM ludy_ads.conversion_destination
+    WHERE org_id = ${orgId}::uuid AND id = ${destinationId}::uuid
+    LIMIT 1
+  `.execute(trx);
+  const row = rows[0];
+  const out: About = [];
+  if (row) {
+    push(out, 'conversionDestination', row.label);
+    push(out, 'conversionPlatform', row.platform);
+    push(
+      out,
+      'conversionStatus',
+      row.enabled ? (row.test_mode ? 'enabled_test' : 'enabled_live') : 'paused',
+    );
+    if (row.consecutive_failures > 0) {
+      push(out, 'conversionFailures', String(row.consecutive_failures));
+    }
   }
   return out;
 }

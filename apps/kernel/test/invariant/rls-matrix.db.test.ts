@@ -200,11 +200,7 @@ const MACHINERY = new Set([
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
-  // #13108 (Wave J1, Step 0): outbound Ad Conversions API destinations, MACHINERY sealed token store, hashed delivery logs, and per-party PDPL marketing/analytics conversion consent.
-  'ludy_ads.conversion_destination',
-  'ludy_ads.conversion_destination_secret',
-  'ludy_ads.conversion_event_log',
-  'ludy_ads.party_conversion_consent',
+  // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination, ludy_ads.conversion_destination_secret (MACHINERY), ludy_ads.conversion_event_log, and ludy_ads.party_conversion_consent graduated to active RLS checks.
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -2708,11 +2704,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): org-scoped outbound Ad Conversions API destinations (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): org-scoped outbound Ad Conversions API destinations (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_ads.conversion_destination': {
     make: (o) => ({ row: adsConversionDestinationRow(o) }),
   },
-  // #13108 (Wave J1, Step 0): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (MACHINERY, zero grants to login/tenant roles).
   'ludy_ads.conversion_destination_secret': {
     make: (o) => {
       const destination = adsConversionDestinationRow(o);
@@ -2722,7 +2718,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): hashed outbound Ad Conversions API delivery ledger (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): hashed outbound Ad Conversions API delivery ledger (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_ads.conversion_event_log': {
     make: (o) => {
       const destination = adsConversionDestinationRow(o);
@@ -2745,7 +2741,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): explicit per-party VN PDPL ad-conversion marketing/analytics consent state, keyed by (org_id, party_id). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): explicit per-party VN PDPL ad-conversion marketing/analytics consent state, keyed by (org_id, party_id).
   'ludy_ads.party_conversion_consent': {
     make: (o) => {
       const partyId = randomUUID();

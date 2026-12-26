@@ -559,6 +559,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional org brand-voice tagline in Uy ad-draft style preferences that may hold a person name, phone, or email (#2474)',
   },
+  // Outbound Ad Conversions API hashed delivery log (#13108, Wave J1): SHA-256 hex digests of normalized email/phone only, never raw PII; scrubbed on PDPL erasure.
+  'ludy_ads.conversion_event_log.email_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of lowercase trimmed email for outbound Ad Conversions API match quality; never stores raw email (#13108)',
+  },
+  'ludy_ads.conversion_event_log.phone_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of normalized E.164 phone for outbound Ad Conversions API match quality; never stores raw phone (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_email_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed email signal was attached for Event Match Quality metrics (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_phone_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed phone signal was attached for Event Match Quality metrics (#13108)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',
@@ -8103,7 +8124,7 @@ export const personalDataErase = defineCommand({
            AND pc.status <> 'archived'
            AND pc.redemption_count = 0
            AND pc.restricted_party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
-      // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
+      // Cross-channel attribution (#12390, click IDs #13108): scrub optional UTM/source_ref_id/referrer_host/click_id on attribution_touch rows
       // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
       await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
       try {
@@ -8115,6 +8136,8 @@ export const personalDataErase = defineCommand({
                  utm_campaign = NULL,
                  utm_content = NULL,
                  referrer_host = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
                  updated_at = ${ctx.now}
            WHERE t.org_id = ${ctx.orgId}::uuid
              AND (
@@ -8124,6 +8147,8 @@ export const personalDataErase = defineCommand({
                OR t.utm_campaign IS NOT NULL
                OR t.utm_content IS NOT NULL
                OR t.referrer_host IS NOT NULL
+               OR t.click_id IS NOT NULL
+               OR t.click_id_kind IS NOT NULL
              )
              AND t.party_id IN (
                SELECT lp.id
@@ -8134,6 +8159,47 @@ export const personalDataErase = defineCommand({
              )
            RETURNING t.id`.execute(ctx.trx);
         add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+        // Outbound Ad Conversions API (#13108, Wave J1): revoke ad-conversion consent and scrub hashed signals/click IDs
+        // on conversion_event_log rows belonging to erased person parties, skipping any still-queued outbound events.
+        await sql`
+          UPDATE ludy_ads.party_conversion_consent c
+             SET consent_status = 'revoked',
+                 consent_source = 'pdpl_erasure',
+                 revoked_at = ${ctx.now},
+                 updated_at = ${ctx.now}
+           WHERE c.org_id = ${ctx.orgId}::uuid
+             AND c.consent_status <> 'revoked'
+             AND c.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = c.org_id
+                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
+        await sql`
+          UPDATE ludy_ads.conversion_event_log l
+             SET email_sha256 = NULL,
+                 phone_sha256 = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
+                 status = CASE WHEN l.status = 'queued' THEN 'skipped_no_consent' ELSE l.status END,
+                 next_attempt_at = CASE WHEN l.status = 'queued' THEN NULL ELSE l.next_attempt_at END,
+                 response_summary = CASE WHEN l.status = 'queued' THEN 'erased_by_pdpl' ELSE l.response_summary END,
+                 updated_at = ${ctx.now}
+           WHERE l.org_id = ${ctx.orgId}::uuid
+             AND (
+               l.email_sha256 IS NOT NULL
+               OR l.phone_sha256 IS NOT NULL
+               OR l.click_id IS NOT NULL
+               OR l.status = 'queued'
+             )
+             AND l.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = l.org_id
+                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
         // Post-order/post-booking CSAT feedback (#12508, Wave G4): immediately scrub text, revoke active links,
         // unpublish approved testimonials (public_consent = false, moderation_status = 'hidden'), close recovery,
         // and stamp erased_at across the full multi-hop canonical merge cluster.

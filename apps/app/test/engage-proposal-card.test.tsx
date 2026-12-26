@@ -1221,4 +1221,29 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(enHtml).not.toContain('engageAbout');
     expect(engageApproveKey('crm.restock_waitlist_notice_send')).toBe('engageApprove.crm_restock_waitlist_notice_send');
   });
+
+  it('renders ads.conversion_action with destination, platform, status, and action fields in both locales (#13108)', () => {
+    const view: EngageProposalView = {
+      command: 'ads.conversion.destination_action_approved',
+      about: [
+        { label: 'conversionDestination', value: 'Main Meta Pixel' },
+        { label: 'conversionPlatform', value: 'meta_capi' },
+        { label: 'conversionStatus', value: 'enabled_live' },
+        { label: 'conversionFailures', value: '4' },
+      ],
+      fields: [
+        { key: 'destinationId', value: '6f1c0000-0000-4000-8000-000000000108', long: false },
+        { key: 'action', value: 'pause', long: false },
+        { key: 'reason', value: 'Pause destination after 4 consecutive vendor errors.', long: false },
+      ],
+    };
+    const viHtml = render('vi', 'pending', view, 'ads.conversion_action');
+    expect(viHtml).toContain('Main Meta Pixel');
+    expect(viHtml).not.toContain('6f1c0000-0000-4000-8000-000000000108');
+    expect(viHtml).not.toContain('engageAbout');
+    const enHtml = render('en', 'pending', view, 'ads.conversion_action');
+    expect(enHtml).toContain('Main Meta Pixel');
+    expect(enHtml).not.toContain('engageAbout');
+    expect(engageApproveKey('ads.conversion_action')).toBe('engageApprove.ads_conversion_action');
+  });
 });

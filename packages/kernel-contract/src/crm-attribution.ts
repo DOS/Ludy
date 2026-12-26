@@ -44,6 +44,9 @@ export const ATTRIBUTION_UTM_MAX = 120;
 export const ATTRIBUTION_SOURCE_REF_MAX = 120;
 export const ATTRIBUTION_REFERRER_HOST_MAX = 253;
 export const ATTRIBUTION_REPORT_MAX_ROWS = 200;
+export const ATTRIBUTION_CLICK_ID_MAX = 256;
+export const ATTRIBUTION_CLICK_ID_KINDS = ['fbclid', 'gclid', 'ttclid'] as const;
+export type AttributionClickIdKind = (typeof ATTRIBUTION_CLICK_ID_KINDS)[number];
 
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const FORMULA_PREFIX_RE = /^[\t\r ]*[=+\-@\t\r]/;
@@ -237,6 +240,47 @@ export function neutralizeCsvCell(value: string | number | null | undefined): st
   return safe;
 }
 
+export function sanitizeClickId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .normalize('NFC')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (cleaned.length === 0 || cleaned.length > ATTRIBUTION_CLICK_ID_MAX) return null;
+  return /^[A-Za-z0-9._:/-]+$/.test(cleaned) ? cleaned : null;
+}
+
+export function sanitizeClickIdPair(input?: {
+  clickId?: unknown;
+  clickIdKind?: unknown;
+  click_id?: unknown;
+  click_id_kind?: unknown;
+  fbclid?: unknown;
+  gclid?: unknown;
+  ttclid?: unknown;
+} | null): { clickId: string | null; clickIdKind: AttributionClickIdKind | null } {
+  if (!input || typeof input !== 'object') {
+    return { clickId: null, clickIdKind: null };
+  }
+  const explicitKind = input.clickIdKind ?? input.click_id_kind;
+  const explicitId = sanitizeClickId(input.clickId ?? input.click_id);
+  if (
+    explicitId &&
+    typeof explicitKind === 'string' &&
+    (ATTRIBUTION_CLICK_ID_KINDS as readonly string[]).includes(explicitKind)
+  ) {
+    return { clickId: explicitId, clickIdKind: explicitKind as AttributionClickIdKind };
+  }
+  const fb = sanitizeClickId(input.fbclid);
+  if (fb) return { clickId: fb, clickIdKind: 'fbclid' };
+  const g = sanitizeClickId(input.gclid);
+  if (g) return { clickId: g, clickIdKind: 'gclid' };
+  const tt = sanitizeClickId(input.ttclid);
+  if (tt) return { clickId: tt, clickIdKind: 'ttclid' };
+  return { clickId: null, clickIdKind: null };
+}
+
 export const zPublicUtmInputShape = {
   utmSource: z.string().max(300).nullable().optional(),
   utmMedium: z.string().max(300).nullable().optional(),
@@ -248,6 +292,11 @@ export const zPublicUtmInputShape = {
   utm_campaign: z.string().max(300).nullable().optional(),
   utm_content: z.string().max(300).nullable().optional(),
   referrer_host: z.string().max(512).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
+  fbclid: z.string().max(256).nullable().optional(),
+  gclid: z.string().max(256).nullable().optional(),
+  ttclid: z.string().max(256).nullable().optional(),
 } as const;
 
 export const zAttributionRecordFromConversationInput = z.strictObject({

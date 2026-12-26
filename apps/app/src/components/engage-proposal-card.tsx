@@ -108,6 +108,7 @@ const KIND_KEYS = [
   "ads_budget_lower",
   "ads_schedule_shorten",
   "ads_manage_cancel",
+  "ads_conversion_action",
 ] as const;
 const FIELD_KEYS = [
   "body",
@@ -231,6 +232,11 @@ const FIELD_KEYS = [
   "waitlistId",
   "subject",
   "createQuote",
+  "destinationId",
+  "action",
+  "triggerSalesOrderPaid",
+  "triggerDealWon",
+  "triggerBookingScheduled",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
@@ -345,6 +351,10 @@ const ABOUT_KEYS = [
   "restockItem",
   "restockPage",
   "restockWaitlistStatus",
+  "conversionDestination",
+  "conversionPlatform",
+  "conversionStatus",
+  "conversionFailures",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -503,6 +513,9 @@ const BOOLEAN_FIELDS = [
   "stopOnUnsubscribe",
   "utmEnabled",
   "createQuote",
+  "triggerSalesOrderPaid",
+  "triggerDealWon",
+  "triggerBookingScheduled",
 ] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
@@ -532,6 +545,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   giftCardId: ["giftCard"],
   affiliatePartnerId: ["affiliatePartner"],
   waitlistId: ["restockItem"],
+  destinationId: ["conversionDestination"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;
