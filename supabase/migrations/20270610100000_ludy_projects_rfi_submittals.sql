@@ -751,6 +751,9 @@ BEGIN
     );
   END IF;
 
+  -- Recompute monotonic timestamp after acquiring the row lock so decisions never sort earlier than preceding handoffs
+  v_now := GREATEST(pg_catalog.clock_timestamp(), v_rfi.updated_at + interval '1 millisecond');
+
   IF p_decision IS NULL OR p_decision NOT IN ('approved', 'approved_with_comments', 'revise_resubmit', 'rejected') THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,

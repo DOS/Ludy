@@ -743,7 +743,7 @@ export const zProjectRfiSubmittalHandoffInput = z.strictObject({
     .min(1)
     .max(PROJECT_RFI_SUBMITTAL_ENTRY_BODY_MAX)
     .refine(noNul, 'NUL is not allowed'),
-  portalVisibleEntry: z.boolean().default(true),
+  portalVisibleEntry: z.boolean().default(false),
   expectedUpdatedAt: zExpectedUpdatedAt.optional(),
 });
 export type ProjectRfiSubmittalHandoffInput = z.infer<typeof zProjectRfiSubmittalHandoffInput>;
@@ -799,7 +799,7 @@ export const zProjectRfiSubmittalCloseInput = z.strictObject({
     .max(PROJECT_RFI_SUBMITTAL_ENTRY_BODY_MAX)
     .refine(noNul, 'NUL is not allowed')
     .default(''),
-  portalVisibleEntry: z.boolean().default(true),
+  portalVisibleEntry: z.boolean().default(false),
   expectedUpdatedAt: zExpectedUpdatedAt.optional(),
 });
 export type ProjectRfiSubmittalCloseInput = z.infer<typeof zProjectRfiSubmittalCloseInput>;

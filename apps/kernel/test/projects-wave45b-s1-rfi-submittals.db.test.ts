@@ -894,6 +894,22 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       body: { rfiSubmittalId: signableRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(queryTokenRes.status).toBe(400);
+
+    // Editing substantive content while item is awaiting client sign-off on portal is blocked (even if toggling portalDecisionAllowed)
+    await expectErrorCode(
+      rt.execute(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          description: 'Doi noi dung khi khach dang cho duyet',
+          portalDecisionAllowed: false,
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
+      409,
+    );
     expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
 
     const missingHeaderRes = await postRfiDecide(app, {

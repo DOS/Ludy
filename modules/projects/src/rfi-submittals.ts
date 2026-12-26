@@ -237,6 +237,7 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('id', '=', refs.drawingId)
+      .forKeyShare()
       .executeTakeFirst();
     if (!drawing) {
       throw new DomainError('PROJECT_DRAWING_NOT_FOUND', 404, 'Không tìm thấy bản vẽ liên kết trong dự án');
@@ -249,6 +250,7 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('id', '=', refs.milestoneId)
+      .forKeyShare()
       .executeTakeFirst();
     if (!milestone) {
       throw new DomainError('PROJECT_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc liên kết trong dự án');
@@ -261,6 +263,7 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('task_id', '=', refs.taskId)
+      .forKeyShare()
       .executeTakeFirst();
     if (!taskLink) {
       throw new DomainError('PROJECT_TASK_NOT_FOUND', 404, 'Không tìm thấy công việc liên kết trong dự án');
@@ -1034,35 +1037,44 @@ export const projectRfiSubmittalUpdate = defineCommand({
       input.status !== undefined &&
       input.status !== existing.status &&
       isAlreadyDecided;
+    const isAwaitingClientSignOff =
+      existing.portal_decision_allowed && existing.ball_in_court === 'client';
 
-    if (isAlreadyDecided && !clearingRecordedDecision) {
-      const hasCostInput =
-        input.costImpact !== undefined ||
-        input.costImpactAmount !== undefined ||
-        input.costImpactCurrency !== undefined;
-      const hasSubstantiveChange =
-        (input.code !== undefined && input.code !== existing.code) ||
-        (input.title !== undefined && input.title !== existing.title) ||
-        (input.description !== undefined && input.description !== existing.description) ||
-        (input.discipline !== undefined && input.discipline !== existing.discipline) ||
-        (input.specSection !== undefined && input.specSection !== existing.spec_section) ||
-        (input.location !== undefined && input.location !== existing.location) ||
-        (input.drawingId !== undefined && input.drawingId !== existing.drawing_id) ||
-        (input.milestoneId !== undefined && input.milestoneId !== existing.milestone_id) ||
-        (input.taskId !== undefined && input.taskId !== existing.task_id) ||
-        (hasCostInput &&
-          (nextCostImpact !== existing.cost_impact ||
-            nextCostAmount !== existing.cost_impact_amount ||
-            nextCostCurrency !== existing.cost_impact_currency)) ||
-        (input.scheduleImpactDays !== undefined &&
-          input.scheduleImpactDays !== existing.schedule_impact_days);
-      if (hasSubstantiveChange) {
-        throw new DomainError(
-          'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
-          409,
-          'Mục này đã có quyết định phê duyệt. Vui lòng mở lại trạng thái trước khi chỉnh sửa nội dung',
-        );
-      }
+    const hasCostInput =
+      input.costImpact !== undefined ||
+      input.costImpactAmount !== undefined ||
+      input.costImpactCurrency !== undefined;
+    const hasSubstantiveChange =
+      (input.code !== undefined && input.code !== existing.code) ||
+      (input.title !== undefined && input.title !== existing.title) ||
+      (input.description !== undefined && input.description !== existing.description) ||
+      (input.discipline !== undefined && input.discipline !== existing.discipline) ||
+      (input.specSection !== undefined && input.specSection !== existing.spec_section) ||
+      (input.location !== undefined && input.location !== existing.location) ||
+      (input.drawingId !== undefined && input.drawingId !== existing.drawing_id) ||
+      (input.milestoneId !== undefined && input.milestoneId !== existing.milestone_id) ||
+      (input.taskId !== undefined && input.taskId !== existing.task_id) ||
+      (hasCostInput &&
+        (nextCostImpact !== existing.cost_impact ||
+          nextCostAmount !== existing.cost_impact_amount ||
+          nextCostCurrency !== existing.cost_impact_currency)) ||
+      (input.scheduleImpactDays !== undefined &&
+        input.scheduleImpactDays !== existing.schedule_impact_days);
+
+    if (isAwaitingClientSignOff && hasSubstantiveChange) {
+      throw new DomainError(
+        'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
+        409,
+        'Mục này đang chờ khách hàng phê duyệt trên cổng. Vui lòng chuyển quyền xử lý về nội bộ trước khi chỉnh sửa nội dung',
+      );
+    }
+
+    if (isAlreadyDecided && !clearingRecordedDecision && hasSubstantiveChange) {
+      throw new DomainError(
+        'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
+        409,
+        'Mục này đã có quyết định phê duyệt. Vui lòng mở lại trạng thái trước khi chỉnh sửa nội dung',
+      );
     }
 
     await assertLinkedReferences(ctx.trx, ctx.orgId, project.id, {
