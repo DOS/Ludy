@@ -99,7 +99,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
           access_token: 'ya29.test-access',
           refresh_token: '1//test-refresh',
           expires_in: 3600,
-          scope: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+          scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send',
         },
       },
       'https://gmail.googleapis.com/gmail/v1/users/me/profile': {
@@ -1766,5 +1766,114 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(sendCount).toBe(2);
     expect(deltaCount).toBe(1);
     expect(execCalls.some((c) => c.name === 'crm.rep_mailbox.mark_connection' && c.input.status === 'expired')).toBe(false);
+  });
+
+  it('rejects Gmail OAuth exchange with 422 MAILBOX_SCOPE_MISSING when granular consent omits gmail.send', async () => {
+    const partialScopeAdapter = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: async (url) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                access_token: 'test-token',
+                refresh_token: 'test-refresh',
+                expires_in: 3600,
+                scope: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        throw new Error(`Unexpected request after missing scope: ${url}`);
+      },
+    });
+    await expect(
+      partialScopeAdapter.exchangeCode({
+        code: 'partial-code',
+        redirectUri: 'https://app.ludy.vn/crm/mailbox/oauth/gmail/callback',
+        codeVerifier: 'verifier-partial',
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SCOPE_MISSING', status: 422 });
+  });
+
+  it('skips Gmail remote revoke when another active/paused connection shares the same Gmail grant', async () => {
+    const finishCalls: Array<Record<string, unknown>> = [];
+    let revokeCalled = false;
+    const sharedRuntime = {
+      query: async () => ({
+        connection: {
+          id: '00000000-0000-4000-8000-000000000051',
+          memberId: '00000000-0000-4000-8000-000000000010',
+          provider: 'gmail' as const,
+          mailboxEmail: 'shared-sales@company.example',
+          displayName: 'Shared Sales',
+          syncCursor: null,
+          status: 'disconnecting' as const,
+          sandboxMode: false,
+          expiresAt: null,
+          lastSyncedAt: null,
+          connectedAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: new Date().toISOString(),
+        },
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed').toString('base64') },
+        pendingReplies: [],
+        sampleContacts: [],
+      }),
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'crm.rep_mailbox.finish_disconnect') finishCalls.push(input);
+        return {};
+      },
+    } as unknown as Runtime;
+    const sharedWorkerDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: () => ({ sql: 'SELECT true AS shared', parameters: [] }),
+        executeQuery: async () => ({ rows: [{ shared: true }] }),
+      }),
+    } as unknown as Parameters<typeof runRepMailboxSyncJob>[0]['workerDb'];
+    const sharedBroker = {
+      id: 'k1',
+      open: () =>
+        JSON.stringify({
+          accessToken: 'test-token',
+          refreshToken: 'test-refresh',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+          expiresAt: null,
+        }),
+    } as unknown as CredentialBroker;
+    const sharedAdapter = {
+      revokeMailboxToken: async () => {
+        revokeCalled = true;
+        return { revoked: true, permanent: false, reason: 'ok' };
+      },
+    } as unknown as GmailMailboxAdapter;
+
+    const res = await runRepMailboxSyncJob(
+      {
+        runtime: sharedRuntime,
+        broker: sharedBroker,
+        workerDb: sharedWorkerDb,
+        adapters: { gmail: sharedAdapter },
+      },
+      {
+        orgId: '00000000-0000-4000-8000-000000000001',
+        connectionId: '00000000-0000-4000-8000-000000000051',
+      },
+    );
+    expect(res).toEqual({ synced: false, sent: 0, ingested: 0, disconnected: true });
+    expect(revokeCalled).toBe(false);
+    expect(finishCalls).toEqual([
+      {
+        connectionId: '00000000-0000-4000-8000-000000000051',
+        revoked: false,
+        reason: 'grant_shared',
+      },
+    ]);
   });
 });

@@ -489,6 +489,22 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       throw new DomainError('OAUTH_EXCHANGE_FAILED', 502, 'Không thể trao đổi mã xác thực với Google Gmail');
     }
 
+    // Google's granular OAuth consent allows users to untick gmail.send while leaving gmail.readonly ticked.
+    // Enforce both required scopes before storing the mailbox connection so 2-way sync and reply send both work.
+    if (typeof tokenRes.data.scope === 'string') {
+      const grantedScopes = new Set(tokenRes.data.scope.trim().split(/\s+/).filter(Boolean));
+      const hasFullMail = grantedScopes.has('https://mail.google.com/');
+      const hasRead = hasFullMail || grantedScopes.has('https://www.googleapis.com/auth/gmail.readonly');
+      const hasSend = hasFullMail || grantedScopes.has('https://www.googleapis.com/auth/gmail.send');
+      if (!hasRead || !hasSend) {
+        throw new DomainError(
+          'MAILBOX_SCOPE_MISSING',
+          422,
+          'Vui lòng cấp đủ quyền đọc và gửi Gmail (gmail.readonly và gmail.send) để kết nối hộp thư bán hàng',
+        );
+      }
+    }
+
     const profileRes = await providerJsonRequest<{ emailAddress?: string }>(
       'gmail',
       'https://gmail.googleapis.com/gmail/v1/users/me/profile',

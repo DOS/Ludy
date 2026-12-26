@@ -1398,6 +1398,137 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(stuckRow.rows[0]?.delivery_status).toBe('send_failed');
     expect(stuckRow.rows[0]?.send_error).toContain('Sent folder');
 
+    // 1b. Approving a stale deal_stage_change proposal after the deal is already Won/Lost MUST reject with 409 DEAL_CLOSED
+    //     so historical revenue/closed_at is never silently reopened.
+    const wonStage = stages.find((s) => s.kind === 'won');
+    expect(wonStage).toBeDefined();
+    const { partyId: closedGuardPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Tuan Closed Guard', email: 'tuan.closed@buyer-guard.example' },
+      { actor: asUser(owner), orgId },
+    );
+    const guardDeal = await api.execute<Deal>(
+      'crm.deal.create',
+      {
+        title: 'Closed Guard Deal',
+        partyId: closedGuardPartyId,
+        stageId: firstStage.id,
+        amount: '15000000',
+        currency: 'VND',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const guardIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c-guard',
+        messages: [
+          {
+            providerMessageId: 'msg-closed-guard-1',
+            threadId: 'th-closed-guard-1',
+            direction: 'inbound',
+            fromEmail: 'tuan.closed@buyer-guard.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Proposal review',
+            bodyHtml: null,
+            bodyText: 'Let us move to negotiation next week.',
+            sentAt: '2026-12-26T09:20:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(guardIngest.ingested).toBe(1);
+    const guardTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: closedGuardPartyId },
+      { actor: asUser(repA), orgId },
+    );
+    const guardMsgId = guardTimeline.messages[0]?.id;
+    expect(guardMsgId).toBeTruthy();
+    const guardProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: guardMsgId!,
+        kind: 'deal_stage_change',
+        summary: 'Khach de nghi chuyen sang buoc dam phan.',
+        proposedTaskTitle: null,
+        proposedDueDate: null,
+        proposedStageId: secondStage.id,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(guardProp.proposalId).toBeTruthy();
+
+    // Close the deal to Won before the rep clicks approve on the stale proposal.
+    await api.execute(
+      'crm.deal.move',
+      { dealId: guardDeal.id, stageId: wonStage!.id, version: guardDeal.version },
+      { actor: asUser(repA), orgId },
+    );
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.proposal_approve',
+        { proposalId: guardProp.proposalId! },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_CLOSED', status: 409 });
+    const guardDealAfter = await adminPool.query<{ closed_at: Date | null; stage_id: string }>(
+      'SELECT closed_at, stage_id FROM ludy_crm.deal WHERE org_id = $1 AND id = $2',
+      [orgId, guardDeal.id],
+    );
+    expect(guardDealAfter.rows[0]?.closed_at).not.toBeNull();
+    expect(guardDealAfter.rows[0]?.stage_id).toBe(wonStage!.id);
+
+    // 1c. Worker-only rep_mailbox_grant_shared detects shared non-sandbox Gmail addresses across reps/orgs
+    //     and rejects execution from ludy_app.
+    const sharedGmailAddr = 'team-sales@shared-grant.example';
+    const liveGmailA = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sharedGmailAddr,
+        displayName: 'Shared Team Gmail A',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-a').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const soloSharedCheck = await workerPool.query<{ shared: boolean }>(
+      'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text) AS shared',
+      [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+    );
+    expect(soloSharedCheck.rows[0]?.shared).toBe(false);
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sharedGmailAddr,
+        displayName: 'Shared Team Gmail B',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-b').toString('base64') },
+      },
+      { actor: asUser(repB), orgId },
+    );
+    const duoSharedCheck = await workerPool.query<{ shared: boolean }>(
+      'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text) AS shared',
+      [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+    );
+    expect(duoSharedCheck.rows[0]?.shared).toBe(true);
+    await expect(
+      appPool.query(
+        'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text)',
+        [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+      ),
+    ).rejects.toThrow();
+
     // 2. Disconnecting a mailbox immediately marks queued pending_send replies as send_failed so they never strand.
     const queuedBeforeDisc = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',

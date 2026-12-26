@@ -3705,6 +3705,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       {
         runtime: deps.runtime,
         broker: wakeBroker ?? null,
+        workerDb: deps.workerDb,
       },
       job.data,
     );

@@ -57,6 +57,7 @@ import {
   type RepMailboxVisibility,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { lockPipeline } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { resolveCanonicalPartyClusterIds, resolveCanonicalPartyClusters } from './party-cluster.ts';
 
@@ -2060,14 +2061,21 @@ export const repMailboxProposalApprove = defineCommand({
       if (!row.deal_id || !targetStageId) {
         throw new DomainError('STAGE_REQUIRED', 422, 'Cần chọn giai đoạn mục tiêu cho cơ hội trước khi duyệt');
       }
+      // Match crm.deal.move's lock order: acquire the per-org pipeline advisory lock BEFORE locking the deal row.
+      await lockPipeline(ctx);
       const deal = await ctx.trx
-        .selectFrom('ludy_crm.deal')
-        .select(['id', 'version'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.deal_id)
+        .selectFrom('ludy_crm.deal as d')
+        .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
+        .select(['d.id', 'd.version', 'd.closed_at', 's.kind as stage_kind'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.id', '=', row.deal_id)
+        .forUpdate('d')
         .executeTakeFirst();
       if (!deal) {
         throw new DomainError('DEAL_NOT_FOUND', 404, 'Cơ hội bán hàng không còn tồn tại');
+      }
+      if (deal.closed_at !== null || deal.stage_kind !== 'open') {
+        throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội bán hàng đã đóng, không thể tự động chuyển bước');
       }
       await ctx.run('crm.deal.move', {
         dealId: deal.id,

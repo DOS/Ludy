@@ -134,6 +134,7 @@ export async function runRepMailboxSyncJob(
   deps: {
     runtime: Runtime;
     broker: CredentialBroker | null;
+    workerDb?: Db;
     adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
   },
   job: RepMailboxSyncJob,
@@ -170,6 +171,20 @@ export async function runRepMailboxSyncJob(
     }
     if (!credential) {
       return finishDisconnect(false, 'no_credential');
+    }
+    // Google's /revoke endpoint revokes the entire OAuth grant for that Google account + OAuth client.
+    // Skip remote revocation when another active/paused non-sandbox connection still uses the same Gmail address.
+    if (connection.provider === 'gmail' && deps.workerDb) {
+      const { rows } = await sql<{ shared: boolean }>`
+        SELECT ludy_crm.rep_mailbox_grant_shared(
+          ${job.orgId}::uuid,
+          ${connection.id}::uuid,
+          ${connection.provider}::text,
+          ${connection.mailboxEmail}::text
+        ) AS shared`.execute(deps.workerDb);
+      if (rows[0]?.shared === true) {
+        return finishDisconnect(false, 'grant_shared');
+      }
     }
     if (!adapter) {
       if (!expired) {

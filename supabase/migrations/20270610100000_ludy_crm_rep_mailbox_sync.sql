@@ -885,12 +885,42 @@ BEGIN
   RETURN true;
 END $$;
 
+-- Checks whether another active or paused non-sandbox connection (in this org or another org) shares
+-- the same provider + mailbox_email so disconnecting one Gmail connection does not revoke an active shared grant. Worker-only.
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_grant_shared(
+  p_org_id uuid,
+  p_connection_id uuid,
+  p_provider text,
+  p_mailbox_email text
+)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+    FROM ludy_crm.rep_mailbox_connection c
+    WHERE c.provider = p_provider
+      AND c.mailbox_email = pg_catalog.lower(pg_catalog.btrim(p_mailbox_email))
+      AND c.sandbox_mode = false
+      AND c.status IN ('active', 'paused')
+      AND NOT (c.org_id = p_org_id AND c.id = p_connection_id)
+  );
+END $$;
+
 REVOKE ALL ON FUNCTION
   ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
   ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
-  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)
+  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer),
+  ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -908,7 +938,8 @@ BEGIN
       'ludy_crm.rep_mailbox_credential_key_counts(), '
       'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid), '
       'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea), '
-      'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer) FROM %I',
+      'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer), '
+      'ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text) FROM %I',
       v_role
     );
   END LOOP;
@@ -919,7 +950,8 @@ GRANT EXECUTE ON FUNCTION
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
   ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
-  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)
+  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer),
+  ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)
 TO ludy_worker;
 
 -- Synchronous PDPL erasure trigger: when a contact is erased (party.erased_at transitions NULL -> NOT NULL),
