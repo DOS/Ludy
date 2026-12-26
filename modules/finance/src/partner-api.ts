@@ -1344,11 +1344,12 @@ export const partnerDocumentRequestCreate = defineCommand({
     const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
 
     const ownedLines = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('id', 'in', uniqueBankLineIds)
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.id', 'in', uniqueBankLineIds)
+      .where(notFeedRemovedBankLine('l'))
       .execute();
 
     if (ownedLines.length !== uniqueBankLineIds.length) {

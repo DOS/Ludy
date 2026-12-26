@@ -523,14 +523,18 @@ export const bankFeedRecordPull = defineCommand({
     if (input.removedReferences && input.removedReferences.length > 0) {
       const removedRefs = [...new Set(input.removedReferences)];
       const existingRemoved = new Set(mapped.removed_line_ids);
-      const candidates = await ctx.trx
+      let candidateQuery = ctx.trx
         .selectFrom('ludy_finance.bank_line')
         .select(['id', 'bank_ref'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', mapped.legal_entity_id)
-        .where('bank_account', '=', mapped.bank_account)
-        .where('bank_ref', 'in', removedRefs)
-        .execute();
+        .where('bank_ref', 'in', removedRefs);
+      // Plaid transaction_ids are globally unique per item/account; omit bank_account filter for bank_plaid so
+      // remapping a bank_feed_account to another bank_account still dismisses earlier lines (#13072).
+      if (mapped.provider !== 'bank_plaid') {
+        candidateQuery = candidateQuery.where('bank_account', '=', mapped.bank_account);
+      }
+      const candidates = await candidateQuery.execute();
       const activeCandidates = candidates.filter((row) => !existingRemoved.has(row.id));
       if (activeCandidates.length > 0) {
         const candidateIds = activeCandidates.map((row) => row.id);
