@@ -34,6 +34,7 @@ import {
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import {
+  ATTRIBUTION_CLICK_ID_KINDS,
   BIO_INQUIRY_PROVIDER,
   LANDING_PAGE_CHECKOUT_PROVIDER,
   LANDING_PAGE_PROVIDER,
@@ -102,6 +103,8 @@ const zLandingPageCheckoutNotice = z.strictObject({
   utmContent: z.string().max(80).nullable().optional(),
   utmTerm: z.string().max(80).nullable().optional(),
   referrerHost: z.string().max(253).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
   referralCode: z.string().trim().max(32).nullable().optional(),
 });
 
@@ -384,6 +387,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 utmCampaign: inquiry.utmCampaign ?? null,
                 utmContent: inquiry.utmContent ?? null,
                 referrerHost: inquiry.referrerHost ?? null,
+                clickId: inquiry.clickId ?? null,
+                clickIdKind: inquiry.clickIdKind ?? null,
                 touchedAt: inquiry.consentedAt,
               },
               { actor: SYSTEM, orgId },
@@ -448,7 +453,11 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         );
         const msgUtm = sanitizePublicUtmPayload(webChatMsg);
         const hasExplicitUtm = Boolean(
-          msgUtm.utmSource || msgUtm.utmMedium || msgUtm.utmCampaign || msgUtm.utmContent,
+          msgUtm.utmSource ||
+            msgUtm.utmMedium ||
+            msgUtm.utmCampaign ||
+            msgUtm.utmContent ||
+            (msgUtm.clickId && msgUtm.clickIdKind),
         );
         const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasExplicitUtm;
         if (done.partyId && shouldRecordWebChatTouch && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
@@ -464,6 +473,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 utmCampaign: msgUtm.utmCampaign,
                 utmContent: msgUtm.utmContent,
                 referrerHost: msgUtm.referrerHost,
+                clickId: msgUtm.clickId ?? null,
+                clickIdKind: msgUtm.clickIdKind ?? null,
                 touchedAt: webChatMsg.sentAt,
               },
               { actor: SYSTEM, orgId },
@@ -526,6 +537,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         utmCampaign,
         utmContent,
         referrerHost,
+        clickId,
+        clickIdKind,
         referralCode: checkoutReferralCode,
       } = parsedCheckout.data;
       const now = deps.now ?? (() => new Date());
@@ -544,6 +557,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               utmCampaign: utmCampaign ?? null,
               utmContent: utmContent ?? null,
               referrerHost: referrerHost ?? null,
+              clickId: clickId ?? null,
+              clickIdKind: clickIdKind ?? null,
             },
             { actor: SYSTEM, orgId },
           );
@@ -703,6 +718,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 utmCampaign: leadInput.utmCampaign ?? null,
                 utmContent: leadInput.utmContent ?? null,
                 referrerHost: leadInput.referrerHost ?? null,
+                clickId: leadInput.clickId ?? null,
+                clickIdKind: leadInput.clickIdKind ?? null,
                 touchedAt: leadInput.consentedAt,
               },
               { actor: SYSTEM, orgId },

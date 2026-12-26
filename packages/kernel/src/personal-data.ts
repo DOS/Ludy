@@ -610,6 +610,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional org brand-voice tagline in Uy ad-draft style preferences that may hold a person name, phone, or email (#2474)',
   },
+  // Outbound Ad Conversions API hashed delivery log (#13108, Wave J1): SHA-256 hex digests of normalized email/phone only, never raw PII; scrubbed on PDPL erasure.
+  'ludy_ads.conversion_event_log.email_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of lowercase trimmed email for outbound Ad Conversions API match quality; never stores raw email (#13108)',
+  },
+  'ludy_ads.conversion_event_log.phone_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of normalized E.164 phone for outbound Ad Conversions API match quality; never stores raw phone (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_email_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed email signal was attached for Event Match Quality metrics (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_phone_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed phone signal was attached for Event Match Quality metrics (#13108)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',
@@ -8214,11 +8235,26 @@ export const personalDataErase = defineCommand({
            AND pc.status <> 'archived'
            AND pc.redemption_count = 0
            AND pc.restricted_party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
-      // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
+      // Cross-channel attribution (#12390, click IDs #13108): scrub optional UTM/source_ref_id/referrer_host/click_id on attribution_touch rows
       // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
       await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
       try {
         const { rows: clearedAttributionTouches } = await sql<{ id: string }>`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
           UPDATE ludy_crm.attribution_touch t
              SET source_ref_id = NULL,
                  utm_source = NULL,
@@ -8226,6 +8262,9 @@ export const personalDataErase = defineCommand({
                  utm_campaign = NULL,
                  utm_content = NULL,
                  referrer_host = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
+                 click_touched_at = NULL,
                  updated_at = ${ctx.now}
            WHERE t.org_id = ${ctx.orgId}::uuid
              AND (
@@ -8235,16 +8274,97 @@ export const personalDataErase = defineCommand({
                OR t.utm_campaign IS NOT NULL
                OR t.utm_content IS NOT NULL
                OR t.referrer_host IS NOT NULL
+               OR t.click_id IS NOT NULL
+               OR t.click_id_kind IS NOT NULL
+               OR t.click_touched_at IS NOT NULL
              )
              AND t.party_id IN (
                SELECT lp.id
                  FROM ludy_kernel.party lp
+                 JOIN cluster c ON lp.id = c.id
                 WHERE lp.org_id = t.org_id
-                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
                   AND lp.kind = 'person'
              )
            RETURNING t.id`.execute(ctx.trx);
         add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+        // Outbound Ad Conversions API (#13108, Wave J1): revoke ad-conversion consent and scrub hashed signals/click IDs
+        // on conversion_event_log rows across the full multi-hop duplicate_of merge cluster, skipping queued/failed rows.
+        await sql`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
+          UPDATE ludy_ads.party_conversion_consent c
+             SET consent_status = 'revoked',
+                 consent_source = 'pdpl_erasure',
+                 revoked_at = ${ctx.now},
+                 updated_at = ${ctx.now}
+           WHERE c.org_id = ${ctx.orgId}::uuid
+             AND c.consent_status <> 'revoked'
+             AND c.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                 JOIN cluster cl ON lp.id = cl.id
+                WHERE lp.org_id = c.org_id
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
+        await sql`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
+          UPDATE ludy_ads.conversion_event_log l
+             SET email_sha256 = NULL,
+                 phone_sha256 = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
+                 has_email_hash = false,
+                 has_phone_hash = false,
+                 has_click_id = false,
+                 status = CASE WHEN l.status IN ('queued', 'failed') THEN 'skipped_no_consent' ELSE l.status END,
+                 next_attempt_at = CASE WHEN l.status IN ('queued', 'failed') THEN NULL ELSE l.next_attempt_at END,
+                 last_error_code = CASE WHEN l.status IN ('queued', 'failed') THEN 'PDPL_ERASED' ELSE l.last_error_code END,
+                 response_summary = CASE WHEN l.status IN ('queued', 'failed') THEN 'erased_by_pdpl' ELSE l.response_summary END,
+                 updated_at = ${ctx.now}
+           WHERE l.org_id = ${ctx.orgId}::uuid
+             AND (
+               l.email_sha256 IS NOT NULL
+               OR l.phone_sha256 IS NOT NULL
+               OR l.click_id IS NOT NULL
+               OR l.has_email_hash = true
+               OR l.has_phone_hash = true
+               OR l.has_click_id = true
+               OR l.status IN ('queued', 'failed')
+             )
+             AND l.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                 JOIN cluster cl ON lp.id = cl.id
+                WHERE lp.org_id = l.org_id
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
         // Post-order/post-booking CSAT feedback (#12508, Wave G4): immediately scrub text, revoke active links,
         // unpublish approved testimonials (public_consent = false, moderation_status = 'hidden'), close recovery,
         // and stamp erased_at across the full multi-hop canonical merge cluster.
@@ -8390,8 +8510,24 @@ export const personalDataErase = defineCommand({
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
-      // Cross-channel attribution (#12390): also scrub raw UTM/referrer JSON stored on conversations linked to erased person parties.
+      // Cross-channel attribution (#12390, click IDs #13108): also scrub raw UTM/click-ID/referrer JSON stored on
+      // conversations and bookings linked to erased person parties across the full multi-hop duplicate_of cluster.
       const { rows: clearedConversationAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
         UPDATE ludy_kernel.conversation c
            SET attribution = NULL,
                updated_at = ${ctx.now}
@@ -8400,12 +8536,41 @@ export const personalDataErase = defineCommand({
            AND c.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
               WHERE lp.org_id = c.org_id
-                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
                 AND lp.kind = 'person'
            )
          RETURNING c.id`.execute(ctx.trx);
       add('ludy_kernel.conversation.attribution', clearedConversationAttribution.length);
+      const { rows: clearedPartyBookingAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
+        UPDATE ludy_crm.booking b
+           SET attribution = NULL
+         WHERE b.org_id = ${ctx.orgId}::uuid
+           AND b.attribution IS NOT NULL
+           AND b.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
+              WHERE lp.org_id = b.org_id
+                AND lp.kind = 'person'
+           )
+         RETURNING b.id`.execute(ctx.trx);
+      add('ludy_crm.booking.attribution', clearedPartyBookingAttribution.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).

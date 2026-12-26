@@ -515,6 +515,10 @@ export const EXPORT_TABLES = {
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
   'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
+  // Outbound Ad Conversions API destinations, hashed delivery log, and explicit VN PDPL party consent state (#13108, Wave J1); sealed API tokens stay out in conversion_destination_secret.
+  'ads.conversion_destination': { from: 'ludy_ads.conversion_destination', omit: [] },
+  'ads.conversion_event_log': { from: 'ludy_ads.conversion_event_log', omit: [] },
+  'ads.party_conversion_consent': { from: 'ludy_ads.party_conversion_consent', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.

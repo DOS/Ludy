@@ -110,6 +110,8 @@ const REACHABLE = [
   // Click-to-Message conversations (`referral_ad_id`) and won deals (`crm.signals.won_deals`) under RLS, returning decimal-string costs (`costPerConversation`, `costPerWonDeal`, null when zero), `tainted: true`;
   // inbound only (nothing sent to Meta), omits all customer PII, messages, deal titles, credentials, and platform account numbers. Pinned in test/invariant/mcp-ads-attribution.db.test.ts.
   'ads.mcp.attribution:ludy.read',
+  // #13108 (Wave J1, graduated from Step 0 #13117): zero-PII outbound Ad Conversions API health, EMQ, and delivery status read for Uy (owner/admin company grants only). Pinned in test/invariant/ads-conversions.db.test.ts.
+  'ads.mcp.conversions_health:ludy.read',
   // Actionable automated Boost refusal wake read for Uy (#8427, graduated from ADS_READS in Step 1, Step 0 was #8664): ids-only company-grant wake read for `ads.autoboost_refused`
   // (`ruleId`, `adAccountId`, `postId`, closed actionable refusal reason `link_needed` | `missing_field`, and `refusedAt` instant only; zero post text, links, account names, or PII),
   // owner/admin company grants alone. Pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts.
@@ -325,11 +327,8 @@ const SOCIAL_READS: readonly string[] = [
 // Graduated into REACHABLE in #6824, #8187 step 1 (`email.wake.facts:ludy.read`), and #10369 Slice 2 (`email.mcp.sequences:ludy.read`, `email.mcp.api_messages:ludy.read`, Step 0 #10459).
 const EMAIL_READS: readonly string[] = [];
 
-// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts) and #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts).
-// #13108 (Wave J1, Step 0): zero-PII outbound Ad Conversions API health, EMQ, and delivery status read for Uy (`ads.mcp.conversions_health:ludy.read`, owner/admin company grants only).
-const ADS_READS: readonly string[] = [
-  'ads.mcp.conversions_health:ludy.read',
-];
+// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), and #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts).
+const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -545,7 +544,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
     // #12849 (Wave I5, graduated from Step 0 #12884): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
     'crm.restock_waitlist.send_notice_approved': 'ludy.engage.write',
-    // #13108 (Wave J1, Step 0): proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (R2: runs only from an approved proposal, as the approver).
+    // #13108 (Wave J1, graduated from Step 0 #13117): proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (R2: runs only from an approved proposal, as the approver).
     'ads.conversion.destination_action_approved': 'ludy.ads.draft',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

@@ -124,6 +124,8 @@ type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
   expires: string;
 };
 const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
+  { t: "ludy_ads.conversion_destination", n: "conversion_destination_select", allowRoleList: false },
+  { t: "ludy_ads.conversion_event_log", n: "conversion_event_log_select", allowRoleList: false },
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
   { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false },
   { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false },
@@ -137,9 +139,7 @@ const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
 // Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
 const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
-  // #13108 (Wave J1, Step 0): whole-org mcp_company read policies for outbound Ad Conversions API destinations and hashed delivery logs.
-  { t: "ludy_ads.conversion_destination", n: "conversion_destination_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_ads.conversion_event_log", n: "conversion_event_log_select", allowRoleList: false, expires: "2027-07-31" },
+  // #13108 (Wave J1, graduated from Step 0 #13117): conversion_destination_select and conversion_event_log_select graduated to COMPANY_READ_POLICIES above.
 ];
 const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   ...COMPANY_READ_POLICIES,

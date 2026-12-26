@@ -11,6 +11,16 @@ import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
+import {
+  ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+  ADS_CONVERSION_SWEEP_CRON,
+  ADS_CONVERSION_SWEEP_EXPIRE_SECONDS,
+  runAdsConversionDeliver,
+  runAdsConversionEnqueue,
+  runAdsConversionSweep,
+  type AdsConversionDeliverJob,
+  type AdsConversionEnqueueJob,
+} from './ads-conversions.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
@@ -3930,6 +3940,41 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.signHookSweep);
   }
+  if (deps.runtime.installed('ads')) {
+    await boss.work<AdsConversionEnqueueJob>(QUEUES.adsConversionEnqueue, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runAdsConversionEnqueue({ runtime: deps.runtime }, job.data);
+    });
+    await boss.work<AdsConversionDeliverJob>(QUEUES.adsConversionDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runAdsConversionDeliver(
+        { runtime: deps.runtime, workerDb: deps.workerDb, broker: wakeBroker ?? null },
+        job.data,
+      );
+    });
+    await boss.work(QUEUES.adsConversionSweep, { batchSize: 1 }, async () => {
+      const done = await runAdsConversionSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: AdsConversionDeliverJob) =>
+          boss.send(QUEUES.adsConversionDeliver, job, {
+            singletonKey: jobKey(job.orgId, QUEUES.adsConversionDeliver, job.eventLogId),
+            retryLimit: 0,
+            expireInSeconds: ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+          }),
+      });
+      if (done.handedOver + done.failures > 0) {
+        console.log(`[ads-conversion-sweep] handed over ${done.handedOver}, failures ${done.failures}`);
+      }
+    });
+    await boss.schedule(QUEUES.adsConversionSweep, ADS_CONVERSION_SWEEP_CRON, null, {
+      tz: MEMBER_VY_SWEEP_TZ,
+      missed: 'once',
+      expireInSeconds: ADS_CONVERSION_SWEEP_EXPIRE_SECONDS,
+    });
+  } else {
+    await dropCron(QUEUES.adsConversionSweep);
+  }
   // Outbound External Email API v1.1 delivery webhooks (#10370): a sweep every minute hands queued deliveries to email-hook-deliver, and one job per delivery posts signed PII-minimal metadata
   // to the endpoint an owner or admin configured through email.webhook.create (email-hook.ts, using postSigned of mcp-wake.ts). Without a credential key no secret can be opened, so neither runs.
   if (deps.runtime.installed('email') && wakeBroker && wakeBroker.id !== 'none') {
@@ -7469,10 +7514,95 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // Outbound Ad Conversions API feedback loop (#13108, Wave J1): enqueue deduplicated, consent-gated events for paid orders, won deals, and confirmed bookings.
+              if (ads && row.type === 'crm.sales_order.paid') {
+                const orderId = String(row.payload.order_id ?? '');
+                if (orderId) {
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'sales_order',
+                      sourceId: orderId,
+                      partyId: typeof row.payload.party_id === 'string' ? row.payload.party_id : null,
+                      valueAmount: typeof row.payload.value_amount === 'string' ? row.payload.value_amount : '0',
+                      currency: typeof row.payload.currency === 'string' ? row.payload.currency : 'VND',
+                      ...(typeof row.payload.paid_at === 'string' ? { eventTime: row.payload.paid_at } : {}),
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `sales_order:${orderId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return null;
+              }
+              if (ads && row.type === 'crm.deal.won') {
+                const dealId = String(row.payload.deal_id ?? '');
+                if (dealId) {
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'deal',
+                      sourceId: dealId,
+                      partyId: typeof row.payload.party_id === 'string' ? row.payload.party_id : null,
+                      valueAmount: typeof row.payload.value_amount === 'string' ? row.payload.value_amount : '0',
+                      currency: typeof row.payload.currency === 'string' ? row.payload.currency : 'VND',
+                      ...(typeof row.payload.won_at === 'string' ? { eventTime: row.payload.won_at } : {}),
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `deal:${dealId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return null;
+              }
+              if (ads && row.type === 'ads.conversion.delivery_requested') {
+                const eventLogId = String(row.payload.event_log_id ?? '');
+                const destinationId = String(row.payload.destination_id ?? '');
+                if (eventLogId && destinationId) {
+                  return boss.send(
+                    QUEUES.adsConversionDeliver,
+                    { orgId: row.org_id, eventLogId, destinationId } satisfies AdsConversionDeliverJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionDeliver, eventLogId),
+                      retryLimit: 0,
+                      expireInSeconds: ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+                    },
+                  );
+                }
+                return null;
+              }
               // A booking confirmed or moved (#1319): its reminders, each due at its lead before the start (none in the past).
               if (crm && row.type === 'crm.booking.scheduled') {
                 const bookingId = String(row.payload.booking_id);
                 const startsAt = String(row.payload.starts_at);
+                if (ads && bookingId) {
+                  // Use booking confirmation time (ctx.now on enqueue), never future `startsAt` which Meta/Google reject.
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'booking',
+                      sourceId: bookingId,
+                      partyId: null,
+                      valueAmount: '0',
+                      currency: 'VND',
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `booking:${bookingId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
                 const start = Date.parse(startsAt);
                 if (Number.isNaN(start)) return null;
                 return Promise.all(

@@ -32,6 +32,7 @@ import {
   readPartyHygieneResult,
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
+import { PartyConversionConsentCard } from '../components/party-conversion-consent-card.tsx';
 import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
 import { PartyLeadScoreCard } from '../components/lead-score-pill.tsx';
 import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
@@ -571,6 +572,14 @@ export function ContactDetailPage() {
             initialPriceListId={contact.profile?.priceListId ?? null}
             canManage={canManage}
           />
+
+          {contact.kind === 'person' && (
+            <PartyConversionConsentCard
+              key={`capi-consent-${contact.id}`}
+              partyId={contact.id}
+              canEdit={canEdit}
+            />
+          )}
 
           {!editing && (
             <ContactLifecycleEditor

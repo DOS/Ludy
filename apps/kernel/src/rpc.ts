@@ -252,7 +252,9 @@ import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } fro
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
+import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
 import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from './referral-ai.ts';
@@ -1090,6 +1092,7 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftMarketingCampaignKit?: (input: MarketingCampaignKitAiInput) => Promise<MarketingCampaignKitCheckResult>;
     // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4).
     summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
+    analyzeAdsConversionHealth?: (input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -16618,6 +16621,132 @@ export function createRpcHandler(
       invoices: os.ads.invoices.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.invoices.list', input, { actor, orgId }))),
       invoicePostingSource: os.ads.invoicePostingSource.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => runtime.query('ads.invoice.posting_source', input, { actor, orgId })),
+      ),
+      conversionsDestinations: os.ads.conversionsDestinations.handler(({ context }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.destinations', {}, { actor, orgId })),
+      ),
+      conversionsSaveDestination: os.ads.conversionsSaveDestination.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được đích Conversion API');
+          }
+          const { idempotencyKey, accessToken, ...rest } = input;
+          const isExplicitUpdate = rest.destinationId !== undefined;
+          const destinationId =
+            rest.destinationId ??
+            (idempotencyKey ? deriveConversionDestinationId(orgId, idempotencyKey) : randomUUID());
+          const sealed =
+            accessToken !== undefined
+              ? sealAdsConversionToken(channels?.broker, orgId, destinationId, accessToken)
+              : null;
+          try {
+            return await runtime.execute(
+              'ads.conversion.destination_save',
+              {
+                ...rest,
+                destinationId,
+                ...(isExplicitUpdate ? { requireExisting: true } : {}),
+                ...sealed,
+              },
+              { actor, orgId, idempotencyKey },
+            );
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'IDEMPOTENCY_MISMATCH' && sealed !== null && idempotencyKey) {
+              const existingList = await runtime.query<
+                ReadonlyArray<{
+                  id: string;
+                  adAccountId: string | null;
+                  platform: string;
+                  label: string;
+                  pixelOrDatasetId: string;
+                  conversionActionId: string | null;
+                  hasSecret: boolean;
+                  maskedTokenSuffix: string | null;
+                  testMode: boolean;
+                  testEventCode: string | null;
+                  enabled: boolean;
+                  triggerSalesOrderPaid: boolean;
+                  triggerDealWon: boolean;
+                  triggerBookingScheduled: boolean;
+                }>
+              >('ads.conversion.destinations', {}, { actor, orgId });
+              const matched = existingList.find(
+                (d) =>
+                  d.id === destinationId &&
+                  d.platform === rest.platform &&
+                  d.label === rest.label &&
+                  d.pixelOrDatasetId === rest.pixelOrDatasetId &&
+                  (d.conversionActionId ?? null) === (rest.conversionActionId ?? null) &&
+                  (d.adAccountId ?? null) === (rest.adAccountId ?? null) &&
+                  d.testMode === rest.testMode &&
+                  (d.testEventCode ?? null) === (rest.testEventCode ?? null) &&
+                  d.enabled === rest.enabled &&
+                  d.triggerSalesOrderPaid === rest.triggerSalesOrderPaid &&
+                  d.triggerDealWon === rest.triggerDealWon &&
+                  d.triggerBookingScheduled === rest.triggerBookingScheduled &&
+                  d.hasSecret &&
+                  d.maskedTokenSuffix === sealed.maskedTokenSuffix,
+              );
+              if (matched) return matched as never;
+            }
+            throw err;
+          }
+        }),
+      ),
+      conversionsDeleteDestination: os.ads.conversionsDeleteDestination.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.destination_delete', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsApplyDestinationAction: os.ads.conversionsApplyDestinationAction.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.destination_apply_action', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsSendTest: os.ads.conversionsSendTest.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.send_test', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsRetryEvent: os.ads.conversionsRetryEvent.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.retry', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsEvents: os.ads.conversionsEvents.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.event_log', input, { actor, orgId })),
+      ),
+      conversionsHealth: os.ads.conversionsHealth.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.health', input, { actor, orgId })),
+      ),
+      conversionsAdvisor: os.ads.conversionsAdvisor.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runAdsConversionHealthAdvisor(
+            {
+              runtime,
+              ...(socialWriter?.analyzeAdsConversionHealth
+                ? { analyze: socialWriter.analyzeAdsConversionHealth }
+                : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
+            },
+            { orgId, actor },
+            input,
+          ),
+        ),
+      ),
+      conversionsPartyConsentGet: os.ads.conversionsPartyConsentGet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.consent_get', input, { actor, orgId })),
+      ),
+      conversionsPartyConsentSet: os.ads.conversionsPartyConsentSet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.consent_set', rest, { actor, orgId, idempotencyKey });
+        }),
       ),
     },
     // AI agents (ADR-0029). The kernel module owns them; a template of a module that is off answers MODULE_DISABLED.

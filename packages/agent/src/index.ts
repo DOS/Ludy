@@ -13,6 +13,7 @@ const cleanInvoiceText = stripStealthControls;
 const cleanOptionalInvoiceText = (value: string | null): string | null => (value === null ? null : cleanInvoiceText(value));
 
 export * from './ads-campaign.ts';
+export * from './ads-conversion-health.ts';
 export * from './conversation.ts';
 export * from './inbox-faq-mining.ts';
 export * from './inbox-comment-mining.ts';

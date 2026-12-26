@@ -37,6 +37,8 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  // #13108 (Wave J1, graduated from Step 0 #13117): CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (definer-only MACHINERY table; pinned in ads-conversions.db.test.ts).
+  'ludy_ads.conversion_destination_secret.envelope',
   // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
   'ludy_crm.enrichment_connector_secret.envelope',
   // #13111 (Wave J4, graduated from Step 0 #13118): CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection (definer-only MACHINERY table; pinned in rep-mailbox-oauth.db.test.ts).
@@ -57,13 +59,7 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
-  'ludy_ads.conversion_destination_secret.envelope': {
-    issue: '#13108',
-    expires: '2027-07-31',
-    reason: 'Wave J1 Step 0: CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (Meta CAPI, Google Offline, TikTok Events), definer-only MACHINERY table; Step 1 graduates to SEALED_STORES with pinned invariant tests.',
-  },
-};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
