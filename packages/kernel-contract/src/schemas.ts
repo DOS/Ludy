@@ -1198,6 +1198,7 @@ export const zEngageProposalAbout = z.object({
     'statementMonth',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',

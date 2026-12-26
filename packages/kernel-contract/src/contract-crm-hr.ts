@@ -622,6 +622,8 @@ import {
   zQuoteLinkRevoked,
   zQuoteListQuery,
   zQuotePage,
+  zQuoteDiscountDecide,
+  zQuoteDiscountRequest,
   zQuoteRef,
   zQuoteSave,
   zQuoteSend,
@@ -1985,6 +1987,9 @@ export const crmContract = {
     removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
+    // The approval of a discount above the org's threshold (#11936): a member asks, an owner or an admin decides.
+    requestDiscountApproval: oc.input(zQuoteDiscountRequest).output(zQuote),
+    decideDiscount: oc.input(zQuoteDiscountDecide).output(zQuote),
     createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
     revokeLink: oc.input(zQuoteLinkRevoke).output(zQuoteLinkRevoked),
     liveLinks: oc.input(z.strictObject({})).output(z.array(zQuoteLinkLive)),

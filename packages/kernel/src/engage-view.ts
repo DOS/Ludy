@@ -18,6 +18,7 @@ import {
   type BookingTypeCreateProposal,
   type EngageProposalView,
   type OrderZnsNoticeType,
+  type QuoteDiscountApproval,
   type WhatsAppTemplateNoticeType,
 } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
@@ -101,7 +102,7 @@ export async function engageAboutOf(
     case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p, command);
     case 'crm.quote.send_approved':
-      return quoteAbout(trx, orgId, p);
+      return quoteAbout(trx, orgId, p, query);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
     case 'crm.sales_order.create_direct_approved':
@@ -404,7 +405,7 @@ async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record
 }
 
 // The quote and its customer, with the customer's own email beside the address the AI proposes to send it to, so a different one is seen.
-async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, query?: QueryContext['query']): Promise<About> {
   const quoteId = idOf(p.quoteId);
   if (!quoteId) return [];
   const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; currency: string | null; party: string | null; email: string | null; email_trust: string | null }>`
@@ -427,6 +428,11 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   // Only a send by email goes to an address: by link the address is not used.
   if (p.via === 'email' && to !== '' && to !== partyEmail) push(out, 'recipientMismatch', 'yes');
   if (p.via === 'email' && row.email_trust === 'unverified' && (to === '' || to === partyEmail)) push(out, 'contactEmailTrust', 'unverified');
+  // A discount above the org's own threshold (#11936), by the CRM's rule: the approver reads it before a quote with it goes out.
+  if (query && row.status === 'draft') {
+    const discount = await query<QuoteDiscountApproval | null>('crm.quote.discount_check', { quoteId });
+    if (discount.status === 'ok' && discount.value) push(out, 'requiresDiscountApproval', `${discount.value.percent}% > ${discount.value.thresholdPercent}%`);
+  }
   return out;
 }
 

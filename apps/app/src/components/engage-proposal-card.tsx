@@ -227,6 +227,7 @@ const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 // The words of the `about` lines (a label outside them cannot arrive: the contract's enum is the same list) and of the states a quote and a launch can be in (a state outside them shows as it is).
 const ABOUT_KEYS = [
+  "requiresDiscountApproval",
   "channel",
   "contact",
   "customerMessage",
@@ -818,6 +819,9 @@ export function EngageProposalCard({
     return f.value;
   };
   const mismatch = aboutLabels.has("recipientMismatch");
+  const discountAbove = engage.about.find(
+    (a) => a.label === "requiresDiscountApproval",
+  )?.value;
   const unverifiedEmail = engage.about.some(
     (a) => a.label === "contactEmailTrust" && a.value === "unverified",
   );
@@ -847,6 +851,7 @@ export function EngageProposalCard({
   const shownAbout = engage.about.filter(
     (a) =>
       a.label !== "recipientMismatch" &&
+      a.label !== "requiresDiscountApproval" &&
       a.label !== "conversationMoved" &&
       a.label !== "contactEmailTrust" &&
       a.label !== "contactPhoneTrust" &&
@@ -1141,6 +1146,19 @@ export function EngageProposalCard({
             {t("engageRedFlag")}:{" "}
           </strong>
           {t("engageAboutValue.stockLinkWarning")}
+        </p>
+      )}
+      {discountAbove !== undefined && (
+        // The quote's discount is above the threshold the org set (#11936): approving sends it, so the approver reads the percent first.
+        <p
+          role="note"
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          data-testid="engage-discount-above"
+        >
+          <strong className="font-semibold">{t("engageWarning")}: </strong>
+          {t("engageAboutValue.requiresDiscountApproval", {
+            value: discountAbove,
+          })}
         </p>
       )}
       {itemFlagged && (
