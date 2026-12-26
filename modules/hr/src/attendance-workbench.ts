@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR Stage 45 (S45-1, #12889, docs/plan/payroll.md Section 47):
+// HR Stage 45 (S45-1, #12889, #12939, docs/plan/payroll.md Section 47):
 // Exception-First Time, OT & Pre-Payroll Freeze Workbench aggregator and safe batch approval.
-// Zero SQL migrations; reuses existing ludy_hr tables and canonical Runtime.execute() commands.
+// Reuses existing ludy_hr tables and canonical Runtime.execute() commands.
 import { sql } from 'kysely';
 import {
   HR_ERASED_NAME,
@@ -351,7 +351,7 @@ async function resolveWorkbenchScope(
 
 // Checks whether the target entity/month has a finalized payroll run using the SECURITY DEFINER helper
 // whenever the caller satisfies its entity HR-scope check (admins, linked entity employees, department
-// managers, and branch managers), avoiding RLS blind spots on payroll_run for unlinked managers.
+// managers, active hr_operational delegates, and branch managers), avoiding RLS blind spots on payroll_run.
 async function isEntityPayrollLocked(
   trx: Trx,
   orgId: string,
@@ -361,6 +361,7 @@ async function isEntityPayrollLocked(
   const canUseHelper =
     scope.isAdmin ||
     scope.managedDeptIds.size > 0 ||
+    scope.delegatedDeptIds.size > 0 ||
     scope.managedLocationIds.size > 0 ||
     scope.callerEmployeeLegalEntityId === scope.legalEntityId;
   if (canUseHelper) {
@@ -495,6 +496,7 @@ async function computeAttendanceExceptionWorkbenchData(
     const canReadAttendanceLogs = scope.isAdmin || scope.managedLocationIds.size > 0;
     const kioskStartUtc = shiftDateDays(start, -1);
     const kioskEndUtc = shiftDateDays(end, 2);
+    const kioskMonthSql = sql<boolean>`pg_catalog.to_char(kop.device_recorded_at AT TIME ZONE ${locale.orgTimezone}, 'YYYY-MM') = ${month}`;
 
     const [
       otSettings,
@@ -632,7 +634,40 @@ async function computeAttendanceExceptionWorkbenchData(
         : Promise.resolve([]),
       canReadAttendanceLogs
         ? (async () => {
-            let q = ctx.trx
+            if (scope.isAdmin) {
+              let q = ctx.trx
+                .selectFrom('ludy_hr.kiosk_offline_punch as kop')
+                .innerJoin('ludy_hr.kiosk_device as kd', (join) =>
+                  join.onRef('kd.org_id', '=', 'kop.org_id').onRef('kd.id', '=', 'kop.kiosk_device_id'),
+                )
+                .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                  join.onRef('e.org_id', '=', 'kop.org_id').onRef('e.id', '=', 'kop.employee_id'),
+                )
+                .select([
+                  'kop.id',
+                  'kop.employee_id',
+                  'kop.punch_kind',
+                  'kop.device_recorded_at',
+                  'kop.pin_verified',
+                  'kop.review_status',
+                  'kop.created_at',
+                  'kd.work_location_id',
+                  'e.display_name as emp_display_name',
+                  'e.department_id as emp_department_id',
+                ])
+                .where('kop.org_id', '=', ctx.orgId)
+                .where('kop.legal_entity_id', '=', scope.legalEntityId)
+                .where('kop.review_status', '=', 'pending')
+                .where('kop.device_recorded_at', '>=', kioskStartUtc)
+                .where('kop.device_recorded_at', '<=', kioskEndUtc)
+                .where(kioskMonthSql)
+                .where('e.erased_at', 'is', null);
+              if (explicitDeptId) {
+                q = q.where('e.department_id', '=', explicitDeptId);
+              }
+              return q.orderBy('kop.device_recorded_at', 'desc').orderBy('kop.id', 'asc').limit(MAX_BUCKET_ROWS).execute();
+            }
+            const branchRows = await ctx.trx
               .selectFrom('ludy_hr.kiosk_offline_punch as kop')
               .innerJoin('ludy_hr.kiosk_device as kd', (join) =>
                 join.onRef('kd.org_id', '=', 'kop.org_id').onRef('kd.id', '=', 'kop.kiosk_device_id'),
@@ -651,11 +686,18 @@ async function computeAttendanceExceptionWorkbenchData(
               .where('kop.legal_entity_id', '=', scope.legalEntityId)
               .where('kop.review_status', '=', 'pending')
               .where('kop.device_recorded_at', '>=', kioskStartUtc)
-              .where('kop.device_recorded_at', '<=', kioskEndUtc);
-            if (!scope.isAdmin) {
-              q = q.where('kd.work_location_id', 'in', [...scope.managedLocationIds]);
-            }
-            return q.orderBy('kop.device_recorded_at', 'desc').orderBy('kop.id', 'asc').limit(MAX_BUCKET_ROWS).execute();
+              .where('kop.device_recorded_at', '<=', kioskEndUtc)
+              .where(kioskMonthSql)
+              .where('kd.work_location_id', 'in', [...scope.managedLocationIds])
+              .orderBy('kop.device_recorded_at', 'desc')
+              .orderBy('kop.id', 'asc')
+              .limit(MAX_BUCKET_ROWS)
+              .execute();
+            return branchRows.map((r) => ({
+              ...r,
+              emp_display_name: null as string | null,
+              emp_department_id: null as string | null,
+            }));
           })()
         : Promise.resolve([]),
       canReadDeptItems
@@ -757,6 +799,20 @@ async function computeAttendanceExceptionWorkbenchData(
               .where('month', '=', month)
               .where('status', 'in', [...PENDING_OT_STATUSES])
               .executeTakeFirstOrThrow(),
+            ctx.trx
+              .selectFrom('ludy_hr.kiosk_offline_punch as kop')
+              .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                join.onRef('e.org_id', '=', 'kop.org_id').onRef('e.id', '=', 'kop.employee_id'),
+              )
+              .select(sql<string>`count(*)`.as('n'))
+              .where('kop.org_id', '=', ctx.orgId)
+              .where('kop.legal_entity_id', '=', scope.legalEntityId)
+              .where('kop.review_status', '=', 'pending')
+              .where('kop.device_recorded_at', '>=', kioskStartUtc)
+              .where('kop.device_recorded_at', '<=', kioskEndUtc)
+              .where(kioskMonthSql)
+              .where('e.erased_at', 'is', null)
+              .executeTakeFirstOrThrow(),
           ])
         : Promise.resolve(null),
     ]);
@@ -814,12 +870,11 @@ async function computeAttendanceExceptionWorkbenchData(
           })()
         : [];
 
-    // Filter kiosk offline punches to the requested month in orgTimezone.
-    const monthKioskPunches = kioskOfflineRows.filter(
-      (r) => localDateInTimeZone(new Date(r.device_recorded_at), locale.orgTimezone).slice(0, 7) === month,
-    );
+    // Kiosk offline punches are already filtered to exact orgTimezone month bounds in SQL before LIMIT.
+    const monthKioskPunches = kioskOfflineRows;
 
     // Build non-PII employee directory (display_name + department_id only; never unseals vault or reads salary/bank).
+    const visibleEmpIds = new Set(visibleEmps.map((e) => e.id));
     const empMeta = new Map<string, { displayName: string; departmentId: string | null; erased: boolean }>();
     for (const e of visibleEmps) {
       empMeta.set(e.id, { displayName: e.display_name, departmentId: e.department_id, erased: false });
@@ -830,6 +885,15 @@ async function computeAttendanceExceptionWorkbenchData(
         departmentId: r.department_id,
         erased: false,
       });
+    }
+    for (const r of monthKioskPunches) {
+      if (r.emp_display_name !== null) {
+        empMeta.set(r.employee_id, {
+          displayName: r.emp_display_name,
+          departmentId: r.emp_department_id,
+          erased: false,
+        });
+      }
     }
     for (const r of confirmationRows) {
       if (r.emp_display_name !== null) {
@@ -859,14 +923,6 @@ async function computeAttendanceExceptionWorkbenchData(
       }
     }
 
-    // Batch-resolve any remaining employee metadata for admin (kiosk punches) and pending_final correction logs.
-    const missingEmpIds = new Set<string>();
-    if (scope.isAdmin) {
-      for (const r of monthKioskPunches) {
-        if (!empMeta.has(r.employee_id)) missingEmpIds.add(r.employee_id);
-      }
-    }
-
     const finalCorrectionEmpIds = scope.isAdmin
       ? [...new Set(correctionRows.filter((c) => c.status === 'pending_final').map((c) => c.employee_id))]
       : [];
@@ -877,15 +933,7 @@ async function computeAttendanceExceptionWorkbenchData(
     const otEmpIds = [...new Set(overtimeRows.map((r) => r.employee_id))];
     const otWorkDates = [...new Set(overtimeRows.map((r) => iso(r.work_date)))];
 
-    const [extraAdminEmps, correctionExistingLogs, approvedOtBaseline, shiftHoursMap] = await Promise.all([
-      scope.isAdmin && missingEmpIds.size > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_employee')
-            .select(['id', 'display_name', 'department_id', 'erased_at'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', 'in', [...missingEmpIds])
-            .execute()
-        : Promise.resolve([]),
+    const [correctionExistingLogs, approvedOtBaseline, shiftHoursMap] = await Promise.all([
       finalCorrectionEmpIds.length > 0 && finalCorrectionDates.length > 0
         ? ctx.trx
             .selectFrom('ludy_hr.attendance_log')
@@ -906,14 +954,6 @@ async function computeAttendanceExceptionWorkbenchData(
         ? loadShiftNormalHoursForEmployeeDates(ctx.trx, ctx.orgId, otEmpIds, otWorkDates)
         : Promise.resolve(new Map<string, DecimalValue>()),
     ]);
-
-    for (const e of extraAdminEmps) {
-      empMeta.set(e.id, {
-        displayName: e.erased_at !== null ? HR_ERASED_NAME : e.display_name,
-        departmentId: e.department_id,
-        erased: e.erased_at !== null,
-      });
-    }
 
     const corrLogByEmpDate = new Map(
       correctionExistingLogs.map((l) => [`${l.employee_id}:${iso(l.work_date)}`, l]),
@@ -1136,12 +1176,13 @@ async function computeAttendanceExceptionWorkbenchData(
     }
 
     // 2b. Pending kiosk offline punches (location-scoped; filter by department only if explicitly requested)
-    let entityMonthKioskPendingCount = 0;
+    const entityMonthKioskPendingCount = entityAggregateCounts
+      ? Number(entityAggregateCounts[3].n)
+      : 0;
     for (const punch of monthKioskPunches) {
       const empInfo = empMeta.get(punch.employee_id);
       if (empInfo?.erased) continue;
-      entityMonthKioskPendingCount += 1;
-      const deptId = resolveEmpDeptId(punch.employee_id);
+      const deptId = resolveEmpDeptId(punch.employee_id, punch.emp_department_id);
       if (!matchesExplicitDeptFilter(deptId)) continue;
       const isSelf = scope.callerEmployeeId !== null && punch.employee_id === scope.callerEmployeeId;
       const locName = punch.work_location_id ? (locationMap.get(punch.work_location_id)?.name ?? null) : null;
@@ -1323,7 +1364,7 @@ async function computeAttendanceExceptionWorkbenchData(
       if (tc.status === 'disputed') entityDisputedCount += 1;
       if (tc.status === 'pending') entityUnconfirmedCount += 1;
       if (isErased) continue;
-      const isActiveEmp = tc.emp_status === 'active';
+      const isActiveEmp = scope.isAdmin ? tc.emp_status === 'active' : visibleEmpIds.has(tc.employee_id);
       if (isActiveEmp && tc.missing_checkout_count > 0) {
         entityActiveSnapshotMissingCheckoutCount += 1;
       }
@@ -1345,7 +1386,11 @@ async function computeAttendanceExceptionWorkbenchData(
 
       const isSelf = scope.callerEmployeeId !== null && tc.employee_id === scope.callerEmployeeId;
       const hasDeptAuthority = deptId !== null && scope.actionableDeptIds.has(deptId);
-      const canAct = timesheetStatus === 'published' && !isSelf && (scope.isAdmin || hasDeptAuthority);
+      const canAct =
+        timesheetStatus === 'published' &&
+        !payrollLocked &&
+        !isSelf &&
+        (scope.isAdmin || (hasDeptAuthority && visibleEmpIds.has(tc.employee_id)));
 
       allItems.push({
         id: `timesheet_dispute:${tc.id}`,
@@ -1519,10 +1564,53 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
     const uniqueCorrectionIds = [...new Set(parsed.correctionIds)];
     const uniqueOvertimeIds = [...new Set(parsed.overtimeIds)];
 
-    // Acquire month-level OT run lock BEFORE reading OT rows or approved baselines so concurrent
-    // batch or single OT approvals cannot race past VN Art. 107 caps (matches lock order of approve_final).
+    // Acquire month-level OT run locks in deterministic sorted legal-entity order BEFORE reading
+    // OT baselines or acquiring employee erasure locks so concurrent batches (including admin
+    // correction-only pending_final batches with empty overtimeIds) and single approve_final
+    // commands share the exact same lock hierarchy (`lockOvertimeRun` -> `lockOvertimeEmployeeMonth`
+    // -> `lockEmployeeErasure`).
+    const runLockEntityIds = new Set<string>();
     if (uniqueOvertimeIds.length > 0) {
-      await lockOvertimeRun(ctx.trx, ctx.orgId, scope.legalEntityId, parsed.month);
+      runLockEntityIds.add(scope.legalEntityId);
+    }
+    if (scope.isAdmin && uniqueCorrectionIds.length > 0) {
+      const preCorrections = await ctx.trx
+        .selectFrom('ludy_hr.attendance_correction_request')
+        .select(['legal_entity_id', 'employee_id', 'attendance_date', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', uniqueCorrectionIds)
+        .execute();
+      const inScopeCorrs = preCorrections.filter(
+        (c) =>
+          c.legal_entity_id === scope.legalEntityId &&
+          iso(c.attendance_date).slice(0, 7) === parsed.month &&
+          (c.status === 'pending' || c.status === 'pending_l1' || c.status === 'pending_final'),
+      );
+      if (inScopeCorrs.length > 0) {
+        runLockEntityIds.add(scope.legalEntityId);
+        const preCorrEmpIds = [...new Set(inScopeCorrs.map((c) => c.employee_id))];
+        const preCorrDates = [...new Set(inScopeCorrs.map((c) => iso(c.attendance_date)))];
+        const [preCorrEmps, preCorrLogs] = await Promise.all([
+          ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['legal_entity_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', preCorrEmpIds)
+            .execute(),
+          ctx.trx
+            .selectFrom('ludy_hr.attendance_log')
+            .select(['legal_entity_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', preCorrEmpIds)
+            .where('work_date', 'in', preCorrDates)
+            .execute(),
+        ]);
+        for (const e of preCorrEmps) runLockEntityIds.add(e.legal_entity_id);
+        for (const l of preCorrLogs) runLockEntityIds.add(l.legal_entity_id);
+      }
+    }
+    for (const entityId of [...runLockEntityIds].sort()) {
+      await lockOvertimeRun(ctx.trx, ctx.orgId, entityId, parsed.month);
     }
 
     const [otSettings, periodRow, payrollLocked, correctionRows, overtimeRows] = await Promise.all([

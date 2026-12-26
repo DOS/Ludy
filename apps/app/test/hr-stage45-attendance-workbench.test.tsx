@@ -1984,4 +1984,93 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
     expect(wbSrc).toContain('max-md:min-h-11');
     expect(wbSrc).toContain('max-md:min-w-11');
   });
+
+  it('disables Fill Check-out submit and shows missing-row error when fallback hr.attendance.list resolves without finding the target row (#12939)', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const baseWb = makeWorkbenchData();
+    const singleMissingWb = makeWorkbenchData({
+      items: [baseWb.items[0]!],
+      counts: {
+        missing_checkout: 1,
+        geofence_kiosk_anomaly: 0,
+        attendance_correction: 0,
+        pending_overtime: 0,
+        timesheet_dispute: 0,
+        total: 1,
+        cleanApprovableCount: 0,
+      },
+    });
+    state.queryHandlers.set('hr.attendance.exceptionWorkbench.read', async () => singleMissingWb);
+    state.queryHandlers.set('hr.attendance.exceptionWorkbench.aiStatus', async () =>
+      makeAiStatus(),
+    );
+    state.queryHandlers.set('hr.attendance.exceptionWorkbench.brief', async () =>
+      makeChecksBrief(),
+    );
+    state.queryHandlers.set('hr.attendance.list', async (): Promise<HrAttendanceListResult> => ({
+      month: '2026-04',
+      today: '2026-04-20',
+      legalEntityId: LE_ID,
+      logs: [],
+      anomalies: [],
+    }));
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <HrAttendanceExceptionWorkbenchPanel
+              slug="demo-org"
+              legalEntityId={LE_ID}
+              month="2026-04"
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        container.querySelector(
+          `[data-testid="hr-workbench-fill-checkout-missing_checkout:${LOG_MISSING_ID}"]`,
+        ) !== null,
+      'missing_checkout fill button rendered',
+    );
+
+    await act(async () => {
+      clickNode(
+        container.querySelector(
+          `[data-testid="hr-workbench-fill-checkout-missing_checkout:${LOG_MISSING_ID}"]`,
+        )!,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        container.querySelector(
+          `[data-testid="hr-workbench-fill-meta-error-missing_checkout:${LOG_MISSING_ID}"]`,
+        ) !== null,
+      'missing-row metadata error banner displayed after empty hr.attendance.list response',
+    );
+
+    const saveBtn = container.querySelector(
+      `[data-testid="hr-workbench-fill-checkout-save-missing_checkout:${LOG_MISSING_ID}"]`,
+    )!;
+    expect(saveBtn.getAttribute('disabled')).not.toBeNull();
+
+    await act(async () => {
+      submitForm(
+        container.querySelector(
+          `[data-testid="hr-workbench-fill-checkout-form-missing_checkout:${LOG_MISSING_ID}"]`,
+        )!,
+      );
+    });
+    expect(state.calls.some((c) => c.route === 'hr.attendance.adjust')).toBe(false);
+  });
 });
