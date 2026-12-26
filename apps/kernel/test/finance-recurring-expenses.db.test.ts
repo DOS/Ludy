@@ -604,4 +604,157 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     );
     expect(proposals).toBe(0);
   });
+
+  it('computes org + legal_entity scoped recurring expense variance summary (missing bills, >20% spikes) and proposal-only accrual handoff (#13051)', async () => {
+    const o = await makeOrg();
+    const otherOrg = await makeOrg();
+    const month = '2026-08';
+
+    // Create two supplier parties in o.orgId.
+    const landlordId = randomUUID();
+    const cloudVendorId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'organization', 'Landlord A'),
+                ($1, $3, 'organization', 'Cloud SaaS B')`,
+        [o.orgId, landlordId, cloudVendorId],
+      );
+    });
+
+    // 3 active templates in o.entity: rent (on_track), cloud (price_spike >20%), utilities (missing_bill).
+    const tRent = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê văn phòng',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '15000000',
+        partyId: landlordId,
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+        legalEntityId: o.entity,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const tCloud = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Hạ tầng Cloud',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '1000000',
+        partyId: cloudVendorId,
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 10,
+        legalEntityId: o.entity,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const tUtilities = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Điện nước văn phòng',
+        category: 'utilities',
+        voucherType: 'cash_payment',
+        amount: '2000000',
+        expenseAccount: '6421',
+        cashAccount: '1111',
+        dayOfMonth: 20,
+        legalEntityId: o.entity,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Post bills in o.entity:
+    // - Landlord A: 15,000,000 on 6422 (exact match -> on_track)
+    // - Cloud SaaS B: 1,300,000 on 6422 (+30% -> price_spike; disambiguated by partyId on same 6422 account)
+    // - Utilities (6421): NOT posted in o.entity -> missing_bill
+    // Also post 9,000,000 on 6421 in o.secondEntity AND in otherOrg.entity to verify strict tenant + legal_entity isolation!
+    await admin(async (c) => {
+      const e1 = randomUUID();
+      const e2 = randomUUID();
+      const eSecondEntity = randomUUID();
+      const eOtherOrg = randomUUID();
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id, created_by)
+         VALUES ($1, $2, $3, '2026-08-05', 'Rent Aug', 'finance.journal_voucher', $4, $5),
+                ($1, $6, $3, '2026-08-10', 'Cloud Aug', 'finance.journal_voucher', $7, $5),
+                ($1, $8, $9, '2026-08-20', 'Branch 2 Utilities', 'finance.journal_voucher', $10, $5)`,
+        [o.orgId, e1, o.entity, randomUUID(), o.owner, e2, randomUUID(), eSecondEntity, o.secondEntity, randomUUID()],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 15000000, 0, NULL, $3),
+                ($1, $2, 2, '1121', 0, 15000000, $4, $3),
+                ($1, $5, 1, '6422', 1300000, 0, $6, $3),
+                ($1, $5, 2, '1121', 0, 1300000, $6, $3),
+                ($1, $7, 1, '6421', 9000000, 0, NULL, $8),
+                ($1, $7, 2, '1111', 0, 9000000, NULL, $8)`,
+        [o.orgId, e1, o.entity, landlordId, e2, cloudVendorId, eSecondEntity, o.secondEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id, created_by)
+         VALUES ($1, $2, $3, '2026-08-20', 'Other org utilities', 'finance.journal_voucher', $4, $5)`,
+        [otherOrg.orgId, eOtherOrg, otherOrg.entity, randomUUID(), otherOrg.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6421', 9000000, 0, NULL, $3),
+                ($1, $2, 2, '1111', 0, 9000000, NULL, $3)`,
+        [otherOrg.orgId, eOtherOrg, otherOrg.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const listed = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month, legalEntityId: o.entity },
+      { actor: asUser(o.viewer), orgId: o.orgId },
+    );
+    const summary = listed.varianceSummary;
+    expect(summary).toBeDefined();
+    expect(summary?.activeCount).toBe(3);
+    expect(summary?.missingBillCount).toBe(1);
+    expect(summary?.priceSpikeCount).toBe(1);
+    expect(summary?.onTrackCount).toBe(1);
+    expect(summary?.actionableAccrualCount).toBe(1);
+    expect(summary?.totalExpectedAmount).toBe('18000000');
+    expect(summary?.totalPostedAmount).toBe('16300000');
+    expect(summary?.totalMissingAmount).toBe('2000000');
+    expect(summary?.totalSpikeExcessAmount).toBe('300000');
+
+    const byId = new Map(summary!.items.map((item) => [item.templateId, item]));
+    expect(byId.get(tRent.id)?.status).toBe('on_track');
+    expect(byId.get(tCloud.id)?.status).toBe('price_spike');
+    expect(byId.get(tCloud.id)?.variancePercent).toBe('30.0');
+    expect(byId.get(tUtilities.id)?.status).toBe('missing_bill');
+    expect(byId.get(tUtilities.id)?.accrualNeeded).toBe(true);
+
+    // 1-click accrual draft handoff for missing bill creates an unposted proposal (zero auto-posting).
+    const generated = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, legalEntityId: o.entity, templateIds: [tUtilities.id] },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(generated.created).toHaveLength(1);
+    expect(generated.created[0]?.templateId).toBe(tUtilities.id);
+
+    const jeCountAfterDraft = await admin(async (c) =>
+      Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND legal_entity_id = $2', [o.orgId, o.entity])).rows[0]?.n ?? 0),
+    );
+    expect(jeCountAfterDraft).toBe(2);
+
+    const listedAfterDraft = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month, legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(listedAfterDraft.varianceSummary?.actionableAccrualCount).toBe(0);
+    const updatedUtilities = listedAfterDraft.varianceSummary?.items.find((i) => i.templateId === tUtilities.id);
+    expect(updatedUtilities?.generationStatus).toBe('pending_approval');
+  });
 });
