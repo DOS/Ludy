@@ -3537,9 +3537,9 @@ export interface FinanceDisbursementBatchItemTable {
   provider_code: string | null;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   voucher_proposal_id: string | null;
-  last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.disbursement_batch */
