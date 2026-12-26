@@ -34,6 +34,16 @@ export const TINGEE_DISBURSEMENT_WEBHOOK_REPLAY_WINDOW_MS = 5 * 60_000;
 
 const TINGEE_SIGNATURE_HEX = /^[0-9a-fA-F]{128}$/;
 
+// Batch-stopping pre-auth refusal codes verified against Tingee public docs (ADR-0039):
+// 90/91: timestamp/clock skew rejected before execution; 92: Client ID rejected; 97: invalid signature (except duplicate request).
+const TINGEE_BATCH_STOP_PREAUTH_CODES = new Set(['90', '91', '92', '97']);
+
+// Per-item documented definitive pre-execution refusal codes (strict allowlist).
+// Only add a code here after verifying against Tingee's official disbursement Open API spec that it guarantees
+// the transfer was never accepted or executed. Unknown codes (such as '99'), HTTP 409, empty code, and non-JSON 4xx
+// must map to 'ambiguous' so the live-item unique index is never released on a non-definitive refusal.
+const TINGEE_DEFINITIVE_ITEM_REFUSAL_CODES = new Set<string>([]);
+
 export interface TingeeDisbursementOptions {
   readonly allowlistedFetch: AllowlistedFetch;
   readonly now?: () => Date;
@@ -275,9 +285,14 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
             continue;
           }
           const code = typeof json?.code === 'string' ? json.code : '';
+          const message = typeof json?.message === 'string' ? json.message : '';
           const data = isRecord(json?.data) ? json.data : null;
-          if (status >= 400 || (code !== '' && code !== '00')) {
-            if (code === '92' || code === '97' || code === '90' || code === '91') {
+          if (json === null || status < 200 || status >= 300 || code !== '00') {
+            const isBatchStopPreAuth =
+              status !== 409 &&
+              TINGEE_BATCH_STOP_PREAUTH_CODES.has(code) &&
+              !(code === '97' && /duplicate/i.test(message));
+            if (isBatchStopPreAuth) {
               // Preserve earlier item results (0..idx-1) and mark item idx..end as failed cleanly without stranding in submitting.
               const safeCode = sanitizeProviderCode(code);
               for (let rest = idx; rest < request.items.length; rest++) {
@@ -289,9 +304,17 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
               }
               break;
             }
+            if (status !== 409 && TINGEE_DEFINITIVE_ITEM_REFUSAL_CODES.has(code)) {
+              results.push({
+                idempotencyKey: item.idempotencyKey,
+                status: 'failed',
+                providerCode: sanitizeProviderCode(code),
+              });
+              continue;
+            }
             results.push({
               idempotencyKey: item.idempotencyKey,
-              status: 'failed',
+              status: 'ambiguous',
               providerCode: sanitizeProviderCode(code || `HTTP_${status}`),
             });
             continue;
