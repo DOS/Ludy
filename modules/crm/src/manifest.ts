@@ -58,6 +58,9 @@ export const crmManifest = defineModule({
       // Multi-line combo bundles and component lines (#12509, Wave G5): org-configured catalog templates, no personal data.
       item_bundle: columns(['org_id', 'id', 'code', 'name', 'description', 'currency', 'pricing_mode', 'bundle_price', 'discount_percent', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       item_bundle_line: columns(['org_id', 'id', 'bundle_id', 'line_no', 'stock_item_id', 'quote_preset_id', 'description', 'unit', 'quantity', 'unit_price', 'vat_rate', 'created_at', 'updated_at']),
+      // Deterministic CRM lead scoring rules and per-party score snapshots (#13109, Wave J2): closed signal enums, numeric weights/scores, and zero-PII factor breakdowns only.
+      lead_score_rule: columns(['org_id', 'id', 'signal_type', 'points', 'decay_days', 'active', 'position', 'created_at', 'updated_at', 'updated_by']),
+      lead_score_snapshot: columns(['org_id', 'id', 'party_id', 'score', 'previous_score', 'score_delta', 'tier', 'top_factors', 'last_signal_at', 'computed_at', 'created_at', 'updated_at']),
       // Customer birthday perks & consumable reorder cadence reminder log/dedupe (#12846, Wave I2): due_on may reflect birthday date (pii for PDPL erasure); ids, enums, and timestamps are internal.
       lifecycle_reminder: columns(['org_id', 'id', 'party_id', 'kind', 'cycle_key', 'quote_preset_id', 'source_order_id', 'action_kind', 'promo_code_id', 'sequence_id', 'snoozed_until', 'acted_by', 'created_at', 'updated_at'], { due_on: 'pii' }),
       // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5; optional price_list_id #12509, Wave G5): manual_override_reason is free text (pii) for PDPL find/erase coverage; tier names/thresholds/LTV figures are internal.
@@ -148,6 +151,8 @@ export const crmManifest = defineModule({
     { type: 'crm.group_session_registration', table: 'group_session_registration', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.item_bundle', table: 'item_bundle', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.lead_score_rule', table: 'lead_score_rule', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.lead_score_snapshot', table: 'lead_score_snapshot', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.lifecycle_reminder', table: 'lifecycle_reminder', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.loyalty_tier', table: 'loyalty_tier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.order_return_claim', table: 'order_return_claim', legalEntityScoped: false, audit: 'command' },

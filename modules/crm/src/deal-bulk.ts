@@ -30,6 +30,7 @@ interface LockedDealRow {
   owner_user_id: string | null;
   lost_reason: string | null;
   closed_at: Date | string | null;
+  currency: string;
   referred_by_party_id: string | null;
   referral_won_at: Date | string | null;
   version: number;
@@ -71,6 +72,7 @@ async function lockDealsInOrder(ctx: CommandContext, sortedIds: readonly string[
       'owner_user_id',
       'lost_reason',
       'closed_at',
+      'currency',
       'referred_by_party_id',
       'referral_won_at',
       'version',
@@ -290,11 +292,11 @@ export const dealBulkUpdate = defineCommand({
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
           }
           if (enteredClosedKind && stageKind === 'won') {
-            ctx.emit('crm.deal.won', {
+            await ctx.emit('crm.deal.won', {
               deal_id: d.id,
               party_id: d.party_id,
               value_amount: '0',
-              currency: 'VND',
+              currency: d.currency,
               won_at: ctx.now.toISOString(),
             });
           }

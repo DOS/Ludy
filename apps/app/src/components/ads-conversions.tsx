@@ -23,8 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -111,7 +110,6 @@ export function AdsConversionsPanel({
   const t = useTranslations('ads.conversions');
   const locale = useLocale();
   const fmt = useFormat();
-  const coworkers = useCoworkerNames();
   const titleId = useId();
   const [days, setDays] = useState<HealthDays>(30);
   const [statusFilter, setStatusFilter] = useState<'all' | AdsConversionEventStatus>('all');
@@ -266,7 +264,7 @@ export function AdsConversionsPanel({
                 className={TOUCH_BUTTON}
                 onClick={() => setDays(d)}
               >
-                {t('windowDays', { days: d })}
+                {t('windowDays', { days: String(d) })}
               </Button>
             ))}
           </div>
@@ -308,8 +306,8 @@ export function AdsConversionsPanel({
             <p className="text-2xl font-semibold text-foreground">{healthData.deliveryRatePct}%</p>
             <p className="text-xs text-muted-foreground">
               {t('kpi.sentVsFailed', {
-                sent: healthData.sentEvents,
-                failed: healthData.failedEvents,
+                sent: String(healthData.sentEvents),
+                failed: String(healthData.failedEvents),
               })}
             </p>
           </Card>
@@ -319,7 +317,7 @@ export function AdsConversionsPanel({
               {healthData.activeDestinations}/{healthData.totalDestinations}
             </p>
             <p className="text-xs text-muted-foreground">
-              {t('kpi.queued', { count: healthData.queuedEvents })}
+              {t('kpi.queued', { count: String(healthData.queuedEvents) })}
             </p>
           </Card>
           <Card className="p-4 space-y-1">
@@ -335,7 +333,7 @@ export function AdsConversionsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <h3 className="text-sm font-semibold text-foreground">
-              {t('advisor.title', { marketing: coworkers.marketing })}
+              {t('advisor.title')}
             </h3>
             <p className="text-xs text-muted-foreground">{t('advisor.hint')}</p>
           </div>
@@ -657,7 +655,7 @@ export function AdsConversionsPanel({
                   {dest.triggerBookingScheduled && <Badge variant="secondary">{t('triggers.booking')}</Badge>}
                   {dest.consecutiveFailures > 0 && (
                     <Badge variant="destructive">
-                      {t('consecutiveFailures', { count: dest.consecutiveFailures })}
+                      {t('consecutiveFailures', { count: String(dest.consecutiveFailures) })}
                     </Badge>
                   )}
                 </div>
@@ -860,101 +858,5 @@ export function AdsConversionsPanel({
         )}
       </div>
     </section>
-  );
-}
-
-// Contact-level VN PDPL ad conversion consent control (#13108):
-// lets owners, admins, and CRM editors record explicit grant or immediate revocation for a person.
-export function PartyConversionConsentCard({
-  partyId,
-  canEdit,
-}: {
-  partyId: string;
-  canEdit: boolean;
-}) {
-  const t = useTranslations('ads.conversions.consent');
-  const fmt = useFormat();
-
-  const consentQuery = useQuery({
-    ...orpc.ads.conversionsPartyConsentGet.queryOptions({ input: { partyId } }),
-    retry: false,
-    staleTime: 30_000,
-  });
-
-  const setConsentMutation = useMutation({
-    mutationFn: (consentStatus: 'granted' | 'revoked') =>
-      client.ads.conversionsPartyConsentSet({
-        partyId,
-        consentStatus,
-        consentSource: 'crm_manual',
-        idempotencyKey: crypto.randomUUID(),
-      }),
-    onSuccess: (updated) => {
-      void queryClient.invalidateQueries({
-        queryKey: orpc.ads.conversionsPartyConsentGet.queryOptions({ input: { partyId } }).queryKey,
-      });
-      void queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsHealth.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsEvents.key() });
-      toast(
-        updated.consentStatus === 'granted' ? t('grantedToast') : t('revokedToast'),
-        'success',
-      );
-    },
-    onError: (err) => toast(errorMessage(err), 'error'),
-  });
-
-  if (consentQuery.isPending || consentQuery.error || !consentQuery.data) {
-    return null;
-  }
-
-  const consent = consentQuery.data;
-  const isGranted = consent.consentStatus === 'granted';
-  const isRevoked = consent.consentStatus === 'revoked';
-
-  return (
-    <Card className="p-4 space-y-3" data-testid="party-conversion-consent-card">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-        <Badge variant={isGranted ? 'success' : isRevoked ? 'warning' : 'secondary'}>
-          {isGranted ? t('status.granted') : isRevoked ? t('status.revoked') : t('status.unset')}
-        </Badge>
-      </div>
-      <p className="text-xs text-muted-foreground">{t('description')}</p>
-      {consent.updatedAt && (
-        <p className="text-xs text-muted-foreground">
-          {t('updatedAt', { when: fmt.dateTime(consent.updatedAt) })}
-        </p>
-      )}
-      {canEdit && (
-        <div className="flex flex-wrap gap-2">
-          {!isGranted && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              data-testid="ads-conversion-consent-grant"
-              loading={setConsentMutation.isPending}
-              onClick={() => setConsentMutation.mutate('granted')}
-            >
-              {t('grantAction')}
-            </Button>
-          )}
-          {isGranted && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              data-testid="ads-conversion-consent-revoke"
-              loading={setConsentMutation.isPending}
-              onClick={() => setConsentMutation.mutate('revoked')}
-            >
-              {t('revokeAction')}
-            </Button>
-          )}
-        </div>
-      )}
-    </Card>
   );
 }

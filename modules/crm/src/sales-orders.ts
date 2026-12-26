@@ -409,7 +409,7 @@ export const quoteAccept = defineCommand({
       });
       await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId });
       const quoteNetPaid = quote.payment_paid_amount ?? money(quote.total).minus(money(quote.gift_card_applied_amount)).toFixed();
-      ctx.emit('crm.sales_order.paid', {
+      await ctx.emit('crm.sales_order.paid', {
         order_id: orderId,
         party_id: quote.party_id,
         value_amount: money(quoteNetPaid).toFixed(),
@@ -731,7 +731,7 @@ async function ensurePublicAcceptedSalesOrder(
     });
     await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId: ownerUserId });
     const publicNetPaid = quote.payment_paid_amount ?? expectedTotal.minus(orderGiftCardApplied).toFixed();
-    ctx.emit('crm.sales_order.paid', {
+    await ctx.emit('crm.sales_order.paid', {
       order_id: orderId,
       party_id: quote.party_id,
       value_amount: money(publicNetPaid).toFixed(),

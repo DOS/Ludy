@@ -1094,7 +1094,7 @@ export const salesOrderConfirmPayment = defineCommand({
       userId,
     });
     await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
-    ctx.emit('crm.sales_order.paid', {
+    await ctx.emit('crm.sales_order.paid', {
       order_id: order.id,
       party_id: order.party_id,
       value_amount: money(paidAmount).toFixed(),

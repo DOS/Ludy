@@ -77,6 +77,8 @@ export interface LudyCrmSchema {
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lead_score_rule': CrmLeadScoreRuleTable;
+  'ludy_crm.lead_score_snapshot': CrmLeadScoreSnapshotTable;
   'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
@@ -1961,6 +1963,36 @@ export interface CrmItemBundleTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.lead_score_rule */
+export interface CrmLeadScoreRuleTable {
+  org_id: string;
+  id: Generated<string>;
+  signal_type: string;
+  points: number;
+  decay_days: Generated<number>;
+  active: Generated<boolean>;
+  position: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+}
+
+/** ludy_crm.lead_score_snapshot */
+export interface CrmLeadScoreSnapshotTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  score: Generated<number>;
+  previous_score: Generated<number>;
+  score_delta: Generated<number>;
+  tier: Generated<string>;
+  top_factors: ColumnType<unknown, string | undefined, string>;
+  last_signal_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  computed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

@@ -704,7 +704,7 @@ export const dealMove = defineCommand({
     if (!sameClosedKind && stage.kind === 'won') {
       // Won deals always emit a non-purchase Lead milestone (value 0) so actual collected revenue
       // is attributed solely by `crm.sales_order.paid` without ever double-counting Purchase (#13108).
-      ctx.emit('crm.deal.won', {
+      await ctx.emit('crm.deal.won', {
         deal_id: input.dealId,
         party_id: before.party_id,
         value_amount: '0',

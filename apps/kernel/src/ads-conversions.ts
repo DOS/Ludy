@@ -217,7 +217,11 @@ export async function runAdsConversionDeliver(
   let clickTouchedAtIso = loaded.clickTouchedAtIso;
   if (!clickTouchedAtIso && loaded.clickId && loaded.sourceType !== 'test_event') {
     try {
-      const crmCtx = await deps.runtime.query<{ clickTouchedAtIso: string | null }>(
+      const crmCtx = await deps.runtime.query<{
+        clickId: string | null;
+        clickIdKind: string | null;
+        touchedAt: string | null;
+      }>(
         'crm.attribution.conversion_context',
         {
           sourceType: loaded.sourceType,
@@ -227,7 +231,8 @@ export async function runAdsConversionDeliver(
         },
         ctx,
       );
-      clickTouchedAtIso = crmCtx.clickTouchedAtIso;
+      // Only pair touchedAt when CRM's current attribution clickId still matches the queued event's clickId.
+      clickTouchedAtIso = crmCtx.clickId === loaded.clickId ? crmCtx.touchedAt : null;
     } catch {
       clickTouchedAtIso = null;
     }

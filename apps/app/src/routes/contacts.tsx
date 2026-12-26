@@ -45,6 +45,7 @@ import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
 import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from '../components/crm-custom-field-filter-controls.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
+import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
@@ -224,7 +225,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     return base;
   }, [mode, t]);
   const [adding, setAdding] = useState(false);
-  const [section, setSection] = useState<'list' | 'enrichment'>('list');
+  const [section, setSection] = useState<'list' | 'hot_leads' | 'enrichment'>('list');
+  const [hotLeadsMounted, setHotLeadsMounted] = useState(false);
   const [enrichmentMounted, setEnrichmentMounted] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [exportingCsv, setExportingCsv] = useState(false);
@@ -523,8 +525,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       <Tabs
         value={section}
         onValueChange={(v) => {
-          const next = v as 'list' | 'enrichment';
+          const next = v as 'list' | 'hot_leads' | 'enrichment';
           setSection(next);
+          if (next === 'hot_leads') setHotLeadsMounted(true);
           if (next === 'enrichment') setEnrichmentMounted(true);
         }}
       >
@@ -534,6 +537,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             <TabsList aria-label={t('views.tabsLabel')} className="scroll-fade-x max-w-full justify-start overflow-x-auto">
               <TabsTrigger value="list" className={PHONE_TARGET} data-testid="contacts-view-list">
                 {t('views.list')}
+              </TabsTrigger>
+              <TabsTrigger value="hot_leads" className={PHONE_TARGET} data-testid="contacts-view-hot-leads">
+                {t('views.hotLeads')}
               </TabsTrigger>
               <TabsTrigger value="enrichment" className={PHONE_TARGET} data-testid="contacts-view-enrichment">
                 {t('views.enrichment')}
@@ -567,6 +573,16 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             )}
           </div>
         </header>
+        <TabsContent value="hot_leads" keepMounted>
+          {(hotLeadsMounted || section === 'hot_leads') && (
+            <HotLeadsQueue
+              key={`${slug}:hot-leads`}
+              slug={slug}
+              canEdit={canEdit}
+              canManage={canManageConnectors}
+            />
+          )}
+        </TabsContent>
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
             <CrmEnrichmentPanel

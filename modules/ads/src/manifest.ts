@@ -112,8 +112,6 @@ export const adsManifest = defineModule({
         'status', 'transport_mode', 'attempt_count', 'next_attempt_at', 'sent_at', 'response_status', 'response_summary', 'last_error_code',
         'created_at', 'updated_at',
       ]),
-      // Explicit per-party VN PDPL marketing/analytics consent state for outbound Ad Conversions API transmission (#13108).
-      party_conversion_consent: columns(['org_id', 'id', 'party_id', 'consent_status', 'consent_source', 'recorded_by', 'granted_at', 'revoked_at', 'created_at', 'updated_at']),
       // Meta's data deletion requests (plan section 9): a global machinery table, no org_id and nothing about an org; only the
       // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id;
       // request_hash is a keyed hash of the signed request (replay refusal, #2312), classed like it.
@@ -122,6 +120,8 @@ export const adsManifest = defineModule({
       deletion_request_erased: columns(['code', 'account_hash', 'erased_at']),
       // Every signed_request hash that opened or joined a Meta Ads deletion request (replay refusal, #5508).
       deletion_request_hash: columns(['code', 'seen_at'], { request_hash: 'pii', user_hash: 'pii' }),
+      // Explicit per-party VN PDPL marketing/analytics consent state for outbound Ad Conversions API transmission (#13108).
+      party_conversion_consent: columns(['org_id', 'id', 'party_id', 'consent_status', 'consent_source', 'recorded_by', 'granted_at', 'revoked_at', 'created_at', 'updated_at']),
     },
   },
   // It owns no permission: access comes from the base role (owners and admins connect and configure, members refresh,

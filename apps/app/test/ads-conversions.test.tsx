@@ -86,7 +86,8 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { AdsConversionsPanel, PartyConversionConsentCard } = await import('../src/components/ads-conversions.tsx');
+const { AdsConversionsPanel } = await import('../src/components/ads-conversions.tsx');
+const { PartyConversionConsentCard } = await import('../src/components/party-conversion-consent-card.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 

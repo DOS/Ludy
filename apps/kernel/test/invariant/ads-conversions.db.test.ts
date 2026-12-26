@@ -71,16 +71,17 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
   ): Promise<UserActor> {
     const id = randomUUID();
     grantCounter += 1;
+    const clientId = `client-${grantCounter}-${id}`;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $4, 'Uy CAPI Test', 'mcp.example.com', $5, $6, clock_timestamp(), now() + interval '30 days', $3, $7, $8)`,
-      [org, id, userId, `client-${grantCounter}-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
+      [org, id, userId, clientId, scopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
     );
     return {
       type: 'user',
       userId,
       aal: 'aal1',
-      mcp: { grantId: id, clientId: `client-${grantCounter}`, clientName: 'Uy CAPI Test', scopes, kind },
+      mcp: { grantId: id, clientId, clientName: 'Uy CAPI Test', scopes, kind },
     };
   }
 
@@ -662,7 +663,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     await sqlAdmin(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
        VALUES ($1, $2, 'person', 'Canonical Contact', 'keeper@example.com', '0900000001', '12 Le Loi, Q1'),
-              ($1, $3, 'person', 'Duplicate Contact', 'dup@example.com', '0900000002', '12 Le Loi, Q1')`,
+              ($1, $3, 'person', 'Duplicate Contact', 'dup@example.com', '0900000001', '12 Le Loi, Q1')`,
       [orgA, partyKeeper, partyDup],
     );
     await runtime.execute(
@@ -816,7 +817,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     // Admin approves (four-eyes against owner who created the MCP grant).
     await runtime.execute(
       'kernel.proposal.approve',
-      { proposalId: proposed.proposalId },
+      { id: proposed.proposalId, revision: 1 },
       { actor: asUser('admin', true), orgId: orgA, idempotencyKey: randomUUID() },
     );
     const afterApprove = await runtime.query<AdsConversionDestinationView[]>(
@@ -887,7 +888,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       {
         platform: 'google_offline',
         label: 'Google Offline Match Test',
-        pixelOrDatasetId: '1112223334',
+        pixelOrDatasetId: '1112223339',
         conversionActionId: '445566',
         testMode: true,
         enabled: true,
@@ -990,7 +991,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       clicksByKind: Record<string, { clickId: string; touchedAt: string }>;
     }>(
       'crm.attribution.conversion_context',
-      { partyId: partyMultiClick, clickIdKind: 'fbclid' },
+      { sourceType: 'sales_order', sourceId: randomUUID(), partyId: partyMultiClick, clickIdKind: 'fbclid' },
       { actor: SYSTEM, orgId: orgA },
     );
     expect(fbCtx.clickId).toBe('fb_match_13108');
@@ -1046,7 +1047,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     await sqlAdmin(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
        VALUES ($1, $2, 'person', 'Hop A', $5, '0900000001', '12 Le Loi, Q1'),
-              ($1, $3, 'person', 'Hop B', 'hopb@example.com', '0900000002', '12 Le Loi, Q1'),
+              ($1, $3, 'person', 'Hop B', 'hopb@example.com', '0900000001', '12 Le Loi, Q1'),
               ($1, $4, 'person', 'Hop C', 'hopc@example.com', '0900000001', '12 Le Loi, Q1')`,
       [orgA, partyA, partyB, partyC, multiHopEmail],
     );
@@ -1167,20 +1168,23 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.conversion_destination_secret']).toBeGreaterThanOrEqual(1);
       expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.conversion_event_log']).toBeGreaterThanOrEqual(1);
       expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.party_conversion_consent']).toBeGreaterThanOrEqual(1);
-      await wc.query('COMMIT');
+      for (const table of [
+        'ludy_ads.conversion_destination',
+        'ludy_ads.conversion_event_log',
+        'ludy_ads.party_conversion_consent',
+      ]) {
+        const aCount = await wc.query<{ c: string }>(`SELECT count(*)::text AS c FROM ${table} WHERE org_id = $1`, [orgA]);
+        expect(aCount.rows[0]?.c, table).toBe('0');
+      }
+      // Direct org_purge(30) without kernel.org.purge audit event trips ORG_CLOSE_UNAUDITED on COMMIT; roll back after in-tx proof.
+      await wc.query('ROLLBACK');
+    } catch (err) {
+      await wc.query('ROLLBACK').catch(() => {});
+      throw err;
     } finally {
       wc.release();
     }
 
-    for (const table of [
-      'ludy_ads.conversion_destination',
-      'ludy_ads.conversion_destination_secret',
-      'ludy_ads.conversion_event_log',
-      'ludy_ads.party_conversion_consent',
-    ]) {
-      const aCount = await sqlAdmin<{ c: string }>(`SELECT count(*)::text AS c FROM ${table} WHERE org_id = $1`, [orgA]);
-      expect(aCount.rows[0]?.c, table).toBe('0');
-    }
     const bCount = await sqlAdmin<{ c: string }>(`SELECT count(*)::text AS c FROM ludy_ads.conversion_destination WHERE org_id = $1`, [orgB]);
     expect(bCount.rows[0]?.c).toBe('1');
   });

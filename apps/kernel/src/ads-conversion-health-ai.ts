@@ -21,7 +21,9 @@ import type { AdsConversionHealthAdvisorSource } from '@ludy/mod-ads';
 export interface AdsConversionAdvisorDeps {
   runtime: Runtime;
   analyze?: ((input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>) | undefined;
-  takeDraft?: (() => { allowed: boolean; release: () => void }) | undefined;
+  takeDraft?:
+    | (() => { allowed: true; release: () => void } | { allowed: false; retryAfterSeconds?: number; reason?: string })
+    | undefined;
 }
 
 export async function runAdsConversionHealthAdvisor(
@@ -127,7 +129,7 @@ export async function runAdsConversionHealthAdvisor(
       aiState = 'busy';
     }
   } finally {
-    ticket?.release();
+    if (ticket?.allowed) ticket.release();
   }
 
   return {

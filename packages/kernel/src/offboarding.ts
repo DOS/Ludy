@@ -285,6 +285,9 @@ export const EXPORT_TABLES = {
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
   'crm.loyalty_tier': { from: 'ludy_crm.loyalty_tier', omit: [] },
   'crm.party_loyalty': { from: 'ludy_crm.party_loyalty', omit: [] },
+  // Deterministic CRM lead scoring rules and per-party snapshots (#13109, Wave J2).
+  'crm.lead_score_rule': { from: 'ludy_crm.lead_score_rule', omit: [] },
+  'crm.lead_score_snapshot': { from: 'ludy_crm.lead_score_snapshot', omit: [] },
   // Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
   'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
   'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },

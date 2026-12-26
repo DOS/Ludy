@@ -123,11 +123,21 @@ export function maskConversionTokenSuffix(token: string): string {
   return `...${clean.slice(-4)}`;
 }
 
+const PINNED_CAPI_PATH_RE: Readonly<Record<AdsConversionPlatform, RegExp>> = {
+  meta_capi: /^\/v\d+\.\d+\/[A-Za-z0-9_.-]+\/events$/,
+  google_offline: /^\/v\d+\/customers\/\d{7,15}:uploadClickConversions$/,
+  tiktok_events: /^\/open_api\/v\d+\.\d+\/event\/track\/$/,
+};
+
 /**
  * Verifies that an outbound conversion endpoint URL strictly matches the pinned HTTPS vendor host
- * for the given platform, with no custom ports, no embedded userinfo, no IP literals, and no path traversal.
+ * and endpoint path for the given platform, with no custom ports, no embedded userinfo, no IP literals,
+ * and no raw or encoded path traversal.
  */
 export function assertPinnedVendorUrl(rawUrl: string, platform: AdsConversionPlatform): URL {
+  if (/(?:^|\/)\.\.(?:\/|$)|%2e%2e/i.test(rawUrl)) {
+    throw new Error('PINNED_HOST_PATH_TRAVERSAL');
+  }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -153,6 +163,9 @@ export function assertPinnedVendorUrl(rawUrl: string, platform: AdsConversionPla
   }
   if (parsed.pathname.includes('..') || parsed.pathname.includes('%2e') || parsed.pathname.includes('%2E')) {
     throw new Error('PINNED_HOST_PATH_TRAVERSAL');
+  }
+  if (!PINNED_CAPI_PATH_RE[platform].test(parsed.pathname)) {
+    throw new Error(`PINNED_HOST_PATH_FORBIDDEN:${platform}`);
   }
   return parsed;
 }

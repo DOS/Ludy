@@ -88,34 +88,37 @@ export type AdsConversionHealthCheckResult =
   | { kind: 'refused'; code: 'EMPTY' | 'AI_OUTPUT_UNSAFE' };
 
 function collectAllowedFigures(input: AdsConversionHealthAdvisorInput): string[] {
-  const nums = new Set<string>([
-    String(input.days),
-    String(input.totalDestinations),
-    String(input.activeDestinations),
-    String(input.totalEvents),
-    String(input.sentEvents),
-    String(input.queuedEvents),
-    String(input.failedEvents),
-    String(input.skippedNoConsentEvents),
-    input.deliveryRatePct,
-    input.emailCoveragePct,
-    input.phoneCoveragePct,
-    input.clickIdCoveragePct,
-    input.emqScorePct,
-    '0',
-    '100',
-  ]);
+  const nums = new Set<string>();
+  const addPct = (pct: string) => {
+    nums.add(pct);
+    nums.add(`${pct}%`);
+  };
+  nums.add(String(input.days));
+  nums.add(String(input.totalDestinations));
+  nums.add(String(input.activeDestinations));
+  nums.add(String(input.totalEvents));
+  nums.add(String(input.sentEvents));
+  nums.add(String(input.queuedEvents));
+  nums.add(String(input.failedEvents));
+  nums.add(String(input.skippedNoConsentEvents));
+  addPct(input.deliveryRatePct);
+  addPct(input.emailCoveragePct);
+  addPct(input.phoneCoveragePct);
+  addPct(input.clickIdCoveragePct);
+  addPct(input.emqScorePct);
+  addPct('0');
+  addPct('100');
   for (const d of input.destinations) {
     nums.add(String(d.sentCount));
     nums.add(String(d.queuedCount));
     nums.add(String(d.failedCount));
     nums.add(String(d.skippedNoConsentCount));
     nums.add(String(d.consecutiveFailures));
-    nums.add(d.deliveryRatePct);
-    nums.add(d.emailCoveragePct);
-    nums.add(d.phoneCoveragePct);
-    nums.add(d.clickIdCoveragePct);
-    nums.add(d.emqScorePct);
+    addPct(d.deliveryRatePct);
+    addPct(d.emailCoveragePct);
+    addPct(d.phoneCoveragePct);
+    addPct(d.clickIdCoveragePct);
+    addPct(d.emqScorePct);
   }
   return [...nums];
 }
