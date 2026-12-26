@@ -884,6 +884,7 @@ describe('Wave 46E QA (7): 375px Mobile >=44px touch-target, wrapping, paired la
           activeView: 'awaiting_customer',
           counts: {
             all: 12,
+            pending_post_seal: 2,
             awaiting_customer: 4,
             awaiting_internal: 3,
             expiring_soon: 2,
@@ -908,6 +909,7 @@ describe('Wave 46E QA (7): 375px Mobile >=44px touch-target, wrapping, paired la
           activeView: 'all',
           counts: {
             all: 0,
+            pending_post_seal: 0,
             awaiting_customer: 0,
             awaiting_internal: 0,
             expiring_soon: 0,

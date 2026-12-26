@@ -390,6 +390,9 @@ describe('Wave 54C (#13041): Planning, VAT math & loading/error gating', () => {
           proposedByAi: true,
         },
         status: 'proposed',
+        promptVersion: null,
+        createdBy: 'user-1',
+        createdAt: '2026-12-25T09:00:00Z',
         confirmedBy: null,
         confirmedAt: null,
         updatedAt: '2026-12-25T09:00:00Z',
@@ -695,7 +698,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(
       isCrmSourceEligibleForDealWin({
         sourceKind: 'crm_quote',
-        quote: { status: 'rejected', expired: false },
+        quote: { status: 'declined', expired: false },
         order: null,
         canAcceptQuote: false,
         hasLinkedConfirmedOrder: false,
@@ -758,6 +761,9 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
           proposedByAi: true,
         },
         status: 'proposed',
+        promptVersion: null,
+        createdBy: 'user-1',
+        createdAt: '2026-12-25T09:00:00Z',
         confirmedBy: null,
         confirmedAt: null,
         updatedAt: '2026-12-25T09:00:00Z',
@@ -808,12 +814,23 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
           contractValue: '50000000',
           currency: 'VND',
           obligations: [
-            { title: 'Bàn giao thiết kế UI/UX', dueDate: '2027-01-15', pageNumber: 2, quoteExcerpt: 'Mốc 1' },
+            {
+              id: 'prop-obl-1',
+              title: 'Bàn giao thiết kế UI/UX',
+              dueDate: '2027-01-15',
+              status: 'pending',
+              pageNumber: 2,
+              quoteExcerpt: 'Mốc 1',
+              proposedByAi: true,
+            },
           ],
           citations: [],
           proposedByAi: true,
         },
         status: 'proposed',
+        promptVersion: null,
+        createdBy: 'user-1',
+        createdAt: '2026-12-25T09:00:00Z',
         confirmedBy: null,
         confirmedAt: null,
         updatedAt: '2026-12-25T09:00:00Z',
@@ -967,7 +984,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
       },
     });
     closedApproveDeps.api.getPostSealState = vi.fn(async () => ({
-      state: { ...closedApproveDeps.item.state, opsStatus: 'skipped', persisted: true },
+      state: { ...closedApproveDeps.item.state, opsStatus: 'skipped' as const, persisted: true },
     }));
     await expect(executePostSealBundle(closedApproveDeps)).rejects.toThrow('Already closed by another member');
     expect(closedApproveDeps.api.saveInvoiceDraft).not.toHaveBeenCalled();
@@ -981,7 +998,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         alreadyClosedError: 'Already closed by another member',
         api: {
           getPostSealState: vi.fn(async () => ({
-            state: { ...closedApproveDeps.item.state, opsStatus: 'completed', persisted: true },
+            state: { ...closedApproveDeps.item.state, opsStatus: 'completed' as const, persisted: true },
           })),
           recordPostSealAction: recordDismiss,
         },
@@ -1063,6 +1080,9 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         obligations: [],
         proposal: null,
         status: 'confirmed',
+        promptVersion: null,
+        createdBy: 'user-1',
+        createdAt: '2026-12-25T09:00:00Z',
         confirmedBy: 'user-1',
         confirmedAt: '2026-12-25T10:00:00Z',
         updatedAt: '2026-12-25T10:00:00Z',
