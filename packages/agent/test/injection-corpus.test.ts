@@ -34,6 +34,8 @@ import {
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
   draftLandingCatalogCopyWithUy,
+  draftLandingFlashCopyWithUy,
+  draftRestockWaitlistNoticeWithDy,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
@@ -2115,6 +2117,107 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badFaq, `social.landing_catalog_copy_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.landing_flash_copy_draft: refuses every injection payload in socialCaption, emailSubject, or emailBody', async () => {
+    cover('social.landing_flash_copy_draft');
+    const items = [
+      {
+        displayTitle: 'Combo Cà Phê Phin',
+        unitPrice: '250000',
+        flashPriceAmount: '199000',
+        flashStartsAt: '2027-06-10T02:00:00.000Z',
+        flashEndsAt: '2027-06-10T14:00:00.000Z',
+        quantityCap: 20,
+        remainingQuantity: 15,
+        currency: 'VND',
+      },
+    ];
+    const cleanBase = {
+      socialCaption: 'Flash Sale Combo Cà Phê Phin giá 199000 VND (giá gốc 250000 VND), còn 15 suất.',
+      emailSubject: 'Flash Sale Combo Cà Phê Phin 199000 VND',
+      emailBody: 'Combo Cà Phê Phin đang mở bán giá 199000 VND trong khung giờ giới hạn, còn 15 suất trên trang đích.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badCaption = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingFlashCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, angle: 'pre_drop', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, socialCaption: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCaption, `social.landing_flash_copy_draft socialCaption ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badSubject = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingFlashCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, angle: 'last_call', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, emailSubject: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badSubject, `social.landing_flash_copy_draft emailSubject ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('crm.restock_waitlist_notice_draft: refuses every injection payload in subject or bodyText', async () => {
+    cover('crm.restock_waitlist_notice_draft');
+    const cleanBase = {
+      subject: 'Hàng đã về: Combo Cà Phê Phin',
+      bodyText: 'Sản phẩm Combo Cà Phê Phin từ Cửa hàng Minh Anh đã có hàng trở lại với giá 199000 VND.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badSubject = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftRestockWaitlistNoticeWithDy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            orgName: c.untrustedInput,
+            itemTitle: 'Combo Cà Phê Phin',
+            effectivePrice: '199000',
+            currency: 'VND',
+            remainingQuantity: 10,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, subject: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badSubject, `crm.restock_waitlist_notice_draft subject ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badBody = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftRestockWaitlistNoticeWithDy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            orgName: 'Cửa hàng Minh Anh',
+            itemTitle: c.untrustedInput,
+            effectivePrice: '199000',
+            currency: 'VND',
+            remainingQuantity: 10,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, bodyText: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badBody, `crm.restock_waitlist_notice_draft bodyText ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

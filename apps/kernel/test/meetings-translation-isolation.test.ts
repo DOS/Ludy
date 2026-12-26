@@ -551,6 +551,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_drawing_revisions.sql',
       // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_kernel_org_purge_post_seal_state.sql',
+      // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
+      'ludy_social_flash_sales_restock_waitlist.sql',
     ]);
   });
 });

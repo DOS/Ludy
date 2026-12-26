@@ -64,6 +64,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'crm.gift_card.send_expiry_reminder_approved', wraps: 'crm.gift_card.send_expiry_reminder', kind: 'crm.gift_card_expiry_reminder_send', scope: 'ludy.engage.write' },
   { command: 'crm.affiliate.send_settlement_notice_approved', wraps: 'crm.affiliate.send_settlement_notice', kind: 'crm.affiliate_settlement_notice_send', scope: 'ludy.engage.write' },
   { command: 'crm.lifecycle.send_reminder_approved', wraps: 'crm.lifecycle.send_reminder', kind: 'crm.lifecycle_reminder_send', scope: 'ludy.engage.write' },
+  { command: 'crm.restock_waitlist.send_notice_approved', wraps: 'crm.restock_waitlist.send_notice', kind: 'crm.restock_waitlist_notice_send', scope: 'ludy.engage.write' },
   { command: 'crm.custom_field.fill_approved', wraps: 'crm.custom_field.set_values', kind: 'crm.custom_field_fill', scope: 'ludy.engage.write' },
   { command: 'social.post.submit_approved', wraps: 'social.post.submit', kind: 'social.post_submit', scope: 'ludy.engage.write' },
   { command: 'social.variant.schedule_approved', wraps: 'social.variant.schedule', kind: 'social.variant_schedule', scope: 'ludy.engage.write' },

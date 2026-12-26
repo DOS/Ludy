@@ -296,6 +296,8 @@ export const EXPORT_TABLES = {
   'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
   'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
   'crm.lifecycle_reminder': { from: 'ludy_crm.lifecycle_reminder', omit: [] },
+  // Opted-in restock waitlist entries for sold-out mini-catalog items (#12849, Wave I5): non-PII party links and consent timestamps.
+  'crm.restock_waitlist': { from: 'ludy_crm.restock_waitlist', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },

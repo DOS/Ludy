@@ -138,7 +138,7 @@ export async function dailyDisbursementSpent(
     FROM ludy_finance.disbursement_batch_item i
     WHERE i.org_id = ${orgId}::uuid
       AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-      AND (i.cap_date = ${day}::date OR (i.cap_date IS NULL AND i.status = 'queued'))
+      AND (i.cap_date = ${day}::date OR i.status = 'queued')
   `.execute(trx);
   return money(rows[0]?.total ?? '0').toFixed(4);
 }
@@ -969,6 +969,8 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     }
 
     // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
+    // Count only already-dispatched items for today (exclude other queued batches) under lockOrgDisbursementCap
+    // so two queued batches never mutually deadlock each other while still strictly enforcing the Vietnam-day cap.
     const today = await vietnamToday(ctx.trx);
     const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
     const { rows: otherRows } = await sql<{ total: string }>`
@@ -976,8 +978,8 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       FROM ludy_finance.disbursement_batch_item i
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.batch_id <> ${batch.id}::uuid
-        AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-        AND (i.cap_date = ${today}::date OR i.status = 'queued')
+        AND i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous')
+        AND i.cap_date = ${today}::date
     `.execute(ctx.trx);
     const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
     const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);

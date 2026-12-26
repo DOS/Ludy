@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  CATALOG_RESTOCKED_WAKE_TYPE,
   ENGAGE_WAKE_CSAT_LOW_RATINGS,
   ENGAGE_WAKE_RETURN_CLAIM_TYPES,
   ENGAGE_WAKE_RETURN_WARRANTY_STATES,
@@ -120,6 +121,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   },
   // Self-service landing-page mini-catalog order placed (#12504, Wave G1): ids, Vietnam placed_on day, decimal amount, currency word, and VIP tier word only (zero PII). Not a sweep rule (ENGAGE_WAKE_RULES).
   [SELF_SERVICE_ORDER_WAKE_TYPE]: { scope: ENGAGE, fields: { order_id: 'id', page_id: 'id', placed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, vip_tier: SELF_SERVICE_ORDER_VIP_TIERS } },
+  // Sold-out mini-catalog item restocked with opted-in waitlist contacts (#12849, Wave I5): page id, catalog item id, and Vietnam restocked_on day only (zero PII, no plain count). Not a sweep rule (ENGAGE_WAKE_RULES).
+  [CATALOG_RESTOCKED_WAKE_TYPE]: { scope: ENGAGE, fields: { page_id: 'id', catalog_item_id: 'id', restocked_on: 'date' } },
   // Customer loyalty tier upgrade & near-next-tier signals (#12391, Wave F5): ids, decimal amount, currency word, and Vietnam day only (zero PII).
   'engage.customer_tier_upgraded': { scope: ENGAGE, fields: { party_id: 'id', tier_id: 'id', ltv: 'amount', currency: WAKE_CURRENCIES, upgraded_on: 'date' } },
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },

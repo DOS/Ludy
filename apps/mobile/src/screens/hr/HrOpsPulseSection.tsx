@@ -75,6 +75,7 @@ import {
   loadHrTodayAttendanceWorkbenchWatches,
   loadHrTodayJobPayWatches,
   loadHrTodayLeaveCalendarWatches,
+  loadHrTodayRecruitingWatches,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
@@ -111,6 +112,8 @@ import {
   hrOpsTodayAttendanceWatchesScopeKey,
   hrOpsTodayLeaveWatchesQueryKey,
   hrOpsTodayLeaveWatchesScopeKey,
+  hrOpsTodayRecruitingWatchesQueryKey,
+  hrOpsTodayRecruitingWatchesScopeKey,
   hrOpsTodayWatchesQueryKey,
   hrOpsTodayWatchesScopeKey,
   mergeActionFeedWithJobPayWatches,
@@ -123,6 +126,7 @@ import {
   type HrExecutiveDepartmentSummary,
   type HrExecutiveDigestResult,
   type HrExecutiveWindowMonths,
+  type HrRecruitingWatchFocus,
   type OpsPulseFailureReason,
 } from './ops-pulse-model.ts';
 
@@ -142,6 +146,7 @@ export interface HrOpsPulseSectionProps {
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  onFocusRecruiting?: (options: { focus: HrRecruitingWatchFocus }) => void;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
@@ -164,6 +169,7 @@ interface ActionFeedCardProps {
     month: string | null;
   }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  onFocusRecruiting?: (options: { focus: HrRecruitingWatchFocus }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
@@ -177,6 +183,7 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
     onFocusJobPayChange,
     onFocusAttendanceWorkbench,
     onOpenGuidedPayroll,
+    onFocusRecruiting,
   } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
@@ -258,6 +265,13 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
           onPress={() =>
             onFocusAttendanceWorkbench({ focus: navTarget.focus, month: navTarget.month })
           }
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'recruiting' &&
+        onFocusRecruiting ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() => onFocusRecruiting({ focus: navTarget.recruitingFocus })}
         />
       ) : navTarget.kind === 'in-app-section' &&
         navTarget.section === 'payroll-close' &&
@@ -358,6 +372,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     onFocusSelfOnboarding,
     onFocusJobPayChange,
     onOpenGuidedPayroll,
+    onFocusRecruiting,
     onRefresh,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
@@ -581,6 +596,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     void qc.cancelQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -588,6 +604,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -716,6 +733,32 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       return outcome.value;
     },
     enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayRecruitingWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayRecruitingWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayRecruitingWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActive &&
+      canAccessOps &&
+      !opsForbidden &&
+      Boolean(onFocusRecruiting),
     retry: false,
     staleTime: 30_000,
   });
@@ -950,6 +993,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       ? []
       : [
           ...(todayAttendanceWatchesQuery.data ?? []),
+          ...(todayRecruitingWatchesQuery.data ?? []),
           ...(todayLeaveCalendarWatchesQuery.data ?? []),
           ...(todayJobPayWatchesQuery.data ?? []),
         ];
@@ -958,6 +1002,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     feedData,
     isAccessDenied,
     todayAttendanceWatchesQuery.data,
+    todayRecruitingWatchesQuery.data,
     todayLeaveCalendarWatchesQuery.data,
     todayJobPayWatchesQuery.data,
   ]);
@@ -990,6 +1035,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     }
     void todayLeaveCalendarWatchesQuery.refetch();
     void todayAttendanceWatchesQuery.refetch();
+    if (onFocusRecruiting) {
+      void todayRecruitingWatchesQuery.refetch();
+    }
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
@@ -1002,10 +1050,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     canAccessOps,
     opsForbidden,
     onFocusJobPayChange,
+    onFocusRecruiting,
     actionFeedQuery.refetch,
     todayJobPayWatchesQuery.refetch,
     todayLeaveCalendarWatchesQuery.refetch,
     todayAttendanceWatchesQuery.refetch,
+    todayRecruitingWatchesQuery.refetch,
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
@@ -1223,6 +1273,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         onFocusJobPayChange={onFocusJobPayChange ? handleFocusJobPayChange : undefined}
         onFocusAttendanceWorkbench={handleFocusAttendanceWorkbench}
         onOpenGuidedPayroll={onOpenGuidedPayroll}
+        onFocusRecruiting={onFocusRecruiting}
       />
     ),
     [
@@ -1236,6 +1287,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       handleFocusJobPayChange,
       handleFocusAttendanceWorkbench,
       onOpenGuidedPayroll,
+      onFocusRecruiting,
     ],
   );
 

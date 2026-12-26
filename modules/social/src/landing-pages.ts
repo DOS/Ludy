@@ -8,8 +8,10 @@ import {
   LANDING_PAGE_CATALOG_VAT_RATES,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_MAX_PUBLISHED,
+  vietnamDate,
   zId,
   zLandingPageArchiveInput,
+  zLandingPageCatalogRestockInput,
   zLandingPageCatalogSaveInput,
   zLandingPageCreateInput,
   zLandingPageDeleteInput,
@@ -19,6 +21,7 @@ import {
   type LandingPageAccent,
   type LandingPageCatalogItem,
   type LandingPageCatalogItemInput,
+  type LandingPageCatalogRestockOutput,
   type LandingPageCatalogSourceItem,
   type LandingPageCatalogSourceKind,
   type LandingPageCatalogSourcesOutput,
@@ -29,6 +32,7 @@ import {
   type LandingPageStatus,
   type LandingPageSubmissionItem,
   type LandingPageSubmissionKind,
+  type RestockWaitlistListResult,
   type LandingPageSubmissionStatus,
   type LandingPageSummary,
   type QuotePreset,
@@ -44,6 +48,90 @@ function normalizeDecimal(raw: string): string {
   const intPart = (intPartRaw ?? '0').replace(/^0+(?=\d)/, '');
   const fracPart = (fracPartRaw ?? '').replace(/0+$/, '');
   return fracPart ? `${intPart}.${fracPart}` : intPart;
+}
+
+// Exact 4-decimal BigInt comparison for NUMERIC(20,4) prices (zero floating point).
+function toScaledPriceUnits(raw: string): bigint {
+  const [intPartRaw = '0', fracPartRaw = ''] = raw.trim().split('.');
+  const frac = fracPartRaw.slice(0, 4).padEnd(4, '0');
+  return BigInt(intPartRaw) * 10_000n + BigInt(frac);
+}
+
+function comparePositiveDecimals(a: string, b: string): number {
+  const diff = toScaledPriceUnits(a) - toScaledPriceUnits(b);
+  return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+}
+
+function isFlashWindowActive(
+  flashPriceAmount: string | null,
+  flashStartsAt: Date | string | null,
+  flashEndsAt: Date | string | null,
+  nowMs: number,
+): boolean {
+  if (!flashPriceAmount || !flashStartsAt || !flashEndsAt) return false;
+  const startMs = new Date(flashStartsAt).getTime();
+  const endMs = new Date(flashEndsAt).getTime();
+  return Number.isFinite(startMs) && Number.isFinite(endMs) && nowMs >= startMs && nowMs <= endMs;
+}
+
+function isCatalogItemSoldOut(outOfStock: boolean, quantityCap: number | null, quantitySold: number): boolean {
+  return outOfStock || (quantityCap !== null && quantitySold >= quantityCap);
+}
+
+interface CatalogItemDbRow {
+  id: string;
+  sort_order: number | null;
+  source_kind: string;
+  source_id: string | null;
+  display_title: string;
+  description: string | null;
+  unit: string | null;
+  media_file_id: string | null;
+  unit_price: string;
+  flash_price_amount: string | null;
+  flash_starts_at: Date | string | null;
+  flash_ends_at: Date | string | null;
+  quantity_cap: number | null;
+  quantity_sold: number;
+  out_of_stock: boolean;
+  currency: string;
+  vat_rate: string;
+  max_qty: number;
+  active: boolean;
+}
+
+function mapCatalogItemRow(r: CatalogItemDbRow, nowMs: number): LandingPageCatalogItem {
+  const unitPrice = normalizeDecimal(r.unit_price);
+  const flashPriceAmount = r.flash_price_amount === null ? null : normalizeDecimal(r.flash_price_amount);
+  const flashActive = isFlashWindowActive(flashPriceAmount, r.flash_starts_at, r.flash_ends_at, nowMs);
+  const effectivePrice = flashActive && flashPriceAmount !== null ? flashPriceAmount : unitPrice;
+  const remainingQuantity = r.quantity_cap === null ? null : Math.max(0, r.quantity_cap - r.quantity_sold);
+  const soldOut = isCatalogItemSoldOut(r.out_of_stock, r.quantity_cap, r.quantity_sold);
+  return {
+    id: r.id,
+    sortOrder: r.sort_order ?? 0,
+    sourceKind: r.source_kind as LandingPageCatalogSourceKind,
+    sourceId: r.source_id,
+    displayTitle: r.display_title,
+    description: r.description,
+    unit: r.unit,
+    mediaFileId: r.media_file_id,
+    unitPrice,
+    flashPriceAmount,
+    flashStartsAt: isoOrNull(r.flash_starts_at),
+    flashEndsAt: isoOrNull(r.flash_ends_at),
+    flashActive,
+    effectivePrice,
+    quantityCap: r.quantity_cap,
+    quantitySold: r.quantity_sold,
+    remainingQuantity,
+    outOfStock: r.out_of_stock,
+    soldOut,
+    currency: r.currency,
+    vatRate: r.vat_rate as LandingPageCatalogVatRate,
+    maxQty: r.max_qty,
+    active: r.active,
+  };
 }
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -181,6 +269,7 @@ async function loadPageCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageIds:
       FROM ludy_social.landing_page_catalog_item
       WHERE org_id = ${ctx.orgId}::uuid
         AND page_id = ANY(${pageIds}::uuid[])
+        AND archived_at IS NULL
       GROUP BY page_id
     `.execute(ctx.trx),
   ]);
@@ -207,7 +296,7 @@ async function loadPageCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageIds:
   return counts;
 }
 
-async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId: string): Promise<LandingPageCatalogItem[]> {
+async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId: string, nowMs: number = Date.now()): Promise<LandingPageCatalogItem[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_social.landing_page_catalog_item')
     .select([
@@ -220,6 +309,12 @@ async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId
       'unit',
       'media_file_id',
       'unit_price',
+      'flash_price_amount',
+      'flash_starts_at',
+      'flash_ends_at',
+      'quantity_cap',
+      'quantity_sold',
+      'out_of_stock',
       'currency',
       'vat_rate',
       'max_qty',
@@ -227,24 +322,11 @@ async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId
     ])
     .where('org_id', '=', ctx.orgId)
     .where('page_id', '=', pageId)
+    .where('archived_at', 'is', null)
     .orderBy('sort_order', 'asc')
     .orderBy('id', 'asc')
     .execute();
-  return rows.map((r) => ({
-    id: r.id,
-    sortOrder: r.sort_order,
-    sourceKind: r.source_kind as LandingPageCatalogSourceKind,
-    sourceId: r.source_id,
-    displayTitle: r.display_title,
-    description: r.description,
-    unit: r.unit,
-    mediaFileId: r.media_file_id,
-    unitPrice: normalizeDecimal(r.unit_price),
-    currency: r.currency,
-    vatRate: r.vat_rate as LandingPageCatalogVatRate,
-    maxQty: r.max_qty,
-    active: r.active,
-  }));
+  return rows.map((r) => mapCatalogItemRow(r, nowMs));
 }
 
 const isoOrNull = (d: Date | string | null): string | null => (d === null ? null : new Date(d).toISOString());
@@ -611,13 +693,52 @@ export const landingPageDelete = defineCommand({
         'Trang đã có lượt đăng ký cần được lưu trữ thay vì xóa để giữ bằng chứng đồng ý PDPL và nguồn UTM',
       );
     }
+    if (ctx.installed('crm')) {
+      try {
+        const activeWaitlist = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+          pageId: input.id,
+          limit: 1,
+        });
+        const hasWaitlist =
+          (activeWaitlist.status === 'ok' && activeWaitlist.value.items.length > 0) ||
+          (await (async () => {
+            const erasedWaitlist = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+              pageId: input.id,
+              status: 'erased',
+              limit: 1,
+            });
+            return erasedWaitlist.status === 'ok' && erasedWaitlist.value.items.length > 0;
+          })());
+        if (hasWaitlist) {
+          throw new DomainError(
+            'LANDING_PAGE_HAS_SUBMISSIONS',
+            409,
+            'Trang đã có khách đăng ký chờ báo có hàng cần được lưu trữ thay vì xóa để giữ bằng chứng đồng ý PDPL',
+          );
+        }
+      } catch (error) {
+        if (!isModuleOffError(error)) throw error;
+      }
+    }
 
-    const deleted = await ctx.trx
-      .deleteFrom('ludy_social.landing_page')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
-      .returning(['id', 'slug'])
-      .executeTakeFirst();
+    let deleted: { id: string; slug: string } | undefined;
+    try {
+      deleted = await ctx.trx
+        .deleteFrom('ludy_social.landing_page')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.id)
+        .returning(['id', 'slug'])
+        .executeTakeFirst();
+    } catch (error) {
+      if ((error as { code?: string }).code === '23503') {
+        throw new DomainError(
+          'LANDING_PAGE_HAS_SUBMISSIONS',
+          409,
+          'Trang đã có khách đăng ký chờ báo có hàng cần được lưu trữ thay vì xóa để giữ bằng chứng đồng ý PDPL',
+        );
+      }
+      throw error;
+    }
     if (!deleted) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
 
     ctx.audit({ page_id: deleted.id, slug: deleted.slug });
@@ -769,52 +890,184 @@ async function replaceCatalogItemsInTrx(
     }
   }
 
+  for (const item of input.items) {
+    if (item.flashPriceAmount != null) {
+      if (comparePositiveDecimals(item.flashPriceAmount, item.unitPrice) >= 0) {
+        throw new DomainError('FLASH_PRICE_INVALID', 422, 'Giá Flash Sale phải nhỏ hơn giá bán gốc');
+      }
+    }
+  }
+
+  // Lock existing live (non-archived) catalog items in deterministic UUID order and upsert in place so
+  // existing IDs, `quantity_sold` counters, and restock waitlist links are preserved across catalog edits (#12849).
   const ownedRows = await ctx.trx
     .selectFrom('ludy_social.landing_page_catalog_item')
-    .select('id')
+    .select(['id', 'quantity_cap', 'quantity_sold', 'out_of_stock', 'active'])
     .where('org_id', '=', ctx.orgId)
     .where('page_id', '=', input.pageId)
+    .where('archived_at', 'is', null)
+    .orderBy('id', 'asc')
+    .forUpdate()
     .execute();
-  const ownedIds = new Set(ownedRows.map((r) => r.id));
+  const ownedById = new Map(ownedRows.map((r) => [r.id, r]));
   const reusedIds = new Set<string>();
+  const restockedItemIds: string[] = [];
 
-  await ctx.trx
-    .deleteFrom('ludy_social.landing_page_catalog_item')
-    .where('org_id', '=', ctx.orgId)
-    .where('page_id', '=', input.pageId)
-    .execute();
+  const seenInputIds = new Set<string>();
+  for (const item of input.items) {
+    if (item.id) {
+      if (seenInputIds.has(item.id)) {
+        throw new DomainError('VALIDATION', 422, 'Danh sách sản phẩm có mã mục trùng lặp');
+      }
+      seenInputIds.add(item.id);
+    }
+    if (item.id && ownedById.has(item.id) && !reusedIds.has(item.id)) {
+      const existing = ownedById.get(item.id)!;
+      if (item.quantityCap != null && item.quantityCap < existing.quantity_sold) {
+        throw new DomainError(
+          'QUANTITY_CAP_BELOW_SOLD',
+          422,
+          'Giới hạn số lượng không thể nhỏ hơn số lượng đã bán',
+          { catalogItemId: existing.id, quantitySold: existing.quantity_sold },
+        );
+      }
+      reusedIds.add(existing.id);
+    }
+  }
 
-  if (input.items.length > 0) {
+  const archiveRemovedRow = async (catalogItemId: string) => {
     await ctx.trx
-      .insertInto('ludy_social.landing_page_catalog_item')
-      .values(
-        input.items.map((item, idx) => {
-          const keepId = item.id && ownedIds.has(item.id) && !reusedIds.has(item.id) ? item.id : undefined;
-          if (keepId) reusedIds.add(keepId);
-          return {
-            org_id: ctx.orgId,
-            ...(keepId ? { id: keepId } : {}),
-            page_id: input.pageId,
-            sort_order: idx,
-            source_kind: item.sourceKind,
-            source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
-            display_title: item.displayTitle,
-            description: item.description || null,
-            unit: item.unit || null,
-            media_file_id: item.mediaFileId ?? null,
-            unit_price: normalizeDecimal(item.unitPrice),
-            currency: item.currency,
-            vat_rate: item.vatRate,
-            max_qty: item.maxQty,
-            active: item.active,
-            created_by: userId,
-            updated_by: userId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          };
-        }),
-      )
+      .updateTable('ludy_social.landing_page_catalog_item')
+      .set({
+        archived_at: ctx.now,
+        active: false,
+        sort_order: null,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', catalogItemId)
       .execute();
+  };
+
+  const removedRows = ownedRows.filter((r) => !reusedIds.has(r.id));
+  const waitlistItemIds = new Set<string>();
+  const candidateRemoved = removedRows.filter((r) => r.quantity_sold === 0 && !r.out_of_stock);
+  if (candidateRemoved.length > 0 && ctx.installed('crm')) {
+    try {
+      for (const candidate of candidateRemoved) {
+        const wl = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+          catalogItemId: candidate.id,
+          limit: 1,
+        });
+        if (wl.status === 'ok' && wl.value.items.length > 0) {
+          waitlistItemIds.add(candidate.id);
+        }
+      }
+    } catch (error) {
+      if (!isModuleOffError(error)) throw error;
+    }
+  }
+  for (const removed of removedRows) {
+    // Archive removed items that already have sales, are marked out-of-stock, or have restock waitlist history
+    // so historical order and waitlist references stay intact without cross-module SQL FKs and without
+    // permanently consuming the 12-item live catalog limit (#12849).
+    if (removed.quantity_sold > 0 || removed.out_of_stock || waitlistItemIds.has(removed.id)) {
+      await archiveRemovedRow(removed.id);
+      continue;
+    }
+    await ctx.trx
+      .deleteFrom('ludy_social.landing_page_catalog_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', removed.id)
+      .execute();
+  }
+
+  const assignedReused = new Set<string>();
+  for (let idx = 0; idx < input.items.length; idx++) {
+    const item = input.items[idx]!;
+    const keepId = item.id && ownedById.has(item.id) && !assignedReused.has(item.id) ? item.id : undefined;
+    const flashPrice = item.flashPriceAmount != null ? normalizeDecimal(item.flashPriceAmount) : null;
+    const flashStartsAt = flashPrice !== null && item.flashStartsAt ? new Date(item.flashStartsAt) : null;
+    const flashEndsAt = flashPrice !== null && item.flashEndsAt ? new Date(item.flashEndsAt) : null;
+    const nextCap = item.quantityCap ?? null;
+    const nextOutOfStock = item.outOfStock ?? false;
+
+    if (keepId) {
+      assignedReused.add(keepId);
+      const existing = ownedById.get(keepId)!;
+      const wasSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, existing.quantity_sold);
+      const nowSoldOut = isCatalogItemSoldOut(nextOutOfStock, nextCap, existing.quantity_sold);
+      await ctx.trx
+        .updateTable('ludy_social.landing_page_catalog_item')
+        .set({
+          sort_order: idx,
+          source_kind: item.sourceKind,
+          source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
+          display_title: item.displayTitle,
+          description: item.description || null,
+          unit: item.unit || null,
+          media_file_id: item.mediaFileId ?? null,
+          unit_price: normalizeDecimal(item.unitPrice),
+          flash_price_amount: flashPrice,
+          flash_starts_at: flashStartsAt,
+          flash_ends_at: flashEndsAt,
+          quantity_cap: nextCap,
+          out_of_stock: nextOutOfStock,
+          currency: item.currency,
+          vat_rate: item.vatRate,
+          max_qty: item.maxQty,
+          active: item.active,
+          updated_by: userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', keepId)
+        .execute();
+      if (wasSoldOut && !nowSoldOut && item.active) {
+        restockedItemIds.push(keepId);
+      }
+    } else {
+      await ctx.trx
+        .insertInto('ludy_social.landing_page_catalog_item')
+        .values({
+          org_id: ctx.orgId,
+          page_id: input.pageId,
+          sort_order: idx,
+          source_kind: item.sourceKind,
+          source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
+          display_title: item.displayTitle,
+          description: item.description || null,
+          unit: item.unit || null,
+          media_file_id: item.mediaFileId ?? null,
+          unit_price: normalizeDecimal(item.unitPrice),
+          flash_price_amount: flashPrice,
+          flash_starts_at: flashStartsAt,
+          flash_ends_at: flashEndsAt,
+          quantity_cap: nextCap,
+          quantity_sold: 0,
+          out_of_stock: nextOutOfStock,
+          archived_at: null,
+          currency: item.currency,
+          vat_rate: item.vatRate,
+          max_qty: item.maxQty,
+          active: item.active,
+          created_by: userId,
+          updated_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .execute();
+    }
+  }
+
+  const restockedOn = vietnamDate(ctx.now.toISOString());
+  for (const catalogItemId of restockedItemIds) {
+    await ctx.emit('social.catalog_item.restocked', {
+      pageId: input.pageId,
+      catalogItemId,
+      restockedOn,
+    });
   }
 }
 
@@ -1163,6 +1416,282 @@ export const landingPageSubmissions = defineQuery({
   },
 });
 
+// Restocks a sold-out or limited-quantity mini-catalog item (#12849, Wave I5).
+// Atomically increases quantity_cap (or removes cap) and clears out_of_stock; emits zero-PII
+// `social.catalog_item.restocked` outbox event when transitioning from sold-out to in-stock.
+export const landingPageCatalogRestock = defineCommand({
+  name: 'social.catalog_item.restock',
+  input: zLandingPageCatalogRestockInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'social.landing_page', id: input.pageId }),
+  handler: async (ctx, input): Promise<LandingPageCatalogRestockOutput> => {
+    const userId = requireHumanUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_social.landing_page_catalog_item')
+      .select([
+        'id',
+        'page_id',
+        'sort_order',
+        'source_kind',
+        'source_id',
+        'display_title',
+        'description',
+        'unit',
+        'media_file_id',
+        'unit_price',
+        'flash_price_amount',
+        'flash_starts_at',
+        'flash_ends_at',
+        'quantity_cap',
+        'quantity_sold',
+        'out_of_stock',
+        'currency',
+        'vat_rate',
+        'max_qty',
+        'active',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('page_id', '=', input.pageId)
+      .where('id', '=', input.catalogItemId)
+      .where('archived_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('CATALOG_ITEM_NOT_FOUND', 404, 'Không tìm thấy sản phẩm trong danh mục trang đích');
+    }
+
+    const wasSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, existing.quantity_sold);
+    let nextCap: number | null = existing.quantity_cap;
+    if (input.clearQuantityCap === true) {
+      nextCap = null;
+    } else if (input.addQuantity !== undefined) {
+      const base = existing.quantity_cap !== null ? Math.max(existing.quantity_cap, existing.quantity_sold) : existing.quantity_sold;
+      nextCap = Math.min(1_000_000, base + input.addQuantity);
+    }
+    const nextOutOfStock = input.clearOutOfStock ? false : existing.out_of_stock;
+    const nowSoldOut = isCatalogItemSoldOut(nextOutOfStock, nextCap, existing.quantity_sold);
+
+    await ctx.trx
+      .updateTable('ludy_social.landing_page_catalog_item')
+      .set({
+        quantity_cap: nextCap,
+        out_of_stock: nextOutOfStock,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    const restockedEventEmitted = wasSoldOut && !nowSoldOut && existing.active;
+    if (restockedEventEmitted) {
+      await ctx.emit('social.catalog_item.restocked', {
+        pageId: input.pageId,
+        catalogItemId: existing.id,
+        restockedOn: vietnamDate(ctx.now.toISOString()),
+      });
+    }
+
+    ctx.audit({
+      page_id: input.pageId,
+      catalog_item_id: existing.id,
+      was_sold_out: wasSoldOut,
+      now_sold_out: nowSoldOut,
+      restocked_event_emitted: restockedEventEmitted,
+    });
+
+    const updatedItem = mapCatalogItemRow(
+      {
+        ...existing,
+        quantity_cap: nextCap,
+        out_of_stock: nextOutOfStock,
+      },
+      ctx.now.getTime(),
+    );
+
+    return {
+      item: updatedItem,
+      wasSoldOut,
+      nowSoldOut,
+      restockedEventEmitted,
+    };
+  },
+});
+
+const zCatalogReleaseReservationInput = z.strictObject({
+  pageId: zId,
+  items: z
+    .array(
+      z.strictObject({
+        catalogItemId: zId,
+        quantity: z.number().int().min(1).max(10_000),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+
+// Releases quantity_sold reservations when an unpaid landing-page checkout order is cancelled (#12849, Wave I5).
+// Invoked from crm.sales_order.cancel via ctx.run (zero cross-module SQL). Locks rows in deterministic UUID order.
+export const landingPageCatalogReleaseReservation = defineCommand({
+  name: 'social.catalog_item.release_reservation',
+  input: zCatalogReleaseReservationInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin', 'member'] as readonly MemberRole[],
+  target: (input) => ({ type: 'social.landing_page', id: input.pageId }),
+  handler: async (ctx, input): Promise<{ releasedCount: number }> => {
+    // Strictly an internal sub-command of crm.sales_order.cancel: never callable directly via RPC.
+    if (ctx.parentCommand !== 'crm.sales_order.cancel') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được hoàn suất khi hủy đơn hàng');
+    }
+    const byId = new Map<string, number>();
+    for (const item of input.items) {
+      byId.set(item.catalogItemId, (byId.get(item.catalogItemId) ?? 0) + item.quantity);
+    }
+    const orderedIds = [...byId.keys()].sort();
+    let releasedCount = 0;
+    const restockedIds: string[] = [];
+
+    for (const catalogItemId of orderedIds) {
+      const qty = byId.get(catalogItemId) ?? 0;
+      if (qty <= 0) continue;
+      const existing = await ctx.trx
+        .selectFrom('ludy_social.landing_page_catalog_item')
+        .select(['id', 'active', 'archived_at', 'out_of_stock', 'quantity_cap', 'quantity_sold'])
+        .where('org_id', '=', ctx.orgId)
+        .where('page_id', '=', input.pageId)
+        .where('id', '=', catalogItemId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existing) continue;
+      const wasSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, existing.quantity_sold);
+      const nextSold = Math.max(0, existing.quantity_sold - qty);
+      const nowSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, nextSold);
+      await ctx.trx
+        .updateTable('ludy_social.landing_page_catalog_item')
+        .set({
+          quantity_sold: nextSold,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+      releasedCount += 1;
+      if (existing.active && existing.archived_at === null && wasSoldOut && !nowSoldOut) {
+        restockedIds.push(existing.id);
+      }
+    }
+
+    const restockedOn = vietnamDate(ctx.now.toISOString());
+    for (const catalogItemId of restockedIds) {
+      await ctx.emit('social.catalog_item.restocked', {
+        pageId: input.pageId,
+        catalogItemId,
+        restockedOn,
+      });
+    }
+
+    ctx.audit({ page_id: input.pageId, released_count: releasedCount, restocked_count: restockedIds.length });
+    return { releasedCount };
+  },
+});
+
+export interface CatalogItemSummaryForCrm {
+  id: string;
+  pageId: string;
+  pageSlug: string;
+  pageTitle: string;
+  pageStatus: LandingPageStatus;
+  catalogEnabled: boolean;
+  displayTitle: string;
+  unitPrice: string;
+  flashPriceAmount: string | null;
+  flashStartsAt: string | null;
+  flashEndsAt: string | null;
+  flashActive: boolean;
+  effectivePrice: string;
+  currency: string;
+  quantityCap: number | null;
+  quantitySold: number;
+  remainingQuantity: number | null;
+  outOfStock: boolean;
+  soldOut: boolean;
+  active: boolean;
+}
+
+// Non-PII catalog item metadata lookup for cross-module CRM queries without direct SQL on ludy_social (#12849).
+export const landingPageCatalogItemsSummary = defineQuery({
+  name: 'social.landing_page.catalog_items_summary',
+  input: z.strictObject({
+    catalogItemIds: z.array(zId).min(1).max(200),
+  }),
+  access: ALL,
+  handler: async (ctx, input): Promise<{ items: CatalogItemSummaryForCrm[] }> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_social.landing_page_catalog_item as ci')
+      .innerJoin('ludy_social.landing_page as lp', (join) =>
+        join.onRef('lp.org_id', '=', 'ci.org_id').onRef('lp.id', '=', 'ci.page_id'),
+      )
+      .select([
+        'ci.id',
+        'ci.page_id',
+        'lp.slug as page_slug',
+        'lp.title as page_title',
+        'lp.status as page_status',
+        'lp.catalog_enabled as catalog_enabled',
+        'ci.display_title',
+        'ci.unit_price',
+        'ci.flash_price_amount',
+        'ci.flash_starts_at',
+        'ci.flash_ends_at',
+        'ci.quantity_cap',
+        'ci.quantity_sold',
+        'ci.out_of_stock',
+        'ci.currency',
+        'ci.active',
+      ])
+      .where('ci.org_id', '=', ctx.orgId)
+      .where('ci.id', 'in', input.catalogItemIds)
+      .execute();
+    const nowMs = Date.now();
+    return {
+      items: rows.map((r) => {
+        const unitPrice = normalizeDecimal(r.unit_price);
+        const flashPriceAmount = r.flash_price_amount === null ? null : normalizeDecimal(r.flash_price_amount);
+        const flashActive = isFlashWindowActive(flashPriceAmount, r.flash_starts_at, r.flash_ends_at, nowMs);
+        const effectivePrice = flashActive && flashPriceAmount !== null ? flashPriceAmount : unitPrice;
+        const remainingQuantity = r.quantity_cap === null ? null : Math.max(0, r.quantity_cap - r.quantity_sold);
+        const soldOut = isCatalogItemSoldOut(r.out_of_stock, r.quantity_cap, r.quantity_sold);
+        return {
+          id: r.id,
+          pageId: r.page_id,
+          pageSlug: r.page_slug,
+          pageTitle: r.page_title,
+          pageStatus: r.page_status as LandingPageStatus,
+          catalogEnabled: r.catalog_enabled,
+          displayTitle: r.display_title,
+          unitPrice,
+          flashPriceAmount,
+          flashStartsAt: isoOrNull(r.flash_starts_at),
+          flashEndsAt: isoOrNull(r.flash_ends_at),
+          flashActive,
+          effectivePrice,
+          currency: r.currency,
+          quantityCap: r.quantity_cap,
+          quantitySold: r.quantity_sold,
+          remainingQuantity,
+          outOfStock: r.out_of_stock,
+          soldOut,
+          active: r.active,
+        };
+      }),
+    };
+  },
+});
+
 export const landingPageCommands = [
   landingPageCreate,
   landingPageUpdate,
@@ -1171,6 +1700,8 @@ export const landingPageCommands = [
   landingPageDelete,
   landingPageSubmissionLink,
   landingPageCatalogSave,
+  landingPageCatalogRestock,
+  landingPageCatalogReleaseReservation,
 ];
 
 export const landingPageQueries = [
@@ -1179,4 +1710,5 @@ export const landingPageQueries = [
   landingPageAiStatus,
   landingPageSubmissions,
   landingPageCatalogSources,
+  landingPageCatalogItemsSummary,
 ];
