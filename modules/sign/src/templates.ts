@@ -1723,8 +1723,7 @@ export const templateCreate = defineCommand({
         'Confidential HR contract or meeting minutes documents cannot be converted into organization-wide templates',
       );
       const reused = await findPassedInspectForFile(ctx, file);
-      let starterVerifiedPages: number | null = null;
-      if (!reused && input.starterConfig) {
+      if (input.starterConfig) {
         const sanitizedCfg = sanitizeStarterConfigForWrite(input.starterConfig);
         try {
           const expectedVars = buildStarterDraftVariablesFromConfig({
@@ -1732,11 +1731,20 @@ export const templateCreate = defineCommand({
             todayIso: input.starterRenderDate ?? null,
           });
           const expectedPdf = renderStarterContractPdf(expectedVars);
-          if (expectedPdf.sha256 === file.sha256) {
-            starterVerifiedPages = expectedPdf.pageCount;
+          if (expectedPdf.sha256 !== file.sha256) {
+            throw new DomainError(
+              'SIGN_INVALID_SOURCE_FILE',
+              422,
+              'Starter template PDF digest does not match deterministic starter render',
+            );
           }
-        } catch {
-          // Leave starterVerifiedPages null so unverified files require normal PDF inspection.
+        } catch (err) {
+          if (err instanceof DomainError) throw err;
+          throw new DomainError(
+            'VALIDATION',
+            422,
+            err instanceof Error ? err.message : 'Invalid starter template configuration',
+          );
         }
       }
       const seed: TemplateDocSeed = {
@@ -1746,13 +1754,9 @@ export const templateCreate = defineCommand({
         storageKey: file.storage_key,
         generation: file.generation,
         sourceSha256: file.sha256,
-        inspectStatus: reused || starterVerifiedPages !== null ? 'passed' : 'pending',
-        pageCount: reused ? reused.pageCount : starterVerifiedPages,
-        pageDimensionsJson: reused
-          ? reused.pageDimensionsJson
-          : starterVerifiedPages !== null
-            ? buildA4PageDimensions(starterVerifiedPages)
-            : null,
+        inspectStatus: reused ? 'passed' : 'pending',
+        pageCount: reused ? reused.pageCount : null,
+        pageDimensionsJson: reused ? reused.pageDimensionsJson : null,
         detectedTagsJson: reused ? reused.detectedTagsJson : null,
       };
       docSeeds = [seed];
@@ -4588,9 +4592,7 @@ export const templateInstantiate = defineCommand({
           source_storage_key: firstDocSpec.storageKey,
           source_generation: firstDocSpec.generation,
           source_sha256: firstDocSpec.sourceSha256,
-          inspect_status: starterReflowDoc ? 'passed' : 'pending',
-          page_count: starterReflowDoc ? starterReflowDoc.pageCount : null,
-          page_dimensions_json: starterReflowDoc ? starterReflowDoc.pageDimensionsJson : null,
+          inspect_status: 'pending',
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
           pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(pendingMergePayload) : null,
@@ -4617,9 +4619,7 @@ export const templateInstantiate = defineCommand({
           storage_key: d.storageKey,
           generation: d.generation,
           source_sha256: d.sourceSha256,
-          inspect_status: starterReflowDoc && d.docIndex === 1 ? ('passed' as const) : ('pending' as const),
-          page_count: starterReflowDoc && d.docIndex === 1 ? starterReflowDoc.pageCount : null,
-          page_dimensions_json: starterReflowDoc && d.docIndex === 1 ? starterReflowDoc.pageDimensionsJson : null,
+          inspect_status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,
         })),
@@ -4845,9 +4845,6 @@ export const templateInstantiate = defineCommand({
         : [];
 
     const inheritedDocIndices = new Set<number>();
-    if (starterReflowDoc) {
-      inheritedDocIndices.add(1);
-    }
     for (const d of docSpecs) {
       if (starterReflowDoc && d.docIndex === 1) {
         continue;

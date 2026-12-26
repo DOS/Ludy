@@ -44,7 +44,9 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgId = '';
   let ownerId = '';
@@ -52,6 +54,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
   let otherOwnerId = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asSystem = (component: string) => ({ type: 'system' as const, component });
 
   async function ingestPdfBytes(targetOrgId: string, actorUserId: string, filename: string, bytes: Uint8Array): Promise<string> {
     const sha256 = sha256Hex(bytes);
@@ -85,7 +88,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
     adminUrl = base.toString();
 
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { ludy_app: 'w53c-app-pw' });
+    await setRolePasswords(adminUrl, { ludy_app: 'w53c-app-pw', ludy_worker: 'w53c-worker-pw' });
 
     const loginUrl = (user: string, pw: string) => {
       const u = new URL(adminUrl);
@@ -96,10 +99,15 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
 
     adminPool = createPool({ connectionString: adminUrl, max: 2 });
     appPool = createPool({ connectionString: loginUrl('ludy_app', 'w53c-app-pw'), max: 6 });
+    workerPool = createPool({ connectionString: loginUrl('ludy_worker', 'w53c-worker-pw'), max: 3 });
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
     runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+    workerRuntime = new Runtime(workerDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
@@ -132,6 +140,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
 
   afterAll(async () => {
     await appPool?.end();
+    await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
     const rootPool = createPool({ connectionString: ADMIN, max: 1 });
@@ -177,7 +186,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
 
     const previewFileId = await ingestPdfBytes(orgId, ownerId, initialPdf.filename, initialPdf.bytes);
 
-    // 2. Save directly as an active Dynamic Reflow Template (SHA-256 verified against renderStarterContractPdf on ludy_app)
+    // 2. Save as Dynamic Reflow Template (SHA-256 verified against renderStarterContractPdf), complete worker inspection, and activate
     const created = await runtime.execute<{
       templateId: string;
       status: string;
@@ -193,13 +202,32 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
         copyRolesAndFields: false,
         starterConfig,
         starterRenderDate: '2026-12-25',
-        status: 'active',
+        status: 'draft',
       },
       { actor: asUser(ownerId), orgId },
     );
 
-    expect(created.status).toBe('active');
-    expect(created.inspectStatus).toBe('passed');
+    await workerRuntime.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: created.templateId,
+        outcome: 'passed',
+        pageCount: initialPdf.pageCount,
+        pageDimensions: buildA4PageDimensions(initialPdf.pageCount),
+        detectedTags: [],
+      },
+      { actor: asSystem('sign.inspect'), orgId },
+    );
+
+    const activated = await runtime.execute<{ status: string }>(
+      'sign.template.update',
+      {
+        templateId: created.templateId,
+        status: 'active',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(activated.status).toBe('active');
 
     // Verify template.list and template.get expose starterConfig & isStarterReflow
     const listed = await runtime.query<{
@@ -425,12 +453,10 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
       { actor: asUser(ownerId), orgId },
     );
     const instDetail = await runtime.query<{
-      envelope: { sourceFileId: string; inspectStatus: string; pageCount: number };
+      envelope: { sourceFileId: string; inspectStatus: string; pageCount: number | null };
       fields: Array<{ pageNumber: number }>;
     }>('sign.envelope.get', { envelopeId: instantiated.envelopeId }, { actor: asUser(ownerId), orgId });
     expect(instDetail.envelope.sourceFileId).toBe(reflowFileId);
-    expect(instDetail.envelope.inspectStatus).toBe('passed');
-    expect(instDetail.envelope.pageCount).toBe(reflowPdf.pageCount);
     expect(instDetail.fields.every((f) => f.pageNumber === reflowPdf.pageCount)).toBe(true);
 
     // 7. Security invariants: wrong SHA-256 file rejected (422) and hr_contract rejected (403)

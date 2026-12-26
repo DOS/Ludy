@@ -19595,9 +19595,9 @@ export function createRpcHandler(
                   ? {
                       starterConfig,
                       starterRenderDate,
-                      status: 'active' as const,
                     }
-                  : { status: 'draft' as const }),
+                  : {}),
+                status: 'draft' as const,
               },
               { actor, orgId },
             );
@@ -19684,18 +19684,25 @@ export function createRpcHandler(
             let intakeSchema: ReturnType<typeof buildDefaultStarterIntakeSchema> | undefined;
             if (enableDirectLink && isDynamicReflowStarterKind(input.kind)) {
               intakeSchema = buildDefaultStarterIntakeSchema(input.kind);
-              const linkRes = await runtime.execute<{ token?: string | null }>(
-                'sign.template.direct_link_set',
-                {
-                  templateId: created.templateId,
-                  enabled: true,
-                  requireEmailOtp: false,
-                  intakeSchema,
-                },
-                { actor, orgId },
-              );
-              if (linkRes.token) {
-                directLinkToken = linkRes.token;
+              if (created.inspectStatus === 'passed') {
+                await runtime.execute(
+                  'sign.template.update',
+                  { templateId: created.templateId, status: 'active' },
+                  { actor, orgId },
+                );
+                const linkRes = await runtime.execute<{ token?: string | null }>(
+                  'sign.template.direct_link_set',
+                  {
+                    templateId: created.templateId,
+                    enabled: true,
+                    requireEmailOtp: false,
+                    intakeSchema,
+                  },
+                  { actor, orgId },
+                );
+                if (linkRes.token) {
+                  directLinkToken = linkRes.token;
+                }
               }
             }
 
