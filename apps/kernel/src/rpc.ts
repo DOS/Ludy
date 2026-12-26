@@ -12,6 +12,7 @@ import {
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
   type PartnerInboxResponse,
+  type RepMailboxConnectionView,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -292,6 +293,15 @@ import {
   hrCommissionAi,
   type HrCommissionBriefPorts,
 } from './hr-commission-ai.ts';
+import {
+  createRepMailboxAdapters,
+  repMailboxBinding,
+  repMailboxConfigFromEnv,
+  repMailboxOAuthProviderOf,
+  repMailboxRedirectUri,
+  type RepMailboxAdapter,
+  type RepMailboxProviderEnvConfig,
+} from './rep-mailbox-adapters.ts';
 import {
   generateHrBudgetBrief,
   hrBudgetAi,
@@ -1299,6 +1309,11 @@ export interface RpcChannels {
   connectors?: Readonly<Partial<Record<string, OAuthConnector>>>;
   // External OAuth hub HTTP client for disconnect revocation of hub-backed non-Ads channels (#9255) and Zalo payment reminders.
   oauthHub?: OAuthHubClient | undefined;
+  // CRM Wave J4 (#13111): optional config/adapter overrides for 2-way sales rep mailbox sync (Gmail / Microsoft 365).
+  repMailbox?: {
+    config?: RepMailboxProviderEnvConfig;
+    adapters?: Partial<Record<'gmail' | 'outlook', RepMailboxAdapter>>;
+  };
   // Outside calendars members connect (#2123) through an OAuth dialog this deployment configured, by OAuth provider id.
   calendars?: Readonly<Partial<Record<string, CalendarAdapter>>>;
   // The meeting platforms this deployment has an adapter for (Zoom: C3, only with its own OAuth app), by provider; one with a connect dialog is offered to members.
@@ -8167,6 +8182,171 @@ export function createRpcHandler(
         get: os.crm.bookingFeed.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking_feed.get', {}, { actor, orgId }))),
         create: os.crm.bookingFeed.create.handler(crmCommand('crm.booking_feed.create')),
         revoke: os.crm.bookingFeed.revoke.handler(crmCommand('crm.booking_feed.revoke')),
+      },
+      repMailbox: {
+        list: os.crm.repMailbox.list.handler(({ context }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            const adapters = { ...createRepMailboxAdapters(cfg), ...channels?.repMailbox?.adapters };
+            const canSeal = Boolean(channels?.broker && channels.broker.id !== 'none');
+            const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
+            return {
+              gmailConfigured: canSeal && Boolean(adapters.gmail),
+              outlookConfigured: canSeal && Boolean(adapters.outlook),
+              sandboxAvailable: cfg.sandboxAvailable,
+              connections,
+            };
+          }),
+        ),
+        startOAuth: os.crm.repMailbox.startOAuth.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none' || !channels?.publicUrl) {
+              throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
+            }
+            const cfg = channels.repMailbox?.config ?? repMailboxConfigFromEnv();
+            const adapters = { ...createRepMailboxAdapters(cfg), ...channels.repMailbox?.adapters };
+            const adapter = adapters[input.provider];
+            if (!adapter) {
+              throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Nhà cung cấp hộp thư này chưa được cấu hình trên máy chủ');
+            }
+            const attempt = newOAuthAttempt(true);
+            if (!attempt.codeVerifier || !attempt.codeChallenge) {
+              throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo khóa PKCE cho phiên kết nối');
+            }
+            await runtime.execute(
+              'crm.rep_mailbox.oauth_begin',
+              {
+                provider: repMailboxOAuthProviderOf(input.provider),
+                stateHash: attempt.stateHash,
+                codeVerifier: attempt.codeVerifier,
+              },
+              { actor, orgId },
+            );
+            const redirectUri = repMailboxRedirectUri(channels.publicUrl, input.provider);
+            const authorizeUrl = adapter.authorizeUrl({
+              state: attempt.state,
+              redirectUri,
+              codeChallenge: attempt.codeChallenge,
+            });
+            return { authorizeUrl, state: attempt.state };
+          }),
+        ),
+        finishOAuth: os.crm.repMailbox.finishOAuth.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none' || !channels?.publicUrl) {
+              throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
+            }
+            const cfg = channels.repMailbox?.config ?? repMailboxConfigFromEnv();
+            const adapters = { ...createRepMailboxAdapters(cfg), ...channels.repMailbox?.adapters };
+            const adapter = adapters[input.provider];
+            if (!adapter) {
+              throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Nhà cung cấp hộp thư này chưa được cấu hình trên máy chủ');
+            }
+            // Consume state atomically BEFORE exchanging code so replay is impossible even if exchange fails.
+            const { codeVerifier } = await runtime.execute<{ codeVerifier: string }>(
+              'crm.rep_mailbox.oauth_consume',
+              {
+                provider: repMailboxOAuthProviderOf(input.provider),
+                stateHash: oauthStateHash(input.state),
+              },
+              { actor, orgId },
+            );
+            const redirectUri = repMailboxRedirectUri(channels.publicUrl, input.provider);
+            const account = await adapter.exchangeCode({
+              code: input.code,
+              redirectUri,
+              codeVerifier,
+            });
+            const sealed = broker.seal(JSON.stringify(account.secret), repMailboxBinding(orgId, input.provider, account.mailboxEmail));
+            return runtime.execute(
+              'crm.rep_mailbox.connect',
+              {
+                provider: input.provider,
+                mailboxEmail: account.mailboxEmail,
+                displayName: account.displayName,
+                scopes: account.scopes,
+                expiresAt: account.expiresAt,
+                sandboxMode: false,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        connectSandbox: os.crm.repMailbox.connectSandbox.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            if (!cfg.sandboxAvailable) {
+              throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+            }
+            const defaultEmail = `rep-${actor.userId.slice(0, 8)}@sandbox.ludy.local`;
+            const defaultName = input.provider === 'gmail' ? 'Gmail (Sandbox)' : 'Microsoft 365 (Sandbox)';
+            return runtime.execute(
+              'crm.rep_mailbox.connect',
+              {
+                provider: input.provider,
+                mailboxEmail: input.mailboxEmail ?? defaultEmail,
+                displayName: input.displayName ?? defaultName,
+                scopes: ['sandbox'],
+                expiresAt: null,
+                sandboxMode: true,
+                credential: null,
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        updateSettings: os.crm.repMailbox.updateSettings.handler(crmCommand('crm.rep_mailbox.update_settings')),
+        setPaused: os.crm.repMailbox.setPaused.handler(crmCommand('crm.rep_mailbox.set_paused')),
+        syncNow: os.crm.repMailbox.syncNow.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            if (!cfg.sandboxAvailable) {
+              const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
+              const target = connections.find((c) => c.id === input.connectionId);
+              if (target?.sandboxMode) {
+                throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+              }
+            }
+            return runtime.execute('crm.rep_mailbox.sync_request', input, { actor, orgId });
+          }),
+        ),
+        disconnect: os.crm.repMailbox.disconnect.handler(crmCommand('crm.rep_mailbox.disconnect')),
+        contactEmails: os.crm.repMailbox.contactEmails.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.rep_mailbox.contact_emails', input, { actor, orgId })),
+        ),
+        dealEmails: os.crm.repMailbox.dealEmails.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.rep_mailbox.deal_emails', input, { actor, orgId })),
+        ),
+        sendReply: os.crm.repMailbox.sendReply.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            let resolvedInput = input;
+            if (!cfg.sandboxAvailable) {
+              const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
+              if (input.connectionId) {
+                const target = connections.find((c) => c.id === input.connectionId);
+                if (target?.sandboxMode) {
+                  throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+                }
+              } else {
+                const activeLive = connections.find((c) => c.status === 'active' && !c.sandboxMode);
+                const activeSandbox = connections.find((c) => c.status === 'active' && c.sandboxMode);
+                if (activeLive) {
+                  resolvedInput = { ...input, connectionId: activeLive.id };
+                } else if (activeSandbox) {
+                  throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+                }
+              }
+            }
+            return runtime.execute('crm.rep_mailbox.reply_send', resolvedInput, { actor, orgId });
+          }),
+        ),
+        setMessageVisibility: os.crm.repMailbox.setMessageVisibility.handler(crmCommand('crm.rep_mailbox.visibility_set')),
+        approveProposal: os.crm.repMailbox.approveProposal.handler(crmCommand('crm.rep_mailbox.proposal_approve')),
+        dismissProposal: os.crm.repMailbox.dismissProposal.handler(crmCommand('crm.rep_mailbox.proposal_dismiss')),
       },
     },
     social: {

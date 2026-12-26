@@ -54,7 +54,9 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.signAnchorSubmit ||
                 name === QUEUES.signZnsDeliver ||
                 name === QUEUES.signSmsDeliver ||
-                name === QUEUES.crmEnrichmentBatchScan
+                name === QUEUES.crmEnrichmentBatchScan ||
+                name === QUEUES.crmRepMailboxSync ||
+                name === QUEUES.crmRepMailboxExtract
               ? 'stately'
               : 'standard',
         ]),

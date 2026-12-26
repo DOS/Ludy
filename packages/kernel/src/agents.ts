@@ -898,7 +898,13 @@ export const createTaskFromNote = defineCommand({
 export const createTaskFromSource = defineCommand({
   name: 'kernel.task.create_from_source',
   input: z.strictObject({
-    sourceType: z.enum(['notes.note', 'meetings.meeting', 'kernel.conversation', 'messenger.message']),
+    sourceType: z.enum([
+      'notes.note',
+      'meetings.meeting',
+      'kernel.conversation',
+      'messenger.message',
+      'crm.rep_mailbox_message',
+    ]),
     sourceId: zId,
     channelId: zId.optional(),
     title: zTaskTitle,

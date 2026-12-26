@@ -368,6 +368,9 @@ export const EXPORT_TABLES = {
   // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548); sealed keys stay in ludy_crm.enrichment_connector_secret.
   'crm.enrichment_connector': { from: 'ludy_crm.enrichment_connector', omit: [] },
   'crm.enrichment_external_proposal': { from: 'ludy_crm.enrichment_external_proposal', omit: [] },
+  // 2-Way Sales Rep Mailbox Sync (#13111): export only shared_with_crm messages and proposals; private_to_rep rows, own-rep connection rows, and sealed tokens stay out.
+  'crm.rep_mailbox_message': { from: "(SELECT m.* FROM ludy_crm.rep_mailbox_message m WHERE m.visibility = 'shared_with_crm')", omit: [] },
+  'crm.rep_mailbox_proposal': { from: "(SELECT p.* FROM ludy_crm.rep_mailbox_proposal p WHERE p.visibility = 'shared_with_crm')", omit: [] },
   // Ads (#2217, ADR-0040): the org's ad accounts, the daily figures their platforms reported and the sync runs. They hold
   // no credential (that is ludy_kernel.credential, which no export reads) and no personal data; the keyed hashes of the Meta user who granted a connection (granted_by_hash, write_granted_by_hash) are
   // the deployment's, not the org's, and stay out.

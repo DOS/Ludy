@@ -103,6 +103,9 @@ export interface LudyCrmSchema {
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
+  'ludy_crm.rep_mailbox_connection': CrmRepMailboxConnectionTable;
+  'ludy_crm.rep_mailbox_message': CrmRepMailboxMessageTable;
+  'ludy_crm.rep_mailbox_proposal': CrmRepMailboxProposalTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.restock_waitlist': CrmRestockWaitlistTable;
   'ludy_crm.retainer': CrmRetainerTable;
@@ -2529,6 +2532,77 @@ export interface CrmReferralProgramTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.rep_mailbox_connection */
+export interface CrmRepMailboxConnectionTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  provider: ColumnType<string, string, NotGranted>;
+  mailbox_email: ColumnType<string, string, NotGranted>;
+  display_name: string;
+  scopes: Generated<string[]>;
+  excluded_domains: ColumnType<unknown, string | undefined, string>;
+  default_visibility: Generated<string>;
+  sync_cursor: string | null;
+  status: Generated<string>;
+  status_reason: string | null;
+  sandbox_mode: Generated<boolean>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  connected_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.rep_mailbox_message */
+export interface CrmRepMailboxMessageTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  connection_id: ColumnType<string | null, string | null, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  provider_message_id: string;
+  reply_to_provider_message_id: ColumnType<string | null, string | null, NotGranted>;
+  thread_id: string;
+  contact_id: ColumnType<string, string, NotGranted>;
+  deal_id: string | null;
+  direction: ColumnType<string, string, NotGranted>;
+  from_email: string;
+  to_emails: Generated<string[]>;
+  subject: Generated<string>;
+  snippet: Generated<string>;
+  body_text: Generated<string>;
+  sent_at: ColumnType<Date, Date | string, NotGranted>;
+  visibility: Generated<string>;
+  delivery_status: Generated<string>;
+  send_error: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.rep_mailbox_proposal */
+export interface CrmRepMailboxProposalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  message_id: ColumnType<string, string, NotGranted>;
+  contact_id: ColumnType<string, string, NotGranted>;
+  deal_id: ColumnType<string | null, string | null, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  visibility: Generated<string>;
+  kind: ColumnType<string, string, NotGranted>;
+  summary: string;
+  proposed_task_title: string | null;
+  proposed_due_date: string | null;
+  proposed_stage_id: string | null;
+  confidence: Generated<string>;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  actor_origin: ColumnType<string, string | undefined, NotGranted>;
+  status: Generated<string>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  applied_task_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

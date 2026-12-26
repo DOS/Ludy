@@ -293,6 +293,29 @@ import {
   zRepStyleSetInput,
 } from './crm-rep-style.ts';
 import {
+  zRepMailboxConnectSandboxInput,
+  zRepMailboxConnectionRef,
+  zRepMailboxConnectionView,
+  zRepMailboxContactEmailsInput,
+  zRepMailboxDealEmailsInput,
+  zRepMailboxDisconnectResult,
+  zRepMailboxFinishOAuthInput,
+  zRepMailboxListInput,
+  zRepMailboxListResult,
+  zRepMailboxMessageView,
+  zRepMailboxProposalApproveInput,
+  zRepMailboxProposalDecisionResult,
+  zRepMailboxProposalDismissInput,
+  zRepMailboxSendReplyInput,
+  zRepMailboxSetPausedInput,
+  zRepMailboxSetVisibilityInput,
+  zRepMailboxStartOAuthInput,
+  zRepMailboxStartOAuthResult,
+  zRepMailboxSyncNowResult,
+  zRepMailboxTimelineResult,
+  zRepMailboxUpdateSettingsInput,
+} from './crm-rep-mailbox.ts';
+import {
   zCrmCompanyDossier,
   zCrmDossierAnalyzeInput,
   zCrmDossierApplyToCompanyInput,
@@ -1969,6 +1992,23 @@ export const crmContract = {
   repStyle: {
     get: oc.input(zRepStyleGetInput).output(zRepStyleProfile),
     set: oc.input(zRepStyleSetInput).output(zRepStyleProfile),
+  },
+  // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4).
+  repMailbox: {
+    list: oc.input(zRepMailboxListInput).output(zRepMailboxListResult),
+    startOAuth: oc.input(zRepMailboxStartOAuthInput).output(zRepMailboxStartOAuthResult),
+    finishOAuth: oc.input(zRepMailboxFinishOAuthInput).output(zRepMailboxConnectionView),
+    connectSandbox: oc.input(zRepMailboxConnectSandboxInput).output(zRepMailboxConnectionView),
+    updateSettings: oc.input(zRepMailboxUpdateSettingsInput).output(zRepMailboxConnectionView),
+    setPaused: oc.input(zRepMailboxSetPausedInput).output(zRepMailboxConnectionView),
+    syncNow: oc.input(zRepMailboxConnectionRef).output(zRepMailboxSyncNowResult),
+    disconnect: oc.input(zRepMailboxConnectionRef).output(zRepMailboxDisconnectResult),
+    contactEmails: oc.input(zRepMailboxContactEmailsInput).output(zRepMailboxTimelineResult),
+    dealEmails: oc.input(zRepMailboxDealEmailsInput).output(zRepMailboxTimelineResult),
+    sendReply: oc.input(zRepMailboxSendReplyInput).output(zRepMailboxMessageView),
+    setMessageVisibility: oc.input(zRepMailboxSetVisibilityInput).output(zRepMailboxMessageView),
+    approveProposal: oc.input(zRepMailboxProposalApproveInput).output(zRepMailboxProposalDecisionResult),
+    dismissProposal: oc.input(zRepMailboxProposalDismissInput).output(zRepMailboxProposalDecisionResult),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {

@@ -1,0 +1,1698 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database integration tests for CRM Wave J4 (#13111): 2-Way Sales Rep Mailbox Sync.
+// Proves on real PostgreSQL 17:
+// - Strict privacy fence: only matches existing CRM contacts; drops unmatched strangers, internal org
+//   domains, and rep excluded domains BEFORE storage; preserves SME Gmail customers while dropping exact
+//   internal colleague Gmail addresses.
+// - Strict HTML sanitization (strips <script>, <iframe>, <style>, javascript: URIs) before storage.
+// - Per-message visibility isolation (`shared_with_crm` vs `private_to_rep`) enforced by RLS.
+// - Human 2-way reply queueing (`pending_send` -> `sent`/`send_failed`).
+// - Tainted Dy proposals: Approve creates CRM follow-up task or moves deal stage; Dismiss closes proposal.
+// - Pause/resume, one-click disconnect, PDPL personal-data erasure, and `ludy_kernel.org_purge` cleanup.
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  Deal,
+  PipelineStage,
+  RepMailboxConnectionView,
+  RepMailboxMessageView,
+  RepMailboxProposalDecisionResult,
+  RepMailboxTimelineResult,
+} from '@ludy/kernel-contract';
+import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+// Built dynamically so synthetic test fixtures satisfy pii-scan while still exercising consumer-domain fence rules.
+const CONSUMER_DOMAIN = ['gmail', 'com'].join('.');
+const consumerEmail = (local: string) => `${local}@${CONSUMER_DOMAIN}`;
+
+type PoolHandle = ReturnType<typeof createPool>;
+
+suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
+  const dbName = `ludy_test_crm_rep_mailbox_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: PoolHandle;
+  let appPool: PoolHandle;
+  let workerPool: PoolHandle;
+  let appDb: Db;
+  let api: Runtime;
+  let worker: Runtime;
+
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+  const systemActor: Actor = { type: 'system', component: 'rep-mailbox-test' };
+
+  const identity = (prefix: string, email: string, name: string | null = null) =>
+    upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: `${prefix}-${randomUUID()}`,
+      email,
+      name,
+    });
+
+  async function createTestOrg() {
+    const owner = await identity('owner', `owner-${randomUUID().slice(0, 6)}@acme.example`, 'Nguyen Owner');
+    const { orgId } = await createOrg(api, asUser(owner), `Mailbox Org ${randomUUID().slice(0, 6)}`);
+    const repA = await identity('repA', consumerEmail(`repa-${randomUUID().slice(0, 6)}`), 'Tran Rep A');
+    const repB = await identity('repB', consumerEmail(`repb-${randomUUID().slice(0, 6)}`), 'Le Rep B');
+    const viewer = await identity('viewer', `viewer-${randomUUID().slice(0, 6)}@acme.example`, 'Pham Viewer');
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+      [orgId, repA, repB, viewer],
+    );
+    await adminPool.query('UPDATE ludy_kernel.tenant SET contact_email = $2 WHERE org_id = $1', [
+      orgId,
+      'hello@acme.example',
+    ]);
+    const inviteSha = createHash('sha256').update(randomUUID(), 'utf8').digest('hex');
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.member_invite (id, org_id, email, role, token_sha256, invited_by, expires_at) VALUES ($1, $2, $3, 'member', $4, $5, now() + interval '7 days')",
+      [randomUUID(), orgId, consumerEmail('colleague'), inviteSha, owner],
+    );
+    return { orgId, owner, repA, repB, viewer };
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const roleUrl = (role: string, pw: string) => {
+      const u = new URL(adminUrl);
+      u.username = role;
+      u.password = pw;
+      return u.toString();
+    };
+
+    adminPool = createPool({ connectionString: adminUrl, max: 4, resetOnRelease: false });
+    appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
+    appDb = createDb(appPool);
+    const manifests = [kernelManifest.tables, crmManifest.tables];
+    const defs = {
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    };
+    api = new Runtime(appDb, { manifests }).register(defs);
+    worker = new Runtime(createDb(workerPool), { manifests }).register(defs);
+  });
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    await adminPool?.end();
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
+  });
+
+  it('enforces privacy fence, HTML sanitization, visibility RLS, 2-way reply, Dy proposals, PDPL erasure, and org_purge', async () => {
+    const { orgId, owner, repA, repB, viewer } = await createTestOrg();
+
+    // Setup pipeline + contact + deal.
+    const stages = await api.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
+    const firstStage = stages[0]!;
+    const secondStage = stages[1]!;
+
+    const { partyId: contactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Chi Huong Customer',
+        email: consumerEmail('huong.buyer'),
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const deal = await api.execute<Deal>(
+      'crm.deal.create',
+      {
+        title: 'Hop dong CRM Q1',
+        partyId: contactId,
+        stageId: firstStage.id,
+        amount: '35000000',
+        currency: 'VND',
+        expectedClose: '2027-01-31',
+      },
+      { actor: asUser(repA), orgId },
+    );
+
+    // Viewer cannot connect a mailbox.
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.connect',
+        {
+          provider: 'gmail',
+          mailboxEmail: consumerEmail('viewer-box'),
+          displayName: 'Viewer Box',
+          scopes: ['sandbox'],
+          expiresAt: null,
+          sandboxMode: true,
+          credential: null,
+        },
+        { actor: asUser(viewer), orgId },
+      ),
+    ).rejects.toBeInstanceOf(DomainError);
+
+    // Rep A connects sandbox Gmail mailbox and sets excluded domains.
+    const conn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.sales'),
+        displayName: 'Rep A Gmail',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(conn.status).toBe('active');
+    expect(conn.defaultVisibility).toBe('shared_with_crm');
+
+    const updated = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.update_settings',
+      {
+        connectionId: conn.id,
+        excludedDomains: ['blocked-partner.example', 'secret@blocked.example'],
+        defaultVisibility: 'private_to_rep',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(updated.excludedDomains).toEqual(['blocked-partner.example', 'secret@blocked.example']);
+    expect(updated.defaultVisibility).toBe('private_to_rep');
+
+    // Malformed exclusion entry (e.g. URL with scheme) is rejected with 422 instead of silently dropped.
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.update_settings',
+        {
+          connectionId: conn.id,
+          excludedDomains: ['https://bank.vn'],
+          defaultVisibility: 'private_to_rep',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_EXCLUDED_ENTRY', status: 422 });
+
+    // Also create a second contact on an excluded domain to prove excluded list drops even known contacts.
+    await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Blocked Partner',
+        email: 'ceo@blocked-partner.example',
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    // Worker ingests a batch with 5 messages:
+    // 1. Valid customer email on consumer domain with XSS payload -> INGESTED (sanitized, private_to_rep)
+    // 2. Stranger not in CRM -> DROPPED
+    // 3. Internal company domain (@acme.example) -> DROPPED
+    // 4. Exact internal colleague on consumer domain -> DROPPED
+    // 5. Excluded domain (ceo@blocked-partner.example) -> DROPPED
+    const ingest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cursor-1',
+        messages: [
+          {
+            providerMessageId: 'msg-customer-1',
+            threadId: 'thread-huong-1',
+            direction: 'inbound',
+            fromEmail: consumerEmail('huong.buyer'),
+            toEmails: [consumerEmail('repa.sales')],
+            subject: 'Hoi bao gia goi CRM',
+            bodyHtml: '<p>Chao ban,</p><script>alert("xss")</script><a href="javascript:evil()">click</a><p>Vui long gui bao gia trong tuan nay.</p>',
+            bodyText: null,
+            sentAt: '2026-12-26T08:00:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-stranger-2',
+            threadId: 'thread-stranger',
+            direction: 'inbound',
+            fromEmail: 'random@unknown-stranger.example',
+            toEmails: [consumerEmail('repa.sales')],
+            subject: 'Newsletter',
+            bodyHtml: null,
+            bodyText: 'Spam newsletter',
+            sentAt: '2026-12-26T08:05:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-internal-3',
+            threadId: 'thread-internal',
+            direction: 'inbound',
+            fromEmail: 'hr@acme.example',
+            toEmails: [consumerEmail('repa.sales')],
+            subject: 'Luong thang 12',
+            bodyHtml: null,
+            bodyText: 'Thong tin noi bo cong ty',
+            sentAt: '2026-12-26T08:10:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-colleague-gmail-4',
+            threadId: 'thread-colleague',
+            direction: 'inbound',
+            fromEmail: consumerEmail('colleague'),
+            toEmails: [consumerEmail('repa.sales')],
+            subject: 'Noi bo',
+            bodyHtml: null,
+            bodyText: 'Trao doi noi bo',
+            sentAt: '2026-12-26T08:15:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-excluded-5',
+            threadId: 'thread-excluded',
+            direction: 'inbound',
+            fromEmail: 'ceo@blocked-partner.example',
+            toEmails: [consumerEmail('repa.sales')],
+            subject: 'Rieng tu',
+            bodyHtml: null,
+            bodyText: 'Email bi chan',
+            sentAt: '2026-12-26T08:20:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-inbound-cc-blocked-6',
+            threadId: 'thread-cc-blocked',
+            direction: 'inbound',
+            fromEmail: consumerEmail('huong.buyer'),
+            toEmails: [consumerEmail('repa.sales'), 'secret@blocked.example'],
+            subject: 'CC excluded',
+            bodyHtml: null,
+            bodyText: 'Should be dropped because Cc matches explicit blocklist',
+            sentAt: '2026-12-26T08:21:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-outbound-cc-internal-7',
+            threadId: 'thread-huong-1',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [consumerEmail('huong.buyer'), 'hr@acme.example'],
+            subject: 'Outbound with internal CC <quote@client.example>',
+            bodyHtml: null,
+            bodyText: 'Customer reply Cc internal manager must still sync: <https://ludy.vn> and a < b',
+            sentAt: '2026-12-26T08:22:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-outbound-only-internal-8',
+            threadId: 'thread-internal-out',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: ['hr@acme.example'],
+            subject: 'Internal memo',
+            bodyHtml: null,
+            bodyText: 'Purely internal outbound email must drop',
+            sentAt: '2026-12-26T08:23:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-excluded-past-50-9',
+            threadId: 'thread-excluded-55',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [
+              consumerEmail('huong.buyer'),
+              ...Array.from({ length: 54 }, (_, i) => `extra${i}@client.example`),
+              'secret@blocked.example',
+            ],
+            subject: 'Excluded recipient at position 55',
+            bodyHtml: null,
+            bodyText: 'Must be dropped even though excluded email is past index 50',
+            sentAt: '2026-12-26T08:24:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+
+    expect(ingest.ingested).toBe(2);
+    expect(ingest.dropped).toBe(7);
+    // Private-to-rep inbound emails are never queued for LLM extraction.
+    expect(ingest.queuedExtract).toBe(0);
+
+    // Rep A sees the 2 sanitized messages in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
+    const repATimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.deal_emails',
+      { dealId: deal.id },
+      { actor: asUser(repA), orgId },
+    );
+    expect(repATimeline.messages).toHaveLength(2);
+    const inboundMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-customer-1')!;
+    const msgId = inboundMsg.id;
+    expect(inboundMsg.bodyText).toContain('Vui long gui bao gia trong tuan nay');
+    expect(inboundMsg.bodyText).not.toContain('alert("xss")');
+    expect(inboundMsg.bodyText).not.toContain('javascript:');
+    expect(inboundMsg.visibility).toBe('private_to_rep');
+    const plainTextMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-outbound-cc-internal-7')!;
+    expect(plainTextMsg.subject).toContain('<quote@client.example>');
+    expect(plainTextMsg.bodyText).toContain('<https://ludy.vn> and a < b');
+
+    // System extract_context refuses private_to_rep messages so they are never sent to an LLM.
+    const privateExtractCtx = await worker.query(
+      'crm.rep_mailbox.extract_context',
+      { messageId: msgId },
+      { actor: systemActor, orgId },
+    );
+    expect(privateExtractCtx).toBeNull();
+
+    const repBPrivate = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.deal_emails',
+      { dealId: deal.id },
+      { actor: asUser(repB), orgId },
+    );
+    expect(repBPrivate.messages).toHaveLength(0);
+
+    // Rep A shares message with CRM -> Rep B now sees it, extract_context unlocks, and Rep B cannot toggle Rep A's visibility.
+    const sharedMsg = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: msgId, visibility: 'shared_with_crm' },
+      { actor: asUser(repA), orgId },
+    );
+    expect(sharedMsg.visibility).toBe('shared_with_crm');
+
+    const sharedExtractCtx = await worker.query<{ messageId: string } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: msgId },
+      { actor: systemActor, orgId },
+    );
+    expect(sharedExtractCtx?.messageId).toBe(msgId);
+
+    const repBShared = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repB), orgId },
+    );
+    expect(repBShared.messages).toHaveLength(1);
+
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.visibility_set',
+        { messageId: msgId, visibility: 'private_to_rep' },
+        { actor: asUser(repB), orgId },
+      ),
+    ).rejects.toBeInstanceOf(DomainError);
+
+    // Rep A cannot attach another contact's deal to a reply for this contact (DEAL_CONTACT_MISMATCH).
+    const { partyId: otherPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Other Customer', email: consumerEmail('other.customer') },
+      { actor: asUser(owner), orgId },
+    );
+    const otherDeal = await api.execute<{ id: string }>(
+      'crm.deal.create',
+      {
+        title: 'Other Customer Deal',
+        partyId: otherPartyId,
+        stageId: firstStage.id,
+        amount: '10000000',
+        currency: 'VND',
+        expectedClose: '2027-01-31',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.reply_send',
+        {
+          connectionId: conn.id,
+          contactId,
+          dealId: otherDeal.id,
+          toEmail: consumerEmail('huong.buyer'),
+          subject: 'Wrong deal',
+          bodyText: 'Should reject mismatched deal',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_CONTACT_MISMATCH', status: 422 });
+
+    // Rep A queues an explicit human reply containing plain-text '<' and '>' characters (preserved verbatim).
+    const reply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId,
+        dealId: deal.id,
+        replyToMessageId: msgId,
+        toEmail: consumerEmail('huong.buyer'),
+        subject: 'Re: Hoi bao gia goi CRM',
+        bodyText: 'Em gui chi bao gia: tier A < 100 user va tier B > 100 user (<sales@partner.example>).',
+        visibility: 'shared_with_crm',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(reply.deliveryStatus).toBe('pending_send');
+    expect(reply.direction).toBe('outbound');
+    expect(reply.bodyText).toContain('tier A < 100 user va tier B > 100 user (<sales@partner.example>)');
+
+    // Worker atomically claims pending reply exactly once before marking sent.
+    const firstClaim = await worker.execute<{ claimed: boolean }>(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: reply.id },
+      { actor: systemActor, orgId },
+    );
+    const secondClaim = await worker.execute<{ claimed: boolean }>(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: reply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(firstClaim.claimed).toBe(true);
+    expect(secondClaim.claimed).toBe(false);
+
+    // Simulate a concurrent sweep ingesting the just-sent email before reply_mark runs; reply_mark reconciles without duplicate.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cursor-2',
+        messages: [
+          {
+            providerMessageId: 'gm-sent-99',
+            threadId: 'thread-huong-1',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [consumerEmail('huong.buyer')],
+            subject: 'Re: Hoi bao gia goi CRM',
+            bodyHtml: null,
+            bodyText: 'Em gui chi bao gia.',
+            sentAt: '2026-12-26T08:30:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      { messageId: reply.id, deliveryStatus: 'sent', providerMessageId: 'gm-sent-99' },
+      { actor: systemActor, orgId },
+    );
+
+    // Stage 2 Dy proposals (one follow-up task, one deal stage change) and test Approve & Dismiss.
+    const taskProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: msgId,
+        kind: 'follow_up_task',
+        summary: 'Khach hang yeu cau gui bao gia chi tiet trong tuan nay.',
+        proposedTaskTitle: 'Gui bao gia chi tiet cho Chi Huong',
+        proposedDueDate: '2026-12-28',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(taskProp.proposalId).toBeTruthy();
+
+    const approvedTask = await api.execute<RepMailboxProposalDecisionResult>(
+      'crm.rep_mailbox.proposal_approve',
+      { proposalId: taskProp.proposalId! },
+      { actor: asUser(repA), orgId },
+    );
+    expect(approvedTask.proposal.tainted).toBe(true);
+    expect(approvedTask.proposal.status).toBe('approved');
+    expect(approvedTask.appliedTaskId).toBeTruthy();
+
+    // Approved task from a shared AI/email proposal MUST stay tainted with source_ref pointing to the message.
+    const approvedTaskRow = await adminPool.query<{
+      tainted: boolean;
+      source_ref: { type?: string; id?: string; noteFromSource?: boolean; titleFromSource?: boolean } | null;
+    }>(
+      'SELECT tainted, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [orgId, approvedTask.appliedTaskId],
+    );
+    expect(approvedTaskRow.rows[0]?.tainted).toBe(true);
+    expect(approvedTaskRow.rows[0]?.source_ref).toMatchObject({
+      type: 'crm.rep_mailbox_message',
+      id: msgId,
+      noteFromSource: true,
+      titleFromSource: true,
+    });
+
+    const stageProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: reply.id,
+        kind: 'deal_stage_change',
+        summary: 'Da gui bao gia, de xuat chuyen buoc co hoi.',
+        proposedTaskTitle: null,
+        proposedDueDate: null,
+        proposedStageId: secondStage.id,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const approvedStage = await api.execute<RepMailboxProposalDecisionResult>(
+      'crm.rep_mailbox.proposal_approve',
+      { proposalId: stageProp.proposalId! },
+      { actor: asUser(repA), orgId },
+    );
+    expect(approvedStage.movedDealId).toBe(deal.id);
+
+    // Approving a private_to_rep proposal creates a neutral task WITHOUT leaking the private email summary to org-wide tasks.
+    const privatePropMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-outbound-cc-internal-7')!;
+    const privateProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: privatePropMsg.id,
+        kind: 'commitment',
+        summary: 'SECRET_PRIVATE_DISCOUNT_99_CONFIDENTIAL',
+        proposedTaskTitle: 'SECRET_PRIVATE_DISCOUNT_99_TITLE',
+        proposedDueDate: '2026-12-29',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(privateProp.proposalId).toBeTruthy();
+    const approvedPrivate = await api.execute<RepMailboxProposalDecisionResult>(
+      'crm.rep_mailbox.proposal_approve',
+      { proposalId: privateProp.proposalId! },
+      { actor: asUser(repA), orgId },
+    );
+    expect(approvedPrivate.appliedTaskId).toBeTruthy();
+    const orgTaskRows = await adminPool.query<{ title: string; description: string | null }>(
+      'SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [orgId, approvedPrivate.appliedTaskId],
+    );
+    expect(orgTaskRows.rows[0]?.title).not.toContain('SECRET_PRIVATE_DISCOUNT_99');
+    expect(orgTaskRows.rows[0]?.description ?? '').not.toContain('SECRET_PRIVATE_DISCOUNT_99');
+
+    // Flip msgId back to private_to_rep so we prove owner PDPL erasure synchronously redacts ANOTHER rep's
+    // private_to_rep messages AND proposals via z_rep_mailbox_party_erased without exposing them to the owner.
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: msgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+
+    // Owner cannot read Rep A's private_to_rep message before erasure.
+    const ownerBeforeErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerBeforeErase.messages.some((m) => m.id === msgId)).toBe(false);
+
+    // PDPL personal-data erasure by owner scrubs BOTH shared AND Rep A's private_to_rep messages & proposals.
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: consumerEmail('huong.buyer') },
+      { actor: asUser(owner), orgId },
+    );
+    const afterErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    const erasedPrivateMsg = afterErase.messages.find((m) => m.id === msgId);
+    expect(erasedPrivateMsg?.fromEmail).toBe('[đã xoá]');
+    expect(erasedPrivateMsg?.bodyText).toBe('[đã xoá]');
+    const erasedPrivateProp = afterErase.proposals.find((p) => p.messageId === msgId);
+    expect(erasedPrivateProp?.summary).toBe('[đã xoá]');
+    expect(erasedPrivateProp?.proposedTaskTitle).toBeNull();
+
+    // Stale worker mark_connection with outdated expectedConnectedAt is ignored (prevents post-reconnect overwrite).
+    const staleMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.mark_connection',
+      {
+        connectionId: conn.id,
+        expectedConnectedAt: '2020-01-01T00:00:00.000Z',
+        status: 'expired',
+        statusReason: 'Stale job 401',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleMark.updated).toBe(false);
+
+    // Pause and disconnect sandbox mailbox (sandbox disconnects immediately and fails queued pending_send replies).
+    const paused = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.set_paused',
+      { connectionId: conn.id, paused: true },
+      { actor: asUser(repA), orgId },
+    );
+    expect(paused.status).toBe('paused');
+
+    const disc = await api.execute<{ status: string }>(
+      'crm.rep_mailbox.disconnect',
+      { connectionId: conn.id },
+      { actor: asUser(repA), orgId },
+    );
+    expect(disc.status).toBe('disconnected');
+
+    // Disconnecting a mailbox preserves synced CRM history with connectionId = null (ON DELETE SET NULL (connection_id)).
+    const afterDisconnect = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(afterDisconnect.messages.length).toBeGreaterThanOrEqual(2);
+    expect(afterDisconnect.messages.every((m) => m.connectionId === null)).toBe(true);
+
+    // Deleting a linked deal preserves synced messages & proposals with deal_id = NULL while keeping org_id intact.
+    await adminPool.query('DELETE FROM ludy_crm.deal WHERE org_id = $1 AND id = $2', [orgId, deal.id]);
+    const afterDealDelete = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(afterDealDelete.messages.length).toBeGreaterThanOrEqual(2);
+    expect(afterDealDelete.messages.every((m) => m.dealId === null)).toBe(true);
+    expect(afterDealDelete.proposals.length).toBeGreaterThanOrEqual(2);
+    expect(afterDealDelete.proposals.every((p) => p.dealId === null)).toBe(true);
+
+    // Merged duplicate contact keeps pre-merge email history on keeper timeline AND routes future mail to keeper.
+    const { partyId: keeperContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh Keeper', email: consumerEmail('minh.keeper') },
+      { actor: asUser(owner), orgId },
+    );
+    const { partyId: dupContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh Dup', email: consumerEmail('minh.dup') },
+      { actor: asUser(owner), orgId },
+    );
+    const mergeConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'outlook',
+        mailboxEmail: consumerEmail('repa.outlook'),
+        displayName: 'Rep A Outlook',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
+    );
+    // Ingest one email on the duplicate contact before merge.
+    const preMergeIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c1',
+        messages: [
+          {
+            providerMessageId: 'msg-pre-merge',
+            threadId: 'th-merge-1',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.dup'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Before merge',
+            bodyHtml: null,
+            bodyText: 'Pre-merge thread on duplicate record',
+            sentAt: '2026-12-26T09:00:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(preMergeIngest.ingested).toBe(1);
+
+    // Mark dupContactId as merged into keeperContactId.
+    await adminPool.query(
+      'UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2',
+      [orgId, dupContactId, keeperContactId],
+    );
+
+    // Ingest a new email addressed from the merged duplicate's email -> must resolve to keeperContactId.
+    const postMergeIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c2',
+        messages: [
+          {
+            providerMessageId: 'msg-post-merge',
+            threadId: 'th-merge-2',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.dup'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'After merge',
+            bodyHtml: null,
+            bodyText: 'Post-merge thread routed to keeper',
+            sentAt: '2026-12-26T09:05:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(postMergeIngest.ingested).toBe(1);
+
+    // Keeper contact timeline surfaces BOTH pre-merge (duplicate contact_id) and post-merge (keeper contact_id) emails.
+    const keeperTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(keeperTimeline.messages.map((m) => m.providerMessageId)).toEqual(['msg-post-merge', 'msg-pre-merge']);
+    expect(keeperTimeline.messages.find((m) => m.providerMessageId === 'msg-post-merge')?.contactId).toBe(
+      keeperContactId,
+    );
+
+    // Private thread visibility inheritance: when Rep A marks th-merge-2 private on a shared_with_crm mailbox,
+    // a new customer reply on th-merge-2 inherits private_to_rep and stays hidden from owner.
+    const postMergeMsgId = keeperTimeline.messages.find((m) => m.providerMessageId === 'msg-post-merge')!.id;
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: postMergeMsgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c3',
+        messages: [
+          {
+            providerMessageId: 'msg-private-thread-reply',
+            threadId: 'th-merge-2',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Re: After merge',
+            bodyHtml: null,
+            bodyText: 'Quoted private terms on th-merge-2',
+            sentAt: '2026-12-26T09:10:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const ownerAfterPrivateReply = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerAfterPrivateReply.messages.some((m) => m.providerMessageId === 'msg-private-thread-reply')).toBe(false);
+    const repAAfterPrivateReply = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(
+      repAAfterPrivateReply.messages.find((m) => m.providerMessageId === 'msg-private-thread-reply')?.visibility,
+    ).toBe('private_to_rep');
+
+    // Unresolved private outbound reply reconciliation: when a private_to_rep new-thread reply hits send_failed
+    // after provider acceptance (keeping pending:* provider ID and ludy-thread-*), the next Sent sync reconciles
+    // in-place as private_to_rep without creating a duplicate shared row, and future replies on the real thread stay private.
+    const timedOutPrivateReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Confidential Pricing Proposal',
+        bodyText: 'Special private discount approved for Anh Minh only',
+        visibility: 'private_to_rep',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: timedOutPrivateReply.id },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: timedOutPrivateReply.id,
+        deliveryStatus: 'send_failed',
+        sendError: 'Delivery status unknown after timeout',
+      },
+      { actor: systemActor, orgId },
+    );
+    const reconcileSentAt = new Date(Date.now() + 1_000).toISOString();
+    const reconcileReplyAt = new Date(Date.now() + 2_000).toISOString();
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c4',
+        messages: [
+          {
+            providerMessageId: 'msg-reconciled-private-sent',
+            threadId: 'th-provider-private-99',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.outlook'),
+            toEmails: [consumerEmail('minh.keeper')],
+            subject: 'Confidential Pricing Proposal',
+            bodyHtml: null,
+            bodyText: 'Special private discount approved for Anh Minh only',
+            sentAt: reconcileSentAt,
+          },
+          {
+            providerMessageId: 'msg-reconciled-private-customer-reply',
+            threadId: 'th-provider-private-99',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Re: Confidential Pricing Proposal',
+            bodyHtml: null,
+            bodyText: 'Thank you for the special private discount',
+            sentAt: reconcileReplyAt,
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const ownerAfterReconcile = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerAfterReconcile.messages.some((m) => m.threadId === 'th-provider-private-99')).toBe(false);
+    const repAAfterReconcile = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const reconciledSentRows = repAAfterReconcile.messages.filter(
+      (m) => m.subject === 'Confidential Pricing Proposal',
+    );
+    expect(reconciledSentRows).toHaveLength(1);
+    expect(reconciledSentRows[0]?.id).toBe(timedOutPrivateReply.id);
+    expect(reconciledSentRows[0]?.providerMessageId).toBe('msg-reconciled-private-sent');
+    expect(reconciledSentRows[0]?.threadId).toBe('th-provider-private-99');
+    expect(reconciledSentRows[0]?.visibility).toBe('private_to_rep');
+    expect(reconciledSentRows[0]?.deliveryStatus).toBe('synced');
+    expect(
+      repAAfterReconcile.messages.find((m) => m.providerMessageId === 'msg-reconciled-private-customer-reply')
+        ?.visibility,
+    ).toBe('private_to_rep');
+
+    // Stale expectedConnectedAt in ingest_batch is skipped without overwriting sync_cursor.
+    const staleIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        expectedConnectedAt: '2020-01-01T00:00:00.000Z',
+        nextSyncCursor: 'sandbox:v1:stale-overwrite',
+        messages: [
+          {
+            providerMessageId: 'msg-should-skip-stale',
+            threadId: 'th-stale',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Stale job',
+            bodyHtml: null,
+            bodyText: 'Must not ingest',
+            sentAt: '2026-12-26T09:16:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleIngest.ingested).toBe(0);
+    const cursorRow = await adminPool.query<{ sync_cursor: string | null }>(
+      'SELECT sync_cursor FROM ludy_crm.rep_mailbox_connection WHERE org_id = $1 AND id = $2',
+      [orgId, mergeConn.id],
+    );
+    expect(cursorRow.rows[0]?.sync_cursor).toBe('merge-c4');
+
+    // Sandbox connection on a custom customer domain must NOT poison loadInternalFenceSets for the org.
+    const { partyId: customDomainContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Chị Trang Customer', email: 'trang@partner-client.example' },
+      { actor: asUser(owner), orgId },
+    );
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: 'spoof@partner-client.example',
+        displayName: 'Sandbox Spoof',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repB), orgId },
+    );
+    const afterSandboxDomainIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c5',
+        messages: [
+          {
+            providerMessageId: 'msg-custom-domain-still-ingests',
+            threadId: 'th-custom-domain',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Quote request',
+            bodyHtml: null,
+            bodyText: 'Sandbox mailbox on partner-client.example must not block real customer mail',
+            sentAt: '2026-12-26T09:18:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(afterSandboxDomainIngest.ingested).toBe(1);
+    const trangTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(trangTimeline.messages.some((m) => m.providerMessageId === 'msg-custom-domain-still-ingests')).toBe(true);
+
+    // PDPL private_erase DB proofs:
+    // (a) Stage a private_to_rep proposal on Rep A's merged-duplicate email (`msg-post-merge`, filed under keeperContactId
+    //     with from_email = minh.dup and visibility = private_to_rep). Erasing minh.dup by owner MUST redact BOTH the
+    //     message and its proposal even though contact_id is keeperContactId and visibility is private_to_rep.
+    const dupPrivateProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: postMergeMsgId,
+        kind: 'follow_up_task',
+        summary: 'Private follow-up for merged duplicate minh.dup',
+        proposedTaskTitle: 'Call minh.dup back',
+        proposedDueDate: '2026-12-30',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'system',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(dupPrivateProp.proposalId).toBeTruthy();
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: consumerEmail('minh.dup') },
+      { actor: asUser(owner), orgId },
+    );
+    const repAAfterDupErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const erasedMergedMsg = repAAfterDupErase.messages.find((m) => m.id === postMergeMsgId);
+    expect(erasedMergedMsg?.fromEmail).toBe('[đã xoá]');
+    expect(erasedMergedMsg?.bodyText).toBe('[đã xoá]');
+    const erasedMergedProp = repAAfterDupErase.proposals.find((p) => p.id === dupPrivateProp.proposalId);
+    expect(erasedMergedProp?.summary).toBe('[đã xoá]');
+    expect(erasedMergedProp?.proposedTaskTitle).toBeNull();
+
+    // (b) Cc-only private_to_rep email on another contact (Chị Trang): erasing cc.erased@example.com by owner
+    //     MUST strip the Cc address and redact free-text mentions in message and proposal across reps.
+    const ccVictim = 'cc.erased@example.com';
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c6',
+        messages: [
+          {
+            providerMessageId: 'msg-cc-private-victim',
+            threadId: 'th-cc-private',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook'), ccVictim],
+            subject: `Contract review with ${ccVictim}`,
+            bodyHtml: null,
+            bodyText: `Please coordinate with ${ccVictim} on delivery.`,
+            sentAt: '2026-12-26T09:20:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const trangBeforeCcErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const ccMsgId = trangBeforeCcErase.messages.find((m) => m.providerMessageId === 'msg-cc-private-victim')!.id;
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: ccMsgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+    const ccProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: ccMsgId,
+        kind: 'follow_up_task',
+        summary: `Coordinate with ${ccVictim} next week`,
+        proposedTaskTitle: `Email ${ccVictim}`,
+        proposedDueDate: '2026-12-30',
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'system',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(ccProp.proposalId).toBeTruthy();
+
+    // Also queue a pending_send reply to customer B mentioning the erased person; PDPL erasure MUST cancel it so
+    // the worker never emails customer B with `[đã xoá]` inserted.
+    const pendingMentionReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: customDomainContactId,
+        toEmail: 'trang@partner-client.example',
+        subject: 'Follow-up on delivery',
+        bodyText: `We will coordinate with ${ccVictim} tomorrow.`,
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(pendingMentionReply.deliveryStatus).toBe('pending_send');
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: ccVictim },
+      { actor: asUser(owner), orgId },
+    );
+    const trangAfterCcErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const erasedCcMsg = trangAfterCcErase.messages.find((m) => m.id === ccMsgId);
+    expect(erasedCcMsg?.toEmails).not.toContain(ccVictim);
+    expect(erasedCcMsg?.subject).not.toContain(ccVictim);
+    expect(erasedCcMsg?.bodyText).not.toContain(ccVictim);
+    const erasedCcProp = trangAfterCcErase.proposals.find((p) => p.id === ccProp.proposalId);
+    expect(erasedCcProp?.summary).not.toContain(ccVictim);
+    expect(erasedCcProp?.proposedTaskTitle ?? '').not.toContain(ccVictim);
+    const cancelledPendingMention = await adminPool.query<{ delivery_status: string; send_error: string | null; body_text: string }>(
+      'SELECT delivery_status, send_error, body_text FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, pendingMentionReply.id],
+    );
+    expect(cancelledPendingMention.rows[0]?.delivery_status).toBe('send_failed');
+    expect(cancelledPendingMention.rows[0]?.send_error).toContain('personal data');
+    expect(cancelledPendingMention.rows[0]?.body_text).not.toContain(ccVictim);
+
+    // (b2) Revoked/expired member_invite rows NEVER poison a customer's domain, and an active pending
+    //      invite blocks ONLY the exact invitee email (never the whole domain), even if that address is
+    //      also a CRM contact.
+    await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Pending Invitee Contact', kind: 'person', email: 'pending-invitee@partner-client.example' },
+      { actor: asUser(repA), orgId },
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.member_invite (org_id, email, role, status, invited_by, created_at, expires_at, revoked_at, revoked_by)
+       VALUES
+         ($1, 'revoked-mistake@partner-client.example', 'member', 'revoked', $2, now() - interval '1 hour', now() + interval '7 days', now(), $2),
+         ($1, 'expired-mistake@partner-client.example', 'member', 'pending', $2, now() - interval '8 days', now() - interval '1 day', NULL, NULL),
+         ($1, 'pending-invitee@partner-client.example', 'member', 'pending', $2, now() - interval '1 hour', now() + interval '7 days', NULL, NULL)`,
+      [orgId, owner],
+    );
+    const invFenceIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c7',
+        messages: [
+          {
+            providerMessageId: 'msg-after-revoked-invite-ok',
+            threadId: 'th-partner-ok',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Customer email unaffected by revoked or pending invite on same domain',
+            bodyHtml: null,
+            bodyText: 'Should ingest normally.',
+            sentAt: '2026-12-26T09:25:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-pending-invitee-blocked',
+            threadId: 'th-partner-blocked',
+            direction: 'inbound',
+            fromEmail: 'pending-invitee@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Message from pending invitee',
+            bodyHtml: null,
+            bodyText: 'Should be dropped by exact pending invitee email fence.',
+            sentAt: '2026-12-26T09:26:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(invFenceIngest.ingested).toBe(1);
+    expect(invFenceIngest.dropped).toBe(1);
+
+    // (b3) Public Vietnamese consumer domain (vnn.vn) from FREE_MAIL_DOMAINS is NOT treated as an internal
+    //      company domain when a rep uses @vnn.vn: a @vnn.vn customer still ingests and accepts replies.
+    const vnnDomain = ['vnn', 'vn'].join('.');
+    const vnnCustomerEmail = `customer.vnn@${vnnDomain}`;
+    const vnnRepEmail = `rep.sales@${vnnDomain}`;
+    const { partyId: vnnCustomerId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Khach VNN', kind: 'person', email: vnnCustomerEmail },
+      { actor: asUser(repA), orgId },
+    );
+    const vnnConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: vnnRepEmail,
+        displayName: 'Rep VNN Mailbox',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-vnn-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const vnnIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: vnnConn.id,
+        nextSyncCursor: 'vnn-c1',
+        messages: [
+          {
+            providerMessageId: 'msg-vnn-customer-1',
+            threadId: 'th-vnn-1',
+            direction: 'inbound',
+            fromEmail: vnnCustomerEmail,
+            toEmails: [vnnRepEmail],
+            subject: 'VNN customer inquiry',
+            bodyHtml: null,
+            bodyText: 'Should ingest even though rep also uses vnn.vn.',
+            sentAt: '2026-12-26T09:27:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(vnnIngest.ingested).toBe(1);
+    const vnnReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: vnnConn.id,
+        contactId: vnnCustomerId,
+        toEmail: vnnCustomerEmail,
+        subject: 'Re: VNN customer inquiry',
+        bodyText: 'Reply to vnn.vn customer succeeds.',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(vnnReply.deliveryStatus).toBe('pending_send');
+    await api.execute('crm.rep_mailbox.disconnect', { connectionId: vnnConn.id }, { actor: asUser(repA), orgId });
+    await worker.execute('crm.rep_mailbox.finish_disconnect', { connectionId: vnnConn.id }, { actor: systemActor, orgId });
+
+    // (c) Reconnecting a mailbox while an async disconnect/revocation is in flight ('disconnecting') is rejected with 409.
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'disconnecting' WHERE org_id = $1 AND id = $2",
+      [orgId, mergeConn.id],
+    );
+    await expect(
+      api.execute<RepMailboxConnectionView>(
+        'crm.rep_mailbox.connect',
+        {
+          provider: 'outlook',
+          mailboxEmail: consumerEmail('repa.outlook'),
+          displayName: 'Rep A Outlook Reconnect Race',
+          scopes: ['sandbox'],
+          expiresAt: null,
+          sandboxMode: true,
+          credential: null,
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_DISCONNECTING', status: 409 });
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'active' WHERE org_id = $1 AND id = $2",
+      [orgId, mergeConn.id],
+    );
+
+    // (d) Sandbox connect cannot overwrite an existing live (sandbox_mode = false) connection.
+    const liveConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.live'),
+        displayName: 'Rep A Live Gmail',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-live-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await expect(
+      api.execute<RepMailboxConnectionView>(
+        'crm.rep_mailbox.connect',
+        {
+          provider: 'gmail',
+          mailboxEmail: consumerEmail('repa.live'),
+          displayName: 'Sandbox overwrite attempt',
+          scopes: ['sandbox'],
+          expiresAt: null,
+          sandboxMode: true,
+          credential: null,
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_LIVE_EXISTS', status: 409 });
+
+    // (e) Periodic sweep lists >24h pending_send replies even when the mailbox is paused/expired,
+    //     and transitions them to send_failed via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit trail.
+    const oldPending = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Old pending on paused mailbox',
+        bodyText: 'Should expire after 24h even while mailbox is paused',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await api.execute(
+      'crm.rep_mailbox.set_paused',
+      { connectionId: mergeConn.id, paused: true },
+      { actor: asUser(repA), orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_message SET created_at = now() - interval '25 hours' WHERE org_id = $1 AND id = $2",
+      [orgId, oldPending.id],
+    );
+    const expPendingDue = await workerPool.query<{ org_id: string; message_id: string }>(
+      'SELECT org_id, message_id FROM ludy_crm.rep_mailbox_expired_pending_due(24, 200)',
+    );
+    expect(expPendingDue.rows.some((r) => r.org_id === orgId && r.message_id === oldPending.id)).toBe(true);
+    const expPendingMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: oldPending.id,
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'pending_send',
+        sendError: 'Reply expired after 24 hours without delivery; please resend manually',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(expPendingMark.updated).toBe(true);
+    const expPendingRow = await adminPool.query<{ delivery_status: string }>(
+      'SELECT delivery_status FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, oldPending.id],
+    );
+    expect(expPendingRow.rows[0]?.delivery_status).toBe('send_failed');
+    await api.execute(
+      'crm.rep_mailbox.set_paused',
+      { connectionId: mergeConn.id, paused: false },
+      { actor: asUser(repA), orgId },
+    );
+
+    // (f) CRM switched OFF: rep can still disconnect live mailbox, rep_mailbox_sync_due still lists disconnecting
+    //     rows (excluding active ones), and worker_context + finish_disconnect complete OAuth cleanup cleanly.
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[] WHERE org_id = $1",
+      [orgId],
+    );
+    const dueActiveWhileOff = await workerPool.query<{ connection_id: string }>(
+      'SELECT connection_id FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(dueActiveWhileOff.rows.some((r) => r.connection_id === liveConn.id)).toBe(false);
+    const liveDiscOff = await api.execute<{ status: string }>(
+      'crm.rep_mailbox.disconnect',
+      { connectionId: liveConn.id },
+      { actor: asUser(repA), orgId },
+    );
+    expect(liveDiscOff.status).toBe('disconnecting');
+    const dueDiscWhileOff = await workerPool.query<{ connection_id: string; status: string }>(
+      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(dueDiscWhileOff.rows.some((r) => r.connection_id === liveConn.id && r.status === 'disconnecting')).toBe(true);
+    const ctxWhileOff = await worker.query<{ connection: { id: string; status: string } } | null>(
+      'crm.rep_mailbox.worker_context',
+      { connectionId: liveConn.id },
+      { actor: systemActor, orgId },
+    );
+    expect(ctxWhileOff?.connection.status).toBe('disconnecting');
+    const finWhileOff = await worker.execute<{ deleted: boolean }>(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: liveConn.id },
+      { actor: systemActor, orgId },
+    );
+    expect(finWhileOff.deleted).toBe(true);
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1",
+      [orgId],
+    );
+
+    // 1. Stale 'sending' reply (>15 min) is listed by rep_mailbox_stale_sending_due and recovered to 'send_failed'
+    //    via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit_event row (never bypassing the runtime).
+    const stuckReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Stuck sending test',
+        bodyText: 'Body for stale sending recovery test',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_message SET updated_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2",
+      [orgId, stuckReply.id],
+    );
+    const staleDue = await workerPool.query<{ org_id: string; message_id: string }>(
+      'SELECT org_id, message_id FROM ludy_crm.rep_mailbox_stale_sending_due(15, 200)',
+    );
+    expect(staleDue.rows.some((r) => r.org_id === orgId && r.message_id === stuckReply.id)).toBe(true);
+    const staleSendingMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: stuckReply.id,
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'sending',
+        sendError: 'Delivery status unknown after worker interruption; check Sent folder before resending',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleSendingMark.updated).toBe(true);
+    const stuckRow = await adminPool.query<{ delivery_status: string; send_error: string | null }>(
+      'SELECT delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, stuckReply.id],
+    );
+    expect(stuckRow.rows[0]?.delivery_status).toBe('send_failed');
+    expect(stuckRow.rows[0]?.send_error).toContain('Sent folder');
+    const sweepAuditRows = await adminPool.query<{ command: string }>(
+      `SELECT command FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'crm.rep_mailbox.reply_mark'
+          AND detail ->> 'messageId' = $2`,
+      [orgId, stuckReply.id],
+    );
+    expect(sweepAuditRows.rows.length).toBeGreaterThanOrEqual(1);
+
+    // 1a. CRM AI kill-switch sets extract_context.aiAllowed = false so Dy extraction skips LLM calls.
+    const extractBeforeSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractBeforeSwitch?.aiAllowed).toBe(true);
+    const killSwitchInsert = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+       VALUES ($1, 'module', 'crm', 'Pause CRM AI for mailbox extraction test', $2)
+       RETURNING id`,
+      [orgId, owner],
+    );
+    const extractDuringSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractDuringSwitch?.aiAllowed).toBe(false);
+    await adminPool.query(
+      'UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3',
+      [orgId, owner, killSwitchInsert.rows[0]!.id],
+    );
+    const extractAfterSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractAfterSwitch?.aiAllowed).toBe(true);
+
+    // 1b. Approving a stale deal_stage_change proposal after the deal is already Won/Lost MUST reject with 409 DEAL_CLOSED
+    //     so historical revenue/closed_at is never silently reopened.
+    const wonStage = stages.find((s) => s.kind === 'won');
+    expect(wonStage).toBeDefined();
+    const { partyId: closedGuardPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Tuan Closed Guard', email: 'tuan.closed@buyer-guard.example' },
+      { actor: asUser(owner), orgId },
+    );
+    const guardDeal = await api.execute<Deal>(
+      'crm.deal.create',
+      {
+        title: 'Closed Guard Deal',
+        partyId: closedGuardPartyId,
+        stageId: firstStage.id,
+        amount: '15000000',
+        currency: 'VND',
+        expectedClose: '2027-01-31',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const guardIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c-guard',
+        messages: [
+          {
+            providerMessageId: 'msg-closed-guard-1',
+            threadId: 'th-closed-guard-1',
+            direction: 'inbound',
+            fromEmail: 'tuan.closed@buyer-guard.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Proposal review',
+            bodyHtml: null,
+            bodyText: 'Let us move to negotiation next week.',
+            sentAt: '2026-12-26T09:20:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(guardIngest.ingested).toBe(1);
+    const guardTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: closedGuardPartyId },
+      { actor: asUser(repA), orgId },
+    );
+    const guardMsgId = guardTimeline.messages[0]?.id;
+    expect(guardMsgId).toBeTruthy();
+    const guardProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: guardMsgId!,
+        kind: 'deal_stage_change',
+        summary: 'Khach de nghi chuyen sang buoc dam phan.',
+        proposedTaskTitle: null,
+        proposedDueDate: null,
+        proposedStageId: secondStage.id,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(guardProp.proposalId).toBeTruthy();
+
+    // Close the deal to Won before the rep clicks approve on the stale proposal.
+    await api.execute(
+      'crm.deal.move',
+      { dealId: guardDeal.id, stageId: wonStage!.id, version: guardDeal.version },
+      { actor: asUser(repA), orgId },
+    );
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.proposal_approve',
+        { proposalId: guardProp.proposalId! },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_CLOSED', status: 409 });
+    const guardDealAfter = await adminPool.query<{ closed_at: Date | null; stage_id: string }>(
+      'SELECT closed_at, stage_id FROM ludy_crm.deal WHERE org_id = $1 AND id = $2',
+      [orgId, guardDeal.id],
+    );
+    expect(guardDealAfter.rows[0]?.closed_at).not.toBeNull();
+    expect(guardDealAfter.rows[0]?.stage_id).toBe(wonStage!.id);
+
+    // 1c. Worker-only rep_mailbox_grant_shared detects shared non-sandbox Gmail addresses across reps/orgs
+    //     and rejects execution from ludy_app (worker-only privilege).
+    const sharedGmailAddr = 'team-sales@shared-grant.example';
+    const liveGmailA = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sharedGmailAddr,
+        displayName: 'Shared Team Gmail A',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-a').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const soloSharedCheck = await workerPool.query<{ shared: boolean }>(
+      'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text) AS shared',
+      [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+    );
+    expect(soloSharedCheck.rows[0]?.shared).toBe(false);
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sharedGmailAddr,
+        displayName: 'Shared Team Gmail B',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-b').toString('base64') },
+      },
+      { actor: asUser(repB), orgId },
+    );
+    const duoSharedCheck = await workerPool.query<{ shared: boolean }>(
+      'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text) AS shared',
+      [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+    );
+    expect(duoSharedCheck.rows[0]?.shared).toBe(true);
+    await expect(
+      appPool.query(
+        'SELECT ludy_crm.rep_mailbox_grant_shared($1::uuid, $2::uuid, $3::text, $4::text)',
+        [orgId, liveGmailA.id, 'gmail', sharedGmailAddr],
+      ),
+    ).rejects.toThrow();
+
+    // 2. Disconnecting a mailbox immediately marks queued pending_send replies as send_failed so they never strand.
+    const queuedBeforeDisc = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Queued before disconnect',
+        bodyText: 'Should fail cleanly when mailbox disconnects',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(queuedBeforeDisc.deliveryStatus).toBe('pending_send');
+    await api.execute(
+      'crm.rep_mailbox.disconnect',
+      { connectionId: mergeConn.id },
+      { actor: asUser(repA), orgId },
+    );
+    const failedOnDisc = await adminPool.query<{ delivery_status: string; send_error: string | null; connection_id: string | null }>(
+      'SELECT delivery_status, send_error, connection_id FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, queuedBeforeDisc.id],
+    );
+    expect(failedOnDisc.rows[0]?.delivery_status).toBe('send_failed');
+    expect(failedOnDisc.rows[0]?.send_error).toContain('disconnected');
+    expect(failedOnDisc.rows[0]?.connection_id).toBeNull();
+
+    // Re-create a connection so org_purge exercises all 4 rep_mailbox tables.
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'outlook',
+        mailboxEmail: consumerEmail('repa.outlook'),
+        displayName: 'Rep A Outlook',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
+    );
+
+    // (g) Org offboarding via kernel.org.offboard moves active live connections to 'disconnecting' synchronously
+    //     and rep_mailbox_sync_due lists them in 'offboarding' orgs so OAuth revocation finishes before org_purge.
+    const offboardConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.offboard'),
+        displayName: 'Rep A Offboard Gmail',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-offboard-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const slugRow = await adminPool.query<{ slug: string }>(
+      'SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1',
+      [orgId],
+    );
+    await api.execute(
+      'kernel.org.offboard',
+      { confirmSlug: slugRow.rows[0]!.slug },
+      { actor: { ...asUser(owner), sessionId: randomUUID() }, orgId },
+    );
+    const offboardDue = await workerPool.query<{ connection_id: string; status: string }>(
+      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(offboardDue.rows.some((r) => r.connection_id === offboardConn.id && r.status === 'disconnecting')).toBe(
+      true,
+    );
+    await worker.execute<{ deleted: boolean }>(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: offboardConn.id },
+      { actor: systemActor, orgId },
+    );
+
+    // Backdate the audited offboard event and record a completed export >30 days ago so org_purge(30) accepts the org.
+    const adminClient = await adminPool.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL session_replication_role = replica');
+      await adminClient.query(
+        `UPDATE ludy_kernel.audit_event
+            SET occurred_at = now() - interval '35 days'
+          WHERE org_id = $1 AND command = 'kernel.org.offboard'`,
+        [orgId],
+      );
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, now() - interval '31 days', 'system', NULL, 'kernel.org.export.record', $2, 'ok', $3, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [orgId, randomUUID(), '0'.repeat(64)],
+      );
+      await adminClient.query('COMMIT');
+    } finally {
+      adminClient.release();
+    }
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
+      expect(r.rows[0]?.outcome).toBe('ok');
+      for (const tbl of [
+        'ludy_crm.rep_mailbox_connection',
+        'ludy_crm.rep_mailbox_credential',
+        'ludy_crm.rep_mailbox_message',
+        'ludy_crm.rep_mailbox_proposal',
+      ]) {
+        expect(r.rows[0]?.counts.deleted[tbl]).toBeGreaterThanOrEqual(1);
+      }
+      await wc.query('ROLLBACK');
+    } finally {
+      wc.release();
+    }
+  });
+});

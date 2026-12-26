@@ -205,6 +205,7 @@ const SocialPlanPrintPage = lazyPage(['core', 'social'], () => import('./routes/
 const SocialChannelsPage = lazyPage(['core', 'crm', 'social'], () => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
 const OAuthCallbackPage = lazyPage(['core', 'email-ads', 'projects', 'social'], () => import('./routes/social-oauth.tsx'), 'OAuthCallbackPage');
 const CalendarOAuthCallbackPage = lazyPage(['core'], () => import('./routes/calendar-oauth.tsx'), 'CalendarOAuthCallbackPage');
+const RepMailboxOAuthCallbackPage = lazyPage(['core', 'crm'], () => import('./routes/rep-mailbox-oauth.tsx'), 'RepMailboxOAuthCallbackPage');
 const MarketplaceOAuthCallbackPage = lazyPage(['core', 'finance'], () => import('./routes/marketplace-oauth.tsx'), 'MarketplaceOAuthCallbackPage');
 const SocialComposePage = lazyPage(['core', 'crm', 'email-ads', 'finance', 'projects', 'settings', 'social'], () => import('./routes/social-post.tsx'), 'SocialComposePage');
 const SocialPostPage = lazyPage(['core', 'crm', 'email-ads', 'finance', 'projects', 'settings', 'social'], () => import('./routes/social-post.tsx'), 'SocialPostPage');
@@ -869,6 +870,17 @@ const calendarOAuthCallbackRoute = createRoute({
     await requireAuth();
   },
   component: CalendarOAuthCallbackPage,
+});
+
+// Where a sales rep mailbox provider (Gmail / Microsoft 365, Wave J4 #13111) sends the browser back.
+const repMailboxOAuthCallbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/crm/mailbox/oauth/$provider/callback',
+  beforeLoad: async ({ matches }) => {
+    requireInstalledOutside(matches);
+    await requireAuth();
+  },
+  component: RepMailboxOAuthCallbackPage,
 });
 
 // Where an Open Banking OAuth provider (GoCardless, Wave 26-2 #12947) sends the browser back.
@@ -2055,6 +2067,7 @@ const routeTree = rootRoute.addChildren([
   clientsRoute,
   oauthCallbackRoute,
   calendarOAuthCallbackRoute,
+  repMailboxOAuthCallbackRoute,
   bankFeedOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,

@@ -83,6 +83,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'the public Digital Gift Card and Store Credit balance viewer route (/api/gift-card/view, #12629) calls ludy_crm.gift_card_link_view after publicPageAllowedOrg / publicPageAllowed, mounted only when crm is installed (http.ts)',
   },
+  'apps/kernel/src/rep-mailbox-sync.ts': {
+    modules: ['crm'],
+    why: 'the sales rep mailbox sync, disconnect revocation, and sweep worker (#13111, Wave J4) calls ludy_crm.rep_mailbox_* worker-only definers only when crm is installed (worker.ts)',
+  },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
