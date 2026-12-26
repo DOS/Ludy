@@ -324,6 +324,7 @@ export function VyDrawerBody({
                 onReadyChange={setChatIsReady}
                 onStreamingChange={setChatIsStreaming}
                 onAttachmentsStateChange={setAttachmentsState}
+                onSubmitFailed={(failedText) => setDraftText((prev) => (prev === '' ? failedText : prev))}
                 keepStreamAliveWhenClosed={keepStreamAliveWhenClosed}
                 onBackgroundStatusChange={onBackgroundStatusChange}
               />

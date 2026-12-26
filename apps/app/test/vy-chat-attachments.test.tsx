@@ -696,20 +696,41 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     await waitUntil(() => deletedIds.includes(ATT_PDF_ID), 'DELETE called');
     expect(findAll(container, (n) => n.attrs.get('data-attachment-id') === ATT_PDF_ID)).toHaveLength(0);
 
-    // Attach PNG image via clipboard paste, verify preview thumbnail and object URL lifecycle, then send attachment-only message.
+    // Mixed text + image clipboard (e.g. Excel cells) must let native text paste win without uploading the PNG.
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
+    const pastedPng = makeFile('bien-lai.png', 'image/png', 2048);
+    let mixedPastePrevented = false;
+    await act(async () => {
+      textarea.dispatchEvent({
+        type: 'paste',
+        bubbles: true,
+        cancelable: true,
+        preventDefault: () => {
+          mixedPastePrevented = true;
+        },
+        clipboardData: {
+          getData: (type: string) => (type === 'text/plain' ? 'Cột A\tCột B' : ''),
+          files: [pastedPng],
+          items: [{ kind: 'file', type: 'image/png', getAsFile: () => pastedPng }],
+        },
+      });
+    });
+    expect(mixedPastePrevented).toBe(false);
+    expect(findAll(container, (n) => n.attrs.has('data-attachment-status'))).toHaveLength(0);
+
+    // Attach PNG image via image-only clipboard paste, verify preview thumbnail and object URL lifecycle, then send attachment-only message.
     const revokedUrls: string[] = [];
     URL.createObjectURL = () => 'blob:mock-preview-1';
     URL.revokeObjectURL = (url: string) => {
       revokedUrls.push(url);
     };
-    const textarea = findByTestId(container, 'coworker-chat-input')!;
-    const pastedPng = makeFile('bien-lai.png', 'image/png', 2048);
     await act(async () => {
       textarea.dispatchEvent({
         type: 'paste',
         bubbles: true,
         cancelable: true,
         clipboardData: {
+          getData: () => '',
           files: [pastedPng],
           items: [{ kind: 'file', type: 'image/png', getAsFile: () => pastedPng }],
         },
@@ -1055,9 +1076,10 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     await waitUntil(() => deletedIds.includes('00000000-0000-7000-8000-000000000404'), 'mid-upload orphan deleted');
   });
 
-  it('provides full composer attachment parity in VyDrawerBody and disables attach when Vy is unavailable', async () => {
+  it('provides full composer attachment parity in VyDrawerBody, restores draft/chips on 429 send failure, and disables attach when Vy is unavailable', async () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
     let relayEnabled = true;
+    let failNextSend = true;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -1092,6 +1114,13 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
         return new Response(JSON.stringify({ attachments: [] }), { status: 200 });
       }
       if (url.endsWith(`/threads/${THREAD_ID}/messages`) && method === 'POST') {
+        if (failNextSend) {
+          failNextSend = false;
+          return new Response(JSON.stringify({ code: 'CHAT_TURN_BUSY', message: 'busy' }), {
+            status: 429,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
         sentPayloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return sseResponse([
           'event: agent.message\ndata: {"type":"agent.message","sessionId":"sess-drawer","messageId":"m-drawer","role":"coworker","text":"Da nhan bao gia."}\n\n',
@@ -1151,9 +1180,18 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     expect(textarea.value).toBe(over10Kb);
     expect(findByTestId(container, 'coworker-chat-attachment-error')).toBeDefined();
 
+    // First send hits 429 CHAT_TURN_BUSY -> drawer restores both typed draft text and the attachment chip.
     await act(async () => {
       typeInput(textarea, 'So sánh báo giá này');
     });
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-drawer-send')!);
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-action-error')), 'drawer 429 error displayed');
+    expect(textarea.value).toBe('So sánh báo giá này');
+    expect(findAll(container, (n) => n.attrs.get('data-attachment-id') === ATT_PDF_ID)).toHaveLength(1);
+
+    // Retry succeeds and sends attachmentIds + text, then clears draft.
     await act(async () => {
       clickNode(findByTestId(container, 'vy-drawer-send')!);
     });

@@ -566,6 +566,10 @@ export function VyChatComposer({
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!attachmentsEnabled || isStreaming) return;
+    const plainText =
+      typeof event.clipboardData?.getData === 'function' ? event.clipboardData.getData('text/plain').trim() : '';
+    // Keep native text paste when clipboard carries both text and a rendered image (e.g., spreadsheet cells).
+    if (plainText !== '') return;
     const files = extractClipboardFiles(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();

@@ -175,6 +175,7 @@ export interface CoworkerChatPanelProps {
   onReadyChange?: ((isReady: boolean) => void) | undefined;
   onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
   onAttachmentsStateChange?: ((state: VyAttachmentBridgeState) => void) | undefined;
+  onSubmitFailed?: ((text: string) => void) | undefined;
   keepStreamAliveWhenClosed?: boolean | undefined;
   onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }
@@ -196,6 +197,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onReadyChange,
   onStreamingChange,
   onAttachmentsStateChange,
+  onSubmitFailed,
   keepStreamAliveWhenClosed = false,
   onBackgroundStatusChange,
 }, ref) {
@@ -252,6 +254,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
   const onAttachmentsStateChangeRef = useRef(onAttachmentsStateChange);
   onAttachmentsStateChangeRef.current = onAttachmentsStateChange;
+  const onSubmitFailedRef = useRef(onSubmitFailed);
+  onSubmitFailedRef.current = onSubmitFailed;
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
@@ -460,8 +464,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
 
+  const hasUploadingAttachment = pendingAttachments.some((item) => item.status === 'uploading');
+
   useEffect(() => {
-    if (isStreaming || activeThreadId === null || !attachmentsQuery.isSuccess || attachmentsQuery.isFetching) return;
+    if (isStreaming || hasUploadingAttachment || activeThreadId === null || !attachmentsQuery.isSuccess || attachmentsQuery.isFetching) return;
     if (attachmentsQuery.dataUpdatedAt < threadSelectedAtRef.current) return;
     if (hydratedAttachmentsThreadRef.current === activeThreadId) return;
     hydratedAttachmentsThreadRef.current = activeThreadId;
@@ -477,7 +483,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       if (additions.length === 0) return prev;
       return [...prev, ...additions].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
     });
-  }, [activeThreadId, attachmentsQuery.isSuccess, attachmentsQuery.isFetching, attachmentsQuery.dataUpdatedAt, attachmentsQuery.data, isStreaming]);
+  }, [activeThreadId, attachmentsQuery.isSuccess, attachmentsQuery.isFetching, attachmentsQuery.dataUpdatedAt, attachmentsQuery.data, isStreaming, hasUploadingAttachment]);
 
   // Bounded backoff poll when split API/worker topology returns 202 (extractionStatus === 'pending').
   const hasExtractingAttachment = pendingAttachments.some((item) => item.status === 'pending' && item.serverId !== null);
@@ -849,20 +855,22 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               return;
             }
             setPendingAttachments((prev) =>
-              prev.map((item) =>
-                item.localId === localId
-                  ? {
-                      ...item,
-                      serverId: attachment.id,
-                      filename: attachment.filename,
-                      contentType: attachment.contentType,
-                      sizeBytes: attachment.sizeBytes,
-                      status: attachment.extractionStatus,
-                      suggestedWorkflows: attachment.suggestedWorkflows,
-                      errorText: null,
-                    }
-                  : item,
-              ),
+              prev
+                .filter((item) => item.localId === localId || item.serverId !== attachment.id)
+                .map((item) =>
+                  item.localId === localId
+                    ? {
+                        ...item,
+                        serverId: attachment.id,
+                        filename: attachment.filename,
+                        contentType: attachment.contentType,
+                        sizeBytes: attachment.sizeBytes,
+                        status: attachment.extractionStatus,
+                        suggestedWorkflows: attachment.suggestedWorkflows,
+                        errorText: null,
+                      }
+                    : item,
+                ),
             );
             setAttachmentLiveAnnouncement(t('attachments.announceUploaded', { name: attachment.filename }));
             void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', uploadOrgId, threadId] });
@@ -1012,6 +1020,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }),
     );
     if (!threadId) return;
+    hydratedAttachmentsThreadRef.current = null;
+    threadSelectedAtRef.current = Date.now();
     void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
     try {
       await interruptMutation.mutateAsync({ threadId, runId });
@@ -1152,8 +1162,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               return [...additions, ...prev].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
             });
           }
-          if (!overrideText && trimmed !== '') {
-            setDraftText((prev) => (prev === '' ? trimmed : prev));
+          if (trimmed !== '') {
+            if (!overrideText) {
+              setDraftText((prev) => (prev === '' ? trimmed : prev));
+            } else {
+              onSubmitFailedRef.current?.(trimmed);
+            }
           }
         }
         const code = errorCodeOf(err);
