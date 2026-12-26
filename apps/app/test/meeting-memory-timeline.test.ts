@@ -145,15 +145,26 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('not yet approved')).toBeNull();
     expect(classifyHighlightSignal('Team has not agreed on final scope')).toBeNull();
 
-    // Blocked or pending approvals must NOT be misclassified as decisions.
+    // Blocked or pending approvals (even with an approver named between blocker and verb) must NOT be misclassified as decisions.
     expect(matchHighlightSignals('Rủi ro chậm tiến độ vì đang vướng phê duyệt bảo mật')).toEqual(['risk']);
     expect(matchHighlightSignals('Đang chờ phê duyệt ngân sách từ ban giám đốc')).toEqual(['pricing']);
+    expect(matchHighlightSignals('Đang chờ ban giám đốc phê duyệt')).toEqual([]);
+    expect(matchHighlightSignals('Chưa được ban giám đốc phê duyệt')).toEqual([]);
     expect(matchHighlightSignals('Cần phê duyệt tài liệu trước khi ký')).toEqual([]);
     expect(matchHighlightSignals('Dang cho phe duyet tu khach hang')).toEqual([]);
     expect(matchHighlightSignals('Dang doi phe duyet tu khach hang')).toEqual([]);
+    expect(matchHighlightSignals('Dang cho ban giam doc phe duyet')).toEqual([]);
+    expect(matchHighlightSignals('Dang doi ban giam doc dong y')).toEqual([]);
     expect(matchHighlightSignals('Awaiting approved budget from leadership')).toEqual(['pricing']);
     expect(matchHighlightSignals('Pending decision from security team')).toEqual([]);
     expect(matchHighlightSignals('Needs approved quote before kickoff')).toEqual(['pricing']);
+
+    // Mixed Vietnamese-English negated quotes must honor Vietnamese negators/blockers.
+    expect(matchHighlightSignals('Khách chưa approve phương án')).toEqual([]);
+    expect(matchHighlightSignals('Khach chua approve phuong an')).toEqual([]);
+    expect(matchHighlightSignals('Dự án không bị delay')).toEqual([]);
+    expect(matchHighlightSignals('Không có blocker nào')).toEqual([]);
+    expect(matchHighlightSignals('Khong co blocker nao')).toEqual([]);
 
     // Yes/no questions (punctuated or unpunctuated VI) must NOT be misclassified as decisions.
     expect(classifyHighlightSignal('Anh có đồng ý phương án này không?')).toBeNull();
@@ -366,6 +377,27 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(filterMeetingMemoryEntries(model.entries, 'open')).toHaveLength(2);
     // Draft never leaked
     expect(model.entries.some((e) => (e.entryKind === 'moment' ? e.excerpt : e.text).includes('Bản nháp'))).toBe(false);
+
+    // Long quote (>220 chars) with matched keyword past the cut centers the excerpt on the matched signal.
+    const filler =
+      'Buổi họp hôm nay tổng kết lại toàn bộ các đầu việc đã hoàn thành trong hai tuần vừa qua của nhóm vận hành và nhóm kỹ thuật cùng các phản hồi tích cực từ phòng hỗ trợ khách hàng trong giai đoạn thử nghiệm nội bộ tại văn phòng chính. ';
+    const longQuote = `${filler}Đội kỹ thuật cảnh báo rủi ro chậm tiến độ tích hợp cổng thanh toán do vướng hồ sơ bảo mật.`;
+    expect(longQuote.length).toBeGreaterThan(240);
+    const longQuoteModel = buildMeetingMemoryTimeline({
+      meetings: [{ meetingId: MEETING_1, title: 'Họp tổng kết', startedAt: '2026-12-20T03:00:00.000Z' }],
+      highlightReel: {
+        truncated: false,
+        items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: longQuote })],
+      },
+    });
+    expect(longQuoteModel.entries).toHaveLength(1);
+    const longEntry = longQuoteModel.entries[0]!;
+    expect(longEntry.entryKind).toBe('moment');
+    if (longEntry.entryKind === 'moment') {
+      expect(longEntry.signal).toBe('risk');
+      expect(longEntry.excerpt.length).toBeLessThanOrEqual(220);
+      expect(longEntry.excerpt).toContain('rủi ro chậm tiến độ');
+    }
 
     // Multi-signal quote ("Đã chốt báo giá giảm 10%") appears under BOTH pricing and decision filters.
     const multiSignalModel = buildMeetingMemoryTimeline({

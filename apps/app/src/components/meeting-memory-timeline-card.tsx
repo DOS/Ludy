@@ -37,6 +37,16 @@ import * as orgModules from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
+// Sensitive audited transcript quote query: matches routes/meeting-reel.tsx policy so live
+// redactions and added/removed highlights appear immediately on remount and transcript quotes
+// never outlive the page in the query cache.
+const REEL_QUERY_POLICY = {
+  staleTime: 0,
+  gcTime: 0,
+  refetchOnMount: 'always',
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
 const EMPTY_MEETINGS: readonly CrossMeetingLinkedSummary[] = [];
 const SCOPE_SIGNATURE_CACHE_MAX = 200;
 
@@ -168,7 +178,7 @@ export function MeetingMemoryTimelineCard({
         limit: MEETING_MEMORY_REEL_LIMIT,
       },
     }),
-    ...READ_ONCE,
+    ...REEL_QUERY_POLICY,
     enabled: secondaryEnabled,
   });
 

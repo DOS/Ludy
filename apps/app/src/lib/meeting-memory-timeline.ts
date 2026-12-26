@@ -226,6 +226,28 @@ const EN_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
   'blocked',
 ]);
 
+// Combined EN + VI negator/blocker sets so mixed Vietnamese-English quotes
+// (e.g. "Khách chưa approve", "Dự án không bị delay", "Không có blocker nào") are handled accurately.
+const EN_PLUS_ACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
+  ...EN_NEGATORS,
+  ...ACCENTED_VI_NEGATORS,
+]);
+
+const EN_PLUS_UNACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
+  ...EN_NEGATORS,
+  ...UNACCENTED_VI_NEGATORS,
+]);
+
+const EN_PLUS_ACCENTED_VI_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
+  ...EN_DECISION_BLOCKERS,
+  ...ACCENTED_VI_DECISION_BLOCKERS,
+]);
+
+const EN_PLUS_UNACCENTED_VI_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
+  ...EN_DECISION_BLOCKERS,
+  ...UNACCENTED_VI_DECISION_BLOCKERS,
+]);
+
 const CLAUSE_BREAK_TOKENS: ReadonlySet<string> = new Set([
   'nhưng',
   'but',
@@ -735,18 +757,31 @@ function isNegatedInWindow(
   tokens: readonly string[],
   matchStart: number,
   negators: ReadonlySet<string>,
-  allowContractionT: boolean,
+  options: {
+    readonly allowContractionT: boolean;
+    readonly scanClauseStart?: boolean | undefined;
+    readonly blockUnaccentedPendingPairs?: boolean | undefined;
+  },
 ): boolean {
-  const windowStart = Math.max(0, matchStart - NEGATION_WINDOW);
+  const windowStart = options.scanClauseStart ? 0 : Math.max(0, matchStart - NEGATION_WINDOW);
   for (let idx = windowStart; idx < matchStart; idx += 1) {
     const tok = tokens[idx]!;
     if (negators.has(tok)) return true;
     // Matches English contractions split at apostrophe (e.g. "haven't" -> ["haven", "t"], "can't" -> ["can", "t"]).
     if (
-      allowContractionT &&
+      options.allowContractionT &&
       tok === 't' &&
       idx > 0 &&
       tokens[idx - 1]!.endsWith('n')
+    ) {
+      return true;
+    }
+    // Unaccented pending-approval markers ("dang cho ...", "dang doi ...") anywhere earlier in the clause.
+    if (
+      options.blockUnaccentedPendingPairs &&
+      tok === 'dang' &&
+      idx + 1 < matchStart &&
+      (tokens[idx + 1] === 'cho' || tokens[idx + 1] === 'doi')
     ) {
       return true;
     }
@@ -760,8 +795,10 @@ function hasPositivePhraseInClauses(
   negators: ReadonlySet<string>,
   options: {
     readonly allowContractionT: boolean;
+    readonly scanClauseStart?: boolean | undefined;
     readonly ignoreWhenFollowedByNhat?: boolean | undefined;
     readonly blockPendingBeforePheDuyet?: boolean | undefined;
+    readonly blockUnaccentedPendingPairs?: boolean | undefined;
     readonly skipQuestions?: boolean | undefined;
     readonly viQuestionEndings?: ReadonlySet<string> | undefined;
   },
@@ -811,7 +848,7 @@ function hasPositivePhraseInClauses(
         ) {
           continue;
         }
-        if (!isNegatedInWindow(tokens, i, negators, options.allowContractionT)) {
+        if (!isNegatedInWindow(tokens, i, negators, options)) {
           return true;
         }
       }
@@ -846,7 +883,7 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
   const matchesRiskEn = hasPositivePhraseInClauses(
     enClauses,
     RISK_EN_TOKEN_PHRASES,
-    EN_NEGATORS,
+    accentedMode ? EN_PLUS_ACCENTED_VI_NEGATORS : EN_PLUS_UNACCENTED_VI_NEGATORS,
     { allowContractionT: true },
   );
   const matchesRiskVi = accentedMode
@@ -874,15 +911,26 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
   const matchesDecisionEn = hasPositivePhraseInClauses(
     enClauses,
     DECISION_EN_TOKEN_PHRASES,
-    EN_DECISION_BLOCKERS,
-    { allowContractionT: true, skipQuestions: true, viQuestionEndings: questionEndings },
+    accentedMode ? EN_PLUS_ACCENTED_VI_DECISION_BLOCKERS : EN_PLUS_UNACCENTED_VI_DECISION_BLOCKERS,
+    {
+      allowContractionT: true,
+      scanClauseStart: true,
+      blockUnaccentedPendingPairs: !accentedMode,
+      skipQuestions: true,
+      viQuestionEndings: questionEndings,
+    },
   );
   const matchesDecisionVi = accentedMode
     ? hasPositivePhraseInClauses(
         accentedClauses,
         DECISION_ACCENTED_TOKEN_PHRASES,
         ACCENTED_VI_DECISION_BLOCKERS,
-        { allowContractionT: false, skipQuestions: true, viQuestionEndings: ACCENTED_VI_QUESTION_ENDINGS },
+        {
+          allowContractionT: false,
+          scanClauseStart: true,
+          skipQuestions: true,
+          viQuestionEndings: ACCENTED_VI_QUESTION_ENDINGS,
+        },
       )
     : hasPositivePhraseInClauses(
         asciiClauses,
@@ -890,7 +938,9 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
         UNACCENTED_VI_DECISION_BLOCKERS,
         {
           allowContractionT: false,
+          scanClauseStart: true,
           blockPendingBeforePheDuyet: true,
+          blockUnaccentedPendingPairs: true,
           skipQuestions: true,
           viQuestionEndings: UNACCENTED_VI_QUESTION_ENDINGS,
         },
@@ -970,6 +1020,90 @@ function signalSortRank(entry: MeetingMemoryTimelineEntry): number {
   return 3;
 }
 
+/**
+ * Produces a compact excerpt (<= `maxChars`) guaranteed to keep the matched `signal` visible
+ * when a long quote (> `maxChars`, up to 500 chars) matches past the truncation boundary.
+ */
+function sanitizeQuoteExcerptForSignal(
+  raw: string | null | undefined,
+  signal: MeetingMemorySignalKind,
+  maxChars = QUOTE_MAX_CHARS,
+): string {
+  const full = sanitizeRollupText(raw);
+  if (full === '' || UUID_RE.test(full)) return '';
+  if (full.length <= maxChars) return full;
+
+  const prefix = sanitizeQuoteExcerpt(full, maxChars);
+  if (prefix !== '' && matchHighlightSignals(prefix).includes(signal)) {
+    return prefix;
+  }
+
+  const bodyBudget = Math.max(16, maxChars - 6);
+  let clauseStart = 0;
+  let matchedOffset = -1;
+  for (let i = 0; i <= full.length; i += 1) {
+    const atEnd = i === full.length;
+    if (!atEnd && !isClauseBoundaryChar(full.charCodeAt(i))) continue;
+    const slice = full.slice(clauseStart, i).trim();
+    if (slice !== '' && matchHighlightSignals(slice).includes(signal)) {
+      matchedOffset = clauseStart;
+      break;
+    }
+    clauseStart = i + 1;
+  }
+
+  // If the matched clause itself is wider than bodyBudget (or quote is unpunctuated),
+  // slide overlapping half-window slices to locate where the matched signal actually sits.
+  const windowFitsMatch =
+    matchedOffset > 0 &&
+    matchHighlightSignals(full.slice(matchedOffset, Math.min(full.length, matchedOffset + bodyBudget))).includes(
+      signal,
+    );
+  if (!windowFitsMatch) {
+    const step = Math.max(16, Math.floor(bodyBudget / 2));
+    const searchStart = Math.max(step, matchedOffset > 0 ? matchedOffset + step : step);
+    for (let pos = searchStart; pos < full.length; pos += step) {
+      const candidate = full.slice(pos, Math.min(full.length, pos + bodyBudget));
+      if (matchHighlightSignals(candidate).includes(signal)) {
+        matchedOffset = pos;
+        break;
+      }
+    }
+  }
+
+  if (matchedOffset <= 0) return prefix;
+
+  let start = matchedOffset;
+  if (start > 0 && full.charCodeAt(start - 1) !== 0x20) {
+    const nextSpace = full.indexOf(' ', start);
+    if (nextSpace !== -1 && nextSpace < full.length - 1) {
+      const shifted = full.slice(nextSpace + 1, Math.min(full.length, nextSpace + 1 + bodyBudget));
+      if (matchHighlightSignals(shifted).includes(signal)) {
+        start = nextSpace + 1;
+      }
+    }
+  }
+  while (start < full.length && full.charCodeAt(start) === 0x20) {
+    start += 1;
+  }
+
+  const end = Math.min(full.length, start + bodyBudget);
+  let slice = full.slice(start, end).trim();
+  if (end < full.length && full.charCodeAt(end) !== 0x20) {
+    const lastSpace = slice.lastIndexOf(' ');
+    if (lastSpace > Math.floor(bodyBudget / 2)) {
+      const trimmedEnd = slice.slice(0, lastSpace).trim();
+      if (matchHighlightSignals(trimmedEnd).includes(signal)) {
+        slice = trimmedEnd;
+      }
+    }
+  }
+  if (slice === '') return prefix;
+  const lead = start > 0 ? '...' : '';
+  const tail = end < full.length ? '...' : '';
+  return `${lead}${slice}${tail}`;
+}
+
 /** Builds the deterministic Meeting Memory & Risk/Pricing Timeline model from loaded queries. */
 export function buildMeetingMemoryTimeline(
   input: BuildMeetingMemoryTimelineInput,
@@ -1041,12 +1175,15 @@ export function buildMeetingMemoryTimeline(
       if (seenHighlightIds.has(highlightId)) continue;
       seenHighlightIds.add(highlightId);
 
-      const excerpt = sanitizeQuoteExcerpt(item.quote, QUOTE_MAX_CHARS);
-      if (excerpt === '') continue;
+      const fullQuote = sanitizeRollupText(item.quote);
+      if (fullQuote === '' || UUID_RE.test(fullQuote)) continue;
 
-      const signals = matchHighlightSignals(item.quote);
+      const signals = matchHighlightSignals(fullQuote);
       const signal = signals[0] ?? null;
       if (signal === null) continue;
+
+      const excerpt = sanitizeQuoteExcerptForSignal(fullQuote, signal, QUOTE_MAX_CHARS);
+      if (excerpt === '') continue;
 
       const rawStart = item.startSeconds;
       const startSeconds =
@@ -1064,6 +1201,7 @@ export function buildMeetingMemoryTimeline(
       const speakerLabel = sanitizeSafeLabel(item.speakerLabel, SPEAKER_MAX_CHARS);
 
       if (signals.includes('decision')) {
+        decisionDedupKeys.add(`${meetingId}\u0000${normalizeDedupText(fullQuote)}`);
         decisionDedupKeys.add(`${meetingId}\u0000${normalizeDedupText(excerpt)}`);
       }
 

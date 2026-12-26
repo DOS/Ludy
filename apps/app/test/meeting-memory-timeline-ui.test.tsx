@@ -913,5 +913,51 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(openTruncMount.container.querySelector('[data-testid="meeting-memory-open-truncated-notice"]')).toBeNull();
     await click(openTruncMount.container.querySelector('[data-testid="meeting-memory-filter-open"]'));
     expect(openTruncMount.container.querySelector('[data-testid="meeting-memory-open-truncated-notice"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 8. Redaction/highlight-removal safety: remounting with unchanged linkedMeetings immediately
+    // refetches highlight.listReel (staleTime: 0, gcTime: 0) so redacted quotes never persist in cache.
+    state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
+    seedDealFixtures();
+    let redacted = false;
+    state.byTargetImpl = async () => [makeTargetMeeting(MEETING_1, 'Họp đàm phán', '2026-12-20T03:00:00.000Z')];
+    state.listReelImpl = async () => ({
+      truncated: false,
+      items: redacted
+        ? []
+        : [
+            {
+              highlightId: HL_PRICING,
+              meetingId: MEETING_1,
+              meetingTitle: 'Họp đàm phán',
+              meetingStartedAt: '2026-12-20T03:00:00.000Z',
+              startSeconds: 60,
+              endSeconds: 70,
+              clipEndSeconds: 75,
+              quote: 'Báo giá bí mật chưa che 500 triệu',
+              speakerLabel: 'Anh Bình',
+              captionSegments: [],
+              mine: true,
+              markedBy: null,
+              hasAudio: true,
+              hasVideo: false,
+              durationSeconds: 900,
+            },
+          ],
+    });
+    const beforeRedact = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(beforeRedact.container.textContent).toContain('Báo giá bí mật chưa che 500 triệu');
+    await domHarness.teardownScopedDom();
+
+    // Simulate user jumping to [mm:ss], redacting/removing the highlight, and navigating back immediately.
+    redacted = true;
+    const afterRedact = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(afterRedact.container.textContent).not.toContain('Báo giá bí mật chưa che 500 triệu');
+    expect(afterRedact.container.querySelector('[data-testid="meeting-memory-kpi-pricing"]')?.textContent).toContain('Giá: 0');
   });
 });
