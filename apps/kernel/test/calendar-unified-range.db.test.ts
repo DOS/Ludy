@@ -400,7 +400,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
        VALUES ($1, $2, $3, '2027-01-02', 'holiday', 'Nghi cong ty dau nam', $4)`,
       [orgA, randomUUID(), orgALegalEntityId, users.owner],
     );
-    const holidayRes = await query('lan', {
+    const holidayRes = await query('owner', {
       from: '2026-12-31T17:00:00.000Z',
       to: '2027-01-05T17:00:00.000Z',
       timeZone: 'Asia/Ho_Chi_Minh',

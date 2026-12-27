@@ -847,8 +847,8 @@ describe('createHintBatcher', () => {
         },
       });
       const meKey = orpc.me.get.queryKey();
-      qc.setQueryData(calKey, {});
-      qc.setQueryData(meKey, {});
+      qc.setQueryData(calKey, {} as never);
+      qc.setQueryData(meKey, {} as never);
 
       await invalidateHint(qc, hint);
       expect(qc.getQueryState(calKey)?.isInvalidated, `${hint.type} calendar.unifiedRange`).toBe(true);

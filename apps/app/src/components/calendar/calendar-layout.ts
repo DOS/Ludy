@@ -295,7 +295,7 @@ export function visibleRangeForView(
   const startYmd = days[0]!;
   const endYmd = days[days.length - 1]!;
   const afterEndYmd = addDaysYmd(endYmd, 1);
-  // Keep range strictly <= 42 days (monthGridDays is 42 days: [startYmd, startYmd + 42d)).
+  // Preserve exact local midnight of the day after endYmd (42 local calendar days, which may be 1,009h across DST fall-back).
   const fromMs = localMidnightUtcMs(startYmd, timeZone);
   const toMs = localMidnightUtcMs(afterEndYmd, timeZone);
   return {
@@ -305,7 +305,7 @@ export function visibleRangeForView(
     endYmd,
     days,
     fromIso: new Date(fromMs).toISOString(),
-    toIso: new Date(Math.min(toMs, fromMs + 42 * 86_400_000)).toISOString(),
+    toIso: new Date(toMs).toISOString(),
   };
 }
 

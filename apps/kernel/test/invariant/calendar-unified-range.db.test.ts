@@ -93,7 +93,7 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     const ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { app: 'inv-app-pw', worker: 'inv-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
 
     const login = (role: 'app' | 'worker', password: string) => {
       const url = new URL(adminUrl);
@@ -101,8 +101,8 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
       url.password = password;
       return url.toString();
     };
-    const appPool = createDbPool({ connectionString: login('app', 'inv-app-pw'), max: 4 });
-    const workerPool = createDbPool({ connectionString: login('worker', 'inv-worker-pw'), max: 4 });
+    const appPool = createDbPool({ connectionString: login('app', 'test-app-pw'), max: 4 }, ids);
+    const workerPool = createDbPool({ connectionString: login('worker', 'test-worker-pw'), max: 4 }, ids);
     pools.push(appPool, workerPool);
 
     const allModules = [...MODULE_IDS];

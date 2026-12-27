@@ -418,7 +418,9 @@ export const zCalendarUnifiedRangeInput = z
     message: 'to must be after from',
     path: ['to'],
   })
-  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= CALENDAR_UNIFIED_MAX_DAYS * DAY_MS, {
+  // Allow +1 hour over CALENDAR_UNIFIED_MAX_DAYS * DAY_MS so a 42-day Month view crossing a DST fall-back
+  // transition (1,009 hours) preserves the full final local day without cutting off 23:00-24:00.
+  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= CALENDAR_UNIFIED_MAX_DAYS * DAY_MS + 3_600_000, {
     message: `a unified calendar range spans at most ${CALENDAR_UNIFIED_MAX_DAYS} days`,
     path: ['to'],
   });

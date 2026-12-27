@@ -209,8 +209,12 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         .where('a.user_id', '=', input.userId)
         .where('c.status', '=', 'active')
         .where('c.read_events', '=', true)
-        .where('a.starts_at', '<', input.to)
-        .where('a.ends_at', '>', input.from)
+        .where(
+          sql<boolean>`(
+            (a.all_day = false AND a.starts_at < ${input.to}::timestamptz AND a.ends_at > ${input.from}::timestamptz)
+            OR (a.all_day = true AND a.starts_at < (${input.to}::timestamptz + interval '1 day') AND a.ends_at > (${input.from}::timestamptz - interval '1 day'))
+          )`,
+        )
         .orderBy('a.starts_at', 'asc')
         .orderBy('a.id', 'asc')
         .limit(input.limit)
@@ -317,21 +321,30 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
 
     const linkedMeetingIds = new Set<string>();
     const items: CalendarGridItem[] = [];
+    const rangeFromMs = input.from.getTime();
+    const rangeToMs = input.to.getTime();
 
     for (const row of dedupedAgenda) {
-      if (row.meeting_id) linkedMeetingIds.add(row.meeting_id);
       let startsAt: string;
       let endsAt: string;
       if (row.all_day) {
         const startYmd = new Date(row.starts_at).toISOString().slice(0, 10);
         const endYmd = new Date(row.ends_at).toISOString().slice(0, 10);
         const bounds = localAllDayBounds(input.timeZone, startYmd, endYmd);
+        const localStartMs = Date.parse(bounds.startsAt);
+        const localEndMs = Date.parse(bounds.endsAt);
+        // After converting UTC date-only midnights to viewer-local midnights, drop all-day rows that fall
+        // outside [input.from, input.to) so UTC+7 ranges never include the prior day's all-day event.
+        if (!Number.isFinite(localStartMs) || !Number.isFinite(localEndMs) || localEndMs <= rangeFromMs || localStartMs >= rangeToMs) {
+          continue;
+        }
         startsAt = bounds.startsAt;
         endsAt = bounds.endsAt;
       } else {
         startsAt = new Date(row.starts_at).toISOString();
         endsAt = new Date(row.ends_at).toISOString();
       }
+      if (row.meeting_id) linkedMeetingIds.add(row.meeting_id);
       const status =
         row.rsvp_status === 'tentative'
           ? 'tentative'

@@ -335,13 +335,13 @@ export function CalendarPage() {
             aria-label={t('title')}
             data-testid="calendar-view-switcher"
           >
-            <SegmentedControlItem value="day" data-testid="calendar-view-day">
+            <SegmentedControlItem value="day" className="max-md:min-h-11" data-testid="calendar-view-day">
               {t('views.day')}
             </SegmentedControlItem>
-            <SegmentedControlItem value="week" data-testid="calendar-view-week">
+            <SegmentedControlItem value="week" className="max-md:min-h-11" data-testid="calendar-view-week">
               {t('views.week')}
             </SegmentedControlItem>
-            <SegmentedControlItem value="month" data-testid="calendar-view-month">
+            <SegmentedControlItem value="month" className="max-md:min-h-11" data-testid="calendar-view-month">
               {t('views.month')}
             </SegmentedControlItem>
           </SegmentedControl>

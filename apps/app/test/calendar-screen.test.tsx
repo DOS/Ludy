@@ -179,7 +179,14 @@ describe('calendar-layout pure helpers (#13243)', () => {
 
     const month = visibleRangeForView('month', '2026-06-10', 'Asia/Ho_Chi_Minh');
     expect(month.days).toHaveLength(42);
-    expect(Date.parse(month.toIso) - Date.parse(month.fromIso)).toBeLessThanOrEqual(42 * 86_400_000);
+    expect(Date.parse(month.toIso) - Date.parse(month.fromIso)).toBeLessThanOrEqual(42 * 86_400_000 + 3_600_000);
+
+    // Nov 2026 in America/New_York crosses DST fall-back (42 local days = 1,009 hours); final local day must stay intact.
+    const dstMonth = visibleRangeForView('month', '2026-11-15', 'America/New_York');
+    expect(dstMonth.days).toHaveLength(42);
+    expect(dstMonth.startYmd).toBe('2026-10-26');
+    expect(dstMonth.endYmd).toBe('2026-12-06');
+    expect(Date.parse(dstMonth.toIso) - Date.parse(dstMonth.fromIso)).toBe(42 * 86_400_000 + 3_600_000);
   });
 
   it('packs overlapping timed events deterministically into side-by-side columns', () => {
