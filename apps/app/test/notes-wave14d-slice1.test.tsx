@@ -229,14 +229,18 @@ function seedNotesCache(): void {
 }
 
 describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode, and Right Inspector', () => {
-  it('enables full-bleed for /$slug/notes and preserves non-full-bleed routes', () => {
+  it('enables full-bleed for /$slug/notes and Teamwork list routes while preserving non-full-bleed routes', () => {
     expect(isFullBleedWorkspacePath('/demo/notes')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/notes/')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/notes/abc-123')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/my-work')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/projects')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/projects/p-1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/meetings')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/tasks/task-1')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/meetings/m-1')).toBe(false);
     expect(isFullBleedWorkspacePath('/demo/overview')).toBe(false);
-    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(false);
     expect(isFullBleedWorkspacePath('/demo/settings')).toBe(false);
   });
 

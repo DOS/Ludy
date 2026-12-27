@@ -95,7 +95,7 @@ export const globalEn: Dictionary = {
         ? {
             ...card,
             title: 'Built for global small teams',
-            body: `Global Mode unlocks all operational apps (CRM, Marketing, Teamwork, HR, eSign) and ${N.gm} immediately at signup. Multi-currency non-VND book-currency Finance is rolling out next.`,
+            body: `Global Mode unlocks all operational apps and ${N.gm} at signup; non-VND book-currency Finance is rolling out next.`,
           }
         : card,
     ),

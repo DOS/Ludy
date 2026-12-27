@@ -17,6 +17,7 @@ import {
   type AdsAdVariant,
   type AdsCallToAction,
   type AdsCampaignPlanDraft,
+  type AdsCreativeAssetView,
   type AdsLaunchObjectLevel,
   type AdsLaunchObjectView,
   type AdsLaunchView,
@@ -63,6 +64,9 @@ export interface VariantForm {
   headline: string;
   primaryText: string;
   callToAction: AdsCallToAction;
+  creativeAssetId?: string | undefined;
+  // `null` means explicitly detached (do not inherit campaign-level mediaFileId); `undefined` means inherit.
+  mediaFileId?: string | null | undefined;
 }
 export interface LocationForm {
   country: string;
@@ -146,7 +150,16 @@ export function planToForm(plan: AdsCampaignPlanDraft, provider?: string | null)
     pageConnectionId: plan.pageConnectionId ?? '',
     sourcePostId: plan.sourcePostId ?? '',
     mediaFileId: plan.mediaFileId ?? '',
-    variants: variants.length > 0 ? variants.map((v) => ({ headline: v.headline, primaryText: v.primaryText, callToAction: v.callToAction })) : base.variants,
+    variants:
+      variants.length > 0
+        ? variants.map((v) => ({
+            headline: v.headline,
+            primaryText: v.primaryText,
+            callToAction: v.callToAction,
+            ...(v.creativeAssetId ? { creativeAssetId: v.creativeAssetId } : {}),
+            ...(v.mediaFileId !== undefined ? { mediaFileId: v.mediaFileId } : {}),
+          }))
+        : base.variants,
   };
 }
 
@@ -211,6 +224,8 @@ export function formToPlan(form: CampaignForm, provider?: string | null): AdsCam
       headline: v.headline.trim(),
       primaryText: v.primaryText.trim(),
       callToAction: !rules.supportsCallToAction && !rules.callsToAction.includes(v.callToAction) ? defaultCallToAction(form.objective, provider) : v.callToAction,
+      ...(v.creativeAssetId ? { creativeAssetId: v.creativeAssetId } : {}),
+      ...(v.mediaFileId !== undefined ? { mediaFileId: v.mediaFileId } : {}),
     }));
   return {
     name: form.name.trim(),
@@ -349,6 +364,52 @@ export function formFromPost(start: PostStart, objective?: AdsObjective, provide
 // A new plan that starts on a day picked on the Social calendar (W5 slice 2, #6575): only the first day is filled in; the end, the budget and the rest are the
 // person's (or the AI coworker's), and the server checks the dates against the caps when it is saved.
 export const formForDay = (day: string, objective?: AdsObjective, provider?: string | null): CampaignForm => ({ ...emptyForm(objective, provider), startOn: day });
+
+// Seed a new campaign draft from a Creative Asset Studio item and selected copy variant (Wave K2, #13207).
+export function formFromCreative(
+  asset: AdsCreativeAssetView,
+  variantIndex: number,
+  objective?: AdsObjective,
+  provider?: string | null,
+): CampaignForm {
+  const form = emptyForm(objective, provider);
+  const rules = adProviderCampaignRules(provider);
+  const rawList =
+    asset.copyVariants.length > 0
+      ? asset.copyVariants
+      : [{ headline: asset.headline, primaryText: asset.primaryText, callToAction: asset.cta }];
+  const chosenIdx = variantIndex >= 0 && variantIndex < rawList.length ? variantIndex : 0;
+  const ordered = [rawList[chosenIdx]!, ...rawList.filter((_, i) => i !== chosenIdx)].slice(0, ADS_PLAN_LIMITS.variantsMax);
+  const variants: VariantForm[] = ordered.map((v) => {
+    let headline = cutAt(v.headline, rules.headlineHardMax ?? ADS_PLAN_LIMITS.headlineMax);
+    let primaryText = cutAt(v.primaryText, rules.primaryTextHardMax ?? ADS_PLAN_LIMITS.primaryTextMax);
+    if (rules.combinedTweetMax !== null && xTweetLength(headline, primaryText) > rules.combinedTweetMax) {
+      const budget = Math.max(2, rules.combinedTweetMax - xTweetLength('', ''));
+      const headlineCap = Math.max(1, Math.min(ADS_PLAN_LIMITS.headlineMax, budget - 1));
+      headline = cutAt(headline, headlineCap);
+      const primaryCap = Math.max(1, budget - [...headline.trim()].length);
+      primaryText = cutAt(primaryText, primaryCap);
+    }
+    const callToAction: AdsCallToAction =
+      rules.requiresFacebookPage && form.objective === 'messenger'
+        ? 'send_message'
+        : rules.callsToAction.includes(v.callToAction)
+          ? v.callToAction
+          : defaultCallToAction(form.objective, provider);
+    return {
+      headline,
+      primaryText,
+      callToAction,
+      ...(rules.supportsMedia ? { creativeAssetId: asset.id, mediaFileId: asset.fileId } : {}),
+    };
+  });
+  return {
+    ...form,
+    name: cutAt(ordered[0]?.headline || asset.headline, 60),
+    mediaFileId: rules.supportsMedia ? asset.fileId : '',
+    variants,
+  };
+}
 
 // ---- Words ----
 

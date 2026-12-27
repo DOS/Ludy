@@ -985,6 +985,10 @@ const schema = z.object({
   AI_BASE_URL: optional,
   AI_API_KEY: optional,
   AI_MODEL: optional,
+  // Optional OpenAI-compatible image generation model for Ads Creative Asset Studio (Wave K2, #13207); unset uses deterministic template visuals.
+  AI_IMAGE_MODEL: optional,
+  // Optional per-image price in the unit of AI_PRICE_* (default 0: counted, not priced).
+  AI_PRICE_IMAGE: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
   // The model takes images (#817): the composer may ask it for an image's alt text.
   AI_VISION: z.enum(['true', 'false']).default('false'),
   AI_STRUCTURED_OUTPUTS: z.enum(['true', 'false']).default('true'),

@@ -99,7 +99,7 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   if (!rules.objectives.includes(draft.objective)) {
     error('objective_unsupported', 'objective', { objective: draft.objective, provider: rules.platform });
   }
-  if (!rules.supportsMedia && draft.mediaFileId) {
+  if (!rules.supportsMedia && (draft.mediaFileId || (draft.variants ?? []).some((v) => v.mediaFileId || v.creativeAssetId))) {
     error('media_unsupported', 'mediaFileId', { provider: rules.platform });
   }
   if (rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
