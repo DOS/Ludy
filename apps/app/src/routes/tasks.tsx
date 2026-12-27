@@ -156,7 +156,7 @@ export function TasksPage() {
   }, [panel, perms.tasks, order, selected]);
 
   return (
-    <div>
+    <div className="px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="tasks-workspace">
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}

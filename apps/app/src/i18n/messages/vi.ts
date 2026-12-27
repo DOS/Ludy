@@ -42179,7 +42179,7 @@ export const vi = {
       wipBadge: '{count}/{limit}',
       wipExceededText: 'Vượt mức ({count}/{limit})',
       emptyColumn: 'Chưa có việc nào',
-      quickAddTrigger: '+ Thêm việc',
+      quickAddTrigger: 'Thêm việc',
       quickAddPlaceholder: 'Nhập tên việc, nhấn Enter để tạo',
       quickAddDue: 'Hạn (không bắt buộc)',
       quickAddAssignee: 'Giao cho',

@@ -42147,7 +42147,7 @@ export const en = {
       wipBadge: '{count}/{limit}',
       wipExceededText: 'Over limit ({count}/{limit})',
       emptyColumn: 'No tasks',
-      quickAddTrigger: '+ Add task',
+      quickAddTrigger: 'Add task',
       quickAddPlaceholder: 'Task title, press Enter to save',
       quickAddDue: 'Due date (optional)',
       quickAddAssignee: 'Assign to',

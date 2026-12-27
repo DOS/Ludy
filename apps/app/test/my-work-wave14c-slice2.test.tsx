@@ -193,12 +193,16 @@ function installMockStorageWindow(): Map<string, string> {
 }
 
 describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoist Table/List My Work', () => {
-  it('enables full-bleed for /$slug/my-work and preserves non-full-bleed routes', () => {
+  it('enables full-bleed for /$slug/my-work and Teamwork list routes while preserving non-full-bleed routes', () => {
     expect(isFullBleedWorkspacePath('/demo/my-work')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/my-work/')).toBe(true);
     expect(isFullBleedWorkspacePath('/demo/projects/p-1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/projects')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/meetings')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/tasks/t-1')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/meetings/m-1')).toBe(false);
     expect(isFullBleedWorkspacePath('/demo/overview')).toBe(false);
-    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(false);
     expect(isFullBleedWorkspacePath('/demo/settings')).toBe(false);
   });
 
