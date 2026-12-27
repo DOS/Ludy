@@ -281,6 +281,17 @@ function opensSentence(read: string): boolean {
   return true;
 }
 
+// True only when the previous fact ended a real sentence (at least two characters ending in "." or "。", not a bare "." fragment and not an "@"-token),
+// so gluing a sentence-opening next fact would create a false TLD ("xong." + "Ai" -> "xong.Ai") while split emails/domains such as
+// ["Gửi cho lan@a", "Cong", "ty", ".", "example"] or ["Xem acme", "corp", ".", " Vn nhé"] stay glued.
+function keepsSentenceSpace(joined: string, prevPart: string, nextOpens: boolean): boolean {
+  if (!nextOpens || prevPart.length < 2) return false;
+  const lastChar = prevPart.charCodeAt(prevPart.length - 1);
+  if (lastChar !== 0x2e && lastChar !== 0x3002) return false;
+  const tail = joined.slice(joined.lastIndexOf(' ') + 1);
+  return !tail.includes('@');
+}
+
 // One run of the neighbour rules. `raw`: glued joins read from stored facts (the pre-#9138 floor). `trimmed`: glued joins read from facts without their invisible/space edges. `spaced`: only the join with a space is read, never the glued join (the floor of a list whose facts all end in a space).
 type ReadVariant = 'raw' | 'trimmed' | 'spaced';
 
@@ -383,7 +394,9 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
           // ordinary sentence boundaries ("Đã chốt xong." + " Ai phụ trách?") do not glue into false domains ("xong.Ai").
           const trimmedGlued = members.reduce((joined, index, at) => {
             const part = edges[index] as string;
-            return at === 0 ? part : opensAt(index) ? `${joined} ${part}` : `${joined}${part}`;
+            if (at === 0) return part;
+            const prevPart = edges[members[at - 1] as number] as string;
+            return keepsSentenceSpace(joined, prevPart, opensAt(index)) ? `${joined} ${part}` : `${joined}${part}`;
           }, '');
           result = contact(spaced) || contact(trimmedGlued) || (link !== undefined && (linkOf(spaced) || linkOf(trimmedGlued)));
         } else {
@@ -488,5 +501,354 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
       }
     }
   }
+  holdSentSequence(reads, held, link);
   return held;
+}
+
+// The facts that are left are what the model is sent, one after the other in their sent form. The rules above read pairs and triples of neighbours, in rounds that stop (MAX_PASSES): a number or an address cut over four
+// facts or more, and an outer pair that only becomes neighbours once an inner pair is taken out for the fifth time, are not read. This last phase reads the whole sequence: it holds back every fact that is part of a
+// shortest run of facts that makes a contact detail (a run of any width), takes them out, and reads what is left again, until what is left holds none. It only adds to `held`: the earlier phases are its floor.
+// The work is bounded: the reads of the runs may add up to SEQUENCE_WORK_FACTOR times the text of the facts, and the rounds are at most SEQUENCE_ROUNDS_MAX; past either, every fact that is left is held back (a list
+// that nests contact details that deep, or that holds that many, is not one a person wrote).
+const SEQUENCE_ROUNDS_MAX = 6;
+const SEQUENCE_WORK_FACTOR = 40;
+const SEQUENCE_WORK_FLOOR = 20_000;
+
+class SequenceWorkExhausted extends Error {}
+
+// Which of `count` facts, in order, belong to a shortest run that `holds`: the runs are found from the left, each by two binary searches (the smallest end for a start, then the largest start for that end), and the next
+// search starts after the start of the run found. `holds(first, last)` reads the facts first..last joined; a run that holds still holds when it is made wider.
+function factsOfHoldingRuns(count: number, holds: (first: number, last: number) => boolean): boolean[] {
+  const flags = Array.from({ length: count }, () => false);
+  let from = 0;
+  while (from < count && holds(from, count - 1)) {
+    let low = from;
+    let high = count - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (holds(from, mid)) high = mid;
+      else low = mid + 1;
+    }
+    // The ends were found by halving: a read that does not agree (a rule that is not monotone) widens the run to what is left rather than looping or leaving it.
+    const last = holds(from, low) ? low : count - 1;
+    let start = from;
+    let top = last;
+    while (start < top) {
+      const mid = (start + top + 1) >> 1;
+      if (holds(mid, last)) start = mid;
+      else top = mid - 1;
+    }
+    const first = holds(start, last) ? start : from;
+    for (let k = first; k <= last; k += 1) flags[k] = true;
+    from = first + 1;
+  }
+  return flags;
+}
+
+// Two facts that sit side by side in what is sent can be two halves of one contact detail only when what is at the edge between them can be: a token (the last of the first fact, the first of the second) with a digit, an
+// at sign, a dot, a slash, a colon, a dash, a bracket, an equals sign or a plus in it, a non-ASCII/CJK/symbol numeral, a trailing scheme prefix or phone-context word, or two short tokens (a word cut in the middle: "cong" and "ty").
+// A run of facts that makes a contact detail therefore has such an edge at every junction inside it, so the sequence is read in the stretches of facts that are joined by such edges, and a list of ordinary sentences
+// (which end and start in long words) is not read at all.
+// Hermes-safe classifiers (no Unicode property escapes or lookbehinds).
+const FRAGMENT_EDGE = /[0-9@./:_=\\|()+[\]\u2010-\u2015\u2212\u3002-]/u;
+const SHORT_EDGE_TOKEN = 6;
+const NON_MONOTONE_WINDOW_MAX = 8;
+const SCHEME_TAIL_PREFIXES = ['https', 'http', 'htt', 'ht', 'ftp', 'ft', 'www', 'ww', 'mailto', 'mailt'] as const;
+const PHONE_CONTEXT_EDGE_WORDS: ReadonlySet<string> = new Set([
+  'whatsapp',
+  'telegram',
+  'hotline',
+  'messenger',
+  'facebook',
+  'dienthoai',
+  'telephone',
+  'telefon',
+  'lienhe',
+  'contact',
+  'mobile',
+  'didong',
+  'viber',
+  'wechat',
+  'kakao',
+  'skype',
+  'phone',
+  'zalo',
+]);
+
+function isNonAsciiNumeral(code: number): boolean {
+  return (
+    (code >= 0x0660 && code <= 0x0669) ||
+    (code >= 0x06f0 && code <= 0x06f9) ||
+    (code >= 0x07c0 && code <= 0x07c9) ||
+    (code >= 0x0966 && code <= 0x096f) ||
+    (code >= 0x09e6 && code <= 0x09ef) ||
+    (code >= 0x0a66 && code <= 0x0a6f) ||
+    (code >= 0x0ae6 && code <= 0x0aef) ||
+    (code >= 0x0b66 && code <= 0x0b6f) ||
+    (code >= 0x0be6 && code <= 0x0bef) ||
+    (code >= 0x0c66 && code <= 0x0c6f) ||
+    (code >= 0x0ce6 && code <= 0x0cef) ||
+    (code >= 0x0d66 && code <= 0x0d6f) ||
+    (code >= 0x0de6 && code <= 0x0def) ||
+    (code >= 0x0e50 && code <= 0x0e59) ||
+    (code >= 0x0ed0 && code <= 0x0ed9) ||
+    (code >= 0x0f20 && code <= 0x0f29) ||
+    (code >= 0x1040 && code <= 0x1049) ||
+    (code >= 0x1090 && code <= 0x1099) ||
+    (code >= 0x17e0 && code <= 0x17e9) ||
+    (code >= 0x1810 && code <= 0x1819) ||
+    (code >= 0x2460 && code <= 0x24ff) ||
+    (code >= 0x2776 && code <= 0x2793) ||
+    code === 0x3007 ||
+    (code >= 0x3280 && code <= 0x3289) ||
+    code === 0x4e00 ||
+    code === 0x4e03 ||
+    code === 0x4e09 ||
+    code === 0x4e5d ||
+    code === 0x4e8c ||
+    code === 0x4e94 ||
+    code === 0x516b ||
+    code === 0x516d ||
+    code === 0x56db ||
+    code === 0x96f6 ||
+    (code >= 0xff10 && code <= 0xff19) ||
+    (code >= 0x1d7ce && code <= 0x1d7ff) ||
+    code === 0x1f10b ||
+    code === 0x1f10c
+  );
+}
+
+function hasNonAsciiNumeral(token: string): boolean {
+  for (let i = 0; i < token.length; ) {
+    const code = token.codePointAt(i) as number;
+    if (isNonAsciiNumeral(code)) return true;
+    i += code > 0xffff ? 2 : 1;
+  }
+  return false;
+}
+
+function endsWithCutEdgeChar(flatNfkc: string): boolean {
+  if (flatNfkc.length === 0) return false;
+  const last = flatNfkc.charCodeAt(flatNfkc.length - 1);
+  if ((last >= 0x30 && last <= 0x39) || last === 0x40) return true;
+  let code = last;
+  if (last >= 0xdc00 && last <= 0xdfff && flatNfkc.length >= 2) {
+    const prev = flatNfkc.charCodeAt(flatNfkc.length - 2);
+    if (prev >= 0xd800 && prev <= 0xdbff) code = ((prev - 0xd800) << 10) + (last - 0xdc00) + 0x10000;
+  }
+  return isNonAsciiNumeral(code);
+}
+
+function hasSchemeOrPhoneEdge(token: string): boolean {
+  const lower = token.toLowerCase();
+  if (PHONE_CONTEXT_EDGE_WORDS.has(lower)) return true;
+  for (const prefix of SCHEME_TAIL_PREFIXES) {
+    if (lower.endsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function mayJoin(left: string, right: string): boolean {
+  const tail = left.slice(left.lastIndexOf(' ') + 1);
+  const space = right.indexOf(' ');
+  const head = space < 0 ? right : right.slice(0, space);
+  return (
+    FRAGMENT_EDGE.test(tail) ||
+    FRAGMENT_EDGE.test(head) ||
+    hasNonAsciiNumeral(tail) ||
+    hasNonAsciiNumeral(head) ||
+    hasSchemeOrPhoneEdge(tail) ||
+    (tail.length <= SHORT_EDGE_TOKEN && head.length <= SHORT_EDGE_TOKEN)
+  );
+}
+
+function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: ((text: string) => boolean) | undefined): void {
+  const total = reads.reduce((sum, read) => sum + read.length + 1, 0);
+  let work = SEQUENCE_WORK_FACTOR * (total + SEQUENCE_WORK_FLOOR);
+  for (let round = 0; round <= SEQUENCE_ROUNDS_MAX; round += 1) {
+    const sent = reads.flatMap((read, index) => (read === '' || held[index] === true ? [] : [index]));
+    if (sent.length < 2) return;
+    const trimmed = sent.map((index) => trimFactEdges(reads[index] as string));
+    // The stretches of facts that are joined by edges that may join them, two facts or more.
+    const stretches: Array<[number, number]> = [];
+    for (let at = 0; at + 1 < sent.length; ) {
+      let end = at;
+      while (end + 1 < sent.length && mayJoin(trimmed[end] as string, trimmed[end + 1] as string)) end += 1;
+      if (end > at) stretches.push([at, end]);
+      at = end + 1;
+    }
+    if (stretches.length === 0) return;
+    const opens = trimmed.map((part) => opensSentence(part));
+    const holds = (first: number, last: number): boolean => {
+      let runLen = 0;
+      for (let i = first; i <= last; i += 1) runLen += (reads[sent[i] as number] as string).length + 1;
+      work -= 3 * runLen;
+      if (work < 0) throw new SequenceWorkExhausted();
+      const spaced = sent
+        .slice(first, last + 1)
+        .map((index) => reads[index] as string)
+        .join(' ');
+      // Keep sentence-starting facts separated by a space only at genuine sentence boundaries ("Đã chốt xong." + "Ai phụ trách?"), matching `trimmed`.
+      const glued = trimmed.slice(first, last + 1).reduce((joined, part, at) => {
+        if (at === 0) return part;
+        const prevPart = trimmed[first + at - 1] as string;
+        return keepsSentenceSpace(joined, prevPart, opens[first + at] === true) ? `${joined} ${part}` : `${joined}${part}`;
+      }, '');
+      if (holdsContactDetail(spaced)) return true;
+      let gluedNfkc = glued;
+      if (glued !== spaced) {
+        if (holdsContactDetail(glued)) return true;
+        // The reads are flat and in NFKC already; the glued join is read again in NFKC only when joining changed it (a mark at the start of a fact joins the letter before it).
+        gluedNfkc = glued.normalize('NFKC');
+        if (gluedNfkc !== glued && holdsContactDetail(gluedNfkc)) return true;
+      }
+      if (holdsLink !== undefined) {
+        if (holdsLink(spaced)) return true;
+        if (glued !== spaced && (holdsLink(glued) || (gluedNfkc !== glued && holdsLink(gluedNfkc)))) return true;
+      }
+      return false;
+    };
+    let any = false;
+    try {
+      for (const [from, to] of stretches) {
+        const found = factsOfHoldingRuns(to - from + 1, (first, last) => holds(from + first, from + last));
+        // `factsOfHoldingRuns` assumes `holds` is monotone as a run widens, which fails when a glued trailing fragment mutates a bare domain ending
+        // (e.g. ["Xem 360", ".", "v", "n", "2 đơn hàng"] -> "360.vn2"). Scan bounded sub-windows (width 2..NON_MONOTONE_WINDOW_MAX) only inside maximal
+        // glued runs where consecutive facts concatenate without a sentence space (zero extra work on ordinary sentence stretches like #9170).
+        for (let runStart = from; runStart <= to; ) {
+          let runEnd = runStart;
+          let accJoined = trimmed[runStart] as string;
+          while (runEnd + 1 <= to) {
+            const nextPart = trimmed[runEnd + 1] as string;
+            if (keepsSentenceSpace(accJoined, trimmed[runEnd] as string, opens[runEnd + 1] === true)) break;
+            accJoined = `${accJoined}${nextPart}`;
+            runEnd += 1;
+          }
+          const runLen = runEnd - runStart + 1;
+          if (runLen >= 2) {
+            const maxWidth = Math.min(NON_MONOTONE_WINDOW_MAX, runLen);
+            for (let width = 2; width <= maxWidth; width += 1) {
+              for (let start = runStart; start + width - 1 <= runEnd; start += 1) {
+                let anyFlagged = false;
+                for (let k = start; k < start + width; k += 1) {
+                  if (found[k - from] === true) {
+                    anyFlagged = true;
+                    break;
+                  }
+                }
+                if (anyFlagged) continue;
+                if (holds(start, start + width - 1)) {
+                  for (let k = start; k < start + width; k += 1) found[k - from] = true;
+                }
+              }
+            }
+          }
+          runStart = runEnd + 1;
+        }
+        // Still holding after the last round: hold what is left of the stretch.
+        if (found.includes(true) && round === SEQUENCE_ROUNDS_MAX) {
+          for (let at = from; at <= to; at += 1) held[sent[at] as number] = true;
+          any = true;
+          continue;
+        }
+        found.forEach((flag, offset) => {
+          if (flag) held[sent[from + offset] as number] = true;
+        });
+        if (found.includes(true)) any = true;
+      }
+    } catch (error) {
+      if (!(error instanceof SequenceWorkExhausted)) throw error;
+      for (const index of sent) held[index] = true;
+      return;
+    }
+    if (!any) return;
+  }
+}
+
+/**
+ * The facts of a list that a cap cut, without the end that may be the first pieces of a contact detail whose other pieces were cut off (#9150): the last two facts, and then the facts at the end that end in a digit or an
+ * at sign. They are taken out AFTER the guard has read all the facts that were kept, so that what is held for what stands next to it is held first. `textOf` gives the text of an item.
+ */
+export function leaveOutCutEdge<T>(items: readonly T[], textOf: (item: T) => string): T[] {
+  if (!Array.isArray(items) || items.length <= 2) return [];
+  if (typeof textOf !== 'function') return [];
+  const kept = items.slice(0, items.length - 2);
+  while (kept.length > 0) {
+    const raw = textOf(kept[kept.length - 1] as T);
+    if (typeof raw === 'string' && !endsWithCutEdgeChar(factFlat(raw).normalize('NFKC'))) break;
+    kept.pop();
+  }
+  return kept;
+}
+
+/**
+ * The facts of several lists (the meetings of one feature, each already read on its own by `factsHeldBack`), taken in rounds (the first fact of each list, then the second of each, and so on) up to `max`, as the
+ * model is sent them one after the other, and read again as ONE sequence in that order: the last fact of one meeting sits beside the first of the next, so a number or an address cut across two meetings is only seen
+ * here (#9150). A fact the sequence holds back is taken out of its list (and that list is re-checked on its own in case two remaining facts of the same meeting became newly adjacent) and the rounds are taken again,
+ * since the facts after it move up (and new ones may now fit under `max`); this goes on until the sequence holds nothing, in at most SENT_ROUNDS_MAX turns, and past that no fact is given. `text` is the fact in the
+ * form that is sent. It only takes facts out: what each list's own read held back is not here to begin with.
+ */
+const SENT_ROUNDS_MAX = 6;
+export function sentInRounds<T extends { text: string }>(
+  lists: ReadonlyArray<readonly T[]>,
+  max: number,
+  perListMax: number,
+  hold: FactHold = {},
+): Array<{ list: number; entry: T }> {
+  if (!Array.isArray(lists) || typeof max !== 'number' || !Number.isFinite(max) || typeof perListMax !== 'number' || !Number.isFinite(perListMax)) return [];
+  const maxCount = Math.floor(max);
+  const perList = Math.floor(perListMax);
+  if (maxCount <= 0 || perList <= 0) return [];
+  const safeLists = lists.map((list) => (Array.isArray(list) ? list : []));
+  const gone = safeLists.map(() => new Set<number>());
+  // Prefix flattened line entries with a leading space when re-running `factsHeldBack` so the pre-#9138 `raw` floor does not glue two separate meetings' sentence boundaries ("Đã chốt xong." + "Ai phụ trách?" -> "xong.Ai"),
+  // while `trimmed`, `spaced`, and `holdSentSequence` still catch every real split contact detail or bare link.
+  const asSeparatedText = (entry: T): string =>
+    entry !== null && typeof entry === 'object' && typeof entry.text === 'string' ? ` ${entry.text}` : (null as unknown as string);
+  const take = (): Array<{ list: number; at: number; entry: T }> => {
+    const left = safeLists.map((list, index) =>
+      list.flatMap((entry, at) => (gone[index]?.has(at) === true ? [] : [{ at, entry }])),
+    );
+    const out: Array<{ list: number; at: number; entry: T }> = [];
+    for (let round = 0; out.length < maxCount && round < perList; round += 1) {
+      for (let index = 0; index < left.length; index += 1) {
+        const next = left[index]?.[round];
+        if (next !== undefined && out.length < maxCount) out.push({ list: index, at: next.at, entry: next.entry });
+      }
+    }
+    return out;
+  };
+  for (let round = 0; round <= SENT_ROUNDS_MAX; round += 1) {
+    const sent = take();
+    if (sent.length === 0) return [];
+    const held = factsHeldBack(
+      sent.map(({ entry }) => asSeparatedText(entry)),
+      hold,
+    );
+    if (!held.includes(true)) return sent.map(({ list, entry }) => ({ list, entry }));
+    // Still holding after the last round: give nothing.
+    if (round === SENT_ROUNDS_MAX) return [];
+    const changed = new Set<number>();
+    sent.forEach(({ list, at }, index) => {
+      if (held[index] === true) {
+        gone[list]?.add(at);
+        changed.add(list);
+      }
+    });
+    // Removing a fact from a meeting can make two remaining facts of that same meeting newly adjacent even when interleaved rounds place other meetings between them.
+    for (const listIndex of changed) {
+      const remaining = (safeLists[listIndex] ?? []).flatMap((entry, at) =>
+        gone[listIndex]?.has(at) === true ? [] : [{ at, entry }],
+      );
+      if (remaining.length < 2) continue;
+      const listHeld = factsHeldBack(
+        remaining.map(({ entry }) => asSeparatedText(entry)),
+        hold,
+      );
+      remaining.forEach(({ at }, idx) => {
+        if (listHeld[idx] === true) gone[listIndex]?.add(at);
+      });
+    }
+  }
+  return [];
 }

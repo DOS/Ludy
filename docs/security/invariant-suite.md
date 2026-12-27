@@ -462,6 +462,8 @@ One bullet for each invariant file, in the order they were added: a pull request
 
 **Shared meeting fact guard edge trimming and 3-run union (Refs #9138, #9139).** Self-contained must-hold security cases in `packages/kernel-contract/test/invariant/meeting-fact-guard-edges-core.test.ts` pin Hermes-safe `trimFactEdges` (stripping spaces, controls, format/BiDi chars, invisible fillers, variation selectors, lone surrogates, and astral Unicode Tags without splitting valid surrogate pairs), split-domain and split-phone holds across edge characters, monotonic preservation of the pre-#9138 floor, and post-union survivor neighbour re-checks so a link or contact detail exposed across dropped union gaps cannot reach the model.
 
+**Shared meeting fact guard whole-sequence phase, cut-edge trimming, and cross-meeting rounds (Refs #9150, #9154).** Self-contained must-hold security cases in `packages/kernel-contract/test/invariant/meeting-fact-guard-sequence-core.test.ts` pin deep nested-layer holds beyond `MAX_PASSES` (G1), multi-fact splits over four or more facts (G2), sent-form joins when truncation exposes a contact detail past 300 characters (G3), post-guard `leaveOutCutEdge` trimming on capped meetings in customer voice and project status (G4), cross-meeting `sentInRounds` checks (G5), and fail-closed round/work-budget bounds.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:
