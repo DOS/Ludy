@@ -303,17 +303,42 @@ export function buildStagedAllowanceUpsert(args: {
 }
 
 /**
- * Replaces any existing staged allowance entry targeting the same `allowanceId` or (for non-`other`
- * codes) the same allowance `code`, preventing `HR_ALLOWANCE_DUPLICATE_ACTIVE` / `HR_ALLOWANCE_CONFLICT`.
+ * Formats a canonical allowance/bonus money string (capped at 2 decimals by contract) for edit inputs,
+ * stripping all-zero trailing decimals beyond 2 dp (e.g. KWD `'50.000'` -> `'50'`, `'50.250'` -> `'50.25'`,
+ * CLF `'50.0000'` -> `'50'`) while preserving non-zero extra digits so inline validation flags them
+ * instead of silently rounding.
+ */
+export function formatAllowanceAmountForEdit(
+  value: string | null | undefined,
+  locale: Locale,
+  currency: string,
+): string {
+  const formatted = formatHrCanonicalForLocale(value, locale, currency);
+  if (!formatted) return '';
+  const maxDecimals = Math.min(hrCurrencyMinorUnits(currency), 2);
+  const canonical = locale === 'vi' ? formatted.replace(',', '.') : formatted;
+  if (!/^\d+(?:\.\d+)?$/.test(canonical)) return formatted;
+  const dotIdx = canonical.indexOf('.');
+  if (dotIdx === -1) return formatted;
+  const intPart = canonical.slice(0, dotIdx);
+  const fracPart = canonical.slice(dotIdx + 1);
+  if (fracPart.length <= maxDecimals) return formatted;
+  if (!/^0+$/.test(fracPart.slice(maxDecimals))) return formatted;
+  const trimmedFrac = fracPart.slice(0, maxDecimals).replace(/0+$/, '');
+  const result = trimmedFrac.length > 0 ? `${intPart}.${trimmedFrac}` : intPart;
+  return locale === 'vi' ? result.replace('.', ',') : result;
+}
+
+/**
+ * Replaces any existing staged allowance entry targeting the same non-`other` upsert `code` or
+ * the same `allowanceId`, preventing `HR_ALLOWANCE_DUPLICATE_ACTIVE` / `HR_ALLOWANCE_CONFLICT`
+ * when re-coding an existing allowance into another non-`other` code.
  */
 export function mergeStagedAllowanceChange(
   prev: readonly HrPerformanceCompAllowanceChange[],
   next: HrPerformanceCompAllowanceChange,
 ): HrPerformanceCompAllowanceChange[] {
   const sameTarget = (existing: HrPerformanceCompAllowanceChange): boolean => {
-    if (next.allowanceId && existing.allowanceId) {
-      return existing.allowanceId === next.allowanceId;
-    }
     if (
       next.op === 'upsert' &&
       existing.op === 'upsert' &&
@@ -321,6 +346,9 @@ export function mergeStagedAllowanceChange(
       existing.code === next.code
     ) {
       return true;
+    }
+    if (next.allowanceId && existing.allowanceId) {
+      return existing.allowanceId === next.allowanceId;
     }
     return false;
   };
@@ -1231,6 +1259,7 @@ export function HrPerformanceCompWorkbench({
   const effectiveAddendum = withAddendum && addendumAllowed;
 
   const allowAmountNorm = normalizePositiveMoneyInput(allowAmountRaw, currency, locale);
+  const allowAmountInvalid = allowAmountRaw.trim() !== '' && allowAmountNorm === null;
   const stagedCandidate = buildStagedAllowanceUpsert({
     allowanceId: allowEditingId,
     code: allowCode,
@@ -1682,8 +1711,8 @@ export function HrPerformanceCompWorkbench({
                                     setAllowCode(a.code);
                                     setAllowBasis(a.calcBasis);
                                     setAllowLabel(a.label);
-                                    setAllowAmountRaw(formatHrCanonicalForLocale(a.amount, locale, activeParticipant.currency));
-                                    setAllowExemptRaw(formatHrCanonicalForLocale(a.taxExemptAmount, locale, activeParticipant.currency));
+                                    setAllowAmountRaw(formatAllowanceAmountForEdit(a.amount, locale, activeParticipant.currency));
+                                    setAllowExemptRaw(formatAllowanceAmountForEdit(a.taxExemptAmount, locale, activeParticipant.currency));
                                     setAllowCapDaysRaw(a.prorateCapDays ?? '');
                                     setAllowNamedInContract(a.namedInContract);
                                     setAllowEffectiveTo(a.effectiveTo ?? '');
@@ -1767,7 +1796,10 @@ export function HrPerformanceCompWorkbench({
                             className={`${TARGET} tabular-nums`}
                             inputMode="decimal"
                             value={allowAmountRaw}
+                            aria-invalid={allowAmountInvalid || undefined}
+                            aria-describedby={allowAmountInvalid ? `${id}-allow-amt-err` : undefined}
                             onChange={(ev) => setAllowAmountRaw(sanitizeHrMoneyInput(ev.target.value))}
+                            data-testid="hr-perf-comp-allow-amount"
                           />
                         </div>
                       </div>
@@ -1832,6 +1864,9 @@ export function HrPerformanceCompWorkbench({
                           {allowEditingId ? t('allowances.updateStageBtn') : t('allowances.addStageBtn')}
                         </Button>
                       </div>
+                      {allowAmountInvalid && (
+                        <ErrorText id={`${id}-allow-amt-err`}>{t('fields.invalidAmount')}</ErrorText>
+                      )}
                       {allowExemptInvalid && <ErrorText>{t('allowances.invalidExempt')}</ErrorText>}
                       {allowCapDaysInvalid && <ErrorText>{t('allowances.invalidCapDays')}</ErrorText>}
                       {allowDateRangeInvalid && <ErrorText>{t('allowances.invalidDateRange')}</ErrorText>}

@@ -1994,7 +1994,7 @@ export async function loadPerformanceCompTodayWatchSignals(
     SELECT
       pg_catalog.count(*) FILTER (WHERE c.status = 'pending_approval')::int AS pending_proposals,
       pg_catalog.count(*) FILTER (
-        WHERE c.status IN ('pending_approval', 'scheduled')
+        WHERE c.status = 'scheduled'
           AND c.contract_addendum_id IS NOT NULL
           AND a.status IS DISTINCT FROM 'voided'
           AND (a.esign_status IS NULL OR a.esign_status = 'pending_sign')
