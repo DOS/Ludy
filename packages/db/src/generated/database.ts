@@ -6095,6 +6095,9 @@ export interface HrEmployeeCertificateTable {
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   revoked_by: string | null;
   revoke_reason: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   record_kind: Generated<string>;
   skill_area: string | null;
   proficiency_level: string | null;
@@ -6102,9 +6105,6 @@ export interface HrEmployeeCertificateTable {
   completion_status: Generated<string>;
   is_mandatory: Generated<boolean>;
   file_id: string | null;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_hr.employee_document */

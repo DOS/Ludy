@@ -113,15 +113,9 @@ function formatPct(numerator: number, denominator: number): string {
   return new Decimal(numerator).div(denominator).mul(100).toDecimalPlaces(1).toFixed(1);
 }
 
-function slugifySkillArea(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/gu, '')
-    .replace(/[^a-z0-9]+/gu, '_')
-    .replace(/^_+|_+$/gu, '')
-    .slice(0, 64) || 'custom';
+function skillColumnKey(value: string): string {
+  const normalized = value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  return `skill:${normalized || 'custom'}`;
 }
 
 function categoryLabel(category: HrCertificateCategory, language: 'vi' | 'en'): string {
@@ -459,7 +453,11 @@ export const certificateList = defineQuery({
       q = q.where('c.skill_area', '=', input.skillArea);
     }
     if (input.missingEvidenceOnly) {
-      q = q.where('c.file_id', 'is', null);
+      q = q
+        .where('c.file_id', 'is', null)
+        .where((eb) =>
+          eb.or([eb('c.is_mandatory', '=', true), eb('c.record_kind', '=', 'certificate')]),
+        );
     }
 
     const rows = await q
@@ -848,8 +846,9 @@ export const certificateRenew = defineCommand({
     const nextExpiresOn = input.expiresOn ?? null;
     assertValidExpiryBounds(input.issuedOn, nextExpiresOn);
 
-    const nextFileId = input.fileId !== undefined ? input.fileId : existing.file_id;
-    if (input.fileId !== undefined) {
+    // Require explicit evidence file on renewal instead of silently reusing a superseded file.
+    const nextFileId = input.fileId !== undefined ? input.fileId : null;
+    if (nextFileId !== null) {
       await assertFileExistsInOrg(ctx, nextFileId);
     }
 
@@ -1181,10 +1180,23 @@ export const certificateSkillsMatrix = defineQuery({
       certQ = certQ.where('c.is_mandatory', '=', true);
     }
 
-    const [activeEmps, certRows] = await Promise.all([
-      empQ.orderBy('e.display_name', 'asc').orderBy('e.id', 'asc').limit(500).execute(),
-      certQ.orderBy(sql`c.expires_on ASC NULLS LAST`).orderBy('c.id', 'asc').limit(2000).execute(),
-    ]);
+    const activeEmps = await empQ
+      .orderBy('e.display_name', 'asc')
+      .orderBy('e.id', 'asc')
+      .limit(500)
+      .execute();
+
+    const activeEmpIds = activeEmps.map((e) => e.id);
+    const certRows =
+      activeEmpIds.length === 0
+        ? []
+        : await certQ
+            .select('c.issued_on')
+            .where('c.employee_id', 'in', activeEmpIds)
+            .orderBy(sql`c.expires_on ASC NULLS LAST`)
+            .orderBy('c.id', 'asc')
+            .limit(2000)
+            .execute();
 
     const columnDefs = new Map<
       string,
@@ -1206,7 +1218,7 @@ export const certificateSkillsMatrix = defineQuery({
 
     for (const r of certRows) {
       const skillArea = r.skill_area?.trim() || null;
-      const colKey = skillArea ? `skill:${slugifySkillArea(skillArea)}` : `cat:${r.category}`;
+      const colKey = skillArea ? skillColumnKey(skillArea) : `cat:${r.category}`;
       const existingCol = columnDefs.get(colKey);
       if (!existingCol) {
         columnDefs.set(colKey, {
@@ -1230,6 +1242,8 @@ export const certificateSkillsMatrix = defineQuery({
         missingEvidenceCount += 1;
       }
 
+      const issuedOn = iso(r.issued_on);
+      const isNotYetEffective = issuedOn > orgCtx.asOfDate;
       const expiresOn = r.expires_on === null ? null : iso(r.expires_on);
       const { expiryState, daysRemaining } = computeCertificateExpiryState(
         'valid',
@@ -1238,15 +1252,17 @@ export const certificateSkillsMatrix = defineQuery({
         r.renewal_reminder_days,
       );
 
-      if (daysRemaining !== null && daysRemaining < 0 && r.is_mandatory) {
-        expiredMandatoryCount += 1;
-      }
-      if (daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 30) {
-        expiring30dCount += 1;
+      if (r.completion_status === 'completed' && !isNotYetEffective) {
+        if (daysRemaining !== null && daysRemaining < 0 && r.is_mandatory) {
+          expiredMandatoryCount += 1;
+        }
+        if (daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 30) {
+          expiring30dCount += 1;
+        }
       }
 
       let status: HrSkillsMatrixCellStatus;
-      if (r.completion_status === 'enrolled') {
+      if (r.completion_status === 'enrolled' || isNotYetEffective) {
         status = 'enrolled';
       } else if (r.completion_status === 'in_progress') {
         status = 'in_progress';
@@ -1292,7 +1308,6 @@ export const certificateSkillsMatrix = defineQuery({
           empCells.set(colKey, {
             ...candidate,
             isMandatory: candidate.isMandatory || prev.isMandatory,
-            hasEvidenceFile: candidate.hasEvidenceFile || prev.hasEvidenceFile,
           });
         } else if (candidate.isMandatory && !prev.isMandatory) {
           empCells.set(colKey, { ...prev, isMandatory: true });
@@ -1500,6 +1515,7 @@ export const certificateComplianceSource = defineQuery({
           'c.is_mandatory',
           'c.file_id',
           'c.title',
+          'c.issued_on',
           'c.expires_on',
         ])
         .where('c.org_id', '=', ctx.orgId)
@@ -1511,7 +1527,7 @@ export const certificateComplianceSource = defineQuery({
           input.legalEntityId ? eb('c.legal_entity_id', '=', input.legalEntityId) : eb.val(true),
         )
         .orderBy(sql`c.expires_on ASC NULLS LAST`)
-        .limit(500)
+        .limit(2000)
         .execute(),
     ]);
 
@@ -1549,7 +1565,7 @@ export const certificateComplianceSource = defineQuery({
       }
 
       const skillArea = cert.skill_area?.trim() || null;
-      const colKey = skillArea ? `skill:${slugifySkillArea(skillArea)}` : `cat:${cert.category}`;
+      const colKey = skillArea ? skillColumnKey(skillArea) : `cat:${cert.category}`;
       let entry = holdersByTrackedKey.get(colKey);
       if (!entry) {
         entry = { tracked: cert.is_mandatory || skillArea !== null, holders: new Set() };
@@ -1558,6 +1574,8 @@ export const certificateComplianceSource = defineQuery({
         entry.tracked = true;
       }
 
+      const issuedOn = iso(cert.issued_on);
+      const isNotYetEffective = issuedOn > todayVn;
       const expiresOn = cert.expires_on === null ? null : iso(cert.expires_on);
       const expiryInfo =
         expiresOn === null
@@ -1566,12 +1584,20 @@ export const certificateComplianceSource = defineQuery({
 
       if (
         cert.completion_status === 'completed' &&
+        !isNotYetEffective &&
         expiryInfo.expiryState !== 'expired'
       ) {
         entry.holders.add(cert.employee_id);
       }
 
-      if (expiresOn === null || expiryInfo.daysRemaining === null) continue;
+      if (
+        cert.completion_status !== 'completed' ||
+        isNotYetEffective ||
+        expiresOn === null ||
+        expiryInfo.daysRemaining === null
+      ) {
+        continue;
+      }
       const { expiryState, daysRemaining } = expiryInfo;
       if (expiryState === 'expired') {
         expiredCount += 1;

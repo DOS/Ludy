@@ -4202,6 +4202,7 @@ export const vi = {
         hr_timesheet_published: 'Bảng công đã sẵn sàng xác nhận',
         hr_shift_published: 'Lịch ca làm việc đã phát hành',
         hr_payslip_published: 'Phiếu lương mới đã sẵn sàng',
+        hr_certificate_renewal_due: 'Chứng chỉ hoặc khóa đào tạo sắp đến hạn',
       },
       fields: {
         title: 'Tiêu đề',
@@ -4289,6 +4290,7 @@ export const vi = {
         hrTimesheet: 'Mở bảng công',
         hrShifts: 'Mở lịch ca làm việc',
         hrPayslips: 'Mở phiếu lương',
+        hrCertificates: 'Mở chứng chỉ và đào tạo',
         openItem: 'Mở',
       },
     },
@@ -4358,6 +4360,7 @@ export const vi = {
       hr_timesheet_published: 'Bảng công tháng của tôi đã được mở để kiểm tra và xác nhận',
       hr_shift_published: 'Lịch phân ca làm việc của tôi đã được phát hành',
       hr_payslip_published: 'Phiếu lương mới của tôi đã sẵn sàng để xem',
+      hr_certificate_renewal_due: 'Nhắc chứng chỉ hoặc khóa đào tạo sắp hết hạn hoặc đã quá hạn',
     },
     text: {
       conversation_new: 'Có hội thoại mới cần bạn trả lời. Mở Hộp thư để xem.',
@@ -4495,6 +4498,7 @@ export const vi = {
       hr_timesheet_published: 'Bảng chấm công kỳ mới đã được phát hành. Mở bảng công để kiểm tra và xác nhận.',
       hr_shift_published: 'Lịch phân ca làm việc mới đã được phát hành. Mở lịch ca để xem chi tiết.',
       hr_payslip_published: 'Phiếu lương mới của bạn đã sẵn sàng. Mở mục phiếu lương để xem chi tiết.',
+      hr_certificate_renewal_due: 'Có chứng chỉ hoặc khóa đào tạo sắp đến hạn hoặc quá hạn. Mở mục nhân sự để kiểm tra.',
       other: 'Có thông báo mới',
     },
   },
@@ -62914,7 +62918,9 @@ export const vi = {
         create: 'Ghi nhận chứng chỉ bắt buộc hoặc khóa đào tạo mới cho nhân viên',
         list: 'Xem danh sách chứng chỉ và khóa đào tạo trong tổ chức',
         renew: 'Gia hạn chứng chỉ hoặc cấp mới bản thay thế cho chứng chỉ hiện có',
+        renewal_reminders_sweep: 'Quét định kỳ và gửi nhắc gia hạn chứng chỉ không chứa dữ liệu cá nhân',
         revoke: 'Thu hồi chứng chỉ hoặc khóa đào tạo của nhân viên',
+        skills_matrix: 'Xem ma trận kỹ năng, tỷ lệ đáp ứng bắt buộc và rủi ro phụ thuộc một nhân sự',
         update: 'Cập nhật thông tin chứng chỉ hoặc khóa đào tạo còn hiệu lực',
       },
       employee_document: {

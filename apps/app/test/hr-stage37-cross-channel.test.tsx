@@ -328,8 +328,8 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
     const onlyHr = filterNotifications(mixed, { app: 'hr' });
     expect(onlyHr.map((n) => n.kind)).toEqual([...HR_KINDS]);
 
-    // Notification preferences expose all 5 hr.* kinds when HR is installed and omit them when HR is absent.
-    expect(notificationKinds(['hr']).slice(-5)).toEqual([...HR_KINDS]);
+    // Notification preferences expose all 5 Stage 37 hr.* kinds plus Stage 47 certificate renewal kind when HR is installed.
+    expect(notificationKinds(['hr']).slice(-6)).toEqual([...HR_KINDS, 'hr.certificate_renewal_due']);
     for (const kind of HR_KINDS) {
       expect(notificationKinds(['finance'])).not.toContain(kind);
     }

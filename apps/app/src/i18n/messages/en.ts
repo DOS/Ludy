@@ -4172,6 +4172,7 @@ export const en = {
         hr_timesheet_published: 'Timesheet ready for confirmation',
         hr_shift_published: 'Shift schedule published',
         hr_payslip_published: 'New payslip available',
+        hr_certificate_renewal_due: 'Certificate or training renewal due',
       },
       fields: {
         title: 'Title',
@@ -4259,6 +4260,7 @@ export const en = {
         hrTimesheet: 'Open timesheet',
         hrShifts: 'Open shift schedule',
         hrPayslips: 'Open payslips',
+        hrCertificates: 'Open certificates & training',
         openItem: 'Open',
       },
     },
@@ -4329,6 +4331,7 @@ export const en = {
       hr_timesheet_published: 'My monthly timesheet is published for review and confirmation',
       hr_shift_published: 'My shift roster schedule is published',
       hr_payslip_published: 'My new payslip is ready to view',
+      hr_certificate_renewal_due: 'Reminders when certificates or mandatory training are expiring soon or expired',
     },
     text: {
       conversation_new: 'A new conversation needs your answer. Open the Inbox to read it.',
@@ -4466,6 +4469,7 @@ export const en = {
       hr_timesheet_published: 'Your monthly timesheet has been published. Open timesheet to review and confirm.',
       hr_shift_published: 'Your updated shift schedule has been published. Open shifts to view it.',
       hr_payslip_published: 'Your new payslip is ready. Open payslips to view details.',
+      hr_certificate_renewal_due: 'One or more certificates or training records are due for renewal or expired. Open HR to review.',
       other: 'New notification',
     },
   },
@@ -62881,7 +62885,9 @@ export const en = {
         create: 'Record a new employee certificate or training course',
         list: 'List employee certificates and training records in the organization',
         renew: 'Renew an existing certificate with a new valid record',
+        renewal_reminders_sweep: 'Sweep and send content-free certificate renewal reminder notifications',
         revoke: 'Revoke an employee certificate or training record',
+        skills_matrix: 'View the employee skills matrix, mandatory coverage, and single-point-of-failure risks',
         update: 'Update an active employee certificate or training record',
       },
       employee_document: {

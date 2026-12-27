@@ -81,7 +81,7 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     sessionId: randomUUID(),
     mfaAt: Math.floor(Date.now() / 1000),
   });
-  const SYSTEM = { type: 'system' as const, job: 'hr-cert-renewal-test' };
+  const SYSTEM = { type: 'system' as const, component: 'hr-cert-renewal-test' };
 
   async function insertFile(orgId: string, filename: string): Promise<string> {
     const id = randomUUID();
@@ -321,7 +321,7 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
       fileId: null,
     });
 
-    // Renew carries forward recordKind, isMandatory, and fileId when not overridden.
+    // Renew without explicit fileId clears fileId to null (does not reuse superseded evidence).
     const renewed = await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.renew', {
       certificateId: ehsAlice.certificateId,
       issuedOn: todayUs,
@@ -336,8 +336,15 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     expect(renewedRow.items[0]).toMatchObject({
       id: renewed.certificateId,
       isMandatory: true,
-      fileId: fileA,
+      fileId: null,
       trainingHours: '6.50',
+    });
+
+    // Explicitly attaching the new evidence file clears the missing-evidence warning.
+    const fileARenewed = await insertFile(o.orgId, 'ehs-renewed-evidence.pdf');
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: renewed.certificateId,
+      fileId: fileARenewed,
     });
 
     // Put expiring-in-10d back on a second training record so 30d cluster check triggers >= 2.
@@ -359,7 +366,35 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
       recordKind: 'certificate',
     });
     expect(selfRes.orgTimezone).toBe('America/New_York');
-    expect(selfRes.items.some((i) => i.fileId === fileA && i.isMandatory)).toBe(true);
+    expect(selfRes.items.some((i) => i.fileId === fileARenewed && i.isMandatory)).toBe(true);
+
+    // missingEvidenceOnly filter matches compliance missingEvidenceCount (excludes optional non-certificate records).
+    const missingEvidenceList = await o.query<HrCertificateListResult>(o.admin, 'hr.certificates.list', {
+      status: 'valid',
+      missingEvidenceOnly: true,
+    });
+    expect(missingEvidenceList.items).toHaveLength(1);
+    expect(missingEvidenceList.items[0]?.title).toBe('GDPR Annual Refresher');
+
+    // Distinct non-ASCII / punctuation skill names must NOT collide in the skills matrix.
+    await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.create', {
+      employeeId: empAId,
+      category: 'other',
+      recordKind: 'skill',
+      skillArea: 'C++',
+      proficiencyLevel: 'proficient',
+      issuedOn: oneYearAgo,
+      title: 'C++ Systems',
+    });
+    await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.create', {
+      employeeId: empBId,
+      category: 'other',
+      recordKind: 'skill',
+      skillArea: 'C#',
+      proficiencyLevel: 'proficient',
+      issuedOn: oneYearAgo,
+      title: 'C# Backend',
+    });
 
     // Skills Matrix: Global timezone, non-VN columns, coverage %, mandatory gaps, SPOF, training hours, 4 deterministic checks.
     const matrix = await o.query<HrSkillsMatrixResult>(o.admin, 'hr.certificates.skills_matrix', {
@@ -368,13 +403,15 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     expect(matrix.localizationPack).toBe('global');
     expect(matrix.orgTimezone).toBe('America/New_York');
     expect(matrix.asOfDate).toBe(todayUs);
+    expect(matrix.columns.some((c) => c.skillArea === 'C++')).toBe(true);
+    expect(matrix.columns.some((c) => c.skillArea === 'C#')).toBe(true);
     expect(matrix.summary).toMatchObject({
       activeEmployees: 2,
       mandatoryColumns: 2,
       expiredMandatoryCount: 1,
       expiring30dCount: 2,
       missingEvidenceCount: 1, // Bob's mandatory GDPR training has no evidence file
-      singlePointOfFailureCount: 2, // EHS (Alice only) + SOC 2 Audit Lead (Alice only)
+      singlePointOfFailureCount: 4, // EHS, SOC 2 Audit Lead, C++, C#
       totalTrainingHours: '22.00', // 6.50 + 2.25 + 12.00 + 1.25
     });
     // Check codes exact match

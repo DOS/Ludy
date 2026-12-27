@@ -408,7 +408,16 @@ function buildCompliancePrompt(
     | 'singlePointOfFailureCount'
   >,
   categories: readonly HrCertCategoryCountFact[],
-  dueItems: readonly { alias: string; category: string; isMandatory?: boolean; hasEvidenceFile?: boolean; title: string; expiresOn: string; daysRemaining: number; state: string }[],
+  dueItems: readonly {
+    alias: string;
+    category: string;
+    isMandatory?: boolean | undefined;
+    hasEvidenceFile?: boolean | undefined;
+    title: string;
+    expiresOn: string;
+    daysRemaining: number;
+    state: string;
+  }[],
 ): string {
   const catLines =
     categories.length > 0
@@ -529,6 +538,7 @@ export async function summarizeCertificateCompliance(
     const skeleton = buildCompliancePrompt(
       {
         todayVn: '',
+        orgTimezone: input.orgTimezone,
         activeEmployees: 0,
         totalValid: 0,
         expiredCount: 0,

@@ -304,6 +304,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.hr_shift_published');
       case 'hr.payslip_published':
         return t('text.hr_payslip_published');
+      case 'hr.certificate_renewal_due':
+        return t('text.hr_certificate_renewal_due');
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -430,6 +432,8 @@ export function useNotificationTitle() {
         return titles('hr_shift_published');
       case 'hr.payslip_published':
         return titles('hr_payslip_published');
+      case 'hr.certificate_renewal_due':
+        return titles('hr_certificate_renewal_due');
       default:
         return t('text.other');
     }
@@ -668,6 +672,12 @@ export function NotificationTargetLink({
           search={{ tab: 'payslips', ...(target.runId ? { runId: target.runId } : {}) }}
           {...shared}
         >
+          {children}
+        </Link>
+      );
+    case 'hrCertificates':
+      return (
+        <Link to="/$slug/hr/my" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
