@@ -260,7 +260,7 @@ describe('assembleFacts early recorderOnly gate (#11048)', () => {
       status: 403,
     });
     expect(h.queries).toHaveLength(1);
-    expect(h.queries[0]?.sql.toLowerCase()).toContain('ludy_meetings.meeting');
+    expect(h.queries[0]?.sql.toLowerCase().replaceAll('"', '')).toContain('ludy_meetings.meeting');
 
     const hPlan = createHarness(
       { meetingReads: [defaultMeeting({ recorder_user_id: RECORDER_LOWER })] },
@@ -292,8 +292,8 @@ describe('assembleFacts early recorderOnly gate (#11048)', () => {
         leftOut: [],
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    expect(hRecord.queries.some((q) => q.sql.toLowerCase().includes('live_chunk'))).toBe(false);
-    expect(hRecord.queries.some((q) => q.sql.toLowerCase().includes('audio_segment'))).toBe(false);
+    expect(hRecord.queries.some((q) => q.sql.toLowerCase().replaceAll('"', '').includes('live_chunk'))).toBe(false);
+    expect(hRecord.queries.some((q) => q.sql.toLowerCase().replaceAll('"', '').includes('audio_segment'))).toBe(false);
   });
 });
 
