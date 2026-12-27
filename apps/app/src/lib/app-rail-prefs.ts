@@ -213,6 +213,46 @@ export function reorderAppRailIds(
 }
 
 /**
+ * Merges a newly reordered list of currently visible app IDs back into `savedOrder` so any
+ * temporarily hidden apps (module off or role-restricted) keep their relative saved position.
+ */
+export function mergeVisibleAppRailOrder(
+  savedOrder: readonly AppId[],
+  nextVisibleIds: readonly AppId[],
+): AppId[] {
+  if (savedOrder.length === 0) return [...nextVisibleIds];
+  const visibleSet = new Set<AppId>(nextVisibleIds);
+  const merged: AppId[] = [];
+  const emitted = new Set<AppId>();
+  let visibleCursor = 0;
+
+  for (const id of savedOrder) {
+    if (visibleSet.has(id)) {
+      const replacement = nextVisibleIds[visibleCursor];
+      if (replacement !== undefined) {
+        merged.push(replacement);
+        emitted.add(replacement);
+        visibleCursor += 1;
+      }
+    } else if (!emitted.has(id)) {
+      merged.push(id);
+      emitted.add(id);
+    }
+  }
+
+  while (visibleCursor < nextVisibleIds.length) {
+    const remaining = nextVisibleIds[visibleCursor]!;
+    if (!emitted.has(remaining)) {
+      merged.push(remaining);
+      emitted.add(remaining);
+    }
+    visibleCursor += 1;
+  }
+
+  return merged;
+}
+
+/**
  * Steps a single app ID up or down by one slot within `currentIds`.
  */
 export function moveAppRailId(
@@ -424,14 +464,16 @@ export function useAppRailOrder<T extends { id: AppId }>(
   const commitIds = useCallback(
     (nextIds: AppId[]): AppId[] => {
       if (isSameAppIdList(nextIds, orderedIds)) return orderedIds;
-      if (isSameAppIdList(nextIds, defaultIds)) {
+      const mergedIds = mergeVisibleAppRailOrder(savedOrder, nextIds);
+      const hasHiddenSaved = mergedIds.length > nextIds.length;
+      if (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds)) {
         resetAppRailOrder(orgKey);
         return nextIds;
       }
-      setAppRailOrder(orgKey, nextIds);
+      setAppRailOrder(orgKey, mergedIds);
       return nextIds;
     },
-    [defaultIds, orderedIds, orgKey],
+    [defaultIds, orderedIds, orgKey, savedOrder],
   );
 
   const reorder = useCallback(

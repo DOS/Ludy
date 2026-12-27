@@ -112,12 +112,14 @@ function RailItemBody({
   label,
   badge,
   isSelected = false,
+  labelRef,
 }: {
   layout: RailLayout;
   icon: ReactNode;
   label: string;
   badge?: ReactNode;
   isSelected?: boolean;
+  labelRef?: ((el: HTMLSpanElement | null) => void) | undefined;
 }) {
   if (layout === 'stacked') {
     return (
@@ -132,6 +134,7 @@ function RailItemBody({
           {badge}
         </span>
         <span
+          ref={labelRef}
           className={cn(
             'w-full truncate text-center text-xs leading-[14px] tracking-[-0.01em]',
             isSelected ? 'font-semibold text-foreground' : 'font-medium',
@@ -181,7 +184,17 @@ function PinnedRailItem({
   const t = useTranslations('nav');
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isLabelTruncated, setIsLabelTruncated] = useState(false);
+  const labelSpanRef = useRef<HTMLSpanElement | null>(null);
   const preloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const checkTruncated = () => {
+    if (layout !== 'stacked') {
+      if (isLabelTruncated) setIsLabelTruncated(false);
+      return;
+    }
+    const el = labelSpanRef.current;
+    setIsLabelTruncated(Boolean(el && el.scrollWidth > el.clientWidth));
+  };
   const cancelPreload = () => {
     if (preloadTimerRef.current !== null) {
       clearTimeout(preloadTimerRef.current);
@@ -206,59 +219,79 @@ function PinnedRailItem({
   const canMoveDown = Boolean(onReorderPin) && index < total - 1;
   const href = item.to.replace('$slug', encodedSlug || slug);
 
+  const anchor = (
+    // Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
+    // never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox).
+    <a
+      href={href}
+      aria-current={isSelected ? 'page' : undefined}
+      aria-label={fullAriaLabel}
+      onMouseEnter={() => {
+        checkTruncated();
+        schedulePreload();
+      }}
+      onMouseLeave={cancelPreload}
+      onFocus={() => {
+        checkTruncated();
+        schedulePreload();
+      }}
+      onBlur={cancelPreload}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        event.preventDefault();
+        cancelPreload();
+        onSelect(item.to);
+      }}
+      onContextMenu={
+        hasActions
+          ? (event) => {
+              event.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      className={railItemClass(layout, isSelected)}
+    >
+      <RailItemBody
+        layout={layout}
+        label={label}
+        isSelected={isSelected}
+        labelRef={(el) => {
+          labelSpanRef.current = el;
+        }}
+        icon={
+          <NavIcon
+            name={menuIcon(item.label)}
+            strokeWidth={isSelected ? 2 : 1.85}
+            className={railIconClass(layout, isSelected)}
+          />
+        }
+        badge={
+          hasBadge && (
+            <span className={railBadgeClass(layout)} aria-hidden="true">
+              {badge}
+            </span>
+          )
+        }
+      />
+    </a>
+  );
+
   return (
     <div
       data-testid={`rail-pinned-item-${item.label}`}
       className={cn('group/pin relative shrink-0', isDrawer ? 'flex justify-center' : 'w-full')}
     >
-      {/* Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
-          never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox). */}
-      <a
-        href={href}
-        aria-current={isSelected ? 'page' : undefined}
-        aria-label={fullAriaLabel}
-        onMouseEnter={schedulePreload}
-        onMouseLeave={cancelPreload}
-        onFocus={schedulePreload}
-        onBlur={cancelPreload}
-        onClick={(event) => {
-          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-            return;
-          }
-          event.preventDefault();
-          cancelPreload();
-          onSelect(item.to);
-        }}
-        onContextMenu={
-          hasActions
-            ? (event) => {
-                event.preventDefault();
-                setMenuOpen(true);
-              }
-            : undefined
-        }
-        className={railItemClass(layout, isSelected)}
-      >
-        <RailItemBody
-          layout={layout}
-          label={label}
-          isSelected={isSelected}
-          icon={
-            <NavIcon
-              name={menuIcon(item.label)}
-              strokeWidth={isSelected ? 2 : 1.85}
-              className={railIconClass(layout, isSelected)}
-            />
-          }
-          badge={
-            hasBadge && (
-              <span className={railBadgeClass(layout)} aria-hidden="true">
-                {badge}
-              </span>
-            )
-          }
-        />
-      </a>
+      {layout === 'stacked' ? (
+        <Tooltip>
+          <TooltipTrigger render={anchor} />
+          {isLabelTruncated && <TooltipContent side="right">{label}</TooltipContent>}
+        </Tooltip>
+      ) : (
+        anchor
+      )}
       {hasActions && (
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger
@@ -331,7 +364,6 @@ function AppRailItem({
   onResetOrder,
   onDragStart,
   onDragOver,
-  onDragLeave,
   onDrop,
   onDragEnd,
 }: {
@@ -354,7 +386,6 @@ function AppRailItem({
   onResetOrder: (focusId: AppId) => void;
   onDragStart: (id: AppId, event: DragEvent<HTMLAnchorElement>) => void;
   onDragOver: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
-  onDragLeave: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
   onDrop: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
 }) {
@@ -448,7 +479,6 @@ function AppRailItem({
       data-dragging={isDragging ? 'true' : undefined}
       data-drop-position={dropPosition ?? undefined}
       onDragOver={(event) => onDragOver(app.id, event)}
-      onDragLeave={(event) => onDragLeave(app.id, event)}
       onDrop={(event) => onDrop(app.id, event)}
       className="group/app relative w-full shrink-0"
     >
@@ -640,6 +670,7 @@ export function AppRail({
       Array.from(event.dataTransfer.types).includes(APP_RAIL_DRAG_MIME);
     if (draggingAppId === null && !hasRailMime) return;
     event.preventDefault();
+    event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
     if (draggingAppId === targetId) {
       if (dropIndicator !== null) setDropIndicator(null);
@@ -651,23 +682,18 @@ export function AppRail({
     }
   };
 
-  const handleAppDragLeave = (targetId: AppId, event: DragEvent<HTMLDivElement>) => {
-    const related = event.relatedTarget as Node | null;
-    if (related && event.currentTarget.contains(related)) return;
-    if (dropIndicator?.targetId === targetId) setDropIndicator(null);
-  };
-
-  const handleAppDrop = (targetId: AppId, event: DragEvent<HTMLDivElement>) => {
+  const commitAppDrop = (
+    targetId: AppId,
+    position: 'before' | 'after',
+    event: DragEvent<HTMLDivElement>,
+  ) => {
     const rawSource =
       draggingAppId ??
       ((event.dataTransfer?.getData(APP_RAIL_DRAG_MIME) || event.dataTransfer?.getData('text/plain')) as AppId | '');
     const sourceId = rawSource && orderedApps.some((a) => a.id === rawSource) ? rawSource : null;
     if (!sourceId) return;
     event.preventDefault();
-    const position =
-      dropIndicator?.targetId === targetId
-        ? dropIndicator.position
-        : computeDropPosition(sourceId, targetId, event);
+    event.stopPropagation();
     setDraggingAppId(null);
     setDropIndicator(null);
     scheduleClearSuppressClick();
@@ -678,6 +704,40 @@ export function AppRail({
     if (nextIndex !== -1 && nextIndex !== prevIndex) {
       announceAppMoved(sourceId, nextIndex + 1, nextIds.length);
     }
+  };
+
+  const handleAppDrop = (targetId: AppId, event: DragEvent<HTMLDivElement>) => {
+    const rawSource =
+      draggingAppId ??
+      ((event.dataTransfer?.getData(APP_RAIL_DRAG_MIME) || event.dataTransfer?.getData('text/plain')) as AppId | '');
+    const sourceId = rawSource && orderedApps.some((a) => a.id === rawSource) ? rawSource : null;
+    if (!sourceId) return;
+    const position =
+      dropIndicator?.targetId === targetId
+        ? dropIndicator.position
+        : computeDropPosition(sourceId, targetId, event);
+    commitAppDrop(targetId, position, event);
+  };
+
+  const handleAppsContainerDragOver = (event: DragEvent<HTMLDivElement>) => {
+    const hasRailMime =
+      typeof event.dataTransfer?.types !== 'undefined' &&
+      Array.from(event.dataTransfer.types).includes(APP_RAIL_DRAG_MIME);
+    if (draggingAppId === null && !hasRailMime) return;
+    // Allow dropping smoothly when pointer rests in the vertical gap between two app items.
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  };
+
+  const handleAppsContainerDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget as Node | null;
+    if (related && event.currentTarget.contains(related)) return;
+    setDropIndicator(null);
+  };
+
+  const handleAppsContainerDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!dropIndicator) return;
+    commitAppDrop(dropIndicator.targetId, dropIndicator.position, event);
   };
 
   const handleAppDragEnd = () => {
@@ -860,52 +920,66 @@ export function AppRail({
           </div>
         )}
 
-        {orderedApps.map((a, index) => {
-          const selected = activePinnedTo === null && a.id === currentAppId;
-          const showDot = appDots?.[a.id] === true;
-          const badgeValues = a.groups
-            .flatMap((g) => g.items)
-            .map((item) => badges[item.label as keyof typeof badges])
-            .filter((b): b is number | string => b != null && b !== 0 && b !== '');
-          const badgeCount: number | string | null =
-            badgeValues.length > 0
-              ? badgeValues.every((b) => typeof b === 'number')
-                ? badgeValues.reduce<number>((sum, b) => sum + (b as number), 0)
-                : (badgeValues[0] ?? null)
-              : null;
+        <div
+          data-testid="rail-apps-list"
+          onDragOver={isDrawer ? undefined : handleAppsContainerDragOver}
+          onDragLeave={isDrawer ? undefined : handleAppsContainerDragLeave}
+          onDrop={isDrawer ? undefined : handleAppsContainerDrop}
+          className={cn(
+            'flex shrink-0 flex-col',
+            isDrawer
+              ? 'w-full items-center gap-1'
+              : isCollapsed
+                ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5'
+                : 'gap-1',
+          )}
+        >
+          {orderedApps.map((a, index) => {
+            const selected = activePinnedTo === null && a.id === currentAppId;
+            const showDot = appDots?.[a.id] === true;
+            const badgeValues = a.groups
+              .flatMap((g) => g.items)
+              .map((item) => badges[item.label as keyof typeof badges])
+              .filter((b): b is number | string => b != null && b !== 0 && b !== '');
+            const badgeCount: number | string | null =
+              badgeValues.length > 0
+                ? badgeValues.every((b) => typeof b === 'number')
+                  ? badgeValues.reduce<number>((sum, b) => sum + (b as number), 0)
+                  : (badgeValues[0] ?? null)
+                : null;
 
-          return (
-            <AppRailItem
-              key={a.id}
-              app={a}
-              encodedSlug={encodedSlug}
-              layout={layout}
-              isDrawer={isDrawer}
-              isSelected={selected}
-              showDot={showDot}
-              badgeCount={badgeCount}
-              index={index}
-              total={orderedApps.length}
-              hasCustomOrder={hasCustomOrder}
-              isDragging={draggingAppId === a.id}
-              dropPosition={dropIndicator?.targetId === a.id ? dropIndicator.position : null}
-              setAnchorRef={(el) => {
-                appAnchorRefs.current[a.id] = el;
-              }}
-              onNavigateApp={(to) => {
-                void navigate({ to, params: { slug } });
-              }}
-              onShouldSuppressClick={consumeSuppressClick}
-              onMove={handleMoveApp}
-              onResetOrder={handleResetAppOrder}
-              onDragStart={handleAppDragStart}
-              onDragOver={handleAppDragOver}
-              onDragLeave={handleAppDragLeave}
-              onDrop={handleAppDrop}
-              onDragEnd={handleAppDragEnd}
-            />
-          );
-        })}
+            return (
+              <AppRailItem
+                key={a.id}
+                app={a}
+                encodedSlug={encodedSlug}
+                layout={layout}
+                isDrawer={isDrawer}
+                isSelected={selected}
+                showDot={showDot}
+                badgeCount={badgeCount}
+                index={index}
+                total={orderedApps.length}
+                hasCustomOrder={hasCustomOrder}
+                isDragging={draggingAppId === a.id}
+                dropPosition={dropIndicator?.targetId === a.id ? dropIndicator.position : null}
+                setAnchorRef={(el) => {
+                  appAnchorRefs.current[a.id] = el;
+                }}
+                onNavigateApp={(to) => {
+                  void navigate({ to, params: { slug } });
+                }}
+                onShouldSuppressClick={consumeSuppressClick}
+                onMove={handleMoveApp}
+                onResetOrder={handleResetAppOrder}
+                onDragStart={handleAppDragStart}
+                onDragOver={handleAppDragOver}
+                onDrop={handleAppDrop}
+                onDragEnd={handleAppDragEnd}
+              />
+            );
+          })}
+        </div>
       </div>
 
       {!isDrawer && (

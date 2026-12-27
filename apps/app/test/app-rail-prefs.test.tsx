@@ -5,6 +5,7 @@ import {
   APP_RAIL_ORDER_STORAGE_PREFIX,
   appRailOrderStorageKey,
   applyAppRailOrder,
+  mergeVisibleAppRailOrder,
   moveAppRailId,
   readAppRailCollapsed,
   readAppRailOrder,
@@ -210,6 +211,20 @@ describe('app-rail-prefs', () => {
     expect(readAppRailOrder('acme')).toEqual(['crm', 'finance']);
 
     unsubscribe();
+  });
+
+  it('mergeVisibleAppRailOrder preserves temporarily hidden app positions across visible reorders', () => {
+    const saved: AppId[] = ['hr', 'finance', 'teamwork', 'crm'];
+    // Hide 'hr' and reorder visible apps to ['finance', 'crm', 'teamwork'].
+    const merged = mergeVisibleAppRailOrder(saved, ['finance', 'crm', 'teamwork']);
+    expect(merged).toEqual(['hr', 'finance', 'crm', 'teamwork']);
+
+    // When 'hr' becomes visible again, it remains in slot 0.
+    const restored = applyAppRailOrder(
+      [{ id: 'teamwork' }, { id: 'finance' }, { id: 'crm' }, { id: 'hr' }],
+      merged,
+    );
+    expect(restored.map((a) => a.id)).toEqual(['hr', 'finance', 'crm', 'teamwork']);
   });
 
   it('SSR useAppRailOrder uses default app order for getServerSnapshot', () => {

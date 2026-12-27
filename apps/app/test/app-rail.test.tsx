@@ -776,9 +776,12 @@ describe('AppRail', () => {
     });
     expect(body.querySelector('[data-testid="rail-drop-indicator-before-teamwork"]')).not.toBeNull();
 
-    // Drop CRM onto Teamwork and ensure an immediate synthetic click does not navigate.
+    // Drop CRM into the gap on the apps list container (preserving the active drop indicator) and ensure click does not navigate.
+    const appsList = body.querySelector('[data-testid="rail-apps-list"]')!;
+    expect(appsList).not.toBeNull();
     await act(async () => {
-      teamworkItem.dispatchEvent({ type: 'drop', bubbles: true, cancelable: true, dataTransfer: dt });
+      appsList.dispatchEvent({ type: 'dragover', bubbles: true, cancelable: true, dataTransfer: dt });
+      appsList.dispatchEvent({ type: 'drop', bubbles: true, cancelable: true, dataTransfer: dt });
       crmLink.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
     });
 
