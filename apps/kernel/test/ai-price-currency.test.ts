@@ -225,24 +225,24 @@ describe('kernelQueries and oRPC currency exposure (#7351)', () => {
 
       const handler = createRpcHandler(runtime);
 
-      const callRpc = async (path: string) => {
-        const req = new Request(`http://localhost/api/rpc/${path}`, {
+      const callRpc = async (route: string) => {
+        const req = new Request(`http://localhost${route}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({}),
         });
         const matched = await handler.handle(req, { prefix: '/api/rpc', context: CONTEXT });
-        if (!matched.matched) throw new Error(`RPC route not matched: ${path}`);
+        if (!matched.matched) throw new Error(`RPC route not matched: ${route}`);
         return matched.response;
       };
 
-      const budgetsRes = await callRpc('agents/budgets');
+      const budgetsRes = await callRpc('/api/rpc/agents/budgets');
       expect(budgetsRes.status).toBe(200);
       const budgetsBody = ((await budgetsRes.json()) as { json: Array<{ currency?: AiPriceCurrency | null }> }).json;
       expect(budgetsBody).toHaveLength(1);
       expect(budgetsBody[0]?.currency).toBe(currency);
 
-      const usageRes = await callRpc('ai/usage');
+      const usageRes = await callRpc('/api/rpc/ai/usage');
       expect(usageRes.status).toBe(200);
       const usageBody = ((await usageRes.json()) as { json: { currency?: AiPriceCurrency | null } }).json;
       expect(usageBody.currency).toBe(currency);
