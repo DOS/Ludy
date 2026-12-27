@@ -15,7 +15,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
-  await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
+  await test.step('CRM holds flat Hộp thư and CRM groups with bottom-pinned settings and horizontal RouteTabStrip', async () => {
     await openApp(page, 'CRM');
     // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162).
     // On desktop (>= xl, #13300), the full-width <header data-inbox-intro> is eliminated: Hộp thư title + compact CRM quick-switcher
@@ -126,7 +126,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       if (originalViewport) await page.setViewportSize(originalViewport);
     }
 
-    // Navigate to Contacts via the Col 1 CRM quick-switcher popover to verify the full CRM secondary sidebar tree.
+    // Navigate to Contacts via the Col 1 CRM quick-switcher popover to verify the flat 1-level CRM sidebar and RouteTabStrip (#13301).
     await crmSwitcher.click();
     await expect(topNav).toBeVisible();
     await topNav.getByRole('link', { name: 'Liên hệ', exact: true }).click();
@@ -137,10 +137,12 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const name of ['Hội thoại', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty']) {
-      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
-    }
+    await expect(nav.getByTestId('sidebar-app-settings-link')).toBeVisible();
+    await expect(nav.locator('[data-testid^="sidebar-engage-"]')).toHaveCount(0);
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+    const contactsTabStrip = page.getByTestId('route-tab-strip');
+    await expect(contactsTabStrip.getByTestId('route-tab-contacts')).toBeVisible();
+    await expect(contactsTabStrip.getByTestId('route-tab-companies')).toBeVisible();
   });
 
   await test.step('each CRM item opens its screens and keeps the CRM menu active', async () => {
@@ -176,7 +178,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     }
   });
 
-  await test.step('Marketing holds Marketing and Báo cáo groups with nested sub-trees and reports tabs', async () => {
+  await test.step('Marketing holds flat Marketing and Báo cáo groups, RouteTabStrip, bottom-pinned settings popover, and reports tabs', async () => {
     await openApp(page, 'Marketing');
     for (const name of ['Marketing', 'Báo cáo']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
@@ -184,10 +186,13 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const name of ['Bài đăng', 'Quảng cáo', 'Báo cáo']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Lịch đăng', 'Thông báo bài đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin', 'Số liệu QC', 'Chiến dịch QC']) {
-      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
-    }
+    await expect(nav.locator('[data-testid^="sidebar-engage-"]')).toHaveCount(0);
+    await expect(nav.getByTestId('sidebar-marketing-settings-trigger')).toBeVisible();
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+    const socialStrip = page.getByTestId('route-tab-strip');
+    await expect(socialStrip.getByTestId('route-tab-social')).toBeVisible();
+    await expect(socialStrip.getByTestId('route-tab-social-notifications')).toBeVisible();
+    await expect(socialStrip.getByTestId('route-tab-strip-more')).toBeVisible();
 
     for (const [name, path] of [
       ['Bài đăng', 'social'],
@@ -196,6 +201,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       await nav.getByRole('link', { name, exact: true }).click();
       await expect(page, `${name}`).toHaveURL(new RegExp(`/${slug}/${path}(\\?.*)?$`));
     }
+    await expect(page.getByTestId('route-tab-strip').getByTestId('route-tab-ads-campaigns')).toBeVisible();
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await openTab(page, 'Cập nhật bài đăng');
     await expect(page).toHaveURL(new RegExp(`/${slug}/social/notifications$`));

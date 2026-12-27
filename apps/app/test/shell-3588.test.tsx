@@ -118,6 +118,7 @@ const shell = (
       onOpenPalette={() => undefined}
       paletteKeys="Ctrl K"
       quickCreateItems={defaultQuickCreate}
+      manager
       {...(onNavigate ? { onNavigate } : {})}
       {...extra}
     />,
@@ -643,14 +644,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
     expect(html).toContain('Tổ chức');
   });
 
-  it('renders contextual 224px sidebar (w-56 -> w-0) alongside 76px AppRail for 300px total chrome and all 10 TAB_GROUPS submenus (#7972, #11740, #12674)', () => {
+  it('renders contextual 224px flat sidebar (w-56 -> w-0) alongside 76px AppRail with bottom-pinned app settings and RouteTabStrip wired in OrgLayout (#7972, #11740, #12674, #13301)', () => {
     const journalVi = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
     expect(journalVi).not.toContain('w-16 border-r');
     expect(journalVi).toContain('Tài chính');
-    // Auto-expands Finance Books submenu when on /journal.
-    expect(journalVi).toContain('data-testid="sidebar-finance-books-journal"');
-    expect(journalVi).toContain('data-testid="sidebar-finance-books-ledger"');
-    expect(journalVi).toContain('data-testid="sidebar-finance-books-fixed-assets"');
+    // Finance subsidebar is flat 1-level (no nested accordion submenus) with bottom-pinned Cài đặt Tài chính.
+    expect(journalVi).not.toContain('data-testid="sidebar-finance-books-toggle"');
+    expect(journalVi).not.toContain('data-testid="sidebar-finance-books-ledger"');
+    expect(journalVi).toContain('data-testid="sidebar-app-settings-link"');
+    expect(journalVi).toContain('data-app-settings="finance"');
 
     // Overview does not duplicate the top-level app list inside desktop ShellNav (#10087).
     const overviewEn = shell('/acme/overview', 'en', undefined, undefined, { mode: 'sidebar' });
@@ -666,30 +668,29 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       /<a href="\/acme\/settings" data-testid="rail-settings-link" aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Settings<\/span>/s,
     );
 
-    // HR payroll 2-level submenu auto-expands on /hr/declarations for managers and hides completely when visibleNav omits HR payroll routes.
+    // HR payroll is flat (sub-views moved to horizontal RouteTabStrip) with bottom-pinned HR settings for managers.
     const hrDeclVi = shell('/acme/hr/declarations', 'vi');
-    expect(hrDeclVi).toContain('data-testid="sidebar-hr-payroll-toggle"');
-    expect(hrDeclVi).toContain('data-testid="sidebar-hr-payroll-runs"');
-    expect(hrDeclVi).toContain('data-testid="sidebar-hr-payroll-declarations"');
-    expect(hrDeclVi).toContain('data-testid="sidebar-hr-payroll-bank-templates"');
+    expect(hrDeclVi).not.toContain('data-testid="sidebar-hr-payroll-toggle"');
+    expect(hrDeclVi).not.toContain('data-testid="sidebar-hr-payroll-declarations"');
+    expect(hrDeclVi).toMatch(/href="\/acme\/hr\/payroll"[^>]*aria-current="page"/);
+    expect(hrDeclVi).toContain('data-app-settings="hr"');
 
-    const hrMemberOnly = shell('/acme/hr/payroll', 'vi', undefined, undefined, {
-      visibleNav: ALL_NAV.filter((n) => !n.to.startsWith('/$slug/hr/declarations') && !n.to.startsWith('/$slug/hr/bank-templates')),
-    });
-    expect(hrMemberOnly).not.toContain('data-testid="sidebar-hr-payroll-declarations"');
-    expect(hrMemberOnly).not.toContain('data-testid="sidebar-hr-payroll-bank-templates"');
-
-    // Engage Ads 2-level submenu auto-expands on /ads/campaigns.
+    // Ads is flat (sub-views moved to horizontal RouteTabStrip) with bottom-pinned Marketing settings.
     const adsCampaignsVi = shell('/acme/ads/campaigns', 'vi');
-    expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-toggle"');
-    expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-figures"');
-    expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-campaigns"');
+    expect(adsCampaignsVi).not.toContain('data-testid="sidebar-engage-ads-toggle"');
+    expect(adsCampaignsVi).not.toContain('data-testid="sidebar-engage-ads-campaigns"');
+    expect(adsCampaignsVi).toMatch(/href="\/acme\/ads"[^>]*aria-current="page"/);
+    expect(adsCampaignsVi).toContain('data-testid="sidebar-marketing-settings-trigger"');
 
-    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0 (#11740, #12674).
+    // Analytics desktop subsidebar is suppressed (rail-only full width).
+    expect(shell('/acme/analytics', 'vi', undefined, undefined, { mode: 'sidebar' })).toBe('');
+
+    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('overflow-hidden');
     expect(orgLayout).toContain('w-0 border-r-0');
     expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
     expect(orgLayout).toContain('border-r border-sidebar-border');
+    expect(orgLayout).toContain('<RouteTabStrip');
   });
 });

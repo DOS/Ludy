@@ -597,7 +597,7 @@ export function CalendarPage() {
         {sidebarOpen && (
           <aside
             data-testid="calendar-desktop-sidebar"
-            className="hidden w-60 shrink-0 overflow-y-auto border-r border-border bg-background md:block"
+            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-background md:flex"
           >
             {sidebarNode}
           </aside>

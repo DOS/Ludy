@@ -189,6 +189,15 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);
     expect(rail.hasSecondaryNav('finance', apps, '/acme/journal')).toBe(true);
+    expect(rail.hasSecondaryNav('analytics', apps, '/acme/analytics')).toBe(false);
+    // HRM suppresses redundant 1-item desktop sidebar for non-manager members who only see Cổng nhân viên (#13301).
+    const hrMemberOnlyApps = apps.map((entry) =>
+      entry.id === 'hr'
+        ? { ...entry, groups: [{ id: 'people' as const, items: entry.groups.flatMap((g) => g.items).filter((i) => i.to === '/$slug/hr/my') }] }
+        : entry,
+    );
+    expect(rail.hasSecondaryNav('hr', hrMemberOnlyApps, '/acme/hr/my')).toBe(false);
+    expect(rail.hasSecondaryNav('hr', apps, '/acme/hr/employees')).toBe(true);
     expect(rail.hasSecondaryNav('teamwork', [], '/acme/my-work')).toBe(false);
   });
 });

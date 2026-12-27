@@ -126,7 +126,7 @@ export function CalendarSidebar({
   };
 
   return (
-    <div className="flex flex-col gap-5 p-3 max-md:px-2" data-testid="calendar-sidebar-content">
+    <div className="flex min-h-full flex-col gap-5 p-3 max-md:px-2" data-testid="calendar-sidebar-content">
       {/* Mini-month picker */}
       <section aria-label={miniTitle}>
         <div className="mb-2 flex items-center justify-between gap-1">
@@ -297,19 +297,22 @@ export function CalendarSidebar({
             </p>
           </div>
         ))}
-
-        <div className="px-2">
-          <Link
-            to="/$slug/settings/sales"
-            params={{ slug }}
-            hash="booking-settings"
-            className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-primary hover:underline max-md:min-h-11"
-          >
-            <span>{t('googleManageLink')}</span>
-            <ProjectIcon name="chevronRight" className="size-3" />
-          </Link>
-        </div>
       </section>
+
+      {/* Bottom-pinned Calendar settings footer (Navigation & Shell v2 Slice 2, #13301) */}
+      <div className="mt-auto shrink-0 border-t border-border pt-2">
+        <Link
+          to="/$slug/settings/sales"
+          params={{ slug }}
+          hash="booking-settings"
+          data-testid="calendar-settings-link"
+          className="flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-8"
+        >
+          <ProjectIcon name="settings" className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{t('calendarSettings')}</span>
+          <ProjectIcon name="chevronRight" className="size-3 shrink-0 opacity-60" />
+        </Link>
+      </div>
     </div>
   );
 }
