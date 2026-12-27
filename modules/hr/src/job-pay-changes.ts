@@ -75,7 +75,7 @@ import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
-import { LINE_UPDATE_COLUMNS, lockOvertimeRun } from './payroll-run.ts';
+import { LINE_UPDATE_COLUMNS } from './payroll-run.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
@@ -84,6 +84,7 @@ import {
 } from './stage6b-shared.ts';
 import {
   dateRangesOverlap,
+  lockOpenDraftRunsForEntities,
   resolveValidatedAllowanceSplit,
   syncOpenDraftRunsForEmployeeAllowances,
 } from './stage8c-compensation.ts';
@@ -1966,6 +1967,7 @@ export const jobPayChangeCreate = defineCommand({
       'reason_code',
       'note',
       'contract_addendum_id',
+      'review_participant_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -2192,6 +2194,7 @@ export const jobPayChangeCreate = defineCommand({
         reason_code: input.reasonCode ?? null,
         note: input.note ?? null,
         contract_addendum_id: contractAddendumId,
+        review_participant_id: null,
         created_by: callerUserId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -2297,10 +2300,12 @@ export const jobPayChangeApprove = defineCommand({
       .executeTakeFirst();
     if (!preRead) throw changeNotFound();
     await assertLegalEntityAllowed(ctx, preRead.legal_entity_id);
-    // Canonical lock order matching kpiCommissionApprove: payroll run -> manager graph -> employee erasure.
+    // Canonical lock order matching kpiCommissionApprove: all open draft + effective payroll runs -> manager graph -> employee erasure.
     if (rowHasAllowanceChanges(preRead)) {
       const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(iso(preRead.effective_on));
-      await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, payrollEffectiveMonth);
+      await lockOpenDraftRunsForEntities(ctx.trx, ctx.orgId, [preRead.legal_entity_id], [
+        { legalEntityId: preRead.legal_entity_id, month: payrollEffectiveMonth },
+      ]);
     }
     if (preRead.new_manager_employee_id !== null) {
       await lockManagerGraph(ctx.trx, ctx.orgId, preRead.legal_entity_id);
@@ -2703,20 +2708,18 @@ export const jobPayChangeApplyDue = defineCommand({
     const items: HrJobPayChangeApplyDueItem[] = [];
     const singleTargeted = input.changeId !== undefined;
 
-    // Canonical lock order matching kpiCommissionApprove: payroll run locks -> manager graph locks -> erasure locks.
-    const runLockKeys = Array.from(
-      new Set(
-        candidates
-          .filter((c) => rowHasAllowanceChanges(c))
-          .map(
-            (c) =>
-              `${c.legal_entity_id}|${resolvePayrollEffectiveMonth(iso(c.effective_on)).payrollEffectiveMonth}`,
-          ),
-      ),
-    ).sort();
-    for (const key of runLockKeys) {
-      const [entityId, month] = key.split('|');
-      await lockOvertimeRun(ctx.trx, ctx.orgId, entityId!, month!);
+    // Canonical lock order matching kpiCommissionApprove: all open draft + effective payroll runs -> manager graph locks -> erasure locks.
+    const allowanceCandidates = candidates.filter((c) => rowHasAllowanceChanges(c));
+    if (allowanceCandidates.length > 0) {
+      await lockOpenDraftRunsForEntities(
+        ctx.trx,
+        ctx.orgId,
+        allowanceCandidates.map((c) => c.legal_entity_id),
+        allowanceCandidates.map((c) => ({
+          legalEntityId: c.legal_entity_id,
+          month: resolvePayrollEffectiveMonth(iso(c.effective_on)).payrollEffectiveMonth,
+        })),
+      );
     }
     const managerLockEntities = Array.from(
       new Set(

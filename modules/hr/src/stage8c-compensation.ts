@@ -303,6 +303,43 @@ export const recurringAllowanceList = defineQuery({
   },
 });
 
+/**
+ * Pre-acquires `lockOvertimeRun` for all open draft payroll runs of the given legal entities
+ * (plus any explicit `(legalEntityId, month)` pairs) in deterministic sorted order.
+ * Callers MUST invoke this BEFORE acquiring `lockManagerGraph` or `lockEmployeeErasure`
+ * so `syncOpenDraftRunsForEmployeeAllowances` never deadlocks with `kpiCommissionApprove`.
+ */
+export async function lockOpenDraftRunsForEntities(
+  trx: Parameters<typeof syncEmployeeDraftPayrollStage8c>[0]['trx'],
+  orgId: string,
+  entityIds: readonly string[],
+  extraEntityMonths: readonly { legalEntityId: string; month: string }[] = [],
+): Promise<void> {
+  const uniqueEntities = Array.from(new Set(entityIds));
+  const lockKeys = new Set<string>();
+  for (const em of extraEntityMonths) {
+    lockKeys.add(`${em.legalEntityId}|${em.month}`);
+  }
+  if (uniqueEntities.length > 0) {
+    const draftRuns = await trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['legal_entity_id', 'month'])
+      .where('org_id', '=', orgId)
+      .where('legal_entity_id', 'in', uniqueEntities)
+      .where('status', '=', 'draft')
+      .orderBy('legal_entity_id', 'asc')
+      .orderBy('month', 'asc')
+      .execute();
+    for (const r of draftRuns) {
+      lockKeys.add(`${r.legal_entity_id}|${r.month}`);
+    }
+  }
+  for (const key of Array.from(lockKeys).sort()) {
+    const [entityId, month] = key.split('|');
+    await lockOvertimeRun(trx, orgId, entityId!, month!);
+  }
+}
+
 export async function syncOpenDraftRunsForEmployeeAllowances(
   ctx: Parameters<typeof syncEmployeeDraftPayrollStage8c>[0],
   legalEntityId: string,
@@ -795,6 +832,7 @@ export const kpiCommissionCreate = defineCommand({
       'title',
       'note',
       'status',
+      'review_participant_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -824,6 +862,7 @@ export const kpiCommissionCreate = defineCommand({
         title: input.title ? input.title.replace(/\u2014/g, '-') : null,
         note: input.note ? input.note.replace(/\u2014/g, '-') : null,
         status: 'draft',
+        review_participant_id: null,
         created_by: callerUserId,
         created_at: ctx.now,
         updated_at: ctx.now,

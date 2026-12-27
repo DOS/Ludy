@@ -89,7 +89,7 @@ import { computeKrProgressPct, computeObjectiveProgressPct } from './okr.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
 import { lockOvertimeRun } from './payroll-run.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
-import { assertDraftOrNoPayrollRun, isSoleOwnerOrg, isoTimestamp } from './stage6b-shared.ts';
+import { assertDraftOrNoPayrollRun, isSoleOwnerOrg, isoTimestamp, requireStage6bRole } from './stage6b-shared.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -532,7 +532,15 @@ async function computeBudgetImpactForScope(
           .execute(),
         trx
           .selectFrom('ludy_hr.recurring_allowance')
-          .select(['amount', 'effective_from', 'effective_to'])
+          .select([
+            'code',
+            'amount',
+            'tax_exempt_amount',
+            'calc_basis',
+            'prorate_cap_days',
+            'effective_from',
+            'effective_to',
+          ])
           .where('org_id', '=', orgId)
           .where('legal_entity_id', '=', spec.legalEntityId)
           .where('employee_id', 'in', scopedIds)
@@ -545,7 +553,20 @@ async function computeBudgetImpactForScope(
       for (const a of allowanceRows) {
         if (a.effective_from !== null && iso(a.effective_from) > mEnd) continue;
         if (a.effective_to !== null && iso(a.effective_to) < mStart) continue;
-        committed = committed.plus(money(a.amount));
+        if (a.calc_basis === 'per_worked_day') {
+          const calc = calculatePerWorkedDayAllowance({
+            code: a.code as HrRecurringAllowanceCode,
+            dailyRate: a.amount,
+            dailyTaxExemptRate: a.tax_exempt_amount,
+            workedDays: String(HR_DEFAULT_WORKING_DAYS),
+            prorateCapDays: a.prorate_cap_days,
+            month: spec.targetMonth,
+            minorUnits,
+          });
+          committed = committed.plus(money(calc.amount));
+        } else {
+          committed = committed.plus(roundPayrollAmount(money(a.amount), minorUnits));
+        }
       }
     }
   }
@@ -692,9 +713,9 @@ async function runSimulationInternal(
   const beforeBaseWage = baseline.base_wage;
   const afterBaseWage = input.newBaseWage ?? beforeBaseWage;
   const beforeHourlyRate = baseline.hourly_rate;
-  const afterHourlyRate = input.newHourlyRate !== undefined ? input.newHourlyRate : beforeHourlyRate;
+  const afterHourlyRate = input.newHourlyRate ?? beforeHourlyRate;
   const beforePieceRate = baseline.piece_rate;
-  const afterPieceRate = input.newPieceRate !== undefined ? input.newPieceRate : beforePieceRate;
+  const afterPieceRate = input.newPieceRate ?? beforePieceRate;
 
   assertPositiveBasisRate(afterPayBasis, afterHourlyRate, afterPieceRate);
 
@@ -1408,8 +1429,9 @@ export const performanceCompPropose = defineCommand({
     requireActive(employee);
 
     // Prevent proposing compensation for oneself unless sole-owner org.
+    const role = requireStage6bRole(ctx.role);
     if (employee.user_id !== null && employee.user_id === callerUserId) {
-      const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, ctx.role);
+      const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, role);
       if (!soleOwner) throw selfProposalBlocked();
     }
 
@@ -1497,11 +1519,21 @@ export const performanceCompPropose = defineCommand({
         const addendumNumber =
           input.addendumNumber ??
           `PL-${input.effectiveOn.replaceAll('-', '')}-${addendumId.slice(0, 6).toUpperCase()}`;
-        const allowanceLines = validatedAllowanceChanges.map((item) =>
-          item.op === 'upsert'
-            ? `${item.label} (${item.code}): ${item.amount} ${currency} từ ${item.effectiveFrom ?? input.effectiveOn}`
-            : `Ngưng phụ cấp ${item.code} đến ${item.effectiveTo ?? input.effectiveOn}`,
-        );
+        const allowanceLines = validatedAllowanceChanges.map((item) => {
+          if (item.op === 'deactivate') {
+            return `Ngưng phụ cấp ${item.code} đến ${item.effectiveTo ?? input.effectiveOn}`;
+          }
+          const basisText =
+            item.calcBasis === 'per_worked_day'
+              ? item.prorateCapDays !== null && item.prorateCapDays !== undefined
+                ? `/ngày công (tối đa ${item.prorateCapDays} ngày)`
+                : '/ngày công'
+              : '/tháng';
+          const rangeText = item.effectiveTo
+            ? `từ ${item.effectiveFrom ?? input.effectiveOn} đến ${item.effectiveTo}`
+            : `từ ${item.effectiveFrom ?? input.effectiveOn}`;
+          return `${item.label} (${item.code}): ${item.amount} ${currency}${basisText} ${rangeText}`;
+        });
         const changeSummary =
           input.addendumSummary ??
           [
@@ -1746,7 +1778,7 @@ export const performanceCompBriefRead = defineQuery({
     let crossesSocialCeiling = false;
     let crossesUnemploymentCeiling = false;
 
-    if (simulation.localizationPack === 'vn' && simulation.hasPayChange) {
+    if (simulation.localizationPack === 'vn' && (simulation.hasPayChange || simulation.hasAllowanceChange)) {
       const minCheck = afterCalc.checks.find((c) => c.id === 'minimum_wage');
       if (minCheck) {
         minimumWageActual = minCheck.actual;

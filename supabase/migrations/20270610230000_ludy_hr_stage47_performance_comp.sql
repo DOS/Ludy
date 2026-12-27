@@ -1361,9 +1361,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #13111 restated org_purge EXECUTE matrix: revoke from PUBLIC
+-- migration-lint: cross-module #13211 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
--- migration-lint: cross-module #13111 restated org_purge EXECUTE matrix: revoke from non-owner roles
+-- migration-lint: cross-module #13211 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -1372,9 +1372,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #13111 restated org_purge EXECUTE matrix: revoke from non-owner roles
+    -- migration-lint: cross-module #13211 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #13111 restated org_purge EXECUTE matrix: grant to ludy_worker only
+-- migration-lint: cross-module #13211 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

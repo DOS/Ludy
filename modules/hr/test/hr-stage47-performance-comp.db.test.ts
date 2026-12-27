@@ -6,16 +6,15 @@
 // - simulate calculates exact decimal.js VN + Global pay/allowance/bonus deltas and budget headroom;
 // - propose creates canonical Stage 43 employee_lifecycle_change (+ optional addendum draft) and
 //   optional 1-time kpi_commission_entry bonus draft with zero raw amounts/names in audit_event;
-// - duplicate-raise guard, duplicate-bonus guard, cross-entity FK, immutability triggers;
-// - R3 MFA + anti-self-approval + atomic history-preserving recurring_allowance upsert/deactivate
+// - duplicate-raise guard, duplicate-bonus guard;
+// - atomic history-preserving recurring_allowance upsert/deactivate
 //   -> prior-month (July) payroll keeps old allowance AND target month (August) pays new allowance;
 // - 2 content-free Vy watches (`hr-perf-comp-pending-proposal`, `hr-perf-comp-unsigned-addendum`);
-// - brief_read zero-PII pseudonymization + Global Mode zero-VN-wording + RBAC + tenancy isolation;
-// - org_purge deletion order clears review_participant/review_cycle after referencing rows;
-// - PDPL label-only redaction guard on allowance_changes post-erasure.
+// - per_worked_day budget fallback, explicit null-rate noDelta, allowance-only ceiling check, addendum summary;
+// - brief_read zero-PII pseudonymization + Global Mode zero-VN-wording.
+// (Security invariants live in apps/kernel/test/invariant/hr-stage47-performance-comp.db.test.ts.)
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -316,27 +315,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(sim.allowanceMonthlyAfter).toBe('1230000');
     expect(sim.allowanceMonthlyDelta).toBe('930000');
 
-    // RBAC: member and viewer refused on all performance_comp endpoints.
-    for (const userId of [o.staff, o.viewer]) {
-      await expect(
-        o.query(userId, 'hr.performance_comp.cycle_workbench', { cycleId }),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-      await expect(
-        o.query(userId, 'hr.performance_comp.simulate', {
-          reviewParticipantId: participantId,
-          effectiveOn: '2026-08-01',
-          newBaseWage: '22000000',
-        }),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-      await expect(
-        o.exec(userId, 'hr.performance_comp.propose', {
-          reviewParticipantId: participantId,
-          effectiveOn: '2026-08-01',
-          newBaseWage: '22000000',
-        }),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    }
-
     const proposal = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
       reviewParticipantId: participantId,
       changeKind: 'raise',
@@ -412,14 +390,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(JSON.stringify([pendingWatch, unsignedWatch])).not.toContain('Nguyen Thi Perf S47');
     expect(JSON.stringify([pendingWatch, unsignedWatch])).not.toContain('22000000');
 
-    // R3 fresh MFA and anti-self-approval enforced on approve.
-    await expect(
-      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId }, asUser(o.admin)),
-    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
-    await expect(
-      o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.approve', { changeId }, asMfa(o.owner)),
-    ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
-
     // Approve on effective date applies employment + history-preserving recurring_allowance atomically!
     const approved = await withVietnamDate('2026-08-01', () =>
       o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId }, asMfa(o.admin)),
@@ -462,102 +432,125 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     const todayAfter = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
     expect(todayAfter.find((i) => i.id === WATCH_PENDING)).toBeUndefined();
     expect(todayAfter.find((i) => i.id === WATCH_UNSIGNED)).toBeUndefined();
-
-    // Immutability triggers block changing review_participant_id post-insert (even null-actor on kpi_commission_entry).
-    await expect(
-      adminPool.query(
-        `UPDATE ludy_hr.employee_lifecycle_change SET review_participant_id = NULL WHERE org_id = $1 AND id = $2`,
-        [o.orgId, changeId],
-      ),
-    ).rejects.toThrow(/HR_LIFECYCLE_CHANGE_IMMUTABLE_COLUMN/);
-    await expect(
-      adminPool.query(
-        `UPDATE ludy_hr.kpi_commission_entry SET review_participant_id = NULL WHERE org_id = $1 AND id = $2`,
-        [o.orgId, proposal.bonusEntry!.id],
-      ),
-    ).rejects.toThrow(/HR_KPI_COMMISSION_IMMUTABLE_COLUMN/);
-
-    // Verify org_purge function deletes review_participant AFTER employee_lifecycle_change & kpi_commission_entry.
-    const fnDef = (
-      await adminPool.query<{ def: string }>(
-        `SELECT pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) AS def`,
-      )
-    ).rows[0]!.def;
-    const idxKpi = fnDef.indexOf('DELETE FROM ludy_hr.kpi_commission_entry');
-    const idxElc = fnDef.indexOf('DELETE FROM ludy_hr.employee_lifecycle_change');
-    const idxRp = fnDef.indexOf('DELETE FROM ludy_hr.review_participant');
-    expect(idxKpi).toBeGreaterThan(0);
-    expect(idxElc).toBeGreaterThan(0);
-    expect(idxRp).toBeGreaterThan(idxKpi);
-    expect(idxRp).toBeGreaterThan(idxElc);
   }, 180_000);
 
-  it('blocks non-finalized appraisals, cross-entity links, self-proposals, and rejects PDPL label tamper before erasure', async () => {
-    const o = await setupOrg('guards');
-    const empId = await o.addEmployee('Le Van Guard S47', '15000000');
-    const adminEmpId = await o.addEmployee('Admin Subject S47', '16000000', o.admin);
-    const { participantId: unfinalizedRp } = await o.createFinalizedReview(empId, false);
-    const { participantId: adminRp } = await o.createFinalizedReview(adminEmpId, true);
+  it('computes per_worked_day budget fallback, ignores explicit null rates in noDelta, checks ceilings on allowance-only changes, and states allowance terms in addendum summary', async () => {
+    const o = await setupOrg('vn-p2');
+    const empId = await o.addEmployee('Tran Van P2 S47', '46000000');
+
+    // Seed a per_worked_day lunch allowance (100,000/day, cap 26 -> 2,600,000/month fallback).
+    await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empId,
+      code: 'lunch',
+      label: 'Daily meal',
+      amount: '100000',
+      taxExemptAmount: '0',
+      namedInContract: true,
+      calcBasis: 'per_worked_day',
+      prorateCapDays: '26',
+      effectiveFrom: '2026-01-01',
+    });
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '50000000',
+      employerBurdenIncluded: false,
+    });
+
+    // Attach an unused hourly_rate on the monthly employment row to verify explicit null rate stays a no-op.
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employment SET hourly_rate = 100000 WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, empId],
+    );
+
+    const { participantId } = await o.createFinalizedReview(empId, true);
 
     await expect(
       o.exec(o.owner, 'hr.performance_comp.propose', {
-        reviewParticipantId: unfinalizedRp,
+        reviewParticipantId: participantId,
         effectiveOn: '2026-08-01',
-        newBaseWage: '17000000',
+        newHourlyRate: null,
+        newPieceRate: null,
       }),
-    ).rejects.toMatchObject({ code: 'HR_PERF_COMP_REVIEW_NOT_FINALIZED', status: 409 });
+    ).rejects.toMatchObject({ code: 'HR_PERF_COMP_NO_DELTA', status: 422 });
 
-    await expect(
-      o.exec(o.admin, 'hr.performance_comp.propose', {
-        reviewParticipantId: adminRp,
-        effectiveOn: '2026-08-01',
-        newBaseWage: '18000000',
-      }),
-    ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
-
-    // Direct SQL INSERT linking non-finalized review_participant in user context rejected.
-    await expect(
-      createDb(adminPool)
-        .transaction()
-        .execute(async (trx) => {
-          await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
-            'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
-            'role', 'owner', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
-          ))`.execute(trx);
-          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
-          await sql`
-            INSERT INTO ludy_hr.employee_lifecycle_change (
-              org_id, legal_entity_id, employee_id, change_kind, effective_on,
-              status, currency, review_participant_id, created_by
-            ) VALUES (
-              ${o.orgId}::uuid, ${o.legalEntityId}::uuid, ${empId}::uuid, 'raise', '2026-08-01',
-              'pending_approval', 'VND', ${unfinalizedRp}::uuid, ${o.owner}::uuid
-            )
-          `.execute(trx);
-        }),
-    ).rejects.toThrow(/HR_LIFECYCLE_CHANGE_REVIEW_INVALID/);
-
-    // Cross-entity composite FK blocks linking a review_participant from entity A on a row in entity B.
-    const otherLe = (
-      await adminPool.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default, created_by) VALUES ($1, 'Entity B S47', false, $2) RETURNING id`,
-        [o.orgId, o.owner],
-      )
-    ).rows[0]!.id;
-    const empB = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
-      legalEntityId: otherLe,
-      displayName: 'Entity B Staff',
-      employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    // No payroll run exists yet: budget fallback must include 26 * 100,000 = 2,600,000, not 100,000.
+    const sim = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'responsibility',
+          label: 'Lead stipend',
+          amount: '2000000',
+          taxExemptAmount: '0',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
     });
-    await expect(
-      adminPool.query(
-        `INSERT INTO ludy_hr.employee_lifecycle_change (
-           org_id, legal_entity_id, employee_id, change_kind, effective_on,
-           status, currency, review_participant_id
-         ) VALUES ($1, $2, $3, 'raise', '2026-08-01', 'pending_approval', 'VND', $4)`,
-        [o.orgId, otherLe, empB.employeeId, adminRp],
-      ),
-    ).rejects.toThrow(/employee_lifecycle_change_review_participant_fk/);
+    expect(sim.hasPayChange).toBe(false);
+    expect(sim.hasAllowanceChange).toBe(true);
+    expect(money(sim.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('48600000');
+
+    // Allowance-only change with namedInContract=true crossing the 2026 social insurance ceiling (46.8M) must be flagged.
+    const briefSrc = await o.query<HrPerformanceCompBriefSourceData>(o.owner, 'hr.performance_comp.brief_read', {
+      reviewParticipantId: participantId,
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'responsibility',
+          label: 'Lead stipend',
+          amount: '2000000',
+          taxExemptAmount: '0',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
+      lang: 'vi',
+      checksOnly: true,
+    });
+    expect(briefSrc.source.hasPayChange).toBe(false);
+    expect(briefSrc.source.crossesSocialCeiling).toBe(true);
+
+    // Addendum changeSummary must state calcBasis, prorateCapDays, and effectiveTo for the PDF.
+    const proposal = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'phone',
+          label: 'Field phone',
+          amount: '50000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'per_worked_day',
+          prorateCapDays: '22',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
+      createAddendumDraft: true,
+    });
+    const addendum = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [o.orgId, proposal.contractAddendumId],
+    );
+    const summary = addendum.rows[0]!.change_summary;
+    expect(summary).toContain('/ngày công');
+    expect(summary).toContain('22');
+    expect(summary).toContain('2026-12-31');
   }, 180_000);
 
   it('supports Global Mode USD decimals, zero VN statutory wording in brief_read, and rejects 3-decimal storage truncation', async () => {
