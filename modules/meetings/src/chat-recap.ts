@@ -14,6 +14,7 @@ import {
   REDACTION_MARK_BY_KIND,
   chatRecapLines,
   holdsContactDetail,
+  raisesRedactionMarks,
   zChatRecapFacts,
   zChatRecapStarted,
   zChatRecapStatus,
@@ -23,6 +24,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
+import { lockDyBundleMeeting } from './followup-erase.ts';
 import { dayText, vnDay } from './retention.ts';
 import { ROLES, clockNow, userOf } from './transcript.ts';
 
@@ -91,15 +93,15 @@ function normalizeForRedaction(text: string): string {
   return scrubRecapText(text).normalize('NFC').toLowerCase();
 }
 
-/** Whether any published text holds a redaction mark (NFC/NFKC and invisible/BiDi/control hardened; the minutes are then not recapped). */
+/** Whether any published text holds a redaction mark (NFC/NFKC, invisible/BiDi/control, and confusable-skeleton hardened; the minutes are then not recapped). */
 export function recapRedacted(texts: readonly string[]): boolean {
   return texts.some((text) => {
     const nfc = normalizeForRedaction(text);
     if (REDACTION_MARKS.some((mark) => nfc.includes(mark))) return true;
     const nfkc = nfc.normalize('NFKC');
-    if (nfkc === nfc) return false;
-    const cleanedNfkc = scrubRecapText(nfkc).toLowerCase();
-    return REDACTION_MARKS.some((mark) => cleanedNfkc.includes(mark));
+    const cleanedNfkc = nfkc === nfc ? nfc : scrubRecapText(nfkc).toLowerCase();
+    if (cleanedNfkc !== nfc && REDACTION_MARKS.some((mark) => cleanedNfkc.includes(mark))) return true;
+    return raisesRedactionMarks([], cleanedNfkc);
   });
 }
 
@@ -234,6 +236,7 @@ async function readPublished(
       'title',
       'who_drafted',
       'when_drafted',
+      'status',
       sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`.as('contact_in_title'),
     ])
     .where('org_id', '=', ctx.orgId)
@@ -246,18 +249,19 @@ async function readPublished(
     .execute();
   const truncated = rows.length > CHAT_RECAP_ACTION_ITEMS_LIMIT;
   const scanned = truncated ? rows.slice(0, CHAT_RECAP_ACTION_ITEMS_LIMIT) : rows;
-  // Check redaction marks across every published decision and published action item (including items flagged
-  // contact_in_title and any overflow rows past CHAT_RECAP_ACTION_ITEMS_LIMIT so nothing bypasses the redaction gate).
+  // Check redaction marks across every published decision and published action item (including dismissed items,
+  // items flagged contact_in_title, and any overflow rows past CHAT_RECAP_ACTION_ITEMS_LIMIT so nothing bypasses
+  // the redaction gate; #10451).
   if (recapRedacted([...decisions, ...rows.flatMap((row) => [row.title, row.who_drafted, row.when_drafted])])) {
     return { kind: 'redacted' };
   }
   if (truncated && (await anyOverflowPublishedItemRedacted(ctx, meeting.id))) {
     return { kind: 'redacted' };
   }
-  // An item whose title carries a phone number, an email or a link (flag contact_in_title) is left out, as in the
-  // org-wide minutes read. Not `flags = '[]'`: that would also drop asked_aloud, which says only that the item was said in the meeting.
+  // Dismissed items (#10451) and items whose title carries a phone number, an email or a link (flag contact_in_title)
+  // are left out of the recap, as in the org-wide minutes read. Not `flags = '[]'`: that would also drop asked_aloud.
   const items = scanned
-    .filter((row) => !row.contact_in_title)
+    .filter((row) => row.status !== 'dismissed' && !row.contact_in_title)
     .map((row) => ({ id: row.id, title: row.title, who: row.who_drafted, when: row.when_drafted }));
   return { kind: 'ok', language: meeting.language, decisions, items };
 }
@@ -330,6 +334,10 @@ export const chatRecapStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    // Shared meeting advisory lock before per-caller start lock so concurrent publish, redact, delete, or retention
+    // shred serializes with recap start even for non-recorder readers (meeting_update RLS makes FOR SHARE a no-op; #10451).
+    // Lock DAG: lockDyBundleMeeting('read') -> lockChatRecapStart(org, user) -> tenant_member FOR SHARE -> ai_run FOR UPDATE.
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'read');
     await lockChatRecapStart(ctx.trx, ctx.orgId, userId);
     const meeting = await openChatRecapMeeting(ctx, input.meetingId);
     const data = await readPublished(ctx, meeting);
@@ -341,6 +349,12 @@ export const chatRecapStart = defineCommand({
       throw new DomainError('CHAT_RECAP_EMPTY', 422, 'There is nothing to recap in these minutes');
     }
     assertChatRecapVyAllowed(await vyReason(ctx));
+    // Refuse a concurrent live run under the per-(org, user) lock so parallel clicks never supersede each other
+    // and double-charge the AI budget meter (#10451).
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: CHAT_RECAP_FEATURE });
+    if (live.status !== 'ok' || live.value.live) {
+      throw new DomainError('VY_RUN_BUSY', 409, 'Vy is already writing a chat recap for you; try again in a few seconds');
+    }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: CHAT_RECAP_FEATURE,
       subjectType: CHAT_RECAP_FEATURE,
