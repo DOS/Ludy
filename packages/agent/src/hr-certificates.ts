@@ -538,7 +538,7 @@ export async function summarizeCertificateCompliance(
     const skeleton = buildCompliancePrompt(
       {
         todayVn: '',
-        orgTimezone: input.orgTimezone,
+        ...(input.orgTimezone !== undefined ? { orgTimezone: input.orgTimezone } : {}),
         activeEmployees: 0,
         totalValid: 0,
         expiredCount: 0,

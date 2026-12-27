@@ -265,10 +265,13 @@ function makeHrNotifications(): NotificationItem[] {
 
 function renderStatic(
   node: ReactNode,
-  seed: { items?: NotificationItem[]; muted?: string[] } = {},
+  seed: { items?: NotificationItem[]; muted?: string[]; orgRole?: string } = {},
   locale: 'vi' | 'en' = 'vi',
 ): string {
   state.qc.clear();
+  if (seed.orgRole) {
+    state.qc.setQueryData(['org', 'get'], { role: seed.orgRole });
+  }
   state.qc.setQueryData(['notifications', 'list', {}], {
     items: seed.items ?? [],
     unread: (seed.items ?? []).filter((n) => !n.read).length,
@@ -544,12 +547,11 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       ['admin', '/hoa-mai/hr/employees'],
       ['member', '/hoa-mai/hr/my'],
     ] as const) {
-      state.qc.setQueryData(['org', 'get'], { role });
       const html = renderStatic(
         <NotificationTargetLink slug="hoa-mai" target={{ to: 'hrCertificates' }} detail={{}}>
           Open
         </NotificationTargetLink>,
-        {},
+        { orgRole: role },
         'en',
       );
       expect(html).toContain(`href="${expectedHref}"`);
