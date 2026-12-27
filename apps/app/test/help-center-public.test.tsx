@@ -154,10 +154,11 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     );
     expect(result).toEqual({ kind: 'ok' });
     expect(calls).toBe(2);
-    expect(secondBody?.challengeToken).toBe('v1.4.9999999999.aabbcc.deadbeef');
-    expect(typeof secondBody?.challengeNonce).toBe('string');
-    expect((secondBody?.challengeNonce as string).length).toBeGreaterThan(0);
-    expect(secondBody?.consentVersion).toBe('v1');
+    expect(secondBody).not.toBeNull();
+    expect(secondBody!.challengeToken).toBe('v1.4.9999999999.aabbcc.deadbeef');
+    expect(typeof secondBody!.challengeNonce).toBe('string');
+    expect(String(secondBody!.challengeNonce).length).toBeGreaterThan(0);
+    expect(secondBody!.consentVersion).toBe('v1');
   });
 });
 
