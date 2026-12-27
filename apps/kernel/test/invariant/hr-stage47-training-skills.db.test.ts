@@ -106,7 +106,7 @@ suite('HR Stage 47 S47-1 security invariants (#13210)', () => {
   }
 
   beforeAll(async () => {
-    const rootPool = createRawPool(ADMIN as string, { max: 1 });
+    const rootPool = createRawPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
     await rootPool.end();
 
@@ -121,8 +121,8 @@ suite('HR Stage 47 S47-1 security invariants (#13210)', () => {
     appUrl.username = ids.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
 
-    adminPool = createRawPool(adminUrl, { max: 2 });
-    appPool = createDbPool(appUrl.toString(), { max: 4 });
+    adminPool = createRawPool({ connectionString: adminUrl, max: 2 });
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 });
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
@@ -140,7 +140,7 @@ suite('HR Stage 47 S47-1 security invariants (#13210)', () => {
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const rootPool = createRawPool(ADMIN, { max: 1 });
+    const rootPool = createRawPool({ connectionString: ADMIN, max: 1 });
     await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await rootPool.end();
   });
