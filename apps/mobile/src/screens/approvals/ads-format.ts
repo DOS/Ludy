@@ -2,7 +2,7 @@
 // Typed VI/EN formatter for Uy Ads proposals on mobile (Wave K3, #13208): renders platform, objective,
 // daily budget, max spend, schedule, audience, creative preview info, and localized CTA labels without raw enum keys or UUIDs.
 
-import type { AdsChange, AdsProposalView } from '@ludy/kernel-contract';
+import type { AdsProposalChange, AdsProposalDetail } from './model.ts';
 import type { Translate } from '../../i18n.ts';
 import { formatDateShort, formatMoney, type Locale } from './format.ts';
 
@@ -49,7 +49,7 @@ export function formatAdsPlatformLabel(platform?: string | null): string | null 
   return PLATFORM_LABELS[platform] ?? null;
 }
 
-export function formatAdsChangeTitle(change: AdsChange['change'], t: Translate): string {
+export function formatAdsChangeTitle(change: AdsProposalChange['change'], t: Translate): string {
   switch (change) {
     case 'campaign_launch':
       return t('approvals.detail.adsChange.campaign_launch');
@@ -131,7 +131,7 @@ function formatCreativePreview(
 }
 
 export function buildAdsProposalCardView(
-  adsView: AdsProposalView | null | undefined,
+  adsView: AdsProposalDetail | null | undefined,
   options: { locale: Locale; t: Translate },
 ): AdsProposalCardView | null {
   const change = adsView?.change ?? null;

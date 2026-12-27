@@ -744,10 +744,11 @@ describe('multi-platform bundle toggle and 1-tap inline approval (#13208, Wave K
       variants: [{ headline: 'Uu dai', primaryText: 'Giam 20% ngay hom nay.', callToAction: 'send_message' as const }],
     };
 
-    // Google primary + Meta selected: Facebook Page is preserved for Meta rather than dropped by Google rules.
+    // Google primary + Meta selected: Facebook Page and raw send_message CTA are preserved for Meta rather than dropped by Google rules.
     const googlePlusMeta = buildCampaignBundlePlan(baseForm, [{ provider: 'google_ads' }, { provider: 'meta_ads' }]);
     expect(googlePlusMeta.pageConnectionId).toBe('22222222-2222-4222-8222-222222222222');
     expect(googlePlusMeta.linkUrl).toBe('https://example.com/offer');
+    expect(googlePlusMeta.variants?.[0]?.callToAction).toBe('send_message');
 
     // Meta Messenger primary + Google selected: linkUrl is preserved and invalid link URLs are caught.
     const metaPlusGoogle = buildCampaignBundlePlan(baseForm, [{ provider: 'meta_ads' }, { provider: 'google_ads' }]);
@@ -792,7 +793,7 @@ describe('multi-platform bundle toggle and 1-tap inline approval (#13208, Wave K
 
     seedInlineApproval({ canApprove: false, approveReason: 'not_eligible' });
     const member = render(builder({ draft: draft({ pendingProposalId: PROPOSAL_ID }), canManage: false }), 'vi');
-    expect(member).toContain('Đang chờ duyệt trong Hộp thư');
+    expect(member).toContain('Đang chờ duyệt ở Chứng từ chờ duyệt');
     expect(member).not.toContain('data-testid="campaign-inline-approval"');
     expect(member).not.toContain('data-testid="campaign-inline-approve"');
   });

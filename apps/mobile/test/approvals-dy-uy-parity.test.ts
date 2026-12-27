@@ -4,7 +4,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AdsProposalView } from '@ludy/kernel-contract';
 import { createTranslator } from '../src/i18n.ts';
 import {
   buildAdsProposalCardView,
@@ -24,6 +23,7 @@ import {
   inferCoworkerKeyFromKind,
   isEngageProposalKind,
   isSupportedMobileInboxKind,
+  type AdsProposalDetail,
   type InboxDetail,
 } from '../src/screens/approvals/model.ts';
 import { resolveInboxActionGuards } from '../src/screens/approvals/view-state.ts';
@@ -381,12 +381,12 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
 
 describe('Wave K3 Uy ads.campaign_launch mobile approvals parity', () => {
   const makeLaunchAdsView = (
-    overrides: Partial<AdsProposalView> & {
+    overrides: Partial<AdsProposalDetail> & {
       mediaFileId?: string | null;
       sourcePostId?: string | null;
       origin?: 'human' | 'ai';
     } = {},
-  ): AdsProposalView => ({
+  ): AdsProposalDetail => ({
     platform: overrides.platform ?? 'tiktok_ads',
     canLaunch: overrides.canLaunch === undefined ? true : overrides.canLaunch,
     change: {

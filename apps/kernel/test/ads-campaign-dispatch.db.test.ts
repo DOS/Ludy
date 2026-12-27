@@ -204,14 +204,10 @@ suite('multi-platform campaign bundle & Vy-to-Uy MCP launch dispatch (#13208, Wa
     }
 
     orgA = (await createOrg(app, asUser('owner'), 'Org Ads K3')).orgId;
-    await rows(
-      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
-      [orgA, users.admin, users.member, users.viewer],
-    );
     await rows(`INSERT INTO ludy_ads.ad_org_setting (org_id) VALUES ($1) ON CONFLICT DO NOTHING`, [orgA]);
     await rows(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
 
-    // Enable Ads writing and set org caps via real owner-only proposals (sole owner approves with fresh MFA).
+    // Enable Ads writing and set org caps via real owner-only proposals while owner is sole owner/admin (P10).
     const { proposalId: enableId } = await app.execute<{ proposalId: string }>(
       'kernel.proposal.request',
       { command: 'ads.write.enable', input: {} },
@@ -232,6 +228,12 @@ suite('multi-platform campaign bundle & Vy-to-Uy MCP launch dispatch (#13208, Wa
       { actor: asUser('owner'), orgId: orgA },
     );
     await app.execute('kernel.proposal.approve', { id: monthlyId, revision: 1 }, { actor: asMfa('owner'), orgId: orgA });
+
+    // Add admin/member/viewer after sole-owner bootstrap so subsequent launch proposals enforce four-eyes.
+    await rows(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgA, users.admin, users.member, users.viewer],
+    );
   }, 300_000);
 
   afterAll(async () => {
@@ -364,7 +366,7 @@ suite('multi-platform campaign bundle & Vy-to-Uy MCP launch dispatch (#13208, Wa
     expect(metaDraft.plan.objective).toBe('messenger');
     expect(metaDraft.plan.pageConnectionId).toBe(fbPageId);
     expect(metaDraft.plan.mediaFileId).toBe(socialFileId);
-    expect(metaDraft.plan.variants[0]!.callToAction).toBe('send_message');
+    expect(metaDraft.plan.variants?.[0]?.callToAction).toBe('send_message');
 
     // Google adapts messenger -> traffic, clears pageConnectionId and unsupported mediaFileId, and maps unsupported CTA.
     expect(googleDraft.plan.objective).toBe('traffic');
@@ -378,8 +380,8 @@ suite('multi-platform campaign bundle & Vy-to-Uy MCP launch dispatch (#13208, Wa
     expect(tiktokDraft.plan.objective).toBe('traffic');
     expect(tiktokDraft.plan.pageConnectionId).toBeNull();
     expect(tiktokDraft.plan.mediaFileId).toBe(socialFileId);
-    expect(tiktokDraft.plan.variants[0]!.callToAction).toBe('learn_more');
-    expect([...tiktokDraft.plan.variants[0]!.primaryText].length).toBeLessThanOrEqual(100);
+    expect(tiktokDraft.plan.variants?.[0]?.callToAction).toBe('learn_more');
+    expect([...(tiktokDraft.plan.variants?.[0]?.primaryText ?? '')].length).toBeLessThanOrEqual(100);
     const tiktokAdapt = saved.adaptations.find((a) => a.adAccountId === tiktok.adAccountId)!;
     expect(tiktokAdapt.platform).toBe('tiktok_ads');
     expect(tiktokAdapt.adaptations).toEqual(expect.arrayContaining(['objective_mapped', 'page_cleared', 'cta_mapped', 'primary_text_trimmed']));

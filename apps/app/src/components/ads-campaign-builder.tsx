@@ -42,6 +42,7 @@ import { TOUCH_BUTTON } from '../lib/touch.ts';
 import {
   badLocationIndex,
   blankVariant,
+  bundleMaxSpendOf,
   callToActionText,
   defaultCallToAction,
   draftedFields,
@@ -166,10 +167,19 @@ export function buildCampaignBundlePlan(
   if (selectedAccounts.length <= 1) return base;
   const anyRequiresFacebookPage = selectedAccounts.some((a) => adProviderRequiresFacebookPage(a.provider));
   const anyRequiresLinkUrlAlways = selectedAccounts.some((a) => adProviderCampaignRules(a.provider).requiresLinkUrlAlways);
+  // Preserve each non-blank variant's raw callToAction so Google-first ordering does not strip Meta's send_message before server adaptation.
+  const variants = form.variants
+    .filter((v) => v.headline.trim() !== '' || v.primaryText.trim() !== '')
+    .map((v) => ({
+      headline: v.headline.trim(),
+      primaryText: v.primaryText.trim(),
+      callToAction: v.callToAction,
+    }));
   return {
     ...base,
     linkUrl: (!anyRequiresLinkUrlAlways && form.objective === 'messenger') || form.linkUrl.trim() === '' ? null : form.linkUrl.trim(),
     pageConnectionId: !anyRequiresFacebookPage || form.pageConnectionId === '' ? null : form.pageConnectionId,
+    variants,
   };
 }
 
@@ -203,8 +213,8 @@ export function CampaignBuilder({
   const f = useFormat();
   const headingId = useId();
   const availableAccounts = accounts && accounts.length > 1 ? accounts : [];
-  const sameCurrencyAsPrimary = (item: Pick<AdAccountView, 'currency'>): boolean =>
-    account.currency === null ? item.currency === null : item.currency === account.currency;
+  const sameCurrencyAsPrimary = (item: Pick<AdAccountView, 'id' | 'currency'>): boolean =>
+    item.id === account.id || (account.currency !== null && item.currency === account.currency);
   const hasDifferentCurrencyAccount = availableAccounts.some((item) => !sameCurrencyAsPrimary(item));
   const [selectedAccountIds, setSelectedAccountIds] = useState<readonly string[]>(() => [account.id]);
   const activeSelectedIds = draft
@@ -699,7 +709,15 @@ export function CampaignBuilder({
 
       <p className="text-sm font-medium text-foreground tabular-nums" data-testid="campaign-max-spend">
         {spend !== null && currency !== null
-          ? t('campaigns.maxSpend', { amount: f.money(spend.amount, currency), days: spend.days, daily: f.money(budgetTextOf(form.dailyBudget), currency) })
+          ? isMultiAccount
+            ? t('campaigns.maxSpendBundle', {
+                total: f.money(bundleMaxSpendOf(spend.amount, targetAccountIds.length), currency),
+                count: String(targetAccountIds.length),
+                amount: f.money(spend.amount, currency),
+                days: spend.days,
+                daily: f.money(budgetTextOf(form.dailyBudget), currency),
+              })
+            : t('campaigns.maxSpend', { amount: f.money(spend.amount, currency), days: spend.days, daily: f.money(budgetTextOf(form.dailyBudget), currency) })
           : maxSpendHint(form) === 'dates'
             ? t('campaigns.maxSpendDates', { max: String(ADS_PLAN_LIMITS.daysMax) })
             : t('campaigns.maxSpendNone')}

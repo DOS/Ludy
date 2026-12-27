@@ -136,10 +136,10 @@ export const adsCampaignBundleSave = defineCommand({
     for (const adAccountId of uniqueAccountIds) {
       accounts.push(await accountOf(ctx, adAccountId));
     }
-    // Never copy a single dailyBudget across ad accounts with different currencies (e.g. 100,000 VND into a USD account).
+    // Never copy a single dailyBudget across ad accounts with different or unknown currencies (e.g. 100,000 VND into a USD or unsynced account).
     const currencies = new Set(accounts.map((a) => a.currency).filter((c): c is string => c !== null));
-    const hasMissingCurrencyWithOthers = accounts.some((a) => a.currency === null) && currencies.size > 0;
-    if (currencies.size > 1 || (Boolean(input.plan.dailyBudget) && hasMissingCurrencyWithOthers)) {
+    const hasMissingCurrency = accounts.some((a) => a.currency === null);
+    if (currencies.size > 1 || (accounts.length > 1 && Boolean(input.plan.dailyBudget) && hasMissingCurrency)) {
       throw new DomainError(
         'ADS_BUNDLE_CURRENCY_MISMATCH',
         422,

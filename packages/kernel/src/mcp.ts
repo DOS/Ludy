@@ -19,7 +19,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { LOCALIZATION_PACKS, MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, PARTY_LIFECYCLE_STAGES, PARTY_TAG_MAX_LENGTH, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyLifecycleStage, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
 import { coworkerNames } from './coworker-names.ts';
 import { uploaderEntity } from './extraction.ts';
@@ -502,7 +502,7 @@ export const mcpMemberGrantsGet = defineQuery({
 // the command then runs under the approver's authority and the usual checks, once. A cap of pending proposals per grant and per org is the database's (ludy_kernel.mcp_proposal_cap).
 const PROPOSAL_PAYLOAD_MAX_BYTES = 64 * 1024;
 export const mcpPropose = defineCommand({
-  name: MCP_PROPOSE_COMMAND,
+  name: 'kernel.mcp.propose',
   input: z.strictObject({
     command: z.string().min(1).max(200),
     payload: z.record(z.string(), z.unknown()).optional(),
@@ -539,7 +539,14 @@ export const mcpPropose = defineCommand({
       ) {
         throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
       }
-      const prepared = zPreparedProposal.parse(await ctx.run(PROPOSAL_PREPARERS[input.command as RequestableCommand], input.prepareInput));
+      const preparer = PROPOSAL_PREPARERS[input.command as RequestableCommand];
+      let rawPrepared: unknown;
+      if (preparer === 'ads.campaign.prepare_launch') {
+        rawPrepared = await ctx.run('ads.campaign.prepare_launch', input.prepareInput);
+      } else {
+        throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
+      }
+      const prepared = zPreparedProposal.parse(rawPrepared);
       if (prepared.command !== input.command || prepared.kind !== info.proposalKind) {
         throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       }
