@@ -296,10 +296,20 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     await clickNode(sigBtn);
     expect(onAddField).toHaveBeenCalledWith('signature', undefined, undefined);
 
-    // 7. Coachmark dismiss button hides coachmark cleanly
-    const coachmarkDismiss = byTestId(container, 'studio-coachmark-dismiss-btn');
-    await clickNode(coachmarkDismiss);
+    // 7. Stacked center banners/coachmark are removed; right rail collapses and expands cleanly (#13297)
     expect(byTestId(container, 'studio-coachmark')).toBeNull();
+    expect(byTestId(container, 'studio-role-balance-bar')).toBeNull();
+    expect(byTestId(container, 'studio-field-checklist')).toBeNull();
+    expect(byTestId(container, 'pdf-floating-toolbar')).not.toBeNull();
+
+    const collapseBtn = byTestId(container, 'studio-right-rail-toggle');
+    await clickNode(collapseBtn);
+    const expandBtn = byTestId(container, 'studio-right-rail-expand');
+    expect(expandBtn).not.toBeNull();
+    expect(activeEl()).toBe(expandBtn);
+    await clickNode(expandBtn);
+    expect(byTestId(container, 'studio-right-rail-expand')).toBeNull();
+    expect(activeEl()).toBe(byTestId(container, 'studio-right-rail-toggle'));
 
     // 8. Preview button calls onOpenPreview
     const previewBtn = byTestId(container, 'studio-preview-btn');

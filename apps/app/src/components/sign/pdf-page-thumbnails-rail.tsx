@@ -405,14 +405,14 @@ export const PdfPageThumbnailsRail = memo(function PdfPageThumbnailsRail({
                 <div
                   role="group"
                   aria-label={t('pagePrep.pageActionsGroupAria', { page: String(displayPage) })}
-                  className="grid grid-cols-2 gap-1"
+                  className={cn(pendingOps.length > 1 ? 'grid grid-cols-2 gap-1' : 'flex')}
                   data-testid={`studio-page-prep-controls-${displayPage}`}
                 >
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="min-h-11 px-1.5 text-xs"
+                    className={cn('min-h-11 px-1.5 text-xs', pendingOps.length <= 1 && 'w-full')}
                     disabled={preppingPages}
                     aria-label={t('pagePrep.rotateAria', { page: String(displayPage) })}
                     onClick={() => handleRotatePage(index)}
@@ -420,42 +420,46 @@ export const PdfPageThumbnailsRail = memo(function PdfPageThumbnailsRail({
                   >
                     {t('pagePrep.rotateButton')}
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11 px-1.5 text-xs"
-                    disabled={preppingPages || pendingOps.length <= 1}
-                    aria-label={t('pagePrep.deleteAria', { page: String(displayPage) })}
-                    onClick={() => handleDeletePage(index)}
-                    data-testid={`studio-page-delete-${displayPage}`}
-                  >
-                    {t('pagePrep.deleteButton')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11 px-1.5 text-xs"
-                    disabled={preppingPages || index === 0}
-                    aria-label={t('pagePrep.moveUpAria', { page: String(displayPage) })}
-                    onClick={() => handleMovePage(index, -1)}
-                    data-testid={`studio-page-up-${displayPage}`}
-                  >
-                    {t('pagePrep.moveUpButton')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11 px-1.5 text-xs"
-                    disabled={preppingPages || index === pendingOps.length - 1}
-                    aria-label={t('pagePrep.moveDownAria', { page: String(displayPage) })}
-                    onClick={() => handleMovePage(index, 1)}
-                    data-testid={`studio-page-down-${displayPage}`}
-                  >
-                    {t('pagePrep.moveDownButton')}
-                  </Button>
+                  {pendingOps.length > 1 ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 px-1.5 text-xs"
+                        disabled={preppingPages}
+                        aria-label={t('pagePrep.deleteAria', { page: String(displayPage) })}
+                        onClick={() => handleDeletePage(index)}
+                        data-testid={`studio-page-delete-${displayPage}`}
+                      >
+                        {t('pagePrep.deleteButton')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 px-1.5 text-xs"
+                        disabled={preppingPages || index === 0}
+                        aria-label={t('pagePrep.moveUpAria', { page: String(displayPage) })}
+                        onClick={() => handleMovePage(index, -1)}
+                        data-testid={`studio-page-up-${displayPage}`}
+                      >
+                        {t('pagePrep.moveUpButton')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 px-1.5 text-xs"
+                        disabled={preppingPages || index === pendingOps.length - 1}
+                        aria-label={t('pagePrep.moveDownAria', { page: String(displayPage) })}
+                        onClick={() => handleMovePage(index, 1)}
+                        data-testid={`studio-page-down-${displayPage}`}
+                      >
+                        {t('pagePrep.moveDownButton')}
+                      </Button>
+                    </>
+                  ) : null}
                 </div>
               ) : null}
             </li>

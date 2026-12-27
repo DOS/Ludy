@@ -20,7 +20,6 @@ import {
   type StudioNudgeDirection,
 } from '../../features/sign/studio-field-geometry.ts';
 export { PricingTableConfigEditor } from './pricing-table-config-editor.tsx';
-export { SignStudioRoleBalanceBar } from './SignStudioRoleBalanceBar.tsx';
 
 export interface FieldOverlayProps {
   pageNumber: number;
