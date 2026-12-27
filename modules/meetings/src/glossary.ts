@@ -22,7 +22,7 @@ import {
   type GlossaryTerms,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -32,6 +32,14 @@ const MAX_VALID_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
 
 const notFound = () => new DomainError('GLOSSARY_TERM_NOT_FOUND', 404, 'Term not found');
 const taken = () => new DomainError('GLOSSARY_TERM_TAKEN', 409, 'The glossary already has this term');
+
+// Only a signed-in person keeps or reads the glossary: never an MCP guest or a non-user actor.
+function userOnly(actor: { type: string; userId?: string; mcp?: unknown }): string {
+  if (actor.type !== 'user' || ('mcp' in actor && Boolean(actor.mcp)) || typeof actor.userId !== 'string' || actor.userId.trim() === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only a signed-in member can use the glossary');
+  }
+  return actor.userId;
+}
 
 function canonicalUuid(raw: string | null | undefined): string {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -142,7 +150,7 @@ export const glossaryAdd = defineCommand({
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
+    const userId = userOnly(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
     // Serialize glossary mutations per org so concurrent adds/updates/removes keep the cap at 60 and audit termCount accurately.
     await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
@@ -169,7 +177,7 @@ export const glossaryUpdate = defineCommand({
   access: ['owner', 'admin'],
   target: (input) => ({ type: 'meetings.glossary_term', id: input.termId }),
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
+    const userId = userOnly(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
     await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
     const now = clockNow(ctx);
@@ -196,7 +204,7 @@ export const glossaryRemove = defineCommand({
   access: ['owner', 'admin'],
   target: (input) => ({ type: 'meetings.glossary_term', id: input.termId }),
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
+    const userId = userOnly(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
     await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
     const gone = await ctx.trx.deleteFrom('ludy_meetings.glossary_term').where('org_id', '=', ctx.orgId).where('id', '=', input.termId).returning('id').executeTakeFirst();
@@ -211,7 +219,7 @@ export const glossaryList = defineQuery({
   input: zGlossaryList,
   access: ['owner', 'admin'],
   handler: async (ctx): Promise<GlossaryTerms> => {
-    const userId = userOf(ctx.actor);
+    const userId = userOnly(ctx.actor);
     const now = clockNow(ctx);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
     const rows = await ctx.trx
@@ -245,13 +253,13 @@ export const glossaryForMeeting = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<{ meetingId: string; terms: string[] }> => {
-    const userId = userOf(ctx.actor);
+    const userId = userOnly(ctx.actor);
     const now = clockNow(ctx);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     if (canonicalUuid(meeting.recorder_user_id) !== canonicalUuid(userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read the glossary for this meeting');
     }
-    const { rows } = await sql<{ term: string }>`SELECT term FROM ludy_meetings.glossary_for_recorder(${input.meetingId}::uuid)`.execute(ctx.trx);
+    const { rows } = await sql<{ term: string }>`SELECT term FROM ludy_meetings.glossary_for_recorder(${input.meetingId}::uuid) LIMIT ${GLOSSARY_TERMS_MAX}`.execute(ctx.trx);
     const terms: string[] = [];
     for (const r of rows) {
       if (terms.length >= GLOSSARY_TERMS_MAX) break;
