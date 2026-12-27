@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-user Finance secondary sidebar expand/collapse preferences, active sub-item helpers, and URL tab deep-link helpers (#7886).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type FinanceSidebarGroup = 'documents' | 'sales' | 'tax' | 'stock' | 'books';
 export type FinanceDocumentsSubItem = 'inbox' | 'documents' | 'vouchers';
@@ -18,26 +18,10 @@ export const FINANCE_SIDEBAR_EXPANDED_KEYS: Record<FinanceSidebarGroup, string> 
 };
 
 const PREFS_EVENT = 'ludy:finance-nav-prefs';
-const ALL_KEYS = new Set<string>(Object.values(FINANCE_SIDEBAR_EXPANDED_KEYS));
 
 function emitPrefsChange(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(PREFS_EVENT));
-}
-
-function subscribePrefs(onStoreChange: () => void): () => void {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || ALL_KEYS.has(event.key)) {
-      onStoreChange();
-    }
-  };
-  window.addEventListener(PREFS_EVENT, onStoreChange);
-  window.addEventListener('storage', onStorage);
-  return () => {
-    window.removeEventListener(PREFS_EVENT, onStoreChange);
-    window.removeEventListener('storage', onStorage);
-  };
 }
 
 export function getFinanceSidebarGroupExpanded(group: FinanceSidebarGroup): boolean {
@@ -58,20 +42,6 @@ export function setFinanceSidebarGroupExpanded(group: FinanceSidebarGroup, expan
     // Private browsing or storage quota disabled: keep default fallback silent.
   }
   emitPrefsChange();
-}
-
-export function useFinanceSidebarGroupExpanded(
-  group: FinanceSidebarGroup,
-): readonly [boolean, (expanded: boolean) => void] {
-  const getSnapshot = useCallback(() => getFinanceSidebarGroupExpanded(group), [group]);
-  const expanded = useSyncExternalStore(subscribePrefs, getSnapshot, () => false);
-  const update = useCallback(
-    (next: boolean) => {
-      setFinanceSidebarGroupExpanded(group, next);
-    },
-    [group],
-  );
-  return [expanded, update] as const;
 }
 
 function orgRelativePath(pathname: string): string | null {

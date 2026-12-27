@@ -62,6 +62,7 @@ export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   crm: ['social/inbox', 'help-center', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
+  hr: ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/recruiting', 'hr/my'],
   sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
 };
 
@@ -166,6 +167,8 @@ export const ADMIN_ITEMS: readonly NavItem[] = railItems('foot');
 export interface Tab {
   path: string;
   label: NavMessage;
+  /** Secondary utility route folded into the RouteTabStrip overflow menu so primary tabs stay calm (<= 5). */
+  secondary?: true;
 }
 export interface TabGroup {
   // The menu item the tabs belong to, by its path.
@@ -180,10 +183,32 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
   // Deals (#10657): the pipeline board/list, org-wide quotes, and org-wide sales orders.
   { menu: 'deals', tabs: [{ path: 'deals', label: 'deals' }, { path: 'quotes', label: 'quotes' }, { path: 'orders', label: 'salesOrders' }] },
-  // Bài đăng (lean nav F5, #4795): the posts, then their updates.
-  { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
-  // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
-  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }, { path: 'accounting/advances', label: 'staffAdvances' }] },
+  // Bài đăng (Navigation & Shell v2 Slice 2, #13301): 4 primary workflow tabs + 5 secondary tools in overflow dropdown.
+  {
+    menu: 'social',
+    tabs: [
+      { path: 'social', label: 'socialPosts' },
+      { path: 'social/campaigns', label: 'socialCampaigns' },
+      { path: 'social/ideas', label: 'socialIdeas' },
+      { path: 'social/notifications', label: 'socialNotifications' },
+      { path: 'social/bio', label: 'socialBio', secondary: true },
+      { path: 'social/landing-pages', label: 'socialLandingPages', secondary: true },
+      { path: 'social/qr-studio', label: 'socialQrStudio', secondary: true },
+      { path: 'social/feeds', label: 'socialFeeds', secondary: true },
+      { path: 'social/listening', label: 'socialListening', secondary: true },
+    ],
+  },
+  // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103; Shell v2 Slice 2, #13301): pending inbox, all documents, cash/bank vouchers, TK 141 advances, and voided voucher recovery.
+  {
+    menu: 'inbox',
+    tabs: [
+      { path: 'inbox', label: 'inbox' },
+      { path: 'documents', label: 'documentsAll' },
+      { path: 'vouchers', label: 'vouchers' },
+      { path: 'accounting/advances', label: 'staffAdvances' },
+      { path: 'accounting/recovery', label: 'voucherRecovery' },
+    ],
+  },
   // Bán hàng (lean nav F2, #4792; Wave 5C-A2, #10101): sales invoices, customers, payment reminders, and recurring invoice schedules.
   {
     menu: 'sales-invoices',
@@ -194,10 +219,33 @@ export const TAB_GROUPS: readonly TabGroup[] = [
       { path: 'sales-invoices/recurring', label: 'recurringSalesInvoices' },
     ],
   },
-  // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
-  { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }, { path: 'budgets', label: 'budgets' }] },
+  // Sổ sách, in "Thêm" (lean nav F2, #4792; Shell v2 Slice 2, #13301): 5 primary ledger tabs + 3 secondary analysis hubs in overflow dropdown.
+  {
+    menu: 'journal',
+    tabs: [
+      { path: 'journal', label: 'journal' },
+      { path: 'ledger', label: 'ledger' },
+      { path: 'fixed-assets', label: 'fixedAssets' },
+      { path: 'budgets', label: 'budgets' },
+      { path: 'accounting/month-end', label: 'monthEndHub' },
+      { path: 'accounting/risk-control', label: 'riskControl', secondary: true },
+      { path: 'accounting/reports', label: 'financeReports', secondary: true },
+      { path: 'accounting/costing', label: 'financeCosting', secondary: true },
+    ],
+  },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
-  { menu: 'vat', tabs: [{ path: 'vat', label: 'vat' }, { path: 'portal-invoices', label: 'portalList' }] },
+  // Thuế (VN pack, Shell v2 Slice 2, #13301): 4 primary tax tabs + 2 secondary VN schedules in overflow dropdown.
+  {
+    menu: 'vat',
+    tabs: [
+      { path: 'vat', label: 'vat' },
+      { path: 'accounting/tax-calendar', label: 'taxCalendarHub' },
+      { path: 'portal-invoices', label: 'portalList' },
+      { path: 'accounting/fct', label: 'fct' },
+      { path: 'household', label: 'household', secondary: true },
+      { path: 'accounting/form-01-tndn', label: 'form01Tndn', secondary: true },
+    ],
+  },
   // Bảng lương (lean nav F6, #4796): the payroll, its declarations, the bank templates of the salary file. Managers only, as the items were: the strip shows only the tabs the role may open.
   { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/declarations', label: 'declarations' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },

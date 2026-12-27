@@ -17,6 +17,7 @@ import {
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
+import { RouteTabStrip } from '../components/route-tab-strip.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
@@ -983,6 +984,7 @@ export function OrgLayout() {
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
+      manager={managerHere}
       isGlobalPack={isGlobalOrg}
       pinnedPaths={pinnedPathSet}
       onTogglePin={pinScope ? handleTogglePin : undefined}
@@ -1170,6 +1172,14 @@ export function OrgLayout() {
               <p className="text-sm text-destructive">{t('notMember')}</p>
             ) : (
               <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
+                <RouteTabStrip
+                  slug={slug}
+                  pathname={pathname}
+                  modules={installedModules()}
+                  visibility={{ manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg }}
+                  badges={{ documents: menuBadges.inbox, socialNotifications: socialOn ? (notifications.data?.unread ?? null) : null }}
+                  fullBleed={fullBleed}
+                />
                 <Outlet key={slug} />
               </AppRailPinProvider>
             )}

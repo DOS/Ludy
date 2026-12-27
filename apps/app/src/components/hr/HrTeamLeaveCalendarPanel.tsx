@@ -659,7 +659,6 @@ export function HrTeamLeaveCalendarPanel({
           render={
             <button
               type="button"
-              aria-label={t('popover.openLabel', { name: entry.employeeName })}
               className={cn(
                 'block w-full truncate rounded border px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 PHONE_TARGET,
@@ -672,8 +671,9 @@ export function HrTeamLeaveCalendarPanel({
             />
           }
         >
-          <span className="font-medium">{entry.employeeName}</span>
-          <span className="ml-1 text-muted-foreground">{pillLabel}</span>
+          <span className="font-medium">{entry.employeeName}</span>{' '}
+          <span className="text-muted-foreground">{pillLabel}</span>
+          <span className="sr-only">{` (${t('popover.openLabel', { name: entry.employeeName })})`}</span>
         </PopoverTrigger>
 
         <PopoverContent

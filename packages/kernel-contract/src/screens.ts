@@ -148,14 +148,14 @@ const SOCIAL_SCREENS = {
   routes: [
     { path: 'social' },
     { path: 'social/new' },
-    { path: 'social/channels' },
+    { path: 'social/channels', app: 'marketing', find: 'socialChannels' },
     { path: 'social/import' },
-    { path: 'social/snippets' },
-    { path: 'social/labels' },
-    { path: 'social/ideas' },
-    { path: 'social/feeds' },
-    { path: 'social/listening', app: 'marketing' },
-    { path: 'social/bio' },
+    { path: 'social/snippets', app: 'marketing', find: 'socialSnippets' },
+    { path: 'social/labels', app: 'marketing', find: 'socialLabels' },
+    { path: 'social/ideas', app: 'marketing', find: 'socialIdeas' },
+    { path: 'social/feeds', app: 'marketing', find: 'socialFeeds' },
+    { path: 'social/listening', app: 'marketing', find: 'socialListening' },
+    { path: 'social/bio', app: 'marketing', find: 'socialBio' },
     { path: 'social/landing-pages', app: 'marketing', find: 'socialLandingPages' },
     { path: 'social/qr-studio', app: 'marketing', find: 'socialQrStudio' },
     { path: 'social/campaigns', app: 'marketing', find: 'socialCampaigns' },
@@ -278,8 +278,8 @@ const HR_SCREENS = {
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
-    // Hiring is occasional, below the monthly bar: in "Thêm" for everyone (lean nav F6, #4796).
-    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting', more: true },
+    // All 5 HRM items sit flat at top level (Navigation & Shell v2 Slice 2, #13301).
+    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting' },
     { app: 'hr', group: 'people', path: 'hr/payroll', label: 'payroll' },
     { app: 'hr', group: 'people', path: 'hr/my', label: 'hrMy' },
   ],

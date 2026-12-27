@@ -573,14 +573,12 @@ describe('RiskControlView Global route reachability & nav exposure (#12644)', ()
     expect(routeBlock).toContain('component: RiskControlPage');
     expect(routeBlock).not.toContain('VnOnlyRouteGuard');
 
-    const navSrc = readFileSync(resolve(import.meta.dirname, '../src/components/app-nav.tsx'), 'utf8');
-    const riskControlEntryLine = navSrc
+    const appsSrc = readFileSync(resolve(import.meta.dirname, '../src/lib/apps.ts'), 'utf8');
+    const riskControlTabLine = appsSrc
       .split('\n')
-      .find((line) => line.includes("testId: 'sidebar-finance-books-risk-control'"));
-    expect(riskControlEntryLine).toBeTruthy();
-    const entryIndex = navSrc.indexOf(riskControlEntryLine!);
-    const surrounding = navSrc.slice(Math.max(0, entryIndex - 160), entryIndex);
-    expect(surrounding).not.toContain('!isGlobalPack');
+      .find((line) => line.includes("path: 'accounting/risk-control'"));
+    expect(riskControlTabLine).toBeTruthy();
+    expect(appsSrc).not.toContain("'/$slug/accounting/risk-control'");
   });
 });
 
