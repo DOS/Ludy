@@ -1316,12 +1316,80 @@ describe('AppRail', () => {
     await act(async () => {
       workplaceTrigger.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
-    const searchInput = body.querySelector('[data-testid="workplace-search-input"]')!;
-    expect(searchInput).not.toBeNull();
-    searchInput.focus();
+    const nestedAppLink = body.querySelector('[data-testid="workplace-app-launch-teamwork"]')!;
+    expect(nestedAppLink).not.toBeNull();
+    nestedAppLink.focus();
     await act(async () => {
-      searchInput.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      nestedAppLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
     });
-    expect(document.activeElement).toBe(searchInput);
+    expect(document.activeElement).toBe(nestedAppLink);
+  });
+
+  it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/tasks';
+    const threeApps: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'crm' as AppId,
+        home: '/$slug/deals' as NavItem['to'],
+        groups: [{ id: 'crm' as AppGroupId, items: [{ to: '/$slug/deals', label: 'deals' as any, module: 'crm' } as NavItem] }],
+      },
+    ];
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={threeApps}
+          currentAppId={'teamwork' as AppId}
+          badges={{}}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+
+    const appIdsInDom = () =>
+      Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
+    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+
+    // Unpin middle app (finance) before any custom order exists, then move crm up before teamwork.
+    await act(async () => {
+      setAppRailHidden('acme', ['finance']);
+    });
+    expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
+
+    const crmLink = body.querySelector('[data-testid="rail-app-link-crm"]')!;
+    crmLink.focus();
+    await act(async () => {
+      crmLink.dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
+    });
+    expect(appIdsInDom()).toEqual(['crm', 'teamwork']);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'finance', 'teamwork']));
+
+    // Re-pinning finance restores it in its preserved middle slot between crm and teamwork.
+    await act(async () => {
+      setAppRailHidden('acme', []);
+    });
+    expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
   });
 });

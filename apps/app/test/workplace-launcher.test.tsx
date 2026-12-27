@@ -10,7 +10,7 @@ import { MODULE_SCREENS } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { installedApps, visibleApps, type AppId, type InstalledApp } from '../src/lib/apps.ts';
-import { createScopedDomHarness } from './fake-dom.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 vi.mock('@ludy/ui/components/tooltip', () => ({
   Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
@@ -172,18 +172,15 @@ const ALL_MODULES = Object.keys(MODULE_SCREENS);
 const ALL_APPS = installedApps(ALL_MODULES);
 const enIntlMessages = enMessages as unknown as typeof viMessages;
 
-function setInputValue(
-  input: { value: string; dispatchEvent: (event: Record<string, unknown>) => boolean },
-  value: string,
-) {
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-  if (descriptor?.set) {
-    descriptor.set.call(input, value);
+function setInputValue(input: FakeDomNode, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+  if (input.tagName === 'INPUT' && input.type === '') input.type = 'search';
+  if (setter) {
+    setter.call(input, value);
   } else {
     input.value = value;
   }
-  input.dispatchEvent({ type: 'input', bubbles: true });
-  input.dispatchEvent({ type: 'change', bubbles: true });
+  input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
 describe('WorkplaceLauncher (#13302)', () => {

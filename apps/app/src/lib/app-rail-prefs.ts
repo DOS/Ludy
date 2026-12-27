@@ -449,6 +449,7 @@ export interface UseAppRailOrderResult<T extends { id: AppId }> {
 export function useAppRailOrder<T extends { id: AppId }>(
   orgKey: string | null | undefined,
   apps: readonly T[],
+  allApps?: readonly { id: AppId }[],
 ): UseAppRailOrderResult<T> {
   const subscribe = useCallback(
     (listener: () => void) => subscribeAppRailOrder(orgKey, listener),
@@ -462,6 +463,7 @@ export function useAppRailOrder<T extends { id: AppId }>(
   const savedOrder = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APP_ORDER);
   const orderedApps = useMemo(() => applyAppRailOrder(apps, savedOrder), [apps, savedOrder]);
   const defaultIds = useMemo(() => apps.map((app) => app.id), [apps]);
+  const allDefaultIds = useMemo(() => (allApps ?? apps).map((app) => app.id), [allApps, apps]);
   const orderedIds = useMemo(() => orderedApps.map((app) => app.id), [orderedApps]);
   const hasCustomOrder = useMemo(() => !isSameAppIdList(orderedIds, defaultIds), [orderedIds, defaultIds]);
 
@@ -469,16 +471,21 @@ export function useAppRailOrder<T extends { id: AppId }>(
     (nextIds: AppId[]): AppId[] => {
       if (!appRailOrderStorageKey(orgKey)) return orderedIds;
       if (isSameAppIdList(nextIds, orderedIds)) return orderedIds;
-      const mergedIds = mergeVisibleAppRailOrder(savedOrder, nextIds);
+      // Seed from full default app order on first reorder so unpinned apps keep their relative slot.
+      const baseOrder: readonly AppId[] =
+        savedOrder.length > 0
+          ? [...savedOrder, ...allDefaultIds.filter((id) => !savedOrder.includes(id))]
+          : allDefaultIds;
+      const mergedIds = mergeVisibleAppRailOrder(baseOrder, nextIds);
       const hasHiddenSaved = mergedIds.length > nextIds.length;
-      if (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds)) {
+      if (isSameAppIdList(mergedIds, allDefaultIds) || (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds))) {
         resetAppRailOrder(orgKey);
         return nextIds;
       }
       setAppRailOrder(orgKey, mergedIds);
       return nextIds;
     },
-    [defaultIds, orderedIds, orgKey, savedOrder],
+    [allDefaultIds, defaultIds, orderedIds, orgKey, savedOrder],
   );
 
   const reorder = useCallback(

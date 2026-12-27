@@ -753,7 +753,7 @@ export function AppRail({
     reorder: reorderAppOrder,
     move: moveAppOrder,
     reset: resetAppOrder,
-  } = useAppRailOrder(effectivePrefOrgKey, pinnedApps);
+  } = useAppRailOrder(effectivePrefOrgKey, pinnedApps, apps);
   const [draggingAppId, setDraggingAppId] = useState<AppId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{ targetId: AppId; position: 'before' | 'after' } | null>(null);
   const [announcement, setAnnouncement] = useState('');
