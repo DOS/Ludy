@@ -43,6 +43,7 @@ import {
   summarizeEmployeeCertificates,
   type HrCertificatesPorts,
 } from '../src/hr-certificates-ai.ts';
+import { runHrCertificateRenewalSweep } from '../src/hr-notification-sweep.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -513,10 +514,54 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     expect(sweep2.notified).toBe(0);
     expect(sweep2.deduplicated).toBe(4);
 
-    // Worker-only snapshot function must deny ludy_app.
+    // Worker-only snapshot and discovery functions must deny ludy_app.
     await expect(
       appPool.query(`SELECT ludy_hr.certificate_renewal_snapshot($1::date)`, [todayUs]),
     ).rejects.toThrow(/permission denied/i);
+    await expect(
+      appPool.query(`SELECT org_id FROM ludy_hr.certificate_renewal_due_orgs(50, NULL)`),
+    ).rejects.toThrow(/permission denied/i);
+
+    // runHrCertificateRenewalSweep must discover and notify owners/admins even when NO employees are linked to logins.
+    const unlinkedOrg = await setupOrg();
+    const unlinkedEmp = await unlinkedOrg.exec<HrWritten>(
+      unlinkedOrg.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Unlinked Employee',
+        jobTitle: 'Field Tech',
+        employment: {
+          effectiveFrom: '2025-01-10',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+        },
+      },
+      asMfa(unlinkedOrg.owner),
+    );
+    await unlinkedOrg.exec(unlinkedOrg.admin, 'hr.certificates.create', {
+      employeeId: unlinkedEmp.employeeId as string,
+      category: 'safety_atld',
+      recordKind: 'certificate',
+      completionStatus: 'completed',
+      isMandatory: true,
+      title: 'Unlinked overdue cert',
+      issuedOn: oneYearAgo,
+      expiresOn: yesterday,
+      renewalReminderDays: 30,
+    });
+    const sweepTotals = await runHrCertificateRenewalSweep({
+      runtime: workerRt,
+      workerDb: createDb(workerPool),
+    });
+    expect(sweepTotals.orgs).toBeGreaterThanOrEqual(1);
+    const { rows: unlinkedNotifs } = await adminPool.query<{ user_id: string }>(
+      `SELECT user_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2`,
+      [unlinkedOrg.orgId, HR_CERTIFICATE_RENEWAL_DUE_KIND],
+    );
+    expect(unlinkedNotifs.map((r) => r.user_id).sort()).toEqual(
+      [unlinkedOrg.admin, unlinkedOrg.owner].sort(),
+    );
 
     // PDPL erasure clears skill_area & file_id; post-erasure update guard rejects rewriting either.
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empAId, endedOn: todayUs });

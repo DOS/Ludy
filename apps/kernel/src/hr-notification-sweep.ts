@@ -135,14 +135,14 @@ export async function runHrCertificateRenewalSweep(
   for (let page = 0; page < MAX_DUE_ORG_PAGES; page += 1) {
     let { rows } = await sql<{ org_id: string }>`
       SELECT org_id
-      FROM ludy_hr.notification_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int, ${afterOrgId}::uuid)
+      FROM ludy_hr.certificate_renewal_due_orgs(${REMINDERS_DUE_BATCH}::int, ${afterOrgId}::uuid)
       ORDER BY org_id ASC
     `.execute(deps.workerDb);
     if (rows.length === 0 && page === 0 && afterOrgId !== null) {
       afterOrgId = null;
       ({ rows } = await sql<{ org_id: string }>`
         SELECT org_id
-        FROM ludy_hr.notification_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int, NULL::uuid)
+        FROM ludy_hr.certificate_renewal_due_orgs(${REMINDERS_DUE_BATCH}::int, NULL::uuid)
         ORDER BY org_id ASC
       `.execute(deps.workerDb));
     }

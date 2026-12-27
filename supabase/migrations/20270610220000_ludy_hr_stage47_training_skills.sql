@@ -290,6 +290,72 @@ GRANT UPDATE (
   updated_at
 ) ON TABLE ludy_hr.employee_certificate TO ludy_tenant;
 
+-- Keyset-paginated due-org discovery for certificate/training renewal reminder sweep.
+-- Includes orgs with no linked employee logins so owners/admins still receive renewal notices.
+CREATE OR REPLACE FUNCTION ludy_hr.certificate_renewal_due_orgs(
+  p_limit integer DEFAULT 200,
+  p_after_org_id uuid DEFAULT NULL
+)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+#variable_conflict use_column
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'HR_CERTIFICATE_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT t.org_id
+    FROM ludy_kernel.tenant t
+   WHERE t.status = 'active'
+     AND NOT ('hr' = ANY (COALESCE(t.apps_off, ARRAY[]::text[])))
+     AND (p_after_org_id IS NULL OR t.org_id > p_after_org_id)
+     AND EXISTS (
+       SELECT 1
+         FROM ludy_hr.employee_certificate c
+         JOIN ludy_hr.payroll_employee e
+           ON e.org_id = c.org_id
+          AND e.id = c.employee_id
+        WHERE c.org_id = t.org_id
+          AND c.status = 'valid'
+          AND c.completion_status = 'completed'
+          AND c.expires_on IS NOT NULL
+          AND c.expires_on <= (CURRENT_DATE + c.renewal_reminder_days + 1)
+          AND e.erased_at IS NULL
+          AND e.status = 'active'
+     )
+   ORDER BY t.org_id ASC
+   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 500));
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_hr.certificate_renewal_due_orgs(integer, uuid)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname
+      FROM pg_catalog.pg_roles
+     WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+        OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION ludy_hr.certificate_renewal_due_orgs(integer, uuid) FROM %I',
+      v_role
+    );
+  END LOOP;
+END $$;
+
+GRANT EXECUTE ON FUNCTION ludy_hr.certificate_renewal_due_orgs(integer, uuid) TO ludy_worker;
+
 -- Strictly non-sensitive, PII-free single-org snapshot for certificate renewal reminders.
 -- Omits display_name, title, issuer, certificate_no, note, skill_area, file_id, and revoke_reason.
 CREATE OR REPLACE FUNCTION ludy_hr.certificate_renewal_snapshot(p_as_of_date date)
@@ -391,6 +457,7 @@ BEGIN
            AND e1.id = c1.employee_id
          WHERE c1.org_id = v_org
            AND c1.status = 'valid'
+           AND c1.completion_status = 'completed'
            AND c1.expires_on IS NOT NULL
            AND c1.expires_on <= (p_as_of_date + c1.renewal_reminder_days + 1)
            AND e1.erased_at IS NULL
