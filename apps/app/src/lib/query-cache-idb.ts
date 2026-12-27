@@ -16,6 +16,7 @@ export const QUERY_CACHE_DB_VERSION = 1;
 export const QUERY_CACHE_VERSION = 1;
 export const QUERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const QUERY_CACHE_BOOT_TIMEOUT_MS = 80;
+export const QUERY_CACHE_WIPE_TIMEOUT_MS = 150;
 export const QUERY_CACHE_MAX_ENTRIES_PER_SCOPE = 80;
 export const QUERY_CACHE_MAX_BYTES_PER_SCOPE = 3 * 1024 * 1024;
 export const QUERY_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
@@ -639,14 +640,116 @@ async function deleteEntryIds(db: IDBDatabase, ids: readonly string[]): Promise<
   if (ids.length === 0) return;
   try {
     const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
+    const txDone = idbTransactionComplete(tx);
     const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
     for (const id of ids) {
       store.delete(id);
     }
-    await idbTransactionComplete(tx);
+    await txDone;
   } catch {
     // Silent degradation on blocked/quota errors.
   }
+}
+
+async function touchEntriesLastAccessed(db: IDBDatabase, ids: readonly string[], now: number): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
+    const txDone = idbTransactionComplete(tx);
+    const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
+    const allRaw = await idbRequestToPromise(store.getAll());
+    const idSet = new Set(ids);
+    const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
+    for (const item of all) {
+      if (idSet.has(item.id)) {
+        store.put({ ...item, lastAccessedAt: now });
+      }
+    }
+    await txDone;
+  } catch {
+    // Silent degradation on blocked/quota errors.
+  }
+}
+
+/**
+ * Sweeps expired or version-mismatched records across ALL user/org scopes in IndexedDB so
+ * entries for orgs that are never reopened cannot linger past the 24h TTL (#13280).
+ */
+export async function sweepExpiredQueryCacheEntries(options: {
+  ttlMs?: number | undefined;
+  deps?: QueryCacheRuntimeDeps | undefined;
+} = {}): Promise<number> {
+  if (isCeremonyBlocked(options.deps)) return 0;
+  const startGeneration = wipeGeneration;
+  const now = (options.deps?.now ?? Date.now)();
+  const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
+  const db = await openCacheDatabase(options.deps);
+  if (!db || wipeGeneration !== startGeneration) return 0;
+  try {
+    const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
+    const txDone = idbTransactionComplete(tx);
+    const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
+    const allRaw = await idbRequestToPromise(store.getAll());
+    const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
+    let removed = 0;
+    for (const item of all) {
+      const expired =
+        item.version !== QUERY_CACHE_VERSION ||
+        typeof item.dataUpdatedAt !== 'number' ||
+        !Number.isFinite(item.dataUpdatedAt) ||
+        now - item.dataUpdatedAt > ttlMs ||
+        item.dataUpdatedAt > now + 60_000;
+      if (expired) {
+        store.delete(item.id);
+        removed += 1;
+      }
+    }
+    await txDone;
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Deletes IndexedDB entries belonging to any user other than `keepUserId` without clearing
+ * the active user's live in-memory QueryClient (#13280).
+ */
+export async function purgeOtherUsersQueryCache(options: {
+  keepUserId: string;
+  timeoutMs?: number | undefined;
+  deps?: QueryCacheRuntimeDeps | undefined;
+}): Promise<number> {
+  const trimmed = options.keepUserId.trim();
+  if (!trimmed || isCeremonyBlocked(options.deps)) return 0;
+  const keepFingerprint = fingerprintCacheUserId(trimmed);
+  const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
+  return runCancellableWithTimeout(
+    async (isCancelled): Promise<number> => {
+      const db = await openCacheDatabase(options.deps);
+      if (!db || isCancelled()) return 0;
+      try {
+        const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
+        const txDone = idbTransactionComplete(tx);
+        const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
+        const allRaw = await idbRequestToPromise(store.getAll());
+        const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
+        let removed = 0;
+        for (const item of all) {
+          if (item.userFingerprint !== keepFingerprint) {
+            store.delete(item.id);
+            removed += 1;
+          }
+        }
+        await txDone;
+        return removed;
+      } catch {
+        return 0;
+      }
+    },
+    timeoutMs,
+    0,
+  );
 }
 
 async function putEntryAndEnforceBounds(
@@ -751,8 +854,9 @@ function hydrateEntriesIntoQueryClient(
     now: number;
     ttlMs: number;
   },
-): { hydratedCount: number; staleIds: string[] } {
+): { hydratedCount: number; hydratedIds: string[]; staleIds: string[] } {
   let hydratedCount = 0;
+  const hydratedIds: string[] = [];
   const staleIds: string[] = [];
 
   for (const entry of entries) {
@@ -801,10 +905,18 @@ function hydrateEntriesIntoQueryClient(
     // recognize the hydrated snapshot and skip redundant write-back to IndexedDB (#13280).
     recordHydratedTimestamp(queryClient, entry.queryKey, entry.dataUpdatedAt);
     queryClient.setQueryData(entry.queryKey, entry.data, { updatedAt: entry.dataUpdatedAt });
+    // Mark hydrated entry invalidated without fetching so Frame 1 renders cached data immediately
+    // while every mounted query still runs background SWR revalidation even within staleTime (#13280).
+    void queryClient.invalidateQueries({
+      queryKey: entry.queryKey,
+      exact: true,
+      refetchType: 'none',
+    });
+    hydratedIds.push(entry.id);
     hydratedCount += 1;
   }
 
-  return { hydratedCount, staleIds };
+  return { hydratedCount, hydratedIds, staleIds };
 }
 
 function resolveOrgIdFromMeCache(queryClient: QueryClient, orgSlug: string | null): string | null {
@@ -911,6 +1023,7 @@ export async function hydrateQueryCacheForBoot(options: {
       }
 
       let hydratedCount = 0;
+      const hydratedIds: string[] = [];
       const staleIds: string[] = [];
 
       const userEntries = await readScopeEntries(db, userFingerprint, USER_CACHE_SCOPE);
@@ -924,6 +1037,7 @@ export async function hydrateQueryCacheForBoot(options: {
         ttlMs,
       });
       hydratedCount += userHydrated.hydratedCount;
+      hydratedIds.push(...userHydrated.hydratedIds);
       staleIds.push(...userHydrated.staleIds);
 
       const orgId = resolveOrgIdFromMeCache(options.queryClient, orgSlug);
@@ -939,6 +1053,7 @@ export async function hydrateQueryCacheForBoot(options: {
           ttlMs,
         });
         hydratedCount += orgHydrated.hydratedCount;
+        hydratedIds.push(...orgHydrated.hydratedIds);
         staleIds.push(...orgHydrated.staleIds);
       }
 
@@ -946,6 +1061,9 @@ export async function hydrateQueryCacheForBoot(options: {
         bootHydratedState = { userFingerprint, orgSlug, orgId };
       }
 
+      if (hydratedIds.length > 0 && wipeGeneration === startGeneration) {
+        void touchEntriesLastAccessed(db, hydratedIds, now);
+      }
       if (staleIds.length > 0 && wipeGeneration === startGeneration) {
         void deleteEntryIds(db, staleIds);
       }
@@ -991,6 +1109,7 @@ export async function hydrateOrgQueryCache(options: {
       if (!db || aborted()) return 0;
 
       let hydratedCount = 0;
+      const hydratedIds: string[] = [];
       const staleIds: string[] = [];
 
       if (!resolveOrgIdFromMeCache(options.queryClient, options.orgSlug)) {
@@ -1003,6 +1122,7 @@ export async function hydrateOrgQueryCache(options: {
           ttlMs,
         });
         hydratedCount += userHydrated.hydratedCount;
+        hydratedIds.push(...userHydrated.hydratedIds);
         staleIds.push(...userHydrated.staleIds);
       }
 
@@ -1017,9 +1137,13 @@ export async function hydrateOrgQueryCache(options: {
           ttlMs,
         });
         hydratedCount += orgHydrated.hydratedCount;
+        hydratedIds.push(...orgHydrated.hydratedIds);
         staleIds.push(...orgHydrated.staleIds);
       }
 
+      if (hydratedIds.length > 0 && wipeGeneration === startGeneration) {
+        void touchEntriesLastAccessed(db, hydratedIds, now);
+      }
       if (staleIds.length > 0 && wipeGeneration === startGeneration) {
         void deleteEntryIds(db, staleIds);
       }
@@ -1110,11 +1234,10 @@ export function attachQueryCachePersister(options: {
     }
   };
 
-  const unsubscribe = options.queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== 'updated' || event.action.type !== 'success') return;
-    if (activeWipeCount > 0 || isCeremonyBlocked(options.deps)) return;
-
-    const query = event.query;
+  const enqueueQueryForPersistence = (
+    query: { queryKey: QueryKey; queryHash: string; state: { data: unknown; dataUpdatedAt: number } },
+    userFingerprint: string,
+  ): void => {
     const data = query.state.data;
     if (data === undefined) return;
 
@@ -1126,9 +1249,6 @@ export function attachQueryCachePersister(options: {
 
     const classification = classifyPersistableQuery(query.queryKey);
     if (!classification) return;
-
-    const userFingerprint = readAuthSessionFingerprint(options.deps);
-    if (!userFingerprint) return;
 
     let orgScope: string;
     if (classification.scope === 'user') {
@@ -1167,6 +1287,35 @@ export function attachQueryCachePersister(options: {
       queueMicrotask(() => {
         void flush();
       });
+    }
+  };
+
+  const unsubscribe = options.queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    if (activeWipeCount > 0 || isCeremonyBlocked(options.deps)) return;
+
+    const userFingerprint = readAuthSessionFingerprint(options.deps);
+    if (!userFingerprint) return;
+
+    const query = event.query;
+    const classification = classifyPersistableQuery(query.queryKey);
+    if (!classification) return;
+
+    enqueueQueryForPersistence(query, userFingerprint);
+
+    // On cold deep links, org-scoped queries (e.g. org.apps, org.get, ai.meter) can resolve before
+    // me.get supplies orgId. Once me.get succeeds, rescan already-resolved org queries so none are lost (#13280).
+    if (classification.scope === 'user' && classification.path === 'me.get') {
+      const activeOrgId = resolveOrgIdFromMeCache(options.queryClient, options.getActiveOrgSlug());
+      if (activeOrgId) {
+        for (const cachedQuery of options.queryClient.getQueryCache().getAll()) {
+          if (cachedQuery === query || cachedQuery.state.status !== 'success') continue;
+          const cachedClass = classifyPersistableQuery(cachedQuery.queryKey);
+          if (cachedClass?.scope === 'org') {
+            enqueueQueryForPersistence(cachedQuery, userFingerprint);
+          }
+        }
+      }
     }
   });
 
@@ -1226,6 +1375,7 @@ export async function wipeQueryCache(options: {
   queryClient?: QueryClient | undefined;
   orgId?: string | undefined;
   broadcast?: boolean | undefined;
+  timeoutMs?: number | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
 }): Promise<void> {
   wipeGeneration += 1;
@@ -1256,10 +1406,17 @@ export async function wipeQueryCache(options: {
       );
     }
 
-    const db = await openCacheDatabase(options.deps);
-    if (db) {
-      await clearIndexedDbEntries(db, options.orgId);
-    }
+    const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
+    await runCancellableWithTimeout(
+      async (isCancelled) => {
+        const db = await openCacheDatabase(options.deps);
+        if (db && !isCancelled()) {
+          await clearIndexedDbEntries(db, options.orgId);
+        }
+      },
+      timeoutMs,
+      undefined,
+    );
   } finally {
     activeWipeCount = Math.max(0, activeWipeCount - 1);
   }
@@ -1306,6 +1463,7 @@ function parseSyncMessage(raw: unknown): CacheSyncWipeMessage | null {
  */
 export function startQueryCacheSync(options: {
   queryClient: QueryClient;
+  getActiveOrgSlug?: (() => string | null) | undefined;
   onRemoteWipe?: ((message: CacheSyncWipeMessage) => void) | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
 }): () => void {
@@ -1316,13 +1474,38 @@ export function startQueryCacheSync(options: {
     wipeGeneration += 1;
     hydrationEpoch += 1;
     bootHydratedState = null;
-    hydratedTimestampsByClient.delete(options.queryClient);
-    if (typeof options.queryClient.cancelQueries === 'function') {
-      void options.queryClient.cancelQueries();
+
+    if (message.reason === 'org_revoked' && message.orgId) {
+      const activeOrgId = resolveOrgIdFromMeCache(options.queryClient, options.getActiveOrgSlug?.() ?? null);
+      if (activeOrgId !== null && activeOrgId !== message.orgId) {
+        // Tab is in a different healthy org: keep its observers intact and only refresh org membership (#13280).
+        void options.queryClient.invalidateQueries({ queryKey: [['me', 'get']] });
+      } else {
+        hydratedTimestampsByClient.delete(options.queryClient);
+        if (typeof options.queryClient.cancelQueries === 'function') {
+          void options.queryClient.cancelQueries();
+        }
+        options.queryClient.clear();
+      }
+    } else {
+      hydratedTimestampsByClient.delete(options.queryClient);
+      if (typeof options.queryClient.cancelQueries === 'function') {
+        void options.queryClient.cancelQueries();
+      }
+      options.queryClient.clear();
     }
-    options.queryClient.clear();
+
     options.onRemoteWipe?.(message);
-    void openCacheDatabase(options.deps).then((db) => (db ? clearIndexedDbEntries(db, message.orgId) : undefined));
+    void runCancellableWithTimeout(
+      async (isCancelled) => {
+        const db = await openCacheDatabase(options.deps);
+        if (db && !isCancelled()) {
+          await clearIndexedDbEntries(db, message.orgId);
+        }
+      },
+      QUERY_CACHE_WIPE_TIMEOUT_MS,
+      undefined,
+    );
   };
 
   let channel: BroadcastChannelLike | null = null;

@@ -30,7 +30,7 @@ import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { wipeQueryCache } from '../lib/query-cache-idb.ts';
+import { purgeOtherUsersQueryCache } from '../lib/query-cache-idb.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
@@ -157,17 +157,19 @@ export function OrgLayout() {
   const tc = useTranslations('common');
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
   useEffect(() => {
-    if (me.data?.userId) {
-      reconcileShellCacheUser(me.data.userId, {
+    const activeUserId = me.data?.userId;
+    if (activeUserId) {
+      reconcileShellCacheUser(activeUserId, {
         skipQueryCacheWipe: true,
         onUserSwitch: () => {
           clearRecentItems();
           clearAppRailPins();
-          void wipeQueryCache({ reason: 'user_switch', queryClient: activeQueryClient });
+          // Keep the new user's live QueryClient intact and purge only other users' IndexedDB rows (#13280).
+          void purgeOtherUsersQueryCache({ keepUserId: activeUserId });
         },
       });
     }
-  }, [me.data?.userId, activeQueryClient]);
+  }, [me.data?.userId]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();

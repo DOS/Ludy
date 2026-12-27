@@ -23,9 +23,11 @@ import {
   hydrateOrgQueryCache,
   hydrateQueryCacheForBoot,
   isPersistableQueryKey,
+  purgeOtherUsersQueryCache,
   readAuthSessionFingerprint,
   resetQueryCacheRuntimeForTest,
   startQueryCacheSync,
+  sweepExpiredQueryCacheEntries,
   verifyBootHydratedSession,
   wipeQueryCache,
   type BroadcastChannelLike,
@@ -477,6 +479,16 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: [{ id: 'acme-item' }] });
     expect(qcA.getQueryData([['tasks', 'list'], { type: 'query' }])).toBeUndefined();
     expect(getHydratedQueryUpdatedAt(qcA, [['today', 'list'], { type: 'query' }])).toBe(now - 4_000);
+    // Hydrated entries younger than staleTime must be marked invalidated so mount/fetch triggers background SWR (#13280).
+    expect(qcA.getQueryState([['today', 'list'], { type: 'query' }])?.isInvalidated).toBe(true);
+    const liveFetcher = vi.fn(async () => ({ items: [{ id: 'acme-fresh' }] }));
+    const fetched = await qcA.fetchQuery({
+      queryKey: [['today', 'list'], { type: 'query' }],
+      queryFn: liveFetcher,
+      staleTime: 60_000,
+    });
+    expect(liveFetcher).toHaveBeenCalledTimes(1);
+    expect(fetched).toEqual({ items: [{ id: 'acme-fresh' }] });
     expect(consumeBootHydratedOrg('acme')).toBe('matched_org');
     expect(consumeBootHydratedOrg('acme')).toBe('none');
 
@@ -558,7 +570,12 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     });
     await flushAsync();
     expect(count).toBe(2);
-    expect(fakeIdb.putLog.length).toBe(putsBefore);
+    // Persister did not write back hydrated entries (persistedAt remains unchanged);
+    // only the lightweight LRU lastAccessedAt touch updated each hydrated record once.
+    expect(fakeIdb.putLog.length).toBe(putsBefore + 2);
+    expect(fakeIdb.records.get(`${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:me`)?.persistedAt).toBe(now - 5_000);
+    expect(fakeIdb.records.get(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`)?.persistedAt).toBe(now - 4_000);
+    expect(fakeIdb.records.get(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`)?.lastAccessedAt).toBe(now);
     stop();
   });
 
@@ -686,23 +703,112 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
     expect(consumeBootHydratedOrg('acme')).toBe('none');
 
-    // Post-auth session verification wipes if live user changed or signed out.
+    // Post-auth session verification wipes if live user changed or signed out, and stays bounded even if IDB hangs.
     resetQueryCacheRuntimeForTest();
-    const fakeIdb = createFakeIndexedDB();
+    const hangingIdb = createFakeIndexedDB({ hangOpen: true });
     const fpA = fingerprintCacheUserId('user-a');
     qc.setQueryData([['me', 'get'], { type: 'query' }], { userId: 'user-a', orgs: [] });
+    const wipeStart = Date.now();
+    await expect(
+      wipeQueryCache({
+        reason: 'logout',
+        queryClient: qc,
+        timeoutMs: 20,
+        deps: { indexedDB: hangingIdb.factory, createChannel: null, storage: makeAuthStorage('user-a') },
+      }),
+    ).resolves.toBeUndefined();
+    expect(Date.now() - wipeStart).toBeLessThan(250);
+    expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
+
+    qc.setQueryData([['me', 'get'], { type: 'query' }], { userId: 'user-a', orgs: [] });
+    const verifyStart = Date.now();
     const verified = await verifyBootHydratedSession({
       queryClient: qc,
       hydratedUserFingerprint: fpA,
       deps: {
-        indexedDB: fakeIdb.factory,
+        indexedDB: hangingIdb.factory,
         storage: makeAuthStorage('user-b'),
         createChannel: null,
         isIsolated: () => false,
       },
     });
     expect(verified).toBe(false);
+    expect(Date.now() - verifyStart).toBeLessThan(500);
     expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
+  });
+
+  it('persists org queries resolved before me.get once me.get settles, sweeps expired scopes, and purges other users safely (#13280)', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-race');
+    const now = 1_750_000_000_000;
+    const fpRace = fingerprintCacheUserId('user-race');
+    const fpOther = fingerprintCacheUserId('user-other');
+    const qc = new QueryClient();
+    const stop = attachQueryCachePersister({
+      queryClient: qc,
+      getActiveOrgSlug: () => 'acme',
+      deps: { indexedDB: fakeIdb.factory, storage, now: () => now, isIsolated: () => false, pathname: () => '/acme/vy' },
+    });
+
+    // org.apps arrives BEFORE me.get on a cold deep link.
+    qc.setQueryData([['org', 'apps'], { type: 'query' }], { apps: [{ id: 'finance', effective: true }] });
+    await flushAsync();
+    expect(fakeIdb.records.size).toBe(0);
+
+    // Once me.get settles, the rescan persists both me.get and org.apps.
+    qc.setQueryData([['me', 'get'], { type: 'query' }], {
+      userId: 'user-race',
+      orgs: [{ orgId: 'org-race', slug: 'acme', name: 'Acme' }],
+    });
+    await flushAsync();
+    const paths = Array.from(fakeIdb.records.values()).map((r) => classifyPersistableQuery(r.queryKey)?.path).sort();
+    expect(paths).toEqual(['me.get', 'org.apps']);
+
+    // Seed another user's entry and an expired entry in an untouched org scope.
+    fakeIdb.records.set(`${fpOther}:org-x:v1:today`, {
+      id: `${fpOther}:org-x:v1:today`,
+      scopeKey: `${fpOther}:org-x`,
+      userFingerprint: fpOther,
+      orgScope: 'org-x',
+      version: QUERY_CACHE_VERSION,
+      queryHash: 'today',
+      queryKey: [['today', 'list'], { type: 'query' }],
+      data: { items: [] },
+      dataUpdatedAt: now,
+      persistedAt: now,
+      lastAccessedAt: now,
+      approxBytes: 50,
+    });
+    fakeIdb.records.set(`${fpRace}:org-old:v1:today`, {
+      id: `${fpRace}:org-old:v1:today`,
+      scopeKey: `${fpRace}:org-old`,
+      userFingerprint: fpRace,
+      orgScope: 'org-old',
+      version: QUERY_CACHE_VERSION,
+      queryHash: 'today',
+      queryKey: [['today', 'list'], { type: 'query' }],
+      data: { items: [] },
+      dataUpdatedAt: now - QUERY_CACHE_TTL_MS - 1_000,
+      persistedAt: now - QUERY_CACHE_TTL_MS - 1_000,
+      lastAccessedAt: now - QUERY_CACHE_TTL_MS - 1_000,
+      approxBytes: 50,
+    });
+
+    const swept = await sweepExpiredQueryCacheEntries({
+      deps: { indexedDB: fakeIdb.factory, now: () => now, isIsolated: () => false, pathname: () => '/acme/vy' },
+    });
+    expect(swept).toBe(1);
+    expect(fakeIdb.records.has(`${fpRace}:org-old:v1:today`)).toBe(false);
+
+    const purged = await purgeOtherUsersQueryCache({
+      keepUserId: 'user-race',
+      deps: { indexedDB: fakeIdb.factory, isIsolated: () => false, pathname: () => '/acme/vy' },
+    });
+    expect(purged).toBe(1);
+    expect(fakeIdb.records.has(`${fpOther}:org-x:v1:today`)).toBe(false);
+    // Active user's own entries remain intact.
+    expect(Array.from(fakeIdb.records.values()).every((r) => r.userFingerprint === fpRace)).toBe(true);
+    stop();
   });
 
   it('wipes IndexedDB and in-memory QueryClient across tabs via BroadcastChannel and supports org_revoked scoping', async () => {
@@ -759,19 +865,35 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
 
     const qcTabA = new QueryClient();
     const qcTabB = new QueryClient();
+    const qcTabC = new QueryClient();
     qcTabA.setQueryData([['today', 'list'], { type: 'query' }], { items: ['org-1'] });
     qcTabB.setQueryData([['today', 'list'], { type: 'query' }], { items: ['org-1'] });
+    qcTabC.setQueryData([['me', 'get'], { type: 'query' }], {
+      userId: 'user-sync',
+      orgs: [
+        { orgId: 'org-1', slug: 'one', name: 'One' },
+        { orgId: 'org-2', slug: 'two', name: 'Two' },
+      ],
+    });
+    qcTabC.setQueryData([['today', 'list'], { type: 'query' }], { items: ['org-2'] });
 
     const remoteWipes: CacheSyncWipeMessage[] = [];
     const stopSyncB = startQueryCacheSync({
       queryClient: qcTabB,
+      getActiveOrgSlug: () => 'one',
       onRemoteWipe: (msg) => remoteWipes.push(msg),
       deps: { indexedDB: fakeIdb.factory, createChannel: hub.createChannel, senderId: 'tab-b' },
+    });
+    const stopSyncC = startQueryCacheSync({
+      queryClient: qcTabC,
+      getActiveOrgSlug: () => 'two',
+      deps: { indexedDB: fakeIdb.factory, createChannel: hub.createChannel, senderId: 'tab-c' },
     });
 
     expect(Array.from(hub.channels).some((c) => c.name === QUERY_CACHE_CHANNEL_NAME)).toBe(true);
 
-    // Scoped org_revoked wipes org-1 and USER_CACHE_SCOPE (me.get) in IndexedDB while preserving org-2.
+    // Scoped org_revoked wipes org-1 and USER_CACHE_SCOPE (me.get) in IndexedDB while preserving org-2,
+    // and keeps Tab C (working in healthy org-2) intact while invalidating only its me.get membership.
     await wipeQueryCache({
       reason: 'org_revoked',
       orgId: 'org-1',
@@ -782,13 +904,15 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
 
     expect(qcTabA.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
     expect(qcTabB.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
+    expect(qcTabC.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: ['org-2'] });
+    expect(qcTabC.getQueryState([['me', 'get'], { type: 'query' }])?.isInvalidated).toBe(true);
     expect(remoteWipes).toHaveLength(1);
     expect(remoteWipes[0]?.reason).toBe('org_revoked');
     expect(fakeIdb.records.has(`${fp}:org-1:v1:today`)).toBe(false);
     expect(fakeIdb.records.has(`${fp}:${USER_CACHE_SCOPE}:v1:me`)).toBe(false);
     expect(fakeIdb.records.has(`${fp}:org-2:v1:today`)).toBe(true);
 
-    // Logout wipe clears remaining IndexedDB entries completely.
+    // Logout wipe clears remaining IndexedDB entries and all tabs completely.
     await wipeQueryCache({
       reason: 'logout',
       queryClient: qcTabA,
@@ -796,6 +920,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     });
     await flushAsync();
     expect(fakeIdb.records.size).toBe(0);
+    expect(qcTabC.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
     expect(remoteWipes).toHaveLength(2);
     expect(remoteWipes[1]?.reason).toBe('logout');
 
@@ -811,6 +936,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(storage.getItem(QUERY_CACHE_STORAGE_SYNC_KEY)).toBeNull();
 
     stopSyncB();
+    stopSyncC();
   });
 
   it('degrades silently when IndexedDB is unavailable or throws SecurityError', async () => {

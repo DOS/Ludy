@@ -20,6 +20,7 @@ import {
   attachQueryCachePersister,
   hydrateQueryCacheForBoot,
   startQueryCacheSync,
+  sweepExpiredQueryCacheEntries,
   verifyBootHydratedSession,
   wipeQueryCache,
 } from './lib/query-cache-idb.ts';
@@ -52,12 +53,22 @@ async function start() {
     attachQueryCachePersister({ queryClient, getActiveOrgSlug: getCurrentOrg });
     startQueryCacheSync({
       queryClient,
+      getActiveOrgSlug: getCurrentOrg,
       onRemoteWipe: (message) => {
         if (message.reason !== 'org_revoked') {
           clearShellChromeCache(undefined, { skipQueryCacheWipe: true });
         }
       },
     });
+    // One-shot idle sweep of expired IndexedDB records across all org scopes (#13280).
+    const runExpiredSweep = () => {
+      void sweepExpiredQueryCacheEntries().catch(() => {});
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runExpiredSweep, { timeout: 5_000 });
+    } else {
+      setTimeout(runExpiredSweep, 1_000);
+    }
   };
 
   await bootApp({
