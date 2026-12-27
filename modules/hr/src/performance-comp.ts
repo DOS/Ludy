@@ -391,7 +391,7 @@ async function computeBudgetImpactForScope(
     proposedMonthlyEmployerCostDelta: ReturnType<typeof money>;
     oneTimeBonusAmount: ReturnType<typeof money>;
     subjectEmployeeId?: string | undefined;
-    subjectDeltaFromBaseMonth?: ((baseRunMonth: string, includeEmployerBurden: boolean) => ReturnType<typeof money>) | undefined;
+    subjectAfterForTargetMonth?: ((includeEmployerBurden: boolean) => ReturnType<typeof money>) | undefined;
   },
 ): Promise<HrPerformanceCompBudgetImpact | null> {
   const fiscalYear = Number(spec.targetMonth.slice(0, 4));
@@ -457,6 +457,7 @@ async function computeBudgetImpactForScope(
   // Prefer an exact-month run (matching currency), else the latest locked run on or before targetMonth.
   let committed = ZERO;
   let hasSubjectInBaseRun = false;
+  let subjectBaseLineTotal = ZERO;
   const exactRun = await trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'month'])
@@ -492,6 +493,9 @@ async function computeBudgetImpactForScope(
         spec.subjectEmployeeId
           ? sql<boolean>`COALESCE(bool_or(pl.employee_id = ${spec.subjectEmployeeId}::uuid), false)`.as('has_subject')
           : sql<boolean>`false`.as('has_subject'),
+        spec.subjectEmployeeId
+          ? sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END) FILTER (WHERE pl.employee_id = ${spec.subjectEmployeeId}::uuid), 0)::text`.as('subject_total')
+          : sql<string>`'0'`.as('subject_total'),
       ])
       .where('pl.org_id', '=', orgId)
       .where('pl.run_id', '=', baseRun.id)
@@ -506,6 +510,7 @@ async function computeBudgetImpactForScope(
     const agg = await q.executeTakeFirst();
     committed = money(agg?.total ?? '0');
     hasSubjectInBaseRun = Boolean(agg?.has_subject);
+    subjectBaseLineTotal = money(agg?.subject_total ?? '0');
   } else {
     let empQ = trx
       .selectFrom('ludy_hr.payroll_employee as e')
@@ -663,8 +668,8 @@ async function computeBudgetImpactForScope(
     baseRun &&
     baseRun.month < spec.targetMonth &&
     hasSubjectInBaseRun &&
-    spec.subjectDeltaFromBaseMonth
-      ? spec.subjectDeltaFromBaseMonth(baseRun.month, plan.employer_burden_included)
+    spec.subjectAfterForTargetMonth
+      ? spec.subjectAfterForTargetMonth(plan.employer_burden_included).minus(subjectBaseLineTotal)
       : plan.employer_burden_included
         ? spec.proposedMonthlyEmployerCostDelta
         : spec.proposedMonthlyGrossDelta;
@@ -1016,23 +1021,19 @@ async function runSimulationInternal(
     );
   }
 
-  const subjectDeltaFromBaseMonth =
+  const primaryAfterSnap = bonusOnly
+    ? (() => {
+        const primaryTerm = termsInForceForMonth(allRowsAsc, budgetTargetMonth) ?? baseline;
+        return computeSnapForMonth(primaryTerm, termsOfRow(primaryTerm), workingAfter, budgetTargetMonth).snap;
+      })()
+    : after;
+  const primaryAfterForTargetMonth = (includeEmployerBurden: boolean) =>
+    money(includeEmployerBurden ? primaryAfterSnap.totalEmployerCost : primaryAfterSnap.gross);
+
+  const bonusAfterForTargetMonth =
     recomputeBonusMonthDeltas && bonusAfterSnapForBaseDiff
-      ? (baseRunMonth: string, includeEmployerBurden: boolean) => {
-          const baseTerm = termsInForceForMonth(allRowsAsc, baseRunMonth);
-          if (!baseTerm) {
-            return includeEmployerBurden ? bonusMonthEmployerCostDeltaDec : bonusMonthGrossDeltaDec;
-          }
-          const baseSnap = computeSnapForMonth(
-            baseTerm,
-            termsOfRow(baseTerm),
-            workingBefore,
-            baseRunMonth,
-          ).snap;
-          return includeEmployerBurden
-            ? money(bonusAfterSnapForBaseDiff.totalEmployerCost).minus(baseSnap.totalEmployerCost)
-            : money(bonusAfterSnapForBaseDiff.gross).minus(baseSnap.gross);
-        }
+      ? (includeEmployerBurden: boolean) =>
+          money(includeEmployerBurden ? bonusAfterSnapForBaseDiff.totalEmployerCost : bonusAfterSnapForBaseDiff.gross)
       : undefined;
 
   const grossDeltaDec = money(after.gross).minus(before.gross);
@@ -1083,6 +1084,8 @@ async function runSimulationInternal(
       proposedMonthlyGrossDelta: bonusOnly ? ZERO : grossDeltaDec,
       proposedMonthlyEmployerCostDelta: bonusOnly ? ZERO : employerCostDeltaDec,
       oneTimeBonusAmount: bonusPeriodMonth === budgetTargetMonth ? oneTimeBonusDec : ZERO,
+      subjectEmployeeId: rp.employee_id,
+      subjectAfterForTargetMonth: primaryAfterForTargetMonth,
     }),
     checkSeparateBonusMonth
       ? computeBudgetImpactForScope(ctx.trx, ctx.orgId, {
@@ -1097,7 +1100,7 @@ async function runSimulationInternal(
           proposedMonthlyEmployerCostDelta: bonusMonthEmployerCostDeltaDec,
           oneTimeBonusAmount: oneTimeBonusDec,
           subjectEmployeeId: rp.employee_id,
-          subjectDeltaFromBaseMonth,
+          subjectAfterForTargetMonth: bonusAfterForTargetMonth,
         })
       : Promise.resolve(null),
   ]);

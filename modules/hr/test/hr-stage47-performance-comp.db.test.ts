@@ -780,12 +780,24 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       ],
     });
 
-    const appA = await withVietnamDate('2026-08-01', () =>
+    // Approving A and B BEFORE either takes effect (both scheduled): A schedules, B must be rejected
+    // so B cannot later fail apply_due and block payroll approval.
+    const appA = await withVietnamDate('2026-07-15', () =>
       o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propA.change!.id }, asMfa(o.admin)),
     );
-    expect(appA.status).toBe('applied');
+    expect(appA.status).toBe('scheduled');
 
-    // Early approval before propB's effectiveOn (scheduled branch) must ALSO reject instead of scheduling a stuck row.
+    await expect(
+      withVietnamDate('2026-07-15', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propB.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SUPERSEDED', status: 409 });
+
+    // Apply due A on 2026-08-01; B still rejects on both early and on-date approve.
+    await withVietnamDate('2026-08-01', () =>
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', { asOfDate: '2026-08-01' }, asMfa(o.admin)),
+    );
+
     await expect(
       withVietnamDate('2026-08-01', () =>
         o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propB.change!.id }, asMfa(o.admin)),
@@ -803,6 +815,64 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       [o.orgId, emp2],
     );
     expect(emp2Rows.rows).toHaveLength(2);
+
+    // Non-'other' codes (e.g. phone) continue resolving the current row by code when a newer row covers effFrom.
+    const emp3 = await o.addEmployee('Le Van Phone Chain', '18000000');
+    const oldPhone = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp3,
+      code: 'phone',
+      label: 'Phone v1',
+      amount: '200000',
+      taxExemptAmount: '200000',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpP1 } = await o.createFinalizedReview(emp3, true, '2026-P1');
+    const { participantId: rpP2 } = await o.createFinalizedReview(emp3, true, '2026-P2');
+    const pPhone1 = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpP1,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
+          code: 'phone',
+          label: 'Phone v2',
+          amount: '300000',
+          taxExemptAmount: '300000',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+    });
+    await withVietnamDate('2026-08-01', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pPhone1.change!.id }, asMfa(o.admin)),
+    );
+    const pPhone2 = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpP2,
+      changeKind: 'raise',
+      effectiveOn: '2026-09-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
+          code: 'phone',
+          label: 'Phone v3',
+          amount: '400000',
+          taxExemptAmount: '400000',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-09-01',
+        },
+      ],
+    });
+    const appPhone2 = await withVietnamDate('2026-09-01', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pPhone2.change!.id }, asMfa(o.admin)),
+    );
+    expect(appPhone2.status).toBe('applied');
   }, 180_000);
 
   it('aligns computeBudgetImpactForScope fallback with termsInForceForMonth for mid-month term changes (#13246)', async () => {
@@ -1058,5 +1128,28 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(simBaseRunTight.budgetImpact!.exceedsCap).toBe(true);
     expect(money(simBaseRunTight.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('-2000000');
     expect(money(simBaseRunTight.budgetImpact!.projectedTotal).toFixed()).toBe('23000000');
+
+    // Case 4: hard-deactivated allowance after approved July run (active = false) AND primaryBudgetImpact
+    // with baseRun (2026-07) < budgetTargetMonth (2026-10) must subtract the ACTUAL July payroll_line total (22M),
+    // not a recalculated snapshot (20M), so projecting a +1M raise to 21M never falsely exceeds a 22M cap.
+    await oBase.exec(oBase.owner, 'hr.payroll.allowance.deactivate', { allowanceId: tempAllow.allowanceId });
+    await oBase.exec(oBase.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oBase.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-10',
+      scopeType: 'org',
+      payrollCapVnd: '22000000',
+      employerBurdenIncluded: false,
+    });
+    const simPrimaryBaseRun = await oBase.query<HrPerformanceCompSimulateResult>(oBase.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: rpBase,
+      changeKind: 'raise',
+      effectiveOn: '2026-10-01',
+      newBaseWage: '21000000',
+    });
+    expect(simPrimaryBaseRun.budgetImpact!.periodMonth).toBe('2026-10');
+    expect(simPrimaryBaseRun.budgetImpact!.exceedsCap).toBe(false);
+    expect(money(simPrimaryBaseRun.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('-1000000');
+    expect(money(simPrimaryBaseRun.budgetImpact!.projectedTotal).toFixed()).toBe('21000000');
   }, 180_000);
 });

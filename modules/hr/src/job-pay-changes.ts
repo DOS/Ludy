@@ -775,7 +775,7 @@ export async function validateAllowanceChangesForOrg(
         );
       }
       const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
-      if (!existing.active || (existingTo !== null && existingTo < effFrom)) {
+      if (item.code === 'other' && (!existing.active || (existingTo !== null && existingTo < effFrom))) {
         throw new DomainError(
           'HR_ALLOWANCE_SUPERSEDED',
           409,
@@ -849,6 +849,14 @@ export async function validateAllowanceChangesForOrg(
     }
 
     if (!coveringPreview && existingById) {
+      const existingTo = existingById.effective_to !== null ? iso(existingById.effective_to) : null;
+      if (!existingById.active || (existingTo !== null && existingTo < effFrom)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_SUPERSEDED',
+          409,
+          'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
+        );
+      }
       const preview = previewAfterDeactivate(existingById);
       if (preview.active) {
         if (preview.effectiveFrom !== null && preview.effectiveFrom > effFrom) {
@@ -2249,6 +2257,52 @@ export const jobPayChangeCreate = defineCommand({
   },
 });
 
+async function assertNoConflictingScheduledAllowanceChanges(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  excludeChangeId: string,
+  items: readonly HrPerformanceCompAllowanceChange[],
+): Promise<void> {
+  if (items.length === 0) return;
+  const scheduledRows = await trx
+    .selectFrom('ludy_hr.employee_lifecycle_change')
+    .select(['id', 'allowance_changes'])
+    .where('org_id', '=', orgId)
+    .where('employee_id', '=', employeeId)
+    .where('id', '!=', excludeChangeId)
+    .where('status', '=', 'scheduled')
+    .where('allowance_changes', 'is not', null)
+    .execute();
+
+  for (const row of scheduledRows) {
+    const parsedOther = zHrPerformanceCompAllowanceChangeList.safeParse(row.allowance_changes);
+    if (!parsedOther.success) continue;
+    for (const item of items) {
+      for (const other of parsedOther.data) {
+        const sameAllowanceId =
+          item.allowanceId !== null &&
+          item.allowanceId !== undefined &&
+          other.allowanceId !== null &&
+          other.allowanceId !== undefined &&
+          item.allowanceId === other.allowanceId;
+        const codeOnlyConflict =
+          item.code === other.code &&
+          (item.code !== 'other' ||
+            (item.op === 'deactivate' && (item.allowanceId === null || item.allowanceId === undefined)) ||
+            (other.op === 'deactivate' && (other.allowanceId === null || other.allowanceId === undefined)));
+        if (sameAllowanceId || codeOnlyConflict) {
+          throw new DomainError(
+            'HR_ALLOWANCE_SUPERSEDED',
+            409,
+            'Đã có yêu cầu thay đổi đã lên lịch khác tác động cùng khoản phụ cấp định kỳ này; hãy đợi áp dụng hoặc hủy yêu cầu trước',
+          );
+        }
+      }
+    }
+  }
+}
+
 export const jobPayChangeApprove = defineCommand({
   name: 'hr.job_pay_change.approve',
   input: zHrJobPayChangeApproveInput,
@@ -2379,6 +2433,27 @@ export const jobPayChangeApprove = defineCommand({
 
     const todayVn = vietnamToday(ctx.now);
     let updated: RawLifecycleChangeRow;
+    if (hasAllowances) {
+      const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+      const parsed = parseStoredAllowanceChanges(locked.allowance_changes);
+      const validated = await validateAllowanceChangesForOrg(
+        ctx.trx,
+        ctx.orgId,
+        locked.legal_entity_id,
+        locked.employee_id,
+        effectiveOn,
+        locked.currency,
+        locale.localizationPack,
+        parsed,
+      );
+      await assertNoConflictingScheduledAllowanceChanges(
+        ctx.trx,
+        ctx.orgId,
+        locked.employee_id,
+        locked.id,
+        validated,
+      );
+    }
     if (effectiveOn <= todayVn) {
       updated = await applyLifecycleChangeLocked(ctx, callerUserId, locked, {
         approvedBy: callerUserId,
@@ -2400,20 +2475,6 @@ export const jobPayChangeApprove = defineCommand({
           locked.legal_entity_id,
           locked.employee_id,
           locked.new_manager_employee_id,
-        );
-      }
-      if (hasAllowances) {
-        const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
-        const parsed = parseStoredAllowanceChanges(locked.allowance_changes);
-        await validateAllowanceChangesForOrg(
-          ctx.trx,
-          ctx.orgId,
-          locked.legal_entity_id,
-          locked.employee_id,
-          effectiveOn,
-          locked.currency,
-          locale.localizationPack,
-          parsed,
         );
       }
       updated = await ctx.trx
