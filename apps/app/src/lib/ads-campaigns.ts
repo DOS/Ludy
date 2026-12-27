@@ -306,6 +306,11 @@ export function maxSpendOf(form: Pick<CampaignForm, 'dailyBudget' | 'startOn' | 
   return { amount: new D(budget).times(days).toFixed(), days };
 }
 
+// Total max spend across multiple same-currency ad accounts in a bundle, using exact decimal arithmetic.
+export function bundleMaxSpendOf(perAccountAmount: string, accountCount: number): string {
+  return new D(perAccountAmount).times(accountCount).toFixed();
+}
+
 // Why the largest amount cannot be told: the dates and the budget are all given but the flight is backwards or longer than the most ('dates'), or something
 // is still missing ('none').
 export function maxSpendHint(form: Pick<CampaignForm, 'dailyBudget' | 'startOn' | 'endOn'>): 'dates' | 'none' {

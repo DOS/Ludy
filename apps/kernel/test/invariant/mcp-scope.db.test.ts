@@ -569,19 +569,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     }
   });
 
-  // Step 0 two-step allowance (#13208, Wave K3): server-prepared R3 MCP proposal command (`ads.campaign.launch`) under `ludy.ads.draft`.
-  // Optional before Step 1 registers it; graduates into an exact required list after Step 1 lands. Unlike raw `mode: 'proposal'` twins,
-  // a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose` runs its server-side
-  // preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches, and spend caps
-  // exclusively server-side on a pending tainted R3 human-approval proposal.
-  const PREPARED_PROPOSALS_PENDING: Record<string, string> = {
+  // Server-prepared R3 MCP proposal commands (Wave K3, #13208, graduated from Step 0 #13218): `ads.campaign.launch` under `ludy.ads.draft`.
+  // Unlike raw `mode: 'proposal'` twins, a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose`
+  // runs its server-side preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches,
+  // and spend caps exclusively server-side on a pending tainted R3 human-approval proposal.
+  const PREPARED_PROPOSALS: Record<string, string> = {
     'ads.campaign.launch': 'ludy.ads.draft',
   };
-  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
+  it('pins the exact commands that declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
     const prepared = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
-    expect(prepared.filter((c) => !Object.hasOwn(PREPARED_PROPOSALS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    expect(prepared.map((c) => c.name).sort()).toStrictEqual(Object.keys(PREPARED_PROPOSALS).sort());
     for (const c of prepared) {
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS_PENDING[c.name], mode: 'prepared_proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS[c.name], mode: 'prepared_proposal' });
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R3', 'financial', 'proposal']);
       expect(typeof c.proposalKind === 'string' && c.proposalKind.length > 0, c.name).toBe(true);
       expect(c.permission, c.name).toBeUndefined();

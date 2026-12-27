@@ -3,7 +3,7 @@
 // results their platforms report, read only. The inputs its commands and queries take and the views they return; the app
 // reads the same types. Money is a decimal string, never a number (AGENTS.md); counts are whole numbers.
 import { z } from 'zod';
-import { zAdsBudget, zAdsCampaignPlan } from './ads-campaign.ts';
+import { AD_WRITABLE_PLATFORMS, zAdsBudget, zAdsCampaignPlan } from './ads-campaign.ts';
 import { zAutopilotExpiresAt, zAutopilotMoney, zAutopilotRoas, zAutopilotShiftPct } from './ads-autopilot.ts';
 import { zAdsManageSlot } from './ads-manage.ts';
 import { zTimeZone } from './calendar.ts';
@@ -332,7 +332,12 @@ export type AdsChange = z.infer<typeof zAdsChange>;
 // `canLaunch` (#3675) is asked for a plan to launch only (null for every other request): whether this deployment has a launch writer for the plan's ad account, so the card
 // never promises a launch the server will not make (ADS_LIVE_LAUNCH off, as a public deployment must have it, leaves an approved plan queued with its amount held and nothing created).
 // It holds no secret and no provider id.
-export const zAdsProposalView = z.object({ change: zAdsChange.nullable(), canLaunch: z.boolean().nullable() });
+export const zAdsProposalView = z.object({
+  change: zAdsChange.nullable(),
+  canLaunch: z.boolean().nullable(),
+  platform: z.enum(AD_WRITABLE_PLATFORMS).nullable().optional(),
+});
+export type AdsProposalView = z.infer<typeof zAdsProposalView>;
 
 // Asking for one of those changes (the API call: owners for switches and caps, owners and admins for launches and running-ad
 // changes; it makes a proposal in the Inbox, never the change).

@@ -44,8 +44,11 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: {} };
 });
+vi.mock('../src/components/two-factor.tsx', () => ({
+  StepUpDialog: () => null,
+}));
 
-const { CampaignBuilder } = await import('../src/components/ads-campaign-builder.tsx');
+const { CampaignBuilder, buildCampaignBundlePlan, multiAccountFormProblems } = await import('../src/components/ads-campaign-builder.tsx');
 const { CampaignAsk } = await import('../src/components/ads-campaign-ask.tsx');
 const { PostPicker } = await import('../src/components/ads-post-picker.tsx');
 const { startFromPost, formFromPost, formForDay } = await import('../src/lib/ads-campaigns.ts');
@@ -124,8 +127,27 @@ const draft = (over: Partial<AdsCampaignDraftView> = {}): AdsCampaignDraftView =
   ...over,
 });
 
-const builder = (over: { account?: AdAccountView; draft?: AdsCampaignDraftView | null; canManage?: boolean; seed?: ReturnType<typeof formFromPost> | null; pages?: Array<{ id: string; name: string }> } = {}) => (
-  <CampaignBuilder slug="demo" account={over.account ?? account()} draft={over.draft === undefined ? draft() : over.draft} seed={over.seed ?? null} canManage={over.canManage ?? true} pages={over.pages ?? []} onSaved={() => undefined} onDiscarded={() => undefined} />
+const builder = (
+  over: {
+    account?: AdAccountView;
+    accounts?: readonly AdAccountView[];
+    draft?: AdsCampaignDraftView | null;
+    canManage?: boolean;
+    seed?: ReturnType<typeof formFromPost> | null;
+    pages?: Array<{ id: string; name: string }>;
+  } = {},
+) => (
+  <CampaignBuilder
+    slug="demo"
+    account={over.account ?? account()}
+    {...(over.accounts !== undefined ? { accounts: over.accounts } : {})}
+    draft={over.draft === undefined ? draft() : over.draft}
+    seed={over.seed ?? null}
+    canManage={over.canManage ?? true}
+    pages={over.pages ?? []}
+    onSaved={() => undefined}
+    onDiscarded={() => undefined}
+  />
 );
 
 // Whether the button with this text is there, and off (its own `disabled` attribute: the class names carry the word too).
@@ -611,5 +633,168 @@ describe('starting from a post', () => {
   it('offers the button that opens the list of posts', () => {
     expect(render(<PostPicker onPick={() => undefined} />)).toContain('Start from a post');
     expect(render(<PostPicker onPick={() => undefined} />, 'vi')).toContain('Bắt đầu từ bài đăng');
+  });
+});
+
+describe('multi-platform bundle toggle and 1-tap inline approval (#13208, Wave K3)', () => {
+  const PROPOSAL_ID = '22222222-2222-4222-8222-222222222229';
+  const launchChange = {
+    change: 'campaign_launch' as const,
+    draftId: ID,
+    adAccountId: 'a1',
+    adAccountName: 'Meta Shop',
+    amount: '700000',
+    currency: 'VND',
+    days: 7,
+    origin: 'ai' as const,
+    aiFields: ['dailyBudget'],
+    pageName: 'Trang Shop',
+    plan: {
+      name: 'Khai truong chi nhanh',
+      objective: 'traffic' as const,
+      dailyBudget: '100000',
+      startOn: '2026-11-10',
+      endOn: '2026-11-16',
+      linkUrl: 'https://example.com/khai-truong',
+      pageConnectionId: 'page-1',
+      targeting: {
+        locations: [{ country: 'VN', region: 'TP.HCM' }],
+        ageMin: 22,
+        ageMax: 45,
+        gender: 'all' as const,
+        interests: [],
+      },
+      variants: [{ headline: 'Khai truong', primaryText: 'Moi ban ghe thu.', callToAction: 'learn_more' as const }],
+    },
+  };
+
+  function seedInlineApproval(opts: {
+    canApprove: boolean;
+    approveReason?: string | null;
+    canLaunch?: boolean;
+    requestedByMcp?: { client: string; host: string; coworker?: 'marketing' | null } | null;
+  }) {
+    client.current.clear();
+    client.current.setQueryData(['inbox', 'get', { id: PROPOSAL_ID }], {
+      id: PROPOSAL_ID,
+      kind: 'ads.campaign_launch',
+      title: 'Duyet chien dich Khai truong chi nhanh',
+      status: 'pending',
+      revision: 1,
+      canApprove: opts.canApprove,
+      approveReason: opts.approveReason ?? null,
+      requestedByMcp: opts.requestedByMcp ?? null,
+    });
+    client.current.setQueryData(['ads', 'proposal', { id: PROPOSAL_ID }], {
+      change: launchChange,
+      canLaunch: opts.canLaunch ?? true,
+      platform: 'meta_ads',
+    });
+    client.current.setQueryData(['ads', 'writeState'], {
+      writeEnabled: true,
+      launchesBlocked: false,
+      updatedAt: null,
+      caps: [{ scope: 'org', adAccountId: null, period: 'monthly', amount: '5000000', currency: 'VND', setBy: 'u1', setAt: at }],
+      waiting: [],
+    });
+  }
+
+  it('renders 44px multi-platform account toggles, disables different-currency accounts, and shows bundle badge on linked drafts', () => {
+    const metaAcc = account({ id: 'a-meta', provider: 'meta_ads', name: 'Meta Shop', currency: 'VND' });
+    const googleAcc = account({ id: 'a-google', provider: 'google_ads', name: 'Google Shop', currency: 'VND' });
+    const tiktokAcc = account({ id: 'a-tiktok', provider: 'tiktok_ads', name: 'TikTok Shop', currency: 'VND' });
+    const usdAcc = account({ id: 'a-usd', provider: 'google_ads', name: 'US Account', currency: 'USD' });
+    const html = render(builder({ account: metaAcc, accounts: [metaAcc, googleAcc, tiktokAcc, usdAcc], draft: null }), 'vi');
+    expect(html).toContain('data-testid="campaign-multi-platform"');
+    expect(html).toContain('data-testid="campaign-account-toggle-a-meta"');
+    expect(html).toContain('data-testid="campaign-account-toggle-a-google"');
+    expect(html).toContain('data-testid="campaign-account-toggle-a-tiktok"');
+    expect(html).toContain('data-testid="campaign-account-toggle-a-usd"');
+    expect(html).toContain('data-testid="campaign-multi-platform-currency-note"');
+    expect(buttonState(html, 'US Account')).toBe('disabled');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('Google Ads');
+    expect(html).toContain('TikTok Ads');
+    // Strict DESIGN.md 1.1: never render "Hỏi Uy" or "Ask Uy" coworker chat triggers.
+    expect(html).not.toMatch(/Hỏi\s+Uy|Ask\s+Uy/i);
+
+    const linked = render(builder({ draft: draft({ bundleId: '99999999-9999-4999-8999-999999999999' }) }), 'vi');
+    expect(linked).toContain('data-testid="campaign-bundle-badge"');
+    expect(linked).not.toContain('99999999-9999-4999-8999-999999999999');
+  });
+
+  it('preserves union fields across Google+Meta and Meta Messenger+Google bundles without silently dropping Page or Link', () => {
+    const baseForm = {
+      name: 'Khai truong da kenh',
+      objective: 'messenger' as const,
+      dailyBudget: '150000',
+      startOn: '2027-01-10',
+      endOn: '2027-01-14',
+      locations: [{ country: 'VN', region: 'TP.HCM' }],
+      ageMin: '22',
+      ageMax: '45',
+      gender: 'all' as const,
+      interests: '',
+      linkUrl: 'https://example.com/offer',
+      pageConnectionId: '22222222-2222-4222-8222-222222222222',
+      sourcePostId: '',
+      mediaFileId: '',
+      variants: [{ headline: 'Uu dai', primaryText: 'Giam 20% ngay hom nay.', callToAction: 'send_message' as const }],
+    };
+
+    // Google primary + Meta selected: Facebook Page and raw send_message CTA are preserved for Meta rather than dropped by Google rules.
+    const googlePlusMeta = buildCampaignBundlePlan(baseForm, [{ provider: 'google_ads' }, { provider: 'meta_ads' }]);
+    expect(googlePlusMeta.pageConnectionId).toBe('22222222-2222-4222-8222-222222222222');
+    expect(googlePlusMeta.linkUrl).toBe('https://example.com/offer');
+    expect(googlePlusMeta.variants?.[0]?.callToAction).toBe('send_message');
+
+    // Meta Messenger primary + Google selected: linkUrl is preserved and invalid link URLs are caught.
+    const metaPlusGoogle = buildCampaignBundlePlan(baseForm, [{ provider: 'meta_ads' }, { provider: 'google_ads' }]);
+    expect(metaPlusGoogle.pageConnectionId).toBe('22222222-2222-4222-8222-222222222222');
+    expect(metaPlusGoogle.linkUrl).toBe('https://example.com/offer');
+
+    const badLinkProblems = multiAccountFormProblems({ ...baseForm, linkUrl: 'not-a-url' }, [{ provider: 'meta_ads' }, { provider: 'google_ads' }]);
+    expect(badLinkProblems.linkUrl).toBe('linkFormat');
+  });
+
+  it('renders 1-tap inline approval outside the builder form with AdsProposalCard, MCP provenance, spend caps, and 44px approve button', () => {
+    seedInlineApproval({
+      canApprove: true,
+      canLaunch: true,
+      requestedByMcp: { client: 'Ludy MCP', host: 'mcp.example.com', coworker: 'marketing' },
+    });
+    const html = render(builder({ draft: draft({ pendingProposalId: PROPOSAL_ID }), canManage: true }), 'vi');
+    expect(html).toContain('data-testid="campaign-inline-approval"');
+    // InlineCampaignApproval (and its StepUpDialog MFA form) must stay outside the builder <form> so MFA submit never bubbles to onSave.
+    expect(html.indexOf('data-testid="campaign-inline-approval"')).toBeLessThan(html.indexOf('<form'));
+    expect(html).toContain('data-testid="campaign-inline-provenance"');
+    expect(html).toContain('data-testid="ads-change"');
+    expect(html).toContain('data-testid="ads-plan-amount"');
+    expect(html).toContain('data-testid="campaign-spend-caps"');
+    expect(html).toContain('data-testid="campaign-inline-approve"');
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('Cho phép chi');
+    expect(html).not.toMatch(/Hỏi\s+Uy|Ask\s+Uy/i);
+
+    // Held-only deployment copy when canLaunch is false.
+    seedInlineApproval({ canApprove: true, canLaunch: false });
+    const held = render(builder({ draft: draft({ pendingProposalId: PROPOSAL_ID }), canManage: true }), 'vi');
+    expect(held).toContain('data-testid="ads-no-launcher"');
+    expect(held).toContain('Cho phép giữ chỗ');
+  });
+
+  it('shows four-eyes notice without approve button when another owner/admin must approve, and hides inline approval for members', () => {
+    seedInlineApproval({ canApprove: false, approveReason: 'four_eyes' });
+    const fourEyes = render(builder({ draft: draft({ pendingProposalId: PROPOSAL_ID }), canManage: true }), 'vi');
+    expect(fourEyes).toContain('data-testid="campaign-inline-four-eyes"');
+    expect(fourEyes).not.toContain('data-testid="campaign-inline-approve"');
+
+    seedInlineApproval({ canApprove: false, approveReason: 'not_eligible' });
+    const member = render(builder({ draft: draft({ pendingProposalId: PROPOSAL_ID }), canManage: false }), 'vi');
+    expect(member).toContain('Đang chờ duyệt ở Chứng từ chờ duyệt');
+    expect(member).not.toContain('data-testid="campaign-inline-approval"');
+    expect(member).not.toContain('data-testid="campaign-inline-approve"');
   });
 });
