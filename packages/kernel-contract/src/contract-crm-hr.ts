@@ -1472,6 +1472,8 @@ import {
   zHrCertificateWriteResult,
   zHrSelfCertificateListAsk,
   zHrSelfCertificateListResult,
+  zHrSkillsMatrixAsk,
+  zHrSkillsMatrixResult,
 } from './hr-certificates.ts';
 import {
   zHrEmployeeDocumentChecklistAsk,
@@ -2887,6 +2889,7 @@ export const hrContract = {
     update: oc.input(zHrCertificateUpdate).output(zHrCertificateWriteResult),
     renew: oc.input(zHrCertificateRenew).output(zHrCertificateWriteResult),
     revoke: oc.input(zHrCertificateRevoke).output(zHrCertificateWriteResult),
+    skillsMatrix: oc.input(zHrSkillsMatrixAsk).output(zHrSkillsMatrixResult),
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),

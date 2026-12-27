@@ -5258,6 +5258,7 @@ export function createRpcHandler(
         update: os.hr.certificates.update.handler(hrCommand('hr.certificates.update')),
         renew: os.hr.certificates.renew.handler(hrCommand('hr.certificates.renew')),
         revoke: os.hr.certificates.revoke.handler(hrCommand('hr.certificates.revoke')),
+        skillsMatrix: os.hr.certificates.skillsMatrix.handler(hrQuery('hr.certificates.skills_matrix')),
         complianceSummary: os.hr.certificates.complianceSummary.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             summarizeEmployeeCertificates(

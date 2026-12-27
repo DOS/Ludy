@@ -8,6 +8,7 @@ export const HR_ATTENDANCE_REMINDER_KIND = 'hr.attendance_reminder';
 export const HR_TIMESHEET_PUBLISHED_KIND = 'hr.timesheet_published';
 export const HR_SHIFT_PUBLISHED_KIND = 'hr.shift_published';
 export const HR_PAYSLIP_PUBLISHED_KIND = 'hr.payslip_published';
+export const HR_CERTIFICATE_RENEWAL_DUE_KIND = 'hr.certificate_renewal_due';
 
 export const HR_NOTIFICATION_KINDS = [
   HR_APPROVAL_WAITING_KIND,
@@ -99,3 +100,22 @@ export const zHrPayslipPublishedEventPayload = z.strictObject({
 export const zHrAttendanceReminderEventPayload = z.strictObject({
   dateVn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
+
+export const zHrCertificateRenewalSweepInput = z.strictObject({
+  atIso: z.string().datetime({ offset: true }).optional(),
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+export type HrCertificateRenewalSweepInput = z.infer<typeof zHrCertificateRenewalSweepInput>;
+
+export const zHrCertificateRenewalSweepResult = z.strictObject({
+  evaluatedAt: z.string(),
+  asOfDate: z.string(),
+  orgTimezone: z.string(),
+  dueCertificates: z.number().int().nonnegative(),
+  candidates: z.number().int().nonnegative(),
+  notified: z.number().int().nonnegative(),
+  deduplicated: z.number().int().nonnegative(),
+});
+
+export type HrCertificateRenewalSweepResult = z.infer<typeof zHrCertificateRenewalSweepResult>;

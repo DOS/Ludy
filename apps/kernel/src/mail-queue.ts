@@ -184,12 +184,13 @@ export async function sweepMail(
       SELECT
         pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
         pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys,
-        pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include
+        pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include,
+        pg_catalog.set_config('ludy.platform_mail_provider', ${mailer.name}, true) AS platform_provider
     )
     SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
     FROM _cfg
     CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
-      CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL AND _cfg.spf_include IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
+      CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL AND _cfg.spf_include IS NOT NULL AND _cfg.platform_provider IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
       ${MAIL_STALE_SECONDS}::int,
       ${repeatable}::boolean
     ) AS m`.execute(workerDb);
@@ -390,7 +391,8 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
   // Intentional pause-and-resume (mirroring mailHeld and api_guard_paused_at): leave email.* rows queued
   // while BYO is in auth_error, missing a verified domain, or facing broker/key skew rather than falling back
-  // to platform credentials or burning recipients; configure/disconnect immediately resumes mail_queued_due.
+  // to platform credentials or burning recipients; disconnect or configure resumes
+  // mail_queued_due at once, but a webhook-only edit keeps an auth_error pause (#12233).
   // Non-email.* templates (e.g. hr.payslip_email) always resolve to 'platform' and are never paused here.
   if (resolved.kind === 'byo_paused') {
     return { action: 'none', reason: resolved.reason };

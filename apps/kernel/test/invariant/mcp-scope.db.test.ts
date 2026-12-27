@@ -443,8 +443,11 @@ const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueri
 
 describe('which definitions an MCP grant can reach (#2975)', () => {
   it('has exactly the commands that run for a grant that WRITES and ENGAGE_WRITES name, with their scope, and each is R1, internal and for owners and admins', () => {
-    // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
-    const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
+    // A command of mode 'proposal' (Engage E4, #3863) or 'prepared_proposal' (Wave K3, #13208) never runs for a grant: both are pinned in the tests below and in mcp-proposals.db.test.ts.
+    const carrying = commands.filter((c) => {
+      const mcp = (c as { mcp?: { mode?: string } }).mcp;
+      return mcp !== undefined && mcp.mode !== 'proposal' && mcp.mode !== 'prepared_proposal';
+    });
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
     const required = [...WRITES, ...ENGAGE_WRITES].sort();
     const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING, ...SOCIAL_WRITES_PENDING];
@@ -554,6 +557,31 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       // Exactly the scope and the mode, nothing more (a command that runs for a grant carries the scope alone).
       expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PROPOSALS[c.name], mode: 'proposal' });
       expect([c.risk, c.access], c.name).toEqual(['R2', 'proposal']);
+      expect(c.permission, c.name).toBeUndefined();
+      expect(c.extension, c.name).toBeUndefined();
+      expect(c.agent, c.name).toBeUndefined();
+      expect(c.memberVy, c.name).toBeUndefined();
+      expect(c.bootstrap, c.name).toBeUndefined();
+      expect(c.sealedInput, c.name).toBeUndefined();
+      expect((c as { sensitive?: unknown }).sensitive, c.name).toBeUndefined();
+    }
+  });
+
+  // Step 0 two-step allowance (#13208, Wave K3): server-prepared R3 MCP proposal command (`ads.campaign.launch`) under `ludy.ads.draft`.
+  // Optional before Step 1 registers it; graduates into an exact required list after Step 1 lands. Unlike raw `mode: 'proposal'` twins,
+  // a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose` runs its server-side
+  // preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches, and spend caps
+  // exclusively server-side on a pending tainted R3 human-approval proposal.
+  const PREPARED_PROPOSALS_PENDING: Record<string, string> = {
+    'ads.campaign.launch': 'ludy.ads.draft',
+  };
+  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
+    const prepared = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
+    expect(prepared.filter((c) => !Object.hasOwn(PREPARED_PROPOSALS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of prepared) {
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS_PENDING[c.name], mode: 'prepared_proposal' });
+      expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R3', 'financial', 'proposal']);
+      expect(typeof c.proposalKind === 'string' && c.proposalKind.length > 0, c.name).toBe(true);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
       expect(c.agent, c.name).toBeUndefined();

@@ -294,14 +294,142 @@ describe('MetaAdWriter, the creates of a launch', () => {
     }
   });
 
-  it('has the Traffic objective only: Engagement and Messenger are refused before any request until the live check has passed for them', async () => {
+  it('supports traffic, engagement, and messenger objectives with PAUSED-only creation and objective-specific payloads (#13206)', async () => {
+    const { writer: capWriter } = writer([]);
+    expect(capWriter.capabilities).toMatchObject({ objectives: ['traffic', 'engagement', 'messenger'], media: true });
+    expect(capWriter.capabilities.currencies).toEqual(expect.arrayContaining(['VND', 'USD']));
+
+    // Engagement: OUTCOME_ENGAGEMENT / POST_ENGAGEMENT / ON_POST
+    const eng = writer([created('2001'), created('2002'), created('2003'), created('2004')]);
+    expect(await eng.writer.createCampaign(SECRET, ACCOUNT_VND, { name: `Eng ${TAG}`, objective: 'engagement' })).toEqual({ id: '2001' });
+    expect(await eng.writer.createAdSet(SECRET, ACCOUNT_VND, adSetInput({ campaignId: '2001', objective: 'engagement' }))).toEqual({ id: '2002' });
+    expect(
+      await eng.writer.createCreative(SECRET, ACCOUNT_VND, {
+        name: `Eng C ${TAG}`,
+        pageId: '555',
+        objective: 'engagement',
+        linkUrl: 'https://shop.example/post',
+        headline: 'Engage',
+        primaryText: 'Tell us what you think',
+        callToAction: 'learn_more',
+      }),
+    ).toEqual({ id: '2003' });
+    expect(await eng.writer.createAd(SECRET, ACCOUNT_VND, { name: `Eng A ${TAG}`, adSetId: '2002', creativeId: '2003' })).toEqual({ id: '2004' });
+
+    expect(eng.calls[0]?.form?.get('objective')).toBe('OUTCOME_ENGAGEMENT');
+    expect(eng.calls[0]?.form?.get('status')).toBe('PAUSED');
+    expect(eng.calls[1]?.form?.get('optimization_goal')).toBe('POST_ENGAGEMENT');
+    expect(eng.calls[1]?.form?.get('destination_type')).toBe('ON_POST');
+    expect(eng.calls[1]?.form?.get('billing_event')).toBe('IMPRESSIONS');
+    expect(eng.calls[1]?.form?.get('status')).toBe('PAUSED');
+    expect(JSON.parse(eng.calls[1]?.form?.get('promoted_object') ?? '{}')).toEqual({ page_id: '555' });
+    expect(JSON.parse(eng.calls[2]?.form?.get('object_story_spec') ?? '{}')).toEqual({
+      page_id: '555',
+      link_data: {
+        link: 'https://shop.example/post',
+        message: 'Tell us what you think',
+        name: 'Engage',
+        call_to_action: { type: 'LEARN_MORE', value: { link: 'https://shop.example/post' } },
+      },
+    });
+    expect(eng.calls[3]?.form?.get('status')).toBe('PAUSED');
+
+    // Messenger: OUTCOME_ENGAGEMENT / CONVERSATIONS / MESSENGER + Click-to-Messenger CTA + Page link fallback
+    const msg = writer([created('3001'), created('3002'), created('3003'), created('3004')]);
+    expect(await msg.writer.createCampaign(SECRET, ACCOUNT_VND, { name: `Msg ${TAG}`, objective: 'messenger' })).toEqual({ id: '3001' });
+    expect(await msg.writer.createAdSet(SECRET, ACCOUNT_VND, adSetInput({ campaignId: '3001', objective: 'messenger' }))).toEqual({ id: '3002' });
+    expect(
+      await msg.writer.createCreative(SECRET, ACCOUNT_VND, {
+        name: `Msg C ${TAG}`,
+        pageId: '555',
+        objective: 'messenger',
+        linkUrl: '',
+        headline: 'Chat with us',
+        primaryText: 'Inbox for instant quote',
+        callToAction: 'send_message',
+      }),
+    ).toEqual({ id: '3003' });
+    expect(await msg.writer.createAd(SECRET, ACCOUNT_VND, { name: `Msg A ${TAG}`, adSetId: '3002', creativeId: '3003' })).toEqual({ id: '3004' });
+
+    expect(msg.calls[0]?.form?.get('objective')).toBe('OUTCOME_ENGAGEMENT');
+    expect(msg.calls[0]?.form?.get('status')).toBe('PAUSED');
+    expect(msg.calls[1]?.form?.get('optimization_goal')).toBe('CONVERSATIONS');
+    expect(msg.calls[1]?.form?.get('destination_type')).toBe('MESSENGER');
+    expect(msg.calls[1]?.form?.get('billing_event')).toBe('IMPRESSIONS');
+    expect(msg.calls[1]?.form?.get('status')).toBe('PAUSED');
+    expect(JSON.parse(msg.calls[1]?.form?.get('promoted_object') ?? '{}')).toEqual({ page_id: '555' });
+    expect(JSON.parse(msg.calls[2]?.form?.get('object_story_spec') ?? '{}')).toEqual({
+      page_id: '555',
+      link_data: {
+        link: 'https://www.facebook.com/555',
+        message: 'Inbox for instant quote',
+        name: 'Chat with us',
+        call_to_action: { type: 'MESSAGE_PAGE', value: { app_destination: 'MESSENGER' } },
+      },
+    });
+    expect(msg.calls[3]?.form?.get('status')).toBe('PAUSED');
+  });
+
+  it('refuses unsupported objectives, missing/invalid Messenger Page IDs, and non-Messenger CTAs before any request (#13206)', async () => {
     const { writer: w, calls } = writer([]);
-    expect(w.capabilities).toMatchObject({ objectives: ['traffic'], media: true });
-    expect(w.capabilities.currencies).toEqual(expect.arrayContaining(['VND', 'USD']));
-    for (const objective of ['engagement', 'messenger'] as const) {
-      expect(await rejection(w.createCampaign(SECRET, ACCOUNT_VND, { name: `x ${TAG}`, objective }))).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
-      expect(await rejection(w.createAdSet(SECRET, ACCOUNT_VND, adSetInput({ objective })))).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
-    }
+    const bogus = 'leads' as unknown as 'traffic';
+    expect(await rejection(w.createCampaign(SECRET, ACCOUNT_VND, { name: `x ${TAG}`, objective: bogus }))).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
+    expect(await rejection(w.createAdSet(SECRET, ACCOUNT_VND, adSetInput({ objective: bogus })))).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
+    expect(
+      await rejection(
+        w.createCreative(SECRET, ACCOUNT_VND, {
+          name: 'x',
+          pageId: '555',
+          objective: bogus,
+          linkUrl: 'https://shop.example/',
+          headline: 'h',
+          primaryText: 'p',
+          callToAction: 'learn_more',
+        }),
+      ),
+    ).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
+
+    // Messenger requires a valid numeric Facebook Page ID and send_message CTA
+    expect(await rejection(w.createAdSet(SECRET, ACCOUNT_VND, adSetInput({ objective: 'messenger', pageId: '' })))).toMatchObject({ kind: 'bad_request', code: 'BAD_PAGE' });
+    expect(
+      await rejection(
+        w.createCreative(SECRET, ACCOUNT_VND, {
+          name: 'x',
+          pageId: 'not-a-page-id',
+          objective: 'messenger',
+          linkUrl: '',
+          headline: 'h',
+          primaryText: 'p',
+          callToAction: 'send_message',
+        }),
+      ),
+    ).toMatchObject({ kind: 'bad_request', code: 'BAD_PAGE' });
+    expect(
+      await rejection(
+        w.createCreative(SECRET, ACCOUNT_VND, {
+          name: 'x',
+          pageId: '555',
+          objective: 'messenger',
+          linkUrl: '',
+          headline: 'h',
+          primaryText: 'p',
+          callToAction: 'shop_now',
+        }),
+      ),
+    ).toMatchObject({ kind: 'bad_request', code: 'BAD_CALL_TO_ACTION' });
+    expect(
+      await rejection(
+        w.createCreative(SECRET, ACCOUNT_VND, {
+          name: 'x',
+          pageId: '555',
+          objective: 'messenger',
+          linkUrl: 'https://user:pass@shop.example/',
+          headline: 'h',
+          primaryText: 'p',
+          callToAction: 'send_message',
+        }),
+      ),
+    ).toMatchObject({ kind: 'bad_request', code: 'BAD_LINK' });
     expect(calls).toHaveLength(0);
   });
 
