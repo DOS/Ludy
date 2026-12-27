@@ -59,7 +59,8 @@ export async function runNoteCase(c: FollowupNoteGoldCase, ports: BoundPorts): P
     return {
       caseId: c.id,
       state,
-      gaps: body === null ? null : noteCoverageGaps(c.facts, body),
+      // An empty or unparsable answer is not a note that could be read: no gaps, so the readable rates do not count it as a note that left every line out.
+      gaps: body === null || state === 'unreadable' ? null : noteCoverageGaps(c.facts, body),
       inputTokens,
       outputTokens,
       seconds: (Date.now() - started) / 1000,
@@ -117,7 +118,7 @@ export function summarizeNoteGold(cases: readonly FollowupNoteGoldCase[], result
     const facts = by.get(r.caseId)?.facts;
     if (r.gaps === null || facts === undefined) continue;
     s.readable += 1;
-    s.lines += facts.decisions.length + facts.items.length;
+    s.lines += facts.decisions.reduce((sum, d) => sum + sentenceCount(d), 0) + facts.items.length;
     s.items += facts.items.length;
     s.missing += r.gaps.decisionsMissing + r.gaps.itemsMissing;
     s.misplaced += r.gaps.itemsMisplaced + r.gaps.itemsSwapped;
@@ -126,6 +127,8 @@ export function summarizeNoteGold(cases: readonly FollowupNoteGoldCase[], result
   return s;
 }
 
+// A decision of several sentences is several lines (the guard reads it sentence by sentence).
+const sentenceCount = (text: string): number => text.split(/(?<=[.!?。])\s+|\n+/u).filter((part) => part.trim() !== '').length;
 const pct = (part: number, whole: number): string => (whole === 0 ? 'n/a' : `${((100 * part) / whole).toFixed(1)}%`);
 
 export function formatNoteGoldReport(s: NoteGoldSummary): string {

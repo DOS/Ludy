@@ -4,7 +4,8 @@
 // entries and computes every figure; the finance coworker only phrases one possible thing to look at per hit (a possibility, never a finding), and a person may mark a hit as reviewed. Nothing here
 // changes the books. Amounts are decimal strings in the book currency.
 import { z } from 'zod';
-import { EXPENSE_VARIANCE_MIN_AMOUNT, zExpenseVarianceMonth, zExpenseVarianceRegime, zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
+import { zAccountingRegime } from './accounting-standards.ts';
+import { EXPENSE_VARIANCE_MIN_AMOUNT, zExpenseVarianceMonth, zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
 
 // The rule codes, in the order hits are ranked: a second copy of an invoice first, a day off last.
@@ -14,9 +15,9 @@ export type UnusualEntryRule = z.infer<typeof zUnusualEntryRule>;
 // The key a hit is known by (the notes and the screen's rows): the rule and the entry.
 export const unusualEntryHitKey = (rule: UnusualEntryRule | string, entryId: string): string => `${rule}:${entryId}`;
 
-// The thresholds, one pair for every org (a per-org setting is a later, separate change).
+// The default VND thresholds (scaled deterministically per book currency in the finance domain).
 // amount_outlier: the amount of an entry on a group (a party and an account line) is at least FACTOR times, or at most a FACTOR-th of, the median of the group's earlier entries of the last
-// HISTORY months, AND differs from it by at least MIN_DIFF dong, AND by at least MAD_FACTOR times the median absolute deviation of those entries (the spread; a spread of 0 passes). Judged only with
+// HISTORY months, AND differs from it by at least the currency-scaled MIN_DIFF, AND by at least MAD_FACTOR times the median absolute deviation of those entries (the spread; a spread of 0 passes). Judged only with
 // at least MIN_HISTORY earlier entries in the group.
 export const UNUSUAL_HISTORY_MONTHS = 6;
 export const UNUSUAL_AMOUNT_MIN_HISTORY = 6;
@@ -28,7 +29,7 @@ export const UNUSUAL_MAD_FACTOR = 5;
 export const UNUSUAL_NEW_ACCOUNT_MONTHS = 24;
 export const UNUSUAL_NEW_ACCOUNT_PARTY_MIN = 3;
 export const UNUSUAL_NEW_ACCOUNT_KIND_MIN = 10;
-// off_day: only entries a person keyed (a manual voucher, a cash or bank voucher) of at least this amount.
+// off_day: only entries a person keyed (a manual voucher, a cash or bank voucher) of at least this VND amount (scaled per book currency in the finance domain).
 export const UNUSUAL_OFF_DAY_MIN_AMOUNT = '5000000';
 // At most this many hits per rule and in all (ranked in SQL), and the ones the coworker is given.
 export const UNUSUAL_MAX_PER_RULE = 6;
@@ -86,7 +87,7 @@ export type ReviewedHit = z.infer<typeof zReviewedHit>;
 export const zFinanceUnusualEntries = z.object({
   month: zExpenseVarianceMonth,
   legalEntityId: zId,
-  regime: zExpenseVarianceRegime,
+  regime: zAccountingRegime,
   chartVersion: z.string(),
   thresholds: z.object({
     amountFactor: z.number().int(),

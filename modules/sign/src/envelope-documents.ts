@@ -83,6 +83,7 @@ const ENVELOPE_DOCUMENT_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'en
   'page_count',
   'page_dimensions_json',
   'detected_tags_json',
+  'packet_role',
   'created_at',
   'updated_at',
 ]);
@@ -169,6 +170,7 @@ const envelopeDocumentAdd = defineCommand({
             row.page_dimensions_json === null ? null : JSON.stringify(row.page_dimensions_json),
           detected_tags_json:
             row.detected_tags_json === null ? null : JSON.stringify(row.detected_tags_json),
+          packet_role: 'contract',
           created_at: ctx.now,
           updated_at: ctx.now,
         })
@@ -230,6 +232,7 @@ const envelopeDocumentAdd = defineCommand({
         page_count: null,
         page_dimensions_json: null,
         detected_tags_json: null,
+        packet_role: input.packetRole ?? 'contract',
         created_at: ctx.now,
         updated_at: ctx.now,
       })

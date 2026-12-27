@@ -1418,4 +1418,91 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
       },
     ]);
   });
+
+  it('recognizes active browser Google Meet / Zoom / Teams call windows, demotes idle lobbies, and keeps meetingKey absent (#12818)', () => {
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x70',
+        pid: 700,
+        exe: 'chrome.exe',
+        title: 'Meet - abc-defg-hij - Google Chrome',
+      }),
+    ).toEqual({
+      hwnd: '0x70',
+      pid: 700,
+      client: 'browser',
+      appName: 'Google Meet',
+      title: 'Meet - abc-defg-hij - Google Chrome',
+    });
+
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x71',
+        pid: 701,
+        exe: 'msedge.exe',
+        title: 'Zoom Meeting - Microsoft Edge',
+      }),
+    ).toEqual({
+      hwnd: '0x71',
+      pid: 701,
+      client: 'browser',
+      appName: 'Zoom (Web)',
+      title: 'Zoom Meeting - Microsoft Edge',
+    });
+
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x72',
+        pid: 702,
+        exe: 'brave.exe',
+        title: 'Daily Standup Call | Microsoft Teams - Brave',
+      }),
+    ).toEqual({
+      hwnd: '0x72',
+      pid: 702,
+      client: 'browser',
+      appName: 'Microsoft Teams (Web)',
+      title: 'Daily Standup Call | Microsoft Teams - Brave',
+    });
+
+    // Bare landing/lobby pages remain ignored so idle tabs never trigger false detections.
+    expect(classifyMeetingWindow({ hwnd: '0x73', pid: 703, exe: 'chrome.exe', title: 'Google Meet' })).toBeNull();
+    expect(
+      classifyMeetingWindow({ hwnd: '0x74', pid: 704, exe: 'chrome.exe', title: 'Chat | Microsoft Teams - Google Chrome' }),
+    ).toBeNull();
+
+    // selectOfferedWindows stably demotes explicit idle lobbies behind active call windows.
+    // When one PID exposes both a lobby window and an active call window, the active call window wins per-PID dedup.
+    const offered = selectOfferedWindows([
+      { hwnd: '0x80', pid: 800, exe: 'Zoom.exe', title: 'Zoom Workplace' },
+      { hwnd: '0x81', pid: 801, exe: 'ms-teams.exe', title: 'Chat | Microsoft Teams' },
+      { hwnd: '0x84', pid: 810, exe: 'ms-teams.exe', title: 'Chat | Microsoft Teams' },
+      { hwnd: '0x85', pid: 810, exe: 'ms-teams.exe', title: 'Weekly Sync Call | Microsoft Teams' },
+      { hwnd: '0x82', pid: 802, exe: 'chrome.exe', title: 'Meet - xyz-abcd-efg - Google Chrome' },
+      { hwnd: '0x83', pid: 803, exe: 'Zoom.exe', title: 'Zoom Meeting' },
+    ]);
+    expect(offered.map((w) => w.pid)).toEqual([810, 802, 803, 800, 801]);
+    expect(offered[0]?.title).toBe('Weekly Sync Call | Microsoft Teams');
+    for (const w of offered) {
+      expect('meetingKey' in w).toBe(false);
+      expect('joinUrl' in w).toBe(false);
+    }
+
+    // Active call windows appearing after many idle lobby PIDs are never dropped by MAX_OFFERED_WINDOWS capping.
+    const manyLobbies: NativeWindowInfo[] = Array.from({ length: 12 }, (_, idx) => ({
+      hwnd: `0x9${idx.toString(16)}`,
+      pid: 900 + idx,
+      exe: 'Zoom.exe',
+      title: 'Zoom Workplace',
+    }));
+    manyLobbies.push({
+      hwnd: '0x9ff',
+      pid: 999,
+      exe: 'chrome.exe',
+      title: 'Meet - abc-defg-hij - Google Chrome',
+    });
+    const rankedWithCap = selectOfferedWindows(manyLobbies);
+    expect(rankedWithCap[0]?.pid).toBe(999);
+    expect(rankedWithCap[0]?.client).toBe('browser');
+  });
 });

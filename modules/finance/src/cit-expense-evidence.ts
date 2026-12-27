@@ -16,6 +16,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankLineStates } from './bank-match.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import {
@@ -991,6 +992,7 @@ export async function evaluateCitExpenseEvidencePeriod(
         AND bl.amount < 0
         AND bl.value_date >= ${bankWindowFrom}::date
         AND bl.value_date <= ${bankWindowTo}::date
+        AND ${notFeedRemovedBankLine('bl')}
       ORDER BY bl.value_date DESC, bl.id ASC
       LIMIT ${CANDIDATE_BANK_LINES_CAP + 1}`.execute(ctx.trx);
   const candidateBankLinesTruncated = candidateBankLinesRes.rows.length > CANDIDATE_BANK_LINES_CAP;

@@ -14,11 +14,11 @@ import { z } from 'zod';
 import { isInflow, voucherCode, zId, type BankAccountRule, type VoucherType } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, bankLineAccountCodes, type BankLineRegime } from '@ludy/l10n-vn';
+import { Decimal, bankLineAccountCodes, isBankLineRegime, type BankLineRegime } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { BANK_RULE_LIST_LIMIT, memberDisplayNames } from './bank-rules.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
-import { booksOn, isTt133Books } from './books.ts';
+import { booksOn, type BooksOn } from './books.ts';
 import { bankLineKey } from './domain/bank-rule-key.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -26,6 +26,10 @@ import { resolveLegalEntity } from './legal-entity.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 export const BANK_ACCOUNT_RULE_KEY_VERSION = 1;
+
+export function bankLineRegimeFor(books: BooksOn): BankLineRegime | null {
+  return isBankLineRegime(books.regime) ? books.regime : null;
+}
 
 function notReversedVoucherSql(orgRef: ReturnType<typeof sql.ref>, voucherRef: ReturnType<typeof sql.ref>) {
   return sql<boolean>`NOT EXISTS (
@@ -80,7 +84,7 @@ export async function learnAccountFromVoucher(
   const key = bankLineKey(input.lineDescription);
   if (key === null) return null;
   const books = await booksOn(ctx, input.legalEntityId, input.date);
-  const regime: BankLineRegime | null = isTt133Books(books) ? 'tt133' : books.regime === 'tt99' ? 'tt99' : null;
+  const regime = bankLineRegimeFor(books);
   if (regime === null) return null;
   const direction = isInflow(input.voucherType) ? 'in' : 'out';
   if (!bankLineAccountCodes(regime, direction).includes(input.accountCode)) return null;

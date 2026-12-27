@@ -1484,4 +1484,136 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(offPage.find((m) => m.id === olderMeeting)?.links).toEqual([{ kind: 'party', id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' }]);
     expect(crmCalls).toBe(1);
   });
+
+  it('filters by urgency buckets, assigneeUserId, and meetingId in Postgres, exposes RLS-safe taskId, and hides unreadable meetings from options (#12887)', async () => {
+    const seatLan = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status)
+       VALUES ($1, $2, 'Vị trí thử Hộp việc Lan', 'kernel', 'member', $3, 'active')`,
+      [orgId, seatLan, users.lan],
+    );
+    const projectPrivate = (
+      await exec<{ projectId: string }>('owner', 'projects.project.create', {
+        name: 'Dự án kín hộp việc 4J2',
+        visibility: 'private',
+        memberUserIds: [],
+      })
+    ).projectId;
+
+    const meetingOrgA = await seedMeeting('rec', -120, { visibility: 'org', title: 'Họp giao ban đầu tuần' });
+    const meetingOrgB = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp chốt kế hoạch tháng' });
+    const meetingSecret = await seedMeeting('rec', -30, {
+      visibility: 'attendees',
+      readers: ['lan'],
+      title: 'Họp riêng chỉ Lan và người ghi đọc',
+    });
+
+    // Overdue (-1 day), accepted onto seat held by `lan` (who_parsed intentionally null so seat holder wins).
+    const idOverdueSeat = await addItem(meetingOrgA, 'Việc quá hạn của ghế Lan', {
+      whenDaysOffset: -1,
+      taskStatus: 'todo',
+      taskDueDaysOffset: -1,
+      seatId: seatLan,
+    });
+    // Due exact today (0 days), unaccepted item attributed to `nam` via who_parsed.
+    const idTodayNam = await addItem(meetingOrgA, 'Việc đến hạn hôm nay của Nam', {
+      whoUser: 'nam',
+      who: 'Anh Nam',
+      whenDaysOffset: 0,
+    });
+    // Due exact today + 6 days (inclusive upper boundary of `this_week`), accepted task in org scope.
+    const idWeekEdge = await addItem(meetingOrgB, 'Việc biên ngày thứ 6 tuần này', {
+      whoUser: 'nam',
+      who: 'Anh Nam',
+      whenDaysOffset: 6,
+      taskStatus: 'in_progress',
+      taskDueDaysOffset: 6,
+    });
+    // Due exact today + 7 days (outside `this_week`), in private project so hidden from `nam` under caller RLS.
+    const idDay7Hidden = await addItem(meetingOrgB, 'Việc ngày thứ 7 trong dự án kín', {
+      whenDaysOffset: 7,
+      taskStatus: 'todo',
+      taskDueDaysOffset: 7,
+      privateProjectId: projectPrivate,
+    });
+    // Undated unaccepted item in org meeting B.
+    const idUndated = await addItem(meetingOrgB, 'Việc chưa có hạn', {});
+    // Attendees-only meeting item for `owner` (unreadable by `nam`, readable by `lan`).
+    const idSecretOwner = await addItem(meetingSecret, 'Việc mật của Owner', {
+      whoUser: 'owner',
+      who: 'Chủ doanh nghiệp',
+      whenDaysOffset: 0,
+    });
+
+    const hiddenTaskId = (
+      await sqlAdmin<{ task_id: string }>('SELECT task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, idDay7Hidden])
+    ).rows[0]!.task_id.toLowerCase();
+    const readableTaskId = (
+      await sqlAdmin<{ task_id: string }>('SELECT task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, idOverdueSeat])
+    ).rows[0]!.task_id.toLowerCase();
+
+    // 1. Default view for `nam`: sees 5 org items, exact whole-scope counts, RLS-safe taskId, and zero leak of secret meeting/assignee/hidden taskId.
+    const allNam = await openActions('nam');
+    expect(allNam.totalOpen).toBe(5);
+    expect(allNam.overdueCount).toBe(1);
+    expect(allNam.todayCount).toBe(1);
+    expect(allNam.thisWeekCount).toBe(2);
+    expect(allNam.rows.find((r) => r.id === idOverdueSeat)?.taskId).toBe(readableTaskId);
+    expect(allNam.rows.find((r) => r.id === idTodayNam)?.taskId).toBeNull();
+    const hiddenRowForNam = allNam.rows.find((r) => r.id === idDay7Hidden);
+    expect(hiddenRowForNam).toMatchObject({ assigned: true, taskHidden: true, taskId: null, taskStatus: null });
+    expect(JSON.stringify(allNam)).not.toContain(hiddenTaskId);
+    expect(JSON.stringify(allNam)).not.toContain(meetingSecret);
+    expect(allNam.meetingOptions?.map((m) => m.id).sort()).toEqual([meetingOrgA, meetingOrgB].sort());
+    expect(allNam.assigneeOptions?.map((a) => a.id).sort()).toEqual([users.lan, users.nam].sort());
+
+    // Owner can read the private project's task and receives its lowercase taskId.
+    const allOwner = await openActions('owner');
+    const seenRowForOwner = allOwner.rows.find((r) => r.id === idDay7Hidden);
+    expect(seenRowForOwner?.taskHidden).toBeUndefined();
+    expect(seenRowForOwner?.taskId).toBe(hiddenTaskId);
+
+    // Reader `lan` sees the attendees-only meeting and `owner` in options.
+    const allLan = await openActions('lan');
+    expect(allLan.rows.some((r) => r.id === idSecretOwner)).toBe(true);
+    expect(allLan.meetingOptions?.some((m) => m.id === meetingSecret)).toBe(true);
+    expect(allLan.assigneeOptions?.some((a) => a.id === users.owner)).toBe(true);
+
+    // 2. Urgency buckets + exact boundaries (`today` = 0, `this_week` = 0..6 inclusive, +7 and undated excluded) while counts stay whole-scope.
+    const overdueRes = await openActions('nam', { urgency: 'overdue' });
+    expect(overdueRes.rows.map((r) => r.id)).toEqual([idOverdueSeat]);
+    expect(overdueRes).toMatchObject({ totalOpen: 5, overdueCount: 1, todayCount: 1, thisWeekCount: 2 });
+
+    const todayRes = await openActions('nam', { urgency: 'today' });
+    expect(todayRes.rows.map((r) => r.id)).toEqual([idTodayNam]);
+    expect(todayRes).toMatchObject({ totalOpen: 5, overdueCount: 1, todayCount: 1, thisWeekCount: 2 });
+
+    const thisWeekRes = await openActions('nam', { urgency: 'this_week' });
+    expect(thisWeekRes.rows.map((r) => r.id).sort()).toEqual([idTodayNam, idWeekEdge].sort());
+    expect(thisWeekRes.rows.some((r) => r.id === idDay7Hidden || r.id === idUndated)).toBe(false);
+    expect(thisWeekRes).toMatchObject({ totalOpen: 5, overdueCount: 1, todayCount: 1, thisWeekCount: 2 });
+
+    // 3. `assigneeUserId` matches seat holder (`lan`) and unaccepted `who_parsed` (`nam`), including uppercase UUID input.
+    const bySeatHolder = await openActions('nam', { assigneeUserId: users.lan!.toUpperCase() });
+    expect(bySeatHolder.rows.map((r) => r.id)).toEqual([idOverdueSeat]);
+    expect(bySeatHolder).toMatchObject({ totalOpen: 1, overdueCount: 1, todayCount: 0, thisWeekCount: 0 });
+
+    const byWhoParsed = await openActions('nam', { assigneeUserId: users.nam });
+    expect(byWhoParsed.rows.map((r) => r.id).sort()).toEqual([idTodayNam, idWeekEdge].sort());
+    expect(byWhoParsed).toMatchObject({ totalOpen: 2, overdueCount: 0, todayCount: 1, thisWeekCount: 2 });
+
+    // 4. `meetingId` restricts rows and counts to one readable meeting, and returns empty for an unreadable attendees-only meeting.
+    const byMeetingA = await openActions('nam', { meetingId: meetingOrgA.toUpperCase() });
+    expect(byMeetingA.rows.map((r) => r.id).sort()).toEqual([idOverdueSeat, idTodayNam].sort());
+    expect(byMeetingA).toMatchObject({ totalOpen: 2, overdueCount: 1, todayCount: 1, thisWeekCount: 1 });
+
+    const byUnreadableMeeting = await openActions('nam', { meetingId: meetingSecret });
+    expect(byUnreadableMeeting.rows).toEqual([]);
+    expect(byUnreadableMeeting).toMatchObject({ totalOpen: 0, overdueCount: 0, todayCount: 0, thisWeekCount: 0 });
+
+    // Arbitrary outside-org assigneeUserId matches zero rows and leaks nothing.
+    const byOutsideAssignee = await openActions('nam', { assigneeUserId: randomUUID() });
+    expect(byOutsideAssignee.rows).toEqual([]);
+    expect(byOutsideAssignee).toMatchObject({ totalOpen: 0, overdueCount: 0, todayCount: 0, thisWeekCount: 0 });
+  });
 });

@@ -22,6 +22,7 @@ export const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set([
   'kernel.member.removed',
   'kernel.member.role_changed',
   'sign.envelope.completed',
+  'sign.quota.soft_reached',
   'social.variant.remove_requested',
   'social.variant.remove_failed',
 ]);

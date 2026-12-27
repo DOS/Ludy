@@ -60,6 +60,12 @@ describe('which paths are docs (#9454)', () => {
       'AGENTS.md',
       'CLAUDE.md',
       'CLA.md',
+      'GEMINI.md',
+      'docs/agent-autonomy.md',
+      'docs/auth/overview.md',
+      'docs/plan/auth/oauth.md',
+      'docs/test/invariant/rules.md',
+      'docs/node_modules/pkg.md',
       'docs/product-owner-config.md',
       'docs/security/invariant-suite.md',
       'DESIGN.md',
@@ -103,7 +109,7 @@ describe('the decision fails closed (#9454)', () => {
 
   it('runs the full matrix for a pull request from dev, main or release, or with no head branch', () => {
     // A protected branch's head is a commit deploy.yml checks the required gates on: a fast run must never stand in for the full one.
-    for (const head of ['dev', 'main', 'release', '', undefined]) expect(decide('pull_request', head, docs, none).docsOnly, String(head)).toBe(false);
+    for (const head of ['dev', 'main', 'release', 'release/v1', '', undefined]) expect(decide('pull_request', head, docs, none).docsOnly, String(head)).toBe(false);
   });
 
   it('runs the full matrix when the changed files or the code reads cannot be listed, or there are no changed files', () => {
@@ -156,10 +162,23 @@ describe('the workflows (#9454)', () => {
 
     it(`${file}: ${heavy} wait for the changes job and skip only on docs_only == 'true' (or its declared path fast-path)`, () => {
       const extraFastPath: Record<string, Record<string, string>> = {
-        'ci.yml': { web: " && needs.changes.outputs.skip_web != 'true'" },
+        'ci.yml': {
+          web: " && needs.changes.outputs.skip_web != 'true' && needs.changes.outputs.run_web != 'false'",
+          extension: " && needs.changes.outputs.run_backend != 'false'",
+          db: " && needs.changes.outputs.run_db != 'false'",
+          'shared-mode-invariants': " && needs.changes.outputs.run_db != 'false'",
+          'supabase-stack': " && needs.changes.outputs.run_db != 'false'",
+          'kernel-image': " && needs.changes.outputs.run_docker != 'false'",
+          'extract-image': " && needs.changes.outputs.run_docker != 'false'",
+          'media-image': " && needs.changes.outputs.run_docker != 'false'",
+          'bot-image': " && needs.changes.outputs.run_docker != 'false'",
+          'split-stack': " && needs.changes.outputs.run_docker != 'false'",
+          'mcp-conformance': " && needs.changes.outputs.run_docker != 'false'",
+          'backup-drill': " && needs.changes.outputs.run_docker != 'false'",
+        },
         'e2e.yml': {
-          shard: " && needs.changes.outputs.invariant_only != 'true'",
-          ai: " && needs.changes.outputs.invariant_only != 'true'",
+          shard: " && needs.changes.outputs.invariant_only != 'true' && needs.changes.outputs.run_e2e != 'false'",
+          ai: " && needs.changes.outputs.invariant_only != 'true' && needs.changes.outputs.run_e2e != 'false'",
         },
       };
       for (const id of jobIds(workflow).filter((j) => j !== 'changes' && j !== gate)) {

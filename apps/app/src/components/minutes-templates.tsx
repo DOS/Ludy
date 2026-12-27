@@ -3,7 +3,7 @@
 // are code's, made by the kernel. Archive only: an archived template is listed read only and a meeting that used it keeps its own copy. The card says in one line that a template is
 // layout, not a place for names or personal details, because every member reads the active ones and Vy reads the hints.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   SECTIONS_MAX,
@@ -20,6 +20,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { MinutesTemplatesSmeInstaller } from './meeting-sme-template-gallery.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
@@ -205,6 +206,7 @@ function TemplateForm({
   submitLabel,
   pending,
   error,
+  extraAction,
   onSubmit,
   onCancel,
 }: {
@@ -213,6 +215,7 @@ function TemplateForm({
   submitLabel: string;
   pending: boolean;
   error: unknown;
+  extraAction?: ReactNode;
   onSubmit: (name: string, sections: DraftSection[], onSettled: () => void) => boolean;
   onCancel?: () => void;
 }) {
@@ -450,6 +453,7 @@ function TemplateForm({
             {t('cancel')}
           </Button>
         )}
+        {extraAction}
       </div>
     </form>
   );
@@ -762,10 +766,12 @@ function NewTemplate({
   activeCount,
   cardId,
   openButtonId,
+  extraAction,
 }: {
   activeCount: number;
   cardId: string;
   openButtonId: string;
+  extraAction?: ReactNode;
 }) {
   const t = useTranslations('minutesTemplates');
   const [open, setOpen] = useState(false);
@@ -836,26 +842,30 @@ function NewTemplate({
     return true;
   };
 
-  if (activeCount >= TEMPLATES_ACTIVE_MAX) {
-    return <p className="mt-3 text-xs text-muted-foreground">{t('limit', { max: String(TEMPLATES_ACTIVE_MAX) })}</p>;
-  }
-  if (!open) {
+  if (activeCount >= TEMPLATES_ACTIVE_MAX || !open) {
     return (
-      <Button
-        id={openButtonId}
-        type="button"
-        className="mt-3 max-md:min-h-11 max-md:min-w-11"
-        size="sm"
-        variant="outline"
-        aria-expanded={false}
-        onClick={() => {
-          setCreateError(null);
-          setOpen(true);
-          focusLater(formNameId);
-        }}
-      >
-        {t('create')}
-      </Button>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {activeCount >= TEMPLATES_ACTIVE_MAX ? (
+          <p className="text-xs text-muted-foreground">{t('limit', { max: String(TEMPLATES_ACTIVE_MAX) })}</p>
+        ) : (
+          <Button
+            id={openButtonId}
+            type="button"
+            className="max-md:min-h-11 max-md:min-w-11"
+            size="sm"
+            variant="outline"
+            aria-expanded={false}
+            onClick={() => {
+              setCreateError(null);
+              setOpen(true);
+              focusLater(formNameId);
+            }}
+          >
+            {t('create')}
+          </Button>
+        )}
+        {extraAction}
+      </div>
     );
   }
   return (
@@ -866,6 +876,7 @@ function NewTemplate({
       submitLabel={t('createSubmit')}
       pending={create.isPending}
       error={createError}
+      extraAction={extraAction}
       onSubmit={handleCreate}
       onCancel={() => {
         setCreateError(null);
@@ -1010,7 +1021,7 @@ export function MinutesTemplatesCard() {
           {t('title')}
         </h2>
         {!list.isLoading && !showListError && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant={capacity.tone === 'full' ? 'destructive' : 'outline'} data-testid="minutes-templates-capacity-badge">
               {t('capacityBadge', { active: String(counts.active), max: String(TEMPLATES_ACTIVE_MAX) })}
             </Badge>
@@ -1162,7 +1173,19 @@ export function MinutesTemplatesCard() {
               ))}
             </ul>
           )}
-          <NewTemplate key={effectiveOrgGeneration} activeCount={counts.active} cardId={cardId} openButtonId={newOpenId} />
+          <NewTemplate
+            key={effectiveOrgGeneration}
+            activeCount={counts.active}
+            cardId={cardId}
+            openButtonId={newOpenId}
+            extraAction={
+              <MinutesTemplatesSmeInstaller
+                existingTemplates={templates}
+                activeCount={counts.active}
+                orgGeneration={effectiveOrgGeneration}
+              />
+            }
+          />
         </>
       )}
     </Card>

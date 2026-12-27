@@ -93,9 +93,9 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     },
   },
 
-  // Public quote document page (/-/quote).
+  // Public quote, sales order tracking/payment, unified customer hub, gift card balance, and CSAT collector pages (/-/quote, /-/order, /-/customer, /-/gift, /-/feedback).
   'public-quote': {
-    namespaces: ['quoteDocument'],
+    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal', 'giftCardPublic', 'feedbackPublic'],
   },
 
   // Small public token pages (/-/b, /-/invite, /-/minutes, /-/doc-upload, /-/balance-confirm, /-/note, /-/wiki, /careers, /-/interview, /-/preboard, /kiosk).
@@ -212,13 +212,21 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'quotes',
       'conversations',
       'contacts',
+      'crmCustomFields',
       'bookings',
       'messenger',
       'contactImport',
       'whatsappTemplates',
       'booking',
       'eventTypes',
+      'feedback',
+      'orderReturns',
       'reports',
+      'servicePacks',
+      'giftCards',
+      'affiliates',
+      'leadScoring',
+      'repMailbox',
     ],
   },
 
@@ -288,6 +296,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'exportTemplates',
       'documents',
       'accountRules',
+      'financeRules',
       'tt58Profile',
       'form01Tndn',
       'misaAmisPush',
@@ -298,12 +307,14 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'customers',
       'accountingPartnerInbox',
       'journalVoucher',
+      'costObject',
       'financeCosting',
       'marketplaceVatRate',
       'voucherRecovery',
       'marketplaceBalance',
       'journal',
       'accountingWorkbench',
+      'financeDebtOffset',
       'tt58Statements',
       'reversal',
       'bankAccountNumbers',
@@ -386,7 +397,15 @@ function isPathOrPrefix(pathname: string, prefix: string): boolean {
 export function initialChunksForPath(pathname: string): readonly LocaleChunkId[] {
   const p = pathname || '/';
   if (isPathOrPrefix(p, '/-/sign')) return ['public-core', 'public-sign'];
-  if (isPathOrPrefix(p, '/-/quote')) return ['public-core', 'public-quote'];
+  if (
+    isPathOrPrefix(p, '/-/quote') ||
+    isPathOrPrefix(p, '/-/order') ||
+    isPathOrPrefix(p, '/-/customer') ||
+    isPathOrPrefix(p, '/-/gift') ||
+    isPathOrPrefix(p, '/-/feedback')
+  ) {
+    return ['public-core', 'public-quote'];
+  }
   if (isPathOrPrefix(p, '/-/review') || isPathOrPrefix(p, '/-/report')) return ['public-core', 'social'];
   if (
     isPathOrPrefix(p, '/-/b') ||

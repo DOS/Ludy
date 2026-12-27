@@ -16,7 +16,9 @@ import {
   type ExpenseClaimView,
   type InboxAdvanceRefundPreview,
   type InboxAdvanceRequestPreview,
+  type zPurchaseDocument,
 } from '@ludy/kernel-contract';
+import type { z } from 'zod';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
 import { DEAL_CSV_UTF8_BOM, escapeCsvCell } from './deal-csv-export.ts';
@@ -266,6 +268,51 @@ export interface DraftExpenseClaimLine {
   invoiceSeries: string;
   invoiceNumber: string;
   invoiceDate: string;
+  purchaseDocumentId?: string | undefined;
+  receiptFileId?: string | undefined;
+  receiptFilename?: string | undefined;
+  receiptFromDoc?: boolean | undefined;
+}
+
+export type ClaimPurchaseDocumentOption = z.infer<typeof zPurchaseDocument>;
+
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Strict UUID check before building an /api/files/<id> URL so tainted strings can never inject paths or schemes.
+export function safeReceiptFileHref(fileId: string | null | undefined): string | null {
+  if (typeof fileId !== 'string') return null;
+  const trimmed = fileId.trim();
+  if (!STRICT_UUID_RE.test(trimmed)) return null;
+  return `/api/files/${trimmed.toLowerCase()}`;
+}
+
+// Eligible posted, non-void, book-currency purchase documents not already selected on another line of the claim.
+export function filterEligibleClaimPurchaseDocs(
+  docs: readonly ClaimPurchaseDocumentOption[],
+  currentDocId: string | undefined,
+  otherSelectedDocIds: ReadonlySet<string>,
+): ClaimPurchaseDocumentOption[] {
+  const currentLower = currentDocId?.trim().toLowerCase() ?? '';
+  return docs.filter((doc) => {
+    if (doc.direction !== 'purchase') return false;
+    if (doc.voided !== null) return false;
+    if (doc.journalEntryId === null) return false;
+    if (doc.foreign !== null) return false;
+    const idLower = doc.id.toLowerCase();
+    if (currentLower && idLower === currentLower) return true;
+    return !otherSelectedDocIds.has(idLower);
+  });
+}
+
+// Formats a canonical decimal amount string (e.g. "5000000" or "125.50") for an editable form input in the active locale.
+export function formatClaimAmountForInput(raw: string, currency: string, locale: Locale): string {
+  const parsed = parseDecimalSafe(raw);
+  if (!parsed || parsed.lessThan(0)) return '';
+  if (parsed.isZero()) return '0';
+  const minor = minorUnitsOf(currency);
+  const fixed = parsed.toFixed(minor);
+  const canonicalStr = minor > 0 ? fixed.replace(/\.?0+$/, '') : fixed;
+  return minor > 0 ? showDecimal(canonicalStr, locale) : canonicalStr;
 }
 
 export interface DraftClaimEvaluation {
@@ -318,6 +365,7 @@ export function evaluateDraftClaimLines(
     paymentMethod: ExpenseClaimLinePaymentMethodContract;
     vendorKey: string | null;
     hasInvoiceNumber: boolean;
+    hasPurchaseDocument: boolean;
   }> = [];
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -347,6 +395,7 @@ export function evaluateDraftClaimLines(
       paymentMethod: line.paymentMethod,
       vendorKey,
       hasInvoiceNumber: line.invoiceNumber.trim().length > 0,
+      hasPurchaseDocument: Boolean(line.purchaseDocumentId?.trim()),
     });
   }
 
@@ -398,10 +447,10 @@ export function evaluateDraftClaimLines(
   const missingVatInvoiceLineNos: number[] = [];
 
   for (const item of lineTotals) {
-    if (!isGlobal && item.vat.greaterThan(0) && nonCashSet.has(item.lineNo)) {
+    if (!isGlobal && item.vat.greaterThan(0) && !item.hasPurchaseDocument && nonCashSet.has(item.lineNo)) {
       nonCashVatRiskLineNos.push(item.lineNo);
     }
-    if (item.vat.greaterThan(0) && !item.hasInvoiceNumber) {
+    if (item.vat.greaterThan(0) && !item.hasPurchaseDocument && !item.hasInvoiceNumber) {
       missingVatInvoiceLineNos.push(item.lineNo);
     }
   }
@@ -833,4 +882,122 @@ export function downloadAdvancesCsv(filename: string, csvContent: string): void 
     anchor.parentNode?.removeChild(anchor);
     URL.revokeObjectURL(url);
   }
+}
+
+export interface ExpenseClaimsCsvExportLabels {
+  headers: {
+    reference: string;
+    title: string;
+    employee: string;
+    kind: string;
+    claimDate: string;
+    linkedAdvance: string;
+    currency: string;
+    totalNet: string;
+    totalVat: string;
+    totalAmount: string;
+    deltaAmount: string;
+    deltaMode: string;
+    payoutAccount: string;
+    vatNonCashRisk: string;
+    missingInvoice: string;
+    status: string;
+  };
+  kindLabels: Readonly<Record<ExpenseClaimKindContract, string>>;
+  deltaModeLabels: Readonly<Record<ExpenseClaimDeltaModeContract, string>>;
+  statusLabels: Readonly<Record<ExpenseClaimStatusContract, string>>;
+  yesLabel: string;
+  noLabel: string;
+}
+
+// Formula-safe UTF-8 BOM CSV export for expense claims: every cell passes through escapeCsvCell
+// (neutralizing leading =, +, -, @, tab, CR and quoting per RFC 4180).
+export function buildExpenseClaimsCsv(
+  claims: readonly Pick<
+    ExpenseClaimView,
+    | 'id'
+    | 'title'
+    | 'partyName'
+    | 'kind'
+    | 'claimDate'
+    | 'advanceId'
+    | 'totalNet'
+    | 'totalVat'
+    | 'totalAmount'
+    | 'deltaAmount'
+    | 'deltaMode'
+    | 'payoutAccount'
+    | 'hasVatNonCashRisk'
+    | 'hasMissingInvoice'
+    | 'status'
+  >[],
+  options: {
+    currency: string;
+    isGlobalPack?: boolean | undefined;
+    labels: ExpenseClaimsCsvExportLabels;
+  },
+): string {
+  const { currency, isGlobalPack = false, labels } = options;
+  const headerCells = [
+    labels.headers.reference,
+    labels.headers.title,
+    labels.headers.employee,
+    labels.headers.kind,
+    labels.headers.claimDate,
+    labels.headers.linkedAdvance,
+    labels.headers.currency,
+    labels.headers.totalNet,
+    labels.headers.totalVat,
+    labels.headers.totalAmount,
+    labels.headers.deltaAmount,
+    labels.headers.deltaMode,
+    labels.headers.payoutAccount,
+    ...(isGlobalPack ? [] : [labels.headers.vatNonCashRisk]),
+    labels.headers.missingInvoice,
+    labels.headers.status,
+  ];
+  const lines: string[] = [headerCells.map(escapeCsvCell).join(',')];
+  for (const claim of claims) {
+    const rowCells = [
+      claim.id,
+      claim.title,
+      claim.partyName,
+      labels.kindLabels[claim.kind] ?? claim.kind,
+      claim.claimDate,
+      claim.advanceId ?? '',
+      currency,
+      formatAdvanceCsvDecimal(claim.totalNet),
+      formatAdvanceCsvDecimal(claim.totalVat),
+      formatAdvanceCsvDecimal(claim.totalAmount),
+      formatAdvanceCsvDecimal(claim.deltaAmount),
+      labels.deltaModeLabels[claim.deltaMode] ?? claim.deltaMode,
+      claim.payoutAccount ?? '',
+      ...(isGlobalPack ? [] : [claim.hasVatNonCashRisk ? labels.yesLabel : labels.noLabel]),
+      claim.hasMissingInvoice ? labels.yesLabel : labels.noLabel,
+      labels.statusLabels[claim.status] ?? claim.status,
+    ];
+    lines.push(rowCells.map(escapeCsvCell).join(','));
+  }
+  return `${ADVANCES_CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+export function claimsCsvFilename(
+  statusFilter: ExpenseClaimStatusContract | 'all' = 'all',
+  orgSlug?: string,
+  dateStr?: string,
+  isGlobalPack = false,
+): string {
+  const cleanSlug = (orgSlug ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const statusSlug = statusFilter === 'all' ? '' : `-${statusFilter.replaceAll('_', '-')}`;
+  const safeDate = dateStr && isCalendarDate(dateStr) ? dateStr : vietnamToday();
+  const base = isGlobalPack ? 'expense-claims' : 'tk141-expense-claims';
+  return `${cleanSlug ? `${cleanSlug}-` : ''}${base}${statusSlug}-${safeDate}.csv`;
 }

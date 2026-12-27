@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The year-end bad-debt provision worksheet (#8159, slice 1): for one legal entity and a reporting date, the overdue receivables by invoice (the list of #6881), the share of each band, the required provision per invoice
-// (the person may override the share of a line, and the override is shown), the 2293 balance the books already hold and the top-up or release between them. Read only: nothing is posted or stored. The entry it leads to is
+// The year-end bad-debt provision worksheet (#8159, slice 1; Global pack parity #12439): for one legal entity and a reporting date, the overdue receivables by invoice (the list of #6881), the share of each band, the required provision per invoice
+// (the person may override the share of a line, and the override is shown), the allowance balance the books already hold (1110 Global vs 2293 VN) and the top-up or release between them. Read only: nothing is posted or stored. The entry it leads to is
 // an ordinary general journal voucher the person fills from the worksheet and an owner approves in the Inbox (finance.journal_voucher.record), so no new write path. Plan and citations: docs/plan/bad-debt-provision.md.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { CASH_FORECAST_DOCUMENTS_MAX } from './finance-cash-forecast.ts';
 import { RECEIVABLE_REVIEW_BANDS } from './receivable-review.ts';
-import { zId, zLocalDate, zMoney } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const BAD_DEBT_OVERRIDES_MAX = 200;
 // The most invoices one worksheet holds; it is the bound of the underlying read, so a worksheet that hit a bound says so (`truncated`) and offers no entry.
@@ -56,9 +57,20 @@ export const zBadDebtRow = z.strictObject({
 
 export const BAD_DEBT_KINDS = ['top_up', 'release', 'none'] as const;
 
+export const zBadDebtAccounts = z.strictObject({
+  expense: z.string().min(1),
+  provision: z.string().min(1),
+});
+export type BadDebtAccounts = z.infer<typeof zBadDebtAccounts>;
+
 export const zBadDebtProvision = z.strictObject({
   asOf: zLocalDate,
   legalEntityId: zId,
+  // Active entity accounting regime on asOf, org book currency, and resolved expense/provision accounts
+  // (Global: 6200 / 1110; Vietnam TT133/TT99: 642 / 2293). Optional for backward compatibility.
+  regime: zAccountingRegime.optional(),
+  bookCurrency: zBaseCurrency.optional(),
+  accounts: zBadDebtAccounts.optional(),
   rule: zBadDebtRule,
   rows: z.array(zBadDebtRow),
   // The sum of the rows' provisions.

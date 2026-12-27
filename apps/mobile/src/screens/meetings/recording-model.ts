@@ -639,6 +639,129 @@ export function appendPendingRecordingNote(
   return { ok: true, notes: next, note, totalPoints };
 }
 
+export const MOBILE_MOMENT_TAGS = ['important', 'action', 'decision', 'pricing'] as const;
+export type MobileMomentTag = (typeof MOBILE_MOMENT_TAGS)[number];
+
+const MOBILE_MOMENT_TAG_SET = new Set<string>(MOBILE_MOMENT_TAGS);
+
+const MOMENT_TAG_PREFIX_LABELS: Record<'vi' | 'en', Record<MobileMomentTag, string>> = {
+  vi: {
+    important: 'Quan trọng',
+    action: 'Việc cần làm',
+    decision: 'Quyết định',
+    pricing: 'Giá/Chốt',
+  },
+  en: {
+    important: 'Important',
+    action: 'Action',
+    decision: 'Decision',
+    pricing: 'Pricing/Deal',
+  },
+};
+
+const KNOWN_LEADING_MOMENT_TAG_LABELS = new Set<string>([
+  'quan trọng',
+  'việc cần làm',
+  'quyết định',
+  'giá/chốt',
+  'câu hỏi',
+  'important',
+  'action',
+  'action item',
+  'decision',
+  'pricing/deal',
+  'pricing',
+  'deal',
+  'question',
+]);
+
+const ENGLISH_LOCALE_RE = /^en(?:[-_][a-z0-9]{1,8})*$/i;
+
+export function isMobileMomentTag(value: unknown): value is MobileMomentTag {
+  return typeof value === 'string' && MOBILE_MOMENT_TAG_SET.has(value);
+}
+
+export function momentTagLabelKey(tag: MobileMomentTag): `meetings.record.momentTag.${MobileMomentTag}` {
+  switch (tag) {
+    case 'important':
+      return 'meetings.record.momentTag.important';
+    case 'action':
+      return 'meetings.record.momentTag.action';
+    case 'decision':
+      return 'meetings.record.momentTag.decision';
+    case 'pricing':
+      return 'meetings.record.momentTag.pricing';
+  }
+}
+
+function resolveMomentLocale(locale: unknown): 'vi' | 'en' {
+  if (typeof locale !== 'string') return 'vi';
+  const cleaned = sanitizeInlineText(locale);
+  return ENGLISH_LOCALE_RE.test(cleaned) ? 'en' : 'vi';
+}
+
+export function formatMomentTagPrefix(tag: MobileMomentTag, locale: MeetingLanguage = 'vi'): string {
+  if (!isMobileMomentTag(tag)) return '';
+  const lang = resolveMomentLocale(locale);
+  return `[${MOMENT_TAG_PREFIX_LABELS[lang][tag]}]`;
+}
+
+function stripLeadingMomentTags(cleanedText: string): string {
+  let rest = cleanedText;
+  while (rest.startsWith('[')) {
+    const closeIdx = rest.indexOf(']');
+    if (closeIdx <= 1 || closeIdx > 40) break;
+    const inner = rest.slice(1, closeIdx).trim().toLowerCase().replace(/\s*\/\s*/g, '/');
+    if (!KNOWN_LEADING_MOMENT_TAG_LABELS.has(inner)) break;
+    const nextChar = rest.charAt(closeIdx + 1);
+    if (nextChar !== '' && nextChar !== ' ') break;
+    rest = rest.slice(closeIdx + 1).trim();
+  }
+  return rest;
+}
+
+export type AppendPendingMomentNoteResult =
+  | {
+      ok: true;
+      notes: PendingRecordingNote[];
+      note: PendingRecordingNote;
+      totalPoints: number;
+      includedDraft: boolean;
+    }
+  | { ok: false; reason: 'invalid_tag' | 'too_long' };
+
+export function appendPendingMomentNote(
+  notes: readonly PendingRecordingNote[],
+  input: {
+    durationMs: number;
+    tag: MobileMomentTag;
+    locale?: MeetingLanguage;
+    draftText?: string;
+  },
+): AppendPendingMomentNoteResult {
+  if (!input || typeof input !== 'object' || !isMobileMomentTag(input.tag)) {
+    return { ok: false, reason: 'invalid_tag' };
+  }
+  const prefix = formatMomentTagPrefix(input.tag, input.locale ?? 'vi');
+  const cleanDraft = typeof input.draftText === 'string' ? sanitizeInlineText(input.draftText) : '';
+  const body = cleanDraft.length > 0 ? stripLeadingMomentTags(cleanDraft) : '';
+  const combined = body.length > 0 ? sanitizeQuickNoteText(`${prefix} ${body}`) : prefix;
+  const result = appendPendingRecordingNote(notes, {
+    durationMs: input.durationMs,
+    text: combined,
+  });
+  if (!result.ok) {
+    return { ok: false, reason: 'too_long' };
+  }
+  return {
+    ok: true,
+    notes: result.notes,
+    note: result.note,
+    totalPoints: result.totalPoints,
+    includedDraft: cleanDraft.length > 0,
+  };
+}
+
 export function consentMethodLabelKey(method: LiveConsentMethod): MessageKey {
   switch (method) {
     case 'told_at_start':

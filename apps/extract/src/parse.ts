@@ -7,7 +7,7 @@ import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError,
 import { embedPdfCms } from './cms.ts';
 import { DsnError, readDsn } from './dsn.ts';
 import { DocxError, readDocxText } from './docx-text.ts';
-import { readXlsxText } from './xlsx-text.ts';
+import { readCsvText, readXlsxText } from './xlsx-text.ts';
 import { XlsxError } from './xlsx.ts';
 import { convertDocxToPdf, mergeDocxToPdf } from './docx-to-pdf.ts';
 import { EInvoiceParseError, parseEInvoiceXml } from './einvoice-xml.ts';
@@ -20,6 +20,7 @@ import { readMarketplaceColumns } from './marketplace-columns.ts';
 import { readMarketplaceIncome } from './marketplace-income.ts';
 import { readMarketplaceOrders } from './marketplace-orders.ts';
 import { HrIdOcrError, readHrIdOcrDocument } from './id-ocr.ts';
+import { ImageVisionError, prepareImageForVision } from './image-vision.ts';
 import { HrReceiptOcrError, readHrReceiptOcrDocument } from './receipt-ocr.ts';
 import { extractPageDeterministicTags, parseDeterministicTagToken } from './pdf-tags.ts';
 import { extractPdfPagesText } from './pdf-pages-text.ts';
@@ -231,7 +232,23 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
       return { ok: true, kind, text: readDocxText(bytes) };
     case 'xlsx_text': {
       const sheetText = readXlsxText(bytes);
-      return { ok: true, kind, text: sheetText.text, sheets: sheetText.sheets };
+      return {
+        ok: true,
+        kind,
+        text: sheetText.text,
+        sheets: sheetText.sheets,
+        ...(sheetText.truncated ? { truncated: true } : {}),
+      };
+    }
+    case 'csv_text': {
+      const csvText = readCsvText(bytes);
+      return {
+        ok: true,
+        kind,
+        text: csvText.text,
+        sheets: csvText.sheets,
+        ...(csvText.truncated ? { truncated: true } : {}),
+      };
     }
     case 'pptx_pages_text': {
       // A partner's .pptx deck (#9552): each slide's text and speaker notes, numbered as the deck shows them.
@@ -284,6 +301,9 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
     case 'hr_receipt_ocr':
       // Sandboxed offline business trip receipt/invoice extraction (#5420 Stage 8A): memory-only, zero disk/network persistence.
       return readHrReceiptOcrDocument(bytes);
+    case 'image_vision':
+      // An image for a vision model, without its metadata (#13114 Phase 2): memory-only.
+      return prepareImageForVision(bytes);
   }
 }
 
@@ -293,6 +313,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   pdf_pages_text: 'Không trích xuất được nội dung từng trang PDF',
   docx_text: 'Không đọc được tệp Word (.docx)',
   xlsx_text: 'Không đọc được tệp Excel (.xlsx)',
+  csv_text: 'Không đọc được tệp CSV (.csv)',
   pptx_pages_text: 'Không đọc được tệp PowerPoint (.pptx)',
   docx_to_pdf: 'Không chuyển được tệp Word (.docx) sang PDF',
   docx_merge_to_pdf: 'Không trộn biến và chuyển tệp Word (.docx) sang PDF',
@@ -312,6 +333,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   marketplace_columns: 'Không đọc được các cột của báo cáo đơn hàng của sàn',
   hr_id_ocr: 'Không đọc được tài liệu CCCD/BHXH',
   hr_receipt_ocr: 'Không đọc được chứng từ / hóa đơn công tác phí',
+  image_vision: 'Không chuẩn bị được ảnh',
 };
 
 export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractResponse> {
@@ -339,7 +361,8 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof DocxMergeToPdfInputError ||
       error instanceof MarketplaceColumnsInputError ||
       error instanceof HrIdOcrError ||
-      error instanceof HrReceiptOcrError
+      error instanceof HrReceiptOcrError ||
+      error instanceof ImageVisionError
     ) {
       return failure('invalid', error.message);
     }

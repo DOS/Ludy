@@ -16,6 +16,7 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { orgBookCurrency } from './book-currency.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { foldVietnamese } from './domain/portal-status.ts';
 
@@ -205,18 +206,19 @@ export const financeQuotePaymentMatches = defineQuery({
       // Pre-filter for LDYQ transfer-code marker and exclude foreign-currency 1122 accounts before bounding.
       // Fetch LIMIT + 1 so any truncated candidate set fails closed rather than claiming a false unique match.
       const lineRows = await ctx.trx
-        .selectFrom('ludy_finance.bank_line')
-        .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', 'in', entityIds)
-        .where('value_date', '>=', sinceDate)
-        .where('ambiguous', '=', false)
-        .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
-        .where(sql<boolean>`amount > 0`)
-        .where(sql<boolean>`amount = ANY(${exactTotals}::numeric[])`)
-        .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYQ%'`)
-        .orderBy('value_date', 'desc')
-        .orderBy('id', 'desc')
+        .selectFrom('ludy_finance.bank_line as l')
+        .select(['l.id', 'l.legal_entity_id', 'l.value_date', 'l.amount', 'l.description', 'l.bank_ref', 'l.ambiguous'])
+        .where('l.org_id', '=', ctx.orgId)
+        .where('l.legal_entity_id', 'in', entityIds)
+        .where('l.value_date', '>=', sinceDate)
+        .where('l.ambiguous', '=', false)
+        .where(notFeedRemovedBankLine('l'))
+        .where(sql<boolean>`pg_catalog.left(l.bank_account, 4) <> '1122'`)
+        .where(sql<boolean>`l.amount > 0`)
+        .where(sql<boolean>`l.amount = ANY(${exactTotals}::numeric[])`)
+        .where(sql<boolean>`pg_catalog.upper(COALESCE(l.description, '') || ' ' || COALESCE(l.bank_ref, '')) LIKE '%LDYQ%'`)
+        .orderBy('l.value_date', 'desc')
+        .orderBy('l.id', 'desc')
         .limit(BANK_LINE_MATCH_LIMIT + 1)
         .execute();
 

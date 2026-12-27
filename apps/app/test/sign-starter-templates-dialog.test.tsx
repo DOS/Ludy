@@ -111,6 +111,8 @@ describe('Wave 37A-1 SignStarterTemplatesDialog (#11263)', () => {
 
     expect(html).toContain('data-testid="sign-sme-starter-library-dialog"');
     expect(html).toContain('data-testid="sign-sme-starter-category-bar"');
+    expect(html).toContain('data-testid="sign-sme-cat-internal_team"');
+    expect(html).toContain('Nội bộ nhân sự');
     expect(html).toContain('Thư viện mẫu SME Việt Nam');
     expect(html).toContain('Dùng mẫu này');
     expect(html).toContain('hr_contract');

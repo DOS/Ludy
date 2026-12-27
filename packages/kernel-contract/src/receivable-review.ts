@@ -4,7 +4,7 @@
 // a REFERENCE for the reader: the screen says so and says it waits for the accountant (#61), so no figure here is a booked or deductible provision.
 import { z } from 'zod';
 import { CASH_FORECAST_DOCUMENTS_MAX } from './finance-cash-forecast.ts';
-import { zId, zLocalDate, zMoney } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalDate, zLocalizationPack, zMoney } from './schemas.ts';
 
 // not_due: not past the due date. under_6_months: past it by at least a day and less than six months (no provision in the circular). The rest are the circular's bands of whole months overdue.
 export const RECEIVABLE_REVIEW_BANDS = ['not_due', 'under_6_months', 'months_6_to_12', 'years_1_to_2', 'years_2_to_3', 'years_3_plus'] as const;
@@ -37,6 +37,8 @@ const zReceivableReviewInvoice = z.strictObject({
   band: z.enum(RECEIVABLE_REVIEW_BANDS),
   // An invoice entered behind the opening balance (#6898, #6920): no e-invoice series, worded as the opening balance in the card and Excel export.
   opening: z.boolean().optional(),
+  // Optional customer collection-pause date (YYYY-MM-DD, inclusive; #12688) so Follow-Up Priority Queue never escalates paused payment plans.
+  pausedUntil: zLocalDate.nullable().optional(),
 });
 
 const zReceivableReviewBand = z.strictObject({
@@ -52,6 +54,9 @@ const zReceivableReviewBand = z.strictObject({
 export const zReceivableReview = z.strictObject({
   asOf: zLocalDate,
   legalEntityId: zId,
+  // Backward-compatible book currency and localization pack (#12571) so Global orgs get currency-accurate working papers and international allowance framing.
+  currency: zBaseCurrency.optional(),
+  localizationPack: zLocalizationPack.optional(),
   bands: z.array(zReceivableReviewBand),
   // Past due, by amount, largest first: at most `rows` of the input, else RECEIVABLE_REVIEW_ROWS_MAX.
   invoices: z.array(zReceivableReviewInvoice),

@@ -55,26 +55,38 @@ import {
   type HrLocalizationPack,
 } from './currency.ts';
 import { HrBranchPayrollCostCard } from './HrBranchPayrollCostCard.tsx';
+import { HrGuidedPayrollWizardCard } from './HrGuidedPayrollWizardCard.tsx';
 import { vietnamCurrentMonth } from './model.ts';
 import {
+  approveHrPayrollRun,
   loadHrAttendancePayPreview,
   loadHrBranchPayrollCost,
   loadHrGlobalPayrollAiStatus,
+  loadHrGuidedPayrollAiStatus,
+  loadHrGuidedPayrollState,
   loadHrPayrollBankFileSummary,
   loadHrPayrollCloseHub,
   loadHrPayrollCloseHubAiStatus,
   loadHrPayrollRunsList,
   loadHrPayrollVietQrList,
+  publishHrGuidedPayslips,
+  retryFailedHrPayslipEmails,
   runHrGlobalPayrollBrief,
+  runHrGuidedPayrollBrief,
+  runHrGuidedPayrollSyncAll,
   runHrPayrollCloseHubAudit,
+  type PayrollCloseActionOutcome,
 } from './payroll-close-actions.ts';
 import {
   buildDeterministicGlobalPayrollBrief,
+  buildDeterministicGuidedPayrollBrief,
   buildVietQrShareText,
   canAccessPayrollClose,
+  canRefreshPayrollClose,
   createPayrollCloseGate,
   deterministicCheckTone,
   evictStaleRunAttendancePayQueries,
+  evictStaleRunGuidedPayrollQueries,
   filterCloseHubStepsForPack,
   filterVietQrItems,
   formatDeterministicCheckSummary,
@@ -88,32 +100,43 @@ import {
   hrAttendancePayPreviewQueryKey,
   hrBranchPayrollCostQueryKey,
   hrGlobalPayrollAiStatusQueryKey,
+  hrGuidedPayrollAiStatusQueryKey,
+  hrGuidedPayrollStateQueryKey,
   hrPayrollBankSummaryQueryKey,
   hrPayrollCloseAiStatusQueryKey,
   hrPayrollCloseHubQueryKey,
   hrPayrollRunsQueryKey,
   hrPayrollVietQrQueryKey,
+  isGuidedFlagAckValid,
   isPositiveDecimalString,
+  isTenantCurrent,
+  mapRetryFailedEmailResultToPublishSummary,
+  NEW_CURRENT_MONTH_RUN_SENTINEL,
   overallStatusBadgeTone,
   payrollCloseFailureMessageKey,
   purgeGlobalPayrollQueries,
+  purgeGuidedPayrollQueries,
   purgePayrollCloseQueries,
   resetPayrollCloseRunScopedState,
   resolveAttendancePayReadiness,
   resolveGlobalPayrollCheckDisplayItems,
   resolvePayrollCloseAuditDisplay,
-  resolveSelectedPayrollRun,
+  resolvePayrollCloseSelection,
   resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
+  selectCurrentGuidedPayrollBrief,
   selectServerGlobalPayrollBrief,
   shouldShowVietQrSection,
   stepStatusBadgeTone,
   vietqrStatusBadgeTone,
   type GlobalPayrollBriefState,
+  type GuidedFlagAckTarget,
+  type GuidedPayrollBriefState,
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
   type HrGlobalPayrollAiStatusResult,
+  type HrGuidedPayrollStep,
   type HrPayrollCloseAiMode,
   type HrPayrollCloseBhxhStatus,
   type HrPayrollCloseGlStatus,
@@ -126,6 +149,10 @@ import {
   type HrPayrollCloseStep,
   type HrPayrollCloseStepStatus,
   type HrPayrollCloseTimesheetStatus,
+  type HrPayrollGuidedAiStatusResult,
+  type HrPayrollGuidedPublishPayslipsResult,
+  type HrPayrollGuidedStateResult,
+  type HrPayrollGuidedSyncAllResult,
   type HrPayrollRunListResult,
   type HrPayrollVietQrItem,
   type HrPayrollVietQrList,
@@ -146,6 +173,11 @@ export interface HrPayrollCloseSectionProps {
   isActiveTab: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
+  initialGuidedStep?: HrGuidedPayrollStep | null;
+  initialGuidedRunId?: string | null;
+  guidedFocusSignal?: number;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
   sharePort?: SharePort;
@@ -377,6 +409,11 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     isActiveTab,
     isReadOnly,
     headerContent,
+    initialGuidedStep = null,
+    initialGuidedRunId = null,
+    guidedFocusSignal = 0,
+    onFocusSelfOnboarding,
+    onFocusJobPayChange,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
     sharePort,
@@ -408,6 +445,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const isBackgrounded = appPhase === 'background';
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [newMonthLegalEntityId, setNewMonthLegalEntityId] = useState<string | null>(null);
+  const [pendingOpenedRunId, setPendingOpenedRunId] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditResult, setAuditResult] = useState<HrPayrollCloseHubAuditResult | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -429,6 +468,28 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+  const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep>(initialGuidedStep ?? 1);
+  const [guidedSyncBusy, setGuidedSyncBusy] = useState(false);
+  const [guidedSyncResult, setGuidedSyncResult] = useState<HrPayrollGuidedSyncAllResult | null>(
+    null,
+  );
+  const [guidedSyncError, setGuidedSyncError] = useState<string | null>(null);
+  const [guidedBriefBusy, setGuidedBriefBusy] = useState(false);
+  const [guidedBriefState, setGuidedBriefState] = useState<GuidedPayrollBriefState | null>(null);
+  const [guidedBriefError, setGuidedBriefError] = useState<string | null>(null);
+  const [guidedFlagAckTarget, setGuidedFlagAckTarget] = useState<GuidedFlagAckTarget | null>(null);
+  const [guidedApproveBusy, setGuidedApproveBusy] = useState(false);
+  const [guidedApproveError, setGuidedApproveError] = useState<string | null>(null);
+  const [guidedApproveErrorReason, setGuidedApproveErrorReason] =
+    useState<PayrollCloseFailureReason | null>(null);
+  const [guidedApproveSuccessMonth, setGuidedApproveSuccessMonth] = useState<string | null>(null);
+  const [guidedSendEmails, setGuidedSendEmails] = useState(false);
+  const [guidedNotifyChat, setGuidedNotifyChat] = useState(false);
+  const [guidedPublishBusy, setGuidedPublishBusy] = useState(false);
+  const [guidedPublishResult, setGuidedPublishResult] =
+    useState<HrPayrollGuidedPublishPayslipsResult | null>(null);
+  const [guidedPublishError, setGuidedPublishError] = useState<string | null>(null);
+  const [deepLinkMissingRun, setDeepLinkMissingRun] = useState(false);
 
   const mountedRef = useRef(true);
   const isActiveRef = useRef(isActiveTab);
@@ -445,6 +506,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   localAuthRef.current = localAuth;
   const requestEpochRef = useRef(0);
   const mfaInFlightRef = useRef(false);
+  const guidedStepManualRef = useRef(initialGuidedStep !== null);
+  const pendingDeepLinkStepRef = useRef<HrGuidedPayrollStep | null>(null);
+  const lastConsumedFocusSignalRef = useRef(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${role}`;
   const scopeRef = useRef(currentScope);
@@ -476,9 +540,41 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setMfaFeedback(null);
   }, []);
 
+  const clearGuidedPayrollUiState = useCallback(() => {
+    if (pendingDeepLinkStepRef.current !== null) {
+      const preservedStep = pendingDeepLinkStepRef.current;
+      pendingDeepLinkStepRef.current = null;
+      guidedStepManualRef.current = true;
+      setGuidedStep(preservedStep);
+    } else {
+      guidedStepManualRef.current = false;
+      setGuidedStep(1);
+    }
+    setGuidedSyncBusy(false);
+    setGuidedSyncResult(null);
+    setGuidedSyncError(null);
+    setGuidedBriefBusy(false);
+    setGuidedBriefState(null);
+    setGuidedBriefError(null);
+    setGuidedFlagAckTarget(null);
+    setGuidedApproveBusy(false);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedApproveSuccessMonth(null);
+    setGuidedSendEmails(false);
+    setGuidedNotifyChat(false);
+    setGuidedPublishBusy(false);
+    setGuidedPublishResult(null);
+    setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
+  }, []);
+
   const clearSensitiveUiState = useCallback(() => {
     requestEpochRef.current += 1;
+    pendingDeepLinkStepRef.current = null;
     setSelectedRunId(null);
+    setNewMonthLegalEntityId(null);
+    setPendingOpenedRunId(null);
     setAuditBusy(false);
     setAuditResult(null);
     setAuditError(null);
@@ -486,7 +582,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGlobalBriefState(null);
     setGlobalBriefError(null);
     clearVietQrUiState();
-  }, [clearVietQrUiState]);
+    clearGuidedPayrollUiState();
+  }, [clearVietQrUiState, clearGuidedPayrollUiState]);
 
   const gate = useMemo(
     () =>
@@ -496,6 +593,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         purgeQueries: () => {
           purgePayrollCloseQueries(qc);
           purgeGlobalPayrollQueries(qc);
+          purgeGuidedPayrollQueries(qc);
         },
         isScopeActive: () =>
           mountedRef.current &&
@@ -659,17 +757,39 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   });
 
   const runs = runsQuery.data ?? [];
-  const selectedRun = useMemo(
-    () => resolveSelectedPayrollRun(runs, selectedRunId),
-    [runs, selectedRunId],
-  );
   const fallbackMonth = useMemo(() => vietnamCurrentMonth(), []);
-  const effectiveMonth = selectedRun?.month ?? fallbackMonth;
-  const effectiveLegalEntityId = selectedRun?.legalEntityId;
-  const effectiveRunId = selectedRun?.id ?? '';
+  const selection = useMemo(
+    () =>
+      resolvePayrollCloseSelection({
+        runs,
+        selectedRunId,
+        fallbackMonth,
+        newMonthLegalEntityId,
+        pendingOpenedRunId,
+      }),
+    [runs, selectedRunId, fallbackMonth, newMonthLegalEntityId, pendingOpenedRunId],
+  );
+  const {
+    selectedRun,
+    effectiveRunId,
+    effectiveMonth,
+    effectiveLegalEntityId,
+    isNewCurrentMonth,
+    showNewCurrentMonthChip,
+  } = selection;
   const isSelectedRunApproved = selectedRun?.status === 'approved';
-  const effectiveCurrency = resolveHrCurrency(selectedRun?.currency, baseCurrency);
-  const effectivePack = resolveHrLocalizationPack(selectedRun?.localizationPack, localizationPack);
+  const fallbackEntityRun =
+    (effectiveLegalEntityId
+      ? runs.find((r) => r.legalEntityId === effectiveLegalEntityId)
+      : undefined) ?? runs[0];
+  const effectiveCurrency = resolveHrCurrency(
+    selectedRun?.currency ?? fallbackEntityRun?.currency,
+    baseCurrency,
+  );
+  const effectivePack = resolveHrLocalizationPack(
+    selectedRun?.localizationPack ?? fallbackEntityRun?.localizationPack,
+    localizationPack,
+  );
   const isGlobalMode = isGlobalHrPack(effectivePack);
   const showVietQr = shouldShowVietQrSection(effectivePack, effectiveCurrency);
 
@@ -696,11 +816,111 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             setGlobalBriefError(null);
           },
           clearVietQrState: clearVietQrUiState,
+          clearGuidedPayrollState: clearGuidedPayrollUiState,
           evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
+          evictStaleGuidedPayroll: evictStaleRunGuidedPayrollQueries,
         });
       }
     }
-  }, [effectiveRunId, clearVietQrUiState, qc]);
+  }, [effectiveRunId, clearVietQrUiState, clearGuidedPayrollUiState, qc]);
+
+  useEffect(() => {
+    if (!gateUnlocked || guidedFocusSignal <= 0) return;
+    if (initialGuidedRunId && !runsQuery.isSuccess) return;
+    if (lastConsumedFocusSignalRef.current === guidedFocusSignal) return;
+    lastConsumedFocusSignalRef.current = guidedFocusSignal;
+    if (initialGuidedRunId) {
+      const matched = runs.some((r) => r.id === initialGuidedRunId);
+      if (!matched) {
+        setDeepLinkMissingRun(true);
+        return;
+      }
+      setDeepLinkMissingRun(false);
+      if (
+        initialGuidedStep &&
+        prevEffectiveRunIdRef.current.length > 0 &&
+        initialGuidedRunId !== prevEffectiveRunIdRef.current
+      ) {
+        pendingDeepLinkStepRef.current = initialGuidedStep;
+      }
+      setSelectedRunId(initialGuidedRunId);
+    } else {
+      setDeepLinkMissingRun(false);
+    }
+    if (initialGuidedStep) {
+      guidedStepManualRef.current = true;
+      setGuidedStep(initialGuidedStep);
+    }
+  }, [gateUnlocked, guidedFocusSignal, initialGuidedRunId, initialGuidedStep, runsQuery.isSuccess, runs]);
+
+  const guidedStateQueryKey = useMemo(
+    () =>
+      hrGuidedPayrollStateQueryKey(
+        serverUrl,
+        orgSlug,
+        userId,
+        effectiveRunId,
+        effectiveMonth,
+        effectiveLegalEntityId,
+      ),
+    [serverUrl, orgSlug, userId, effectiveRunId, effectiveMonth, effectiveLegalEntityId],
+  );
+
+  const guidedStateQuery = useQuery<HrPayrollGuidedStateResult, QueryError>({
+    queryKey: guidedStateQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrGuidedPayrollState(
+        buildDeps(expectedScope),
+        {
+          ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+          month: effectiveMonth,
+          legalEntityId: effectiveLegalEntityId,
+        },
+        role,
+      );
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  const guidedAiStatusQueryKey = useMemo(
+    () => hrGuidedPayrollAiStatusQueryKey(serverUrl, orgSlug, userId),
+    [serverUrl, orgSlug, userId],
+  );
+
+  const guidedAiStatusQuery = useQuery<HrPayrollGuidedAiStatusResult, QueryError>({
+    queryKey: guidedAiStatusQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrGuidedPayrollAiStatus(buildDeps(expectedScope), role);
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess,
+    retry: false,
+    staleTime: 30_000,
+    gcTime: 0,
+  });
+
+  useEffect(() => {
+    const recommended = guidedStateQuery.data?.recommendedStep;
+    if (recommended && !guidedStepManualRef.current) {
+      setGuidedStep(recommended);
+    }
+  }, [guidedStateQuery.data?.recommendedStep]);
 
   const closeHubQueryKey = useMemo(
     () =>
@@ -948,7 +1168,17 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   }
 
   function handleRefresh() {
-    if (!gateUnlocked || isReadOnly) return;
+    if (
+      !canRefreshPayrollClose({
+        gateUnlocked,
+        isReadOnly,
+        syncBusy: guidedSyncBusy,
+        publishBusy: guidedPublishBusy,
+        approveBusy: guidedApproveBusy,
+      })
+    ) {
+      return;
+    }
     requestEpochRef.current += 1;
     setAuditBusy(false);
     setAuditResult(null);
@@ -956,9 +1186,22 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGlobalBriefBusy(false);
     setGlobalBriefState(null);
     setGlobalBriefError(null);
+    setGuidedSyncResult(null);
+    setGuidedSyncError(null);
+    setGuidedBriefBusy(false);
+    setGuidedBriefState(null);
+    setGuidedBriefError(null);
+    setGuidedFlagAckTarget(null);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedPublishResult(null);
+    setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
     setMfaFeedback(null);
     void runsQuery.refetch();
     void closeHubQuery.refetch();
+    void guidedStateQuery.refetch();
+    void guidedAiStatusQuery.refetch();
     if (isGlobalMode) {
       void globalAiStatusQuery.refetch();
     } else {
@@ -977,11 +1220,21 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   }
 
   function handleSelectRun(runId: string) {
-    if (runId === effectiveRunId) return;
+    if (runId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+      if (isNewCurrentMonth) return;
+      setNewMonthLegalEntityId(selectedRun?.legalEntityId ?? runs[0]?.legalEntityId ?? null);
+    } else if (runId === effectiveRunId) {
+      return;
+    } else {
+      setNewMonthLegalEntityId(null);
+    }
+    pendingDeepLinkStepRef.current = null;
+    setPendingOpenedRunId(null);
+    setDeepLinkMissingRun(false);
     setSelectedRunId(runId);
     resetPayrollCloseRunScopedState({
       qc,
-      nextRunId: runId,
+      nextRunId: runId === NEW_CURRENT_MONTH_RUN_SENTINEL ? '' : runId,
       bumpRequestEpoch: () => {
         requestEpochRef.current += 1;
       },
@@ -996,8 +1249,374 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         setGlobalBriefError(null);
       },
       clearVietQrState: clearVietQrUiState,
+      clearGuidedPayrollState: clearGuidedPayrollUiState,
       evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
+      evictStaleGuidedPayroll: evictStaleRunGuidedPayrollQueries,
     });
+  }
+
+  function handleSelectGuidedStep(step: HrGuidedPayrollStep) {
+    guidedStepManualRef.current = true;
+    setGuidedStep(step);
+  }
+
+  async function handleGuidedSyncAll() {
+    if (!gateUnlocked || isReadOnly || guidedSyncBusy) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    const targetRunId = guidedStateQuery.data?.inputs.run.runId ?? (effectiveRunId || null);
+    setGuidedSyncBusy(true);
+    setGuidedSyncError(null);
+    setGuidedSyncResult(null);
+    try {
+      const outcome = await runHrGuidedPayrollSyncAll(
+        buildDeps(callScope),
+        {
+          ...(targetRunId ? { runId: targetRunId } : {}),
+          month: guidedStateQuery.data?.month ?? effectiveMonth,
+          legalEntityId: guidedStateQuery.data?.legalEntityId ?? effectiveLegalEntityId,
+          openIfMissing: !targetRunId,
+        },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        setGuidedSyncError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedSyncResult(outcome.value);
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
+      setGuidedFlagAckTarget(null);
+      if (outcome.value.openedRun && outcome.value.runId) {
+        setPendingOpenedRunId(outcome.value.runId);
+        await runsQuery.refetch();
+        if (
+          !isTenantCurrent({
+            capturedScope: callScope,
+            currentScope: scopeRef.current,
+            capturedEpoch: callEpoch,
+            currentEpoch: requestEpochRef.current,
+            isMounted: mountedRef.current,
+            isGateUnlocked: isGateUnlockedForScope(callScope),
+          })
+        ) {
+          return;
+        }
+        if (selectedRunId !== NEW_CURRENT_MONTH_RUN_SENTINEL) {
+          setSelectedRunId(outcome.value.runId);
+        }
+        setPendingOpenedRunId(null);
+      } else {
+        void runsQuery.refetch();
+      }
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+      void branchCostQuery.refetch();
+      if (effectiveRunId) {
+        void attendancePayPreviewQuery.refetch();
+      }
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedSyncBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedGenerateBrief() {
+    const stateSnapshot = guidedStateQuery.data;
+    if (!gateUnlocked || isReadOnly || guidedBriefBusy || !stateSnapshot) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    setGuidedBriefBusy(true);
+    setGuidedBriefError(null);
+    try {
+      const outcome = await runHrGuidedPayrollBrief(
+        buildDeps(callScope),
+        {
+          ...(stateSnapshot.inputs.run.runId ? { runId: stateSnapshot.inputs.run.runId } : {}),
+          month: stateSnapshot.month,
+          legalEntityId: stateSnapshot.legalEntityId,
+          lang: locale,
+        },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+          setGuidedBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+          return;
+        }
+        const fallbackReason = outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
+        setGuidedBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        setGuidedBriefState({
+          source: 'local',
+          runId: stateSnapshot.inputs.run.runId ?? null,
+          fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
+          data: buildDeterministicGuidedPayrollBrief({
+            state: stateSnapshot,
+            locale,
+            orgBaseCurrency: baseCurrency,
+            reason: fallbackReason,
+          }),
+        });
+        return;
+      }
+      setGuidedBriefState({
+        source: 'server',
+        runId: stateSnapshot.inputs.run.runId ?? null,
+        fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
+        data: outcome.value,
+      });
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedBriefBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedApproveRun() {
+    const stateSnapshot = guidedStateQuery.data;
+    const targetRunId = stateSnapshot?.inputs.run.runId ?? '';
+    const targetFingerprint = stateSnapshot?.inputs.run.fingerprint ?? '';
+    const targetMonth = stateSnapshot?.month ?? effectiveMonth;
+    if (effectiveRunId && targetRunId && targetRunId !== effectiveRunId) {
+      return;
+    }
+    const targetAcceptFlags = isGuidedFlagAckValid(
+      guidedFlagAckTarget,
+      targetRunId,
+      targetFingerprint,
+    );
+    if (
+      !gateUnlocked ||
+      isReadOnly ||
+      guidedApproveBusy ||
+      mfaInFlightRef.current ||
+      !targetRunId ||
+      !targetFingerprint
+    ) {
+      return;
+    }
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    mfaInFlightRef.current = true;
+    setGuidedApproveBusy(true);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedApproveSuccessMonth(null);
+    try {
+      let outcome = await approveHrPayrollRun(
+        buildDeps(callScope),
+        { runId: targetRunId, fingerprint: targetFingerprint, acceptFlags: targetAcceptFlags },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok && outcome.reason === 'kernel-step-up') {
+        const mfa = await session.stepUpMfa();
+        if (!mountedRef.current || scopeRef.current !== callScope) return;
+        if (!mfa.ok) {
+          const msg =
+            mfa.reason === 'cancelled'
+              ? t('stepUp.mfaCancelled')
+              : mfa.reason === 'account-mismatch'
+                ? t('stepUp.accountMismatch')
+                : t('stepUp.mfaFailed');
+          setMfaFeedback(msg);
+          setGuidedApproveError(msg);
+          return;
+        }
+        setNeedsMfaStepUp(false);
+        setMfaFeedback(null);
+        if (!isActiveRef.current || !isTenantScopeCurrent()) return;
+        if (gate.snapshot().status !== 'unlocked' || gate.snapshot().scopeKey !== callScope) {
+          const unlocked = await gate.unlock(
+            callScope,
+            isGlobalMode
+              ? t('hr.payrollClose.global.gate.prompt')
+              : t('hr.payrollClose.gate.prompt'),
+          );
+          if (!unlocked.ok) return;
+        }
+        if (!isGateUnlockedForScope(callScope)) return;
+        setGuidedApproveBusy(true);
+        setSelectedRunId(targetRunId);
+        guidedStepManualRef.current = true;
+        setGuidedStep(3);
+        const postUnlockEpoch = requestEpochRef.current;
+        outcome = await approveHrPayrollRun(
+          buildDeps(callScope),
+          { runId: targetRunId, fingerprint: targetFingerprint, acceptFlags: targetAcceptFlags },
+          role,
+        );
+        if (
+          !isTenantCurrent({
+            capturedScope: callScope,
+            currentScope: scopeRef.current,
+            capturedEpoch: postUnlockEpoch,
+            currentEpoch: requestEpochRef.current,
+            isMounted: mountedRef.current,
+            isGateUnlocked: isGateUnlockedForScope(callScope),
+          })
+        ) {
+          return;
+        }
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'scheduled-pay-changes-due') {
+          void guidedStateQuery.refetch();
+        }
+        setGuidedApproveErrorReason(outcome.reason);
+        setGuidedApproveError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
+      setGuidedFlagAckTarget(null);
+      setGuidedApproveSuccessMonth(targetMonth);
+      void runsQuery.refetch();
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+      void bankSummaryQuery.refetch();
+    } finally {
+      mfaInFlightRef.current = false;
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setGuidedApproveBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedPublishPayslips(retryEmailsOnly: boolean) {
+    const stateRunId = guidedStateQuery.data?.inputs.run.runId ?? '';
+    if (effectiveRunId && stateRunId && stateRunId !== effectiveRunId) {
+      return;
+    }
+    const targetRunId = effectiveRunId || stateRunId;
+    const targetMonth = effectiveRunId
+      ? (selectedRun?.month ?? effectiveMonth)
+      : (guidedStateQuery.data?.month ?? effectiveMonth);
+    if (!gateUnlocked || isReadOnly || guidedPublishBusy || !targetRunId) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    setGuidedPublishBusy(true);
+    setGuidedPublishError(null);
+    try {
+      let outcome: PayrollCloseActionOutcome<HrPayrollGuidedPublishPayslipsResult>;
+      if (retryEmailsOnly) {
+        const retryOutcome = await retryFailedHrPayslipEmails(
+          buildDeps(callScope),
+          targetRunId,
+          role,
+        );
+        outcome = retryOutcome.ok
+          ? {
+              ok: true,
+              value: mapRetryFailedEmailResultToPublishSummary(retryOutcome.value, targetMonth),
+            }
+          : retryOutcome;
+      } else {
+        outcome = await publishHrGuidedPayslips(
+          buildDeps(callScope),
+          {
+            runId: targetRunId,
+            publishReceipts: true,
+            sendEmails: guidedSendEmails,
+            notifyChat: guidedNotifyChat,
+          },
+          role,
+        );
+      }
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        setGuidedPublishError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedPublishResult(outcome.value);
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedPublishBusy(false);
+      }
+    }
   }
 
   async function handleRunGlobalLyBrief() {
@@ -1149,6 +1768,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         void qc.invalidateQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
       } else {
         void closeHubQuery.refetch();
+        void guidedStateQuery.refetch();
+        void guidedAiStatusQuery.refetch();
         void branchCostQuery.refetch();
         if (isGlobalMode) {
           void globalAiStatusQuery.refetch();
@@ -1282,6 +1903,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     attendancePayPreviewQuery.isError && attendancePayPreviewQuery.error.message !== 'stale-session'
       ? (attendancePayPreviewQuery.error.reason ?? 'refused')
       : null;
+  const guidedErrorReason =
+    guidedStateQuery.isError && guidedStateQuery.error.message !== 'stale-session'
+      ? (guidedStateQuery.error.reason ?? 'refused')
+      : null;
   const vietqrErrorReason =
     vietqrQuery.isError && vietqrQuery.error.message !== 'stale-session'
       ? (vietqrQuery.error.reason ?? 'refused')
@@ -1326,6 +1951,15 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const attendancePayReadiness = attendancePayPreview
     ? resolveAttendancePayReadiness(attendancePayPreview, effectivePack)
     : null;
+  const guidedMutationBusy = guidedSyncBusy || guidedApproveBusy || guidedPublishBusy;
+  const handleGuidedOpenVietQr = showVietQr ? handleLoadVietQr : undefined;
+  const currentGuidedRunId = guidedStateQuery.data?.inputs.run.runId ?? null;
+  const currentGuidedFingerprint = guidedStateQuery.data?.inputs.run.fingerprint ?? null;
+  const guidedAcceptFlagsValid = isGuidedFlagAckValid(
+    guidedFlagAckTarget,
+    currentGuidedRunId,
+    currentGuidedFingerprint,
+  );
 
   const listHeader = (
     <View style={{ gap: 12 }}>
@@ -1408,7 +2042,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             />
             <SecondaryButton
               label={t('hr.payrollClose.action.refresh')}
-              disabled={isReadOnly}
+              disabled={isReadOnly || guidedMutationBusy}
               onPress={handleRefresh}
             />
           </View>
@@ -1442,11 +2076,23 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               ) : (
                 <>
                   <View style={styles.actionsRow}>
+                    {showNewCurrentMonthChip ? (
+                      <ChoiceChip
+                        key={NEW_CURRENT_MONTH_RUN_SENTINEL}
+                        label={t('hr.payrollClose.runs.newCurrentMonthChip', {
+                          month: fallbackMonth,
+                        })}
+                        selected={isNewCurrentMonth}
+                        disabled={guidedMutationBusy}
+                        onPress={() => handleSelectRun(NEW_CURRENT_MONTH_RUN_SENTINEL)}
+                      />
+                    ) : null}
                     {runs.slice(0, 8).map((run) => (
                       <ChoiceChip
                         key={run.id}
                         label={`${run.month} (${t(runStateKey(run.status))})`}
-                        selected={selectedRun?.id === run.id}
+                        selected={!isNewCurrentMonth && selectedRun?.id === run.id}
+                        disabled={guidedMutationBusy}
                         onPress={() => handleSelectRun(run.id)}
                       />
                     ))}
@@ -1482,6 +2128,85 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               )}
             </View>
           )}
+
+          {deepLinkMissingRun ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.payrollClose.error.runNotFound')}</Body>
+            </Banner>
+          ) : null}
+
+          {runsQuery.isSuccess ? (
+            <HrGuidedPayrollWizardCard
+              state={guidedStateQuery.data ?? null}
+              aiStatus={guidedAiStatusQuery.data ?? null}
+              loading={guidedStateQuery.isPending}
+              errorReason={guidedErrorReason}
+              locale={locale}
+              currency={effectiveCurrency}
+              localizationPack={effectivePack}
+              isReadOnly={isReadOnly}
+              activeStep={guidedStep}
+              onSelectStep={handleSelectGuidedStep}
+              onReloadState={() => {
+                setGuidedSyncResult(null);
+                setGuidedBriefState(null);
+                setGuidedBriefError(null);
+                setGuidedApproveError(null);
+                setGuidedApproveErrorReason(null);
+                setGuidedPublishResult(null);
+                setGuidedPublishError(null);
+                void runsQuery.refetch();
+                void guidedStateQuery.refetch();
+              }}
+              onFocusOnboardingBlockers={
+                onFocusSelfOnboarding
+                  ? () => onFocusSelfOnboarding({ filter: 'payroll_blocking' })
+                  : undefined
+              }
+              onFocusScheduledPayChanges={
+                onFocusJobPayChange ? () => onFocusJobPayChange({ filter: 'scheduled' }) : undefined
+              }
+              syncBusy={guidedSyncBusy}
+              syncResult={guidedSyncResult}
+              syncError={guidedSyncError}
+              onSyncAll={() => void handleGuidedSyncAll()}
+              briefBusy={guidedBriefBusy}
+              briefResult={selectCurrentGuidedPayrollBrief(
+                guidedBriefState,
+                currentGuidedRunId,
+                currentGuidedFingerprint,
+              )}
+              briefError={guidedBriefError}
+              onGenerateBrief={() => void handleGuidedGenerateBrief()}
+              acceptFlags={guidedAcceptFlagsValid}
+              onToggleAcceptFlags={() => {
+                if (!currentGuidedRunId || !currentGuidedFingerprint) {
+                  setGuidedFlagAckTarget(null);
+                  return;
+                }
+                setGuidedFlagAckTarget((prev) =>
+                  isGuidedFlagAckValid(prev, currentGuidedRunId, currentGuidedFingerprint)
+                    ? null
+                    : { runId: currentGuidedRunId, fingerprint: currentGuidedFingerprint },
+                );
+              }}
+              approveBusy={guidedApproveBusy}
+              approveError={guidedApproveError}
+              approveErrorReason={guidedApproveErrorReason}
+              approveSuccessMonth={guidedApproveSuccessMonth}
+              onApproveRun={() => void handleGuidedApproveRun()}
+              sendEmails={guidedSendEmails}
+              onToggleSendEmails={() => setGuidedSendEmails((prev) => !prev)}
+              notifyChat={guidedNotifyChat}
+              onToggleNotifyChat={() => setGuidedNotifyChat((prev) => !prev)}
+              publishBusy={guidedPublishBusy}
+              publishResult={guidedPublishResult}
+              publishError={guidedPublishError}
+              onPublishPayslips={() => void handleGuidedPublishPayslips(false)}
+              onRetryFailedEmails={() => void handleGuidedPublishPayslips(true)}
+              onOpenVietQr={handleGuidedOpenVietQr}
+            />
+          ) : null}
 
           {closeHubQuery.isPending && runsQuery.isSuccess ? (
             <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
@@ -2441,6 +3166,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           <RefreshControl
             refreshing={
               (runsQuery.isFetching && !runsQuery.isPending) ||
+              (guidedStateQuery.isFetching && !guidedStateQuery.isPending) ||
               (closeHubQuery.isFetching && !closeHubQuery.isPending) ||
               (branchCostQuery.isFetching && !branchCostQuery.isPending) ||
               (attendancePayPreviewQuery.isFetching && !attendancePayPreviewQuery.isPending)

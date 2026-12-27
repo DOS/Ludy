@@ -1667,6 +1667,54 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       { bearer: `Bearer ${orgBContactsSecret}` },
     );
     expect(enrollCrossOrg.status).toBe(404);
+
+    // (#12195) A live suppression of the narrow scope `followup` (a stop reply to a follow-up email, #12178) is no bar to the public API v1's enroll and opt-in record; a `marketing` row still is.
+    const suppressRow = (email: string, scope: 'all' | 'followup' | 'marketing', reason: 'manual' | 'hard_bounce' | 'unsubscribe_all') =>
+      admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash($2), $3, $4)`, [orgA.orgId, email, scope, reason]);
+      });
+    const subscribed = (email: string) =>
+      runtime.execute<{ id: string }>(
+        'email.contact.create',
+        { email, name: 'Khach API', topicIds: [topicEnroll.id], consentBasis: 'in_person', consentSource: 'front_desk' },
+        { actor: asUser(owner), orgId: orgA.orgId },
+      );
+    // Enroll: both contacts are subscribed (so the topic-subscribed trigger enrolled them), then a suppression row lands; only the marketing one is refused.
+    const fuEnroll = await subscribed('fu.enroll@example.com');
+    // Must-drop rows: every non-follow-up scope and reason pairing still refuses (marketing+hard_bounce, all+manual, marketing+unsubscribe_all).
+    const blocked = [
+      { key: 'mk', scope: 'marketing', reason: 'hard_bounce' },
+      { key: 'allman', scope: 'all', reason: 'manual' },
+      { key: 'mkunsub', scope: 'marketing', reason: 'unsubscribe_all' },
+    ] as const;
+    const blockedEnroll = await Promise.all(blocked.map((b) => subscribed(`${b.key}.enroll@example.com`)));
+    await suppressRow('fu.enroll@example.com', 'followup', 'manual');
+    for (const b of blocked) await suppressRow(`${b.key}.enroll@example.com`, b.scope, b.reason);
+    const enrollFollowup = await apiPost(`/api/v1/email/sequences/${draftSeq.id}/enroll`, { contactPointId: fuEnroll.id }, { bearer: `Bearer ${contactsSecret}` });
+    expect(enrollFollowup.status).toBe(200);
+    expect(await enrollFollowup.json()).toMatchObject({ contactPointId: fuEnroll.id, status: 'active', alreadyEnrolled: true });
+    for (const [i, b] of blocked.entries()) {
+      const enrollBlocked = await apiPost(`/api/v1/email/sequences/${draftSeq.id}/enroll`, { contactPointId: blockedEnroll[i]!.id }, { bearer: `Bearer ${contactsSecret}` });
+      expect(enrollBlocked.status, `${b.scope}+${b.reason} must still refuse enroll`).toBe(409);
+      expect(await enrollBlocked.json()).toMatchObject({ code: 'CONTACT_SUPPRESSED' });
+    }
+    // Opt-in record: a contact with only a follow-up stop gets its double opt-in mail queued (202 pending); the marketing one is refused.
+    const fuSub = await apiPost('/api/v1/email/contacts/upsert', { email: 'fu.sub@example.com', name: 'Khach DOI' }, { bearer: `Bearer ${contactsSecret}` });
+    expect(fuSub.status).toBe(201);
+    for (const b of blocked) {
+      const blockedSub = await apiPost('/api/v1/email/contacts/upsert', { email: `${b.key}.sub@example.com`, name: 'Khach chan' }, { bearer: `Bearer ${contactsSecret}` });
+      expect(blockedSub.status).toBe(201);
+    }
+    await suppressRow('fu.sub@example.com', 'followup', 'manual');
+    for (const b of blocked) await suppressRow(`${b.key}.sub@example.com`, b.scope, b.reason);
+    const fuDoi = await apiPost('/api/v1/email/subscriptions', { email: 'fu.sub@example.com', action: 'opt_in', basis: 'double_opt_in' }, { bearer: `Bearer ${contactsSecret}` });
+    expect(fuDoi.status).toBe(202);
+    expect(await fuDoi.json()).toMatchObject({ status: 'pending', confirmationQueued: true });
+    for (const b of blocked) {
+      const blockedDoi = await apiPost('/api/v1/email/subscriptions', { email: `${b.key}.sub@example.com`, action: 'opt_in', basis: 'double_opt_in' }, { bearer: `Bearer ${contactsSecret}` });
+      expect(blockedDoi.status, `${b.scope}+${b.reason} must still refuse opt-in`).toBe(409);
+      expect(await blockedDoi.json()).toMatchObject({ code: 'CONTACT_SUPPRESSED' });
+    }
   });
 
   it('supports External Email API v1.2 discovery endpoints (/templates, /templates/:id, /domains) with tenant isolation, scope checks, and secret omission (#10764)', async () => {

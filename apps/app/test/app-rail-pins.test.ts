@@ -10,9 +10,11 @@ import {
   APP_RAIL_PINS_STORAGE_PREFIX,
   appRailPinsStorageKey,
   clearAppRailPins,
+  createAppRailPinSyncController,
   isCanonicalPinnablePath,
   readAppRailPins,
   reorderAppRailPin,
+  replaceAppRailPins,
   resolvePinnedNavItems,
   subscribeAppRailPins,
   toggleAppRailPin,
@@ -275,5 +277,205 @@ describe('app-rail-pins', () => {
     expect(toggleAppRailPin(scoped, '/$slug/tasks')).toEqual(['/$slug/tasks']);
     expect(readAppRailPins(scoped)).toEqual(['/$slug/tasks']);
     expect(APP_RAIL_PINS_STORAGE_PREFIX).toBe('ludy-app-rail-pins-v1:');
+  });
+
+  it('replaces cached pins from server hydration without notifying when unchanged (#12196)', () => {
+    const scope = { orgId: 'org-sync', userId: 'user-1' };
+    const listener = vi.fn();
+    const unsubscribe = subscribeAppRailPins(scope, listener);
+
+    expect(replaceAppRailPins(scope, ['/$slug/deals', 'https://evil.example', '/$slug/tasks', '/$slug/deals'])).toEqual([
+      '/$slug/deals',
+      '/$slug/tasks',
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Identical replacement is a no-op and does not fire listeners.
+    expect(replaceAppRailPins(scope, ['/$slug/deals', '/$slug/tasks'])).toEqual(['/$slug/deals', '/$slug/tasks']);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Server clearing pins to empty array clears localStorage and notifies.
+    expect(replaceAppRailPins(scope, [])).toEqual([]);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it('serializes rapid edits, queues idempotent pre-hydration edits, guards A->null->B switches, flushes on return, and retries dirty saves (#12196)', async () => {
+    const scopeA = { orgId: 'org-a', userId: 'user-1' };
+    const scopeB = { orgId: 'org-b', userId: 'user-1' };
+    const deferreds: Array<{
+      resolve: (v: { pinnedPaths: string[]; updatedAt: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const sentPayloads: Array<{ slug: string; paths: string[] }> = [];
+    const savedCallbacks: Array<{ scopeKey: string; slug: string; paths: string[] }> = [];
+
+    const controller = createAppRailPinSyncController({
+      saveToServer: (slug, paths) => {
+        sentPayloads.push({ slug, paths });
+        return new Promise((resolve, reject) => {
+          deferreds.push({ resolve, reject });
+        });
+      },
+      onServerSaved: (scopeKey, slug, saved) => {
+        savedCallbacks.push({ scopeKey, slug, paths: saved.pinnedPaths });
+      },
+    });
+
+    // 1. Pre-hydration toggle on a new device queues idempotent 'pin' intent so replaying on server data that already has it never inverts.
+    controller.setActiveScope('user-1:org-a');
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/tasks' });
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/deals' });
+    expect(sentPayloads).toEqual([]);
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
+      pinnedPaths: ['/$slug/tasks', '/$slug/future-screen'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(readAppRailPins(scopeA)).toEqual(['/$slug/tasks', '/$slug/deals']);
+    expect(sentPayloads).toEqual([{ slug: 'org-a', paths: ['/$slug/tasks', '/$slug/deals', '/$slug/future-screen'] }]);
+
+    // 2. Rapid edits while save is in flight coalesce into one pending save.
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/inbox' });
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'reorder', to: '/$slug/inbox', direction: 'up' });
+    expect(sentPayloads).toHaveLength(1);
+
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 3. Switching A -> null -> B before A's save resolves prevents A from flushing into B or publishing to B's cache.
+    controller.setActiveScope(null);
+    deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[0]!.paths, updatedAt: '2026-12-23T00:00:01.000Z' });
+    await flush();
+    expect(savedCallbacks).toEqual([]);
+    expect(sentPayloads).toHaveLength(1); // Did NOT flush while activeScope is null.
+
+    controller.setActiveScope('user-1:org-b');
+    controller.onServerData(scopeB, 'user-1:org-b', 'org-b', {
+      pinnedPaths: ['/$slug/contacts'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(readAppRailPins(scopeB)).toEqual(['/$slug/contacts']);
+
+    // 4. Returning to A flushes the stranded pending payload cleanly with org-a's slug.
+    controller.setActiveScope('user-1:org-a');
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
+      pinnedPaths: ['/$slug/tasks', '/$slug/deals'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[1]).toEqual({
+      slug: 'org-a',
+      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
+    });
+
+    // 5. Failed save marks scope dirty in localStorage (preserving unknown server paths) and retries on next onServerData.
+    deferreds.shift()!.reject(new Error('503 Service Unavailable'));
+    await flush();
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(sentPayloads).toHaveLength(3);
+    expect(sentPayloads[2]).toEqual({
+      slug: 'org-a',
+      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
+    });
+    deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[2]!.paths, updatedAt: '2026-12-23T00:00:03.000Z' });
+    await flush();
+    expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', slug: 'org-a', paths: sentPayloads[2]!.paths }]);
+  });
+
+  it('persists unsent edits across reload (mid-save) and clears queuedOps on dirty retry without re-applying on sign-out (#12196)', async () => {
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const scope = { orgId: 'org-c', userId: 'user-9' };
+    const key = appRailPinsStorageKey(scope)!;
+    const deferreds: Array<{
+      resolve: (v: { pinnedPaths: string[]; updatedAt: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const sent: string[][] = [];
+
+    // Seed persisted dirty payload from a prior failed/mid-flight save before reload.
+    mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/tasks', '/$slug/deals'] }));
+    mockStorage.setItem(`${key}:dirty`, JSON.stringify(['/$slug/tasks', '/$slug/deals']));
+
+    const controller = createAppRailPinSyncController({
+      saveToServer: (_slug, paths) => {
+        sent.push(paths);
+        return new Promise((resolve, reject) => {
+          deferreds.push({ resolve, reject });
+        });
+      },
+    });
+    controller.setActiveScope('user-9:org-c');
+
+    // Pre-hydration reorder on top of dirty reload must apply ONCE, not replay again after retry succeeds.
+    controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'reorder', to: '/$slug/deals', direction: 'up' });
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(sent).toEqual([['/$slug/deals', '/$slug/tasks']]);
+
+    deferreds.shift()!.resolve({ pinnedPaths: ['/$slug/deals', '/$slug/tasks'], updatedAt: '2026-12-23T00:00:02.000Z' });
+    await flush();
+
+    // Subsequent onServerData with the saved result must NOT replay the old reorder again.
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:02.000Z',
+    });
+    expect(sent).toHaveLength(1);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+
+    // Reload mid-save: unsaved edit is already persisted in :dirty before request resolves, so a new controller retries it.
+    controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'toggle', to: '/$slug/inbox' });
+    expect(sent).toHaveLength(2);
+    expect(mockStorage.getItem(`${key}:dirty`)).toBe(JSON.stringify(['/$slug/deals', '/$slug/tasks', '/$slug/inbox']));
+
+    // Sign out (clearAppRailPins) while save is in flight — late rejection must NOT write :dirty or wipe server on next sign-in.
+    clearAppRailPins();
+    deferreds.shift()!.reject(new Error('401 during sign-out'));
+    await flush();
+    expect(mockStorage.getItem(`${key}:dirty`)).toBeNull();
+
+    // On next sign-in, server data hydrates cleanly without pushing [].
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:02.000Z',
+    });
+    expect(sent).toHaveLength(2);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+  });
+
+  it('persists pre-hydration queuedOps across reload and replays once on hydration (#12196)', async () => {
+    const scope = { orgId: 'org-d', userId: 'user-10' };
+    const key = appRailPinsStorageKey(scope)!;
+    const sent: string[][] = [];
+
+    const firstController = createAppRailPinSyncController({
+      saveToServer: async (_slug, paths) => {
+        sent.push(paths);
+        return { pinnedPaths: paths, updatedAt: '2026-12-23T00:00:05.000Z' };
+      },
+    });
+    firstController.setActiveScope('user-10:org-d');
+    // Edit before navPrefs.get finishes, then simulate page reload (new controller instance).
+    firstController.applyEdit(scope, 'user-10:org-d', 'org-d', { type: 'toggle', to: '/$slug/deals' });
+    expect(mockStorage.getItem(`${key}:ops`)).toBe(JSON.stringify([{ type: 'pin', to: '/$slug/deals' }]));
+
+    const reloadedController = createAppRailPinSyncController({
+      saveToServer: async (_slug, paths) => {
+        sent.push(paths);
+        return { pinnedPaths: paths, updatedAt: '2026-12-23T00:00:06.000Z' };
+      },
+    });
+    reloadedController.setActiveScope('user-10:org-d');
+    reloadedController.onServerData(scope, 'user-10:org-d', 'org-d', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals']);
+    expect(sent).toEqual([['/$slug/tasks', '/$slug/deals']]);
+    expect(mockStorage.getItem(`${key}:ops`)).toBeNull();
   });
 });

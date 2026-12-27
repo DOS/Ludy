@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left-rail signer roster, routing toggle, delivery/OTP settings, and active Zalo/email controls (#3325).
-import { useEffect, useMemo, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -23,7 +23,32 @@ import {
   type SignRoutingMode,
   type SignSignerRole,
 } from '../../lib/sign-fields.ts';
+import {
+  ACTING_DELEGATE_MODES,
+  ACTING_DELEGATE_PRESETS,
+  DEFAULT_ACTING_DELEGATE_PRESET,
+  formatActingDelegateBaseTitle,
+  formatActingDelegateMemoSummary,
+  formatActingDelegateRoleLabel,
+  formatActingDelegateRoleLabelWithMeta,
+  isActingDelegateWindowInvalid,
+  parseActingDelegateRoleLabel,
+  type ActingDelegateMode,
+} from '../../features/sign/acting-delegate.ts';
 import { ErrorText, isEmailAddress } from '../ui.tsx';
+import {
+  FrequentSignersBar,
+  SignerRolePresetsBar,
+  VietnamMstField,
+} from './frequent-signers-bar.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
+import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
+import {
+  loadSavedSignerContacts,
+  normalizePhoneForIdentity,
+  type ImportedSignerContact,
+} from '../../features/sign/signer-contact-import.ts';
+import { SignerContactImportModal } from './signer-contact-import-modal.tsx';
 
 export interface AddSignerFormInput {
   name: string;
@@ -35,6 +60,21 @@ export interface AddSignerFormInput {
   requireEmailOtp: boolean;
   passcode?: string;
   passcodeHint?: string;
+  enableAllowDelegation?: boolean;
+}
+
+export type SignerDirectorySource = 'past' | 'crm' | 'team';
+
+export const SIGNER_WORKSPACE_MEMBER_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
+export type SignerWorkspaceMemberRole = (typeof SIGNER_WORKSPACE_MEMBER_ROLES)[number];
+
+export function isSignerWorkspaceMemberRole(value: string | null | undefined): value is SignerWorkspaceMemberRole {
+  return (
+    value === 'owner' ||
+    value === 'admin' ||
+    value === 'member' ||
+    value === 'viewer'
+  );
 }
 
 export interface SignerDirectoryOption {
@@ -42,7 +82,14 @@ export interface SignerDirectoryOption {
   name: string;
   email: string | null;
   phone: string | null;
-  source: 'past' | 'crm';
+  source: SignerDirectorySource;
+  memberRole?: string | null | undefined;
+  lastUsedAt?: string | null | undefined;
+  useCount?: number | undefined;
+  roleLabel?: string | null | undefined;
+  company?: string | null | undefined;
+  mst?: string | null | undefined;
+  imported?: boolean | undefined;
 }
 
 export interface SignerCrmContactLike {
@@ -51,29 +98,121 @@ export interface SignerCrmContactLike {
   phone?: string | null | undefined;
 }
 
+export interface SignerTeamMemberLike {
+  userId?: string | null | undefined;
+  displayName?: string | null | undefined;
+  email?: string | null | undefined;
+  role?: string | null | undefined;
+}
+
 export function mergeSignerDirectoryOptions(
-  pastSigners: readonly Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'>[],
+  pastSigners: readonly (Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'> & {
+    lastUsedAt?: string | null | undefined;
+    useCount?: number | undefined;
+  })[],
   crmContacts: readonly SignerCrmContactLike[] = [],
+  teamMembers: readonly SignerTeamMemberLike[] = [],
 ): SignerDirectoryOption[] {
-  const seen = new Set<string>();
+  const seenComposite = new Map<string, number>();
+  const indexByEmail = new Map<string, number>();
   const out: SignerDirectoryOption[] = [];
 
-  const add = (nameRaw: string | null | undefined, emailRaw: string | null | undefined, phoneRaw: string | null | undefined, source: 'past' | 'crm') => {
-    const name = nameRaw?.trim() ?? '';
-    if (!name) return;
+  const pickNewerTimestamp = (
+    first: string | null | undefined,
+    second: string | null | undefined,
+  ): string | null => {
+    const a = first?.trim() || null;
+    const b = second?.trim() || null;
+    if (!a) return b;
+    if (!b) return a;
+    const aMs = Date.parse(a);
+    const bMs = Date.parse(b);
+    if (!Number.isFinite(aMs)) return b;
+    if (!Number.isFinite(bMs)) return a;
+    return bMs > aMs ? b : a;
+  };
+
+  const add = (
+    nameRaw: string | null | undefined,
+    emailRaw: string | null | undefined,
+    phoneRaw: string | null | undefined,
+    source: SignerDirectorySource,
+    memberRoleRaw?: string | null | undefined,
+    lastUsedAtRaw?: string | null | undefined,
+    useCountRaw?: number | undefined,
+  ) => {
     const email = emailRaw?.trim() || null;
+    const name = nameRaw?.trim() || (source === 'team' ? (email ?? '') : '');
+    if (!name) return;
     const phone = phoneRaw?.trim() || null;
-    const dedupeKey = `${(email ?? '').toLowerCase()}|${phone ?? ''}|${name.toLowerCase()}`;
-    if (seen.has(dedupeKey)) return;
-    seen.add(dedupeKey);
-    out.push({ key: `${source}:${dedupeKey}`, name, email, phone, source });
+    const memberRole = memberRoleRaw?.trim().toLowerCase() || null;
+    const lastUsedAt = lastUsedAtRaw?.trim() || null;
+    const countIncrement =
+      typeof useCountRaw === 'number' && Number.isFinite(useCountRaw) && useCountRaw > 0
+        ? Math.floor(useCountRaw)
+        : source === 'past'
+          ? 1
+          : 0;
+    const emailKey = email ? email.toLowerCase() : null;
+    const dedupeKey = `${emailKey ?? ''}|${phone ?? ''}|${name.toLowerCase()}`;
+
+    const existingIdx = emailKey ? indexByEmail.get(emailKey) : seenComposite.get(dedupeKey);
+    if (existingIdx !== undefined) {
+      const existing = out[existingIdx];
+      if (existing) {
+        const mergedPhone = existing.phone ?? phone;
+        const mergedLastUsedAt = pickNewerTimestamp(existing.lastUsedAt, lastUsedAt);
+        const mergedUseCount = Math.max(existing.useCount ?? 0, countIncrement);
+        const upgradeToTeam = source === 'team' && existing.source !== 'team';
+        if (
+          mergedPhone !== existing.phone ||
+          mergedLastUsedAt !== (existing.lastUsedAt ?? null) ||
+          mergedUseCount !== (existing.useCount ?? 0) ||
+          upgradeToTeam
+        ) {
+          out[existingIdx] = {
+            ...existing,
+            phone: mergedPhone,
+            ...(mergedLastUsedAt ? { lastUsedAt: mergedLastUsedAt } : {}),
+            ...(mergedUseCount > 0 ? { useCount: mergedUseCount } : {}),
+            ...(upgradeToTeam
+              ? {
+                  key: `team:${dedupeKey}`,
+                  source: 'team',
+                  ...(memberRole ? { memberRole } : {}),
+                }
+              : {}),
+          };
+        }
+      }
+      return;
+    }
+
+    const nextIdx = out.length;
+    seenComposite.set(dedupeKey, nextIdx);
+    if (emailKey) {
+      indexByEmail.set(emailKey, nextIdx);
+    }
+    out.push({
+      key: `${source}:${dedupeKey}`,
+      name,
+      email,
+      phone,
+      source,
+      ...(memberRole ? { memberRole } : {}),
+      ...(lastUsedAt ? { lastUsedAt } : {}),
+      ...(countIncrement > 0 ? { useCount: countIncrement } : {}),
+    });
   };
 
   for (const item of pastSigners) {
-    add(item.name, item.email, item.phone, 'past');
+    add(item.name, item.email, item.phone, 'past', null, item.lastUsedAt, item.useCount);
   }
   for (const contact of crmContacts) {
     add(contact.name, contact.email, contact.phone, 'crm');
+  }
+  for (const member of teamMembers) {
+    add(member.displayName, member.email, null, 'team', member.role);
   }
   return out;
 }
@@ -103,6 +242,7 @@ export interface SignerPanelProps {
   selfSignPendingId?: string | null | undefined;
   directoryOptions?: readonly SignerDirectoryOption[] | undefined;
   orgSlug?: string | undefined;
+  allowDelegation?: boolean | undefined;
   // False when the caller reads the draft but may not change it (a meeting-minutes envelope of another member, #4530): the add form and the order and remove controls are not offered. Default true.
   canEditDraft?: boolean | undefined;
 }
@@ -142,9 +282,12 @@ export function SignerPanel({
   selfSignPendingId,
   directoryOptions,
   orgSlug,
+  allowDelegation = false,
   canEditDraft = true,
 }: SignerPanelProps) {
   const t = useTranslations('sign');
+  const rawLocale = useLocale();
+  const locale: 'vi' | 'en' = rawLocale === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const isDraft = envelopeStatus === 'draft';
   const canEdit = isDraft && canEditDraft;
@@ -154,23 +297,138 @@ export function SignerPanel({
   const [phone, setPhone] = useState('');
   const [signerRole, setSignerRole] = useState<SignSignerRole>('signer');
   const [roleLabel, setRoleLabel] = useState('');
+  const [mst, setMst] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('link');
   const [requireEmailOtp, setRequireEmailOtp] = useState(false);
   const [passcodeEnabled, setPasscodeEnabled] = useState(false);
   const [passcode, setPasscode] = useState('');
   const [passcodeHint, setPasscodeHint] = useState('');
+  const [actingDelegateEnabled, setActingDelegateEnabled] = useState(false);
+  const [actingMode, setActingMode] = useState<ActingDelegateMode>(DEFAULT_ACTING_DELEGATE_PRESET.mode);
+  const [actingPrincipal, setActingPrincipal] = useState(DEFAULT_ACTING_DELEGATE_PRESET.principalTitle);
+  const [actingDelegateTitle, setActingDelegateTitle] = useState(DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle);
+  const [actingAuthRef, setActingAuthRef] = useState('');
+  const [actingValidFrom, setActingValidFrom] = useState('');
+  const [actingValidUntil, setActingValidUntil] = useState('');
+  const [enableEnvelopeDelegation, setEnableEnvelopeDelegation] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [directorySearch, setDirectorySearch] = useState('');
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const importTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const rolePrefilledRef = useRef(false);
+  const mstPrefilledRef = useRef(false);
+  const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
+    loadSavedSignerContacts(orgSlug, currentUserId),
+  );
 
   useEffect(() => {
     setDirectoryOpen(false);
     setDirectorySearch('');
-  }, [orgSlug]);
+    setImportModalOpen(false);
+    setImportedContacts(loadSavedSignerContacts(orgSlug, currentUserId));
+  }, [orgSlug, currentUserId]);
+
+  const effectiveDirectoryOptions = useMemo<readonly SignerDirectoryOption[]>(() => {
+    const base = directoryOptions ?? [];
+    if (importedContacts.length === 0) return base;
+    const indexByEmail = new Map<string, number>();
+    const indexByPhoneAndName = new Map<string, number>();
+    const seenKeys = new Set<string>();
+    const merged: SignerDirectoryOption[] = base.map((opt, idx) => {
+      seenKeys.add(opt.key);
+      if (opt.email) {
+        indexByEmail.set(opt.email.trim().toLowerCase(), idx);
+      } else if (opt.phone && opt.name) {
+        const phoneDigits = normalizePhoneForIdentity(opt.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${opt.name.trim().toLowerCase()}`, idx);
+      }
+      return opt;
+    });
+    for (const contact of importedContacts) {
+      const emailLower = contact.email?.trim().toLowerCase() ?? '';
+      let existingIdx: number | undefined;
+      if (emailLower) {
+        existingIdx = indexByEmail.get(emailLower);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        existingIdx = indexByPhoneAndName.get(`${phoneDigits}|${contact.name.trim().toLowerCase()}`);
+      }
+      if (existingIdx !== undefined) {
+        const existing = merged[existingIdx]!;
+        merged[existingIdx] = {
+          ...existing,
+          phone: existing.phone ?? contact.phone,
+          roleLabel: existing.roleLabel ?? contact.role,
+          company: existing.company ?? contact.company,
+          mst: existing.mst ?? contact.mst,
+        };
+        continue;
+      }
+      if (seenKeys.has(contact.id)) continue;
+      seenKeys.add(contact.id);
+      if (emailLower) {
+        indexByEmail.set(emailLower, merged.length);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${contact.name.trim().toLowerCase()}`, merged.length);
+      }
+      merged.push({
+        key: contact.id,
+        name: contact.name,
+        email: contact.email,
+        phone: contact.phone,
+        source: 'crm',
+        roleLabel: contact.role,
+        company: contact.company,
+        mst: contact.mst,
+        imported: true,
+      });
+    }
+    return merged;
+  }, [directoryOptions, importedContacts]);
+
+  const existingDirectoryEmails = useMemo(() => {
+    const emails: string[] = [];
+    for (const contact of importedContacts) {
+      if (contact.email) emails.push(contact.email);
+    }
+    return emails;
+  }, [importedContacts]);
+
+  const existingDirectoryContactIds = useMemo(
+    () => importedContacts.map((c) => c.id),
+    [importedContacts],
+  );
+
+  const handlePickDirectoryOption = (option: SignerDirectoryOption) => {
+    setName(option.name);
+    setEmail(option.email ?? '');
+    setPhone(option.phone ?? '');
+    const nextRole = option.roleLabel ?? '';
+    const nextMst = option.mst ?? '';
+    if (nextRole) {
+      setRoleLabel(nextRole);
+      rolePrefilledRef.current = true;
+    } else if (rolePrefilledRef.current) {
+      setRoleLabel('');
+      rolePrefilledRef.current = false;
+    }
+    if (nextMst) {
+      setMst(nextMst);
+      mstPrefilledRef.current = true;
+    } else if (mstPrefilledRef.current) {
+      setMst('');
+      mstPrefilledRef.current = false;
+    }
+    setFormError(null);
+    setDirectoryOpen(false);
+    setDirectorySearch('');
+  };
 
   const filteredDirectoryOptions = useMemo(() => {
-    const list = directoryOptions ?? [];
+    const list = effectiveDirectoryOptions;
     const term = directorySearch.trim().toLowerCase();
     if (!term) return list.slice(0, 20);
     return list
@@ -178,10 +436,52 @@ export function SignerPanel({
         (opt) =>
           opt.name.toLowerCase().includes(term) ||
           (opt.email?.toLowerCase().includes(term) ?? false) ||
-          (opt.phone?.toLowerCase().includes(term) ?? false),
+          (opt.phone?.toLowerCase().includes(term) ?? false) ||
+          (opt.company?.toLowerCase().includes(term) ?? false) ||
+          (opt.mst?.toLowerCase().includes(term) ?? false) ||
+          (opt.memberRole?.toLowerCase().includes(term) ?? false),
       )
       .slice(0, 20);
-  }, [directoryOptions, directorySearch]);
+  }, [effectiveDirectoryOptions, directorySearch]);
+
+  const actingFormattedMeta = useMemo(() => {
+    if (!actingDelegateEnabled || signerRole === 'cc') {
+      return { formatted: '', truncated: false };
+    }
+    return formatActingDelegateRoleLabelWithMeta({
+      mode: actingMode,
+      principalTitle: actingPrincipal,
+      delegateTitle: actingDelegateTitle,
+      authorizationRef: actingAuthRef,
+      validFrom: actingValidFrom,
+      validUntil: actingValidUntil,
+    });
+  }, [
+    actingDelegateEnabled,
+    signerRole,
+    actingMode,
+    actingPrincipal,
+    actingDelegateTitle,
+    actingAuthRef,
+    actingValidFrom,
+    actingValidUntil,
+  ]);
+  const actingFormattedPreview = actingFormattedMeta.formatted;
+  const actingFormattedTruncated = actingFormattedMeta.truncated;
+
+  const handleToggleActingDelegate = (nextEnabled: boolean) => {
+    setActingDelegateEnabled(nextEnabled);
+    setFormError(null);
+    if (nextEnabled) {
+      const principal = actingPrincipal.trim() ? actingPrincipal : DEFAULT_ACTING_DELEGATE_PRESET.principalTitle;
+      const delegate = actingDelegateTitle.trim() ? actingDelegateTitle : DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle;
+      setActingPrincipal(principal);
+      setActingDelegateTitle(delegate);
+      setEnableEnvelopeDelegation(!allowDelegation);
+    } else {
+      setEnableEnvelopeDelegation(false);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -196,6 +496,38 @@ export function SignerPanel({
       setFormError(t('signer.emailNeededForOtp'));
       return;
     }
+    const useActingDelegate = actingDelegateEnabled && signerRole !== 'cc';
+    if (useActingDelegate && (!actingPrincipal.trim() || !actingFormattedPreview)) {
+      setFormError(t('signer.actingDelegate.principalRequiredError'));
+      return;
+    }
+    if (useActingDelegate && isActingDelegateWindowInvalid(actingValidFrom, actingValidUntil)) {
+      setFormError(t('signer.actingDelegate.invalidWindowError'));
+      return;
+    }
+    if (useActingDelegate && actingFormattedTruncated) {
+      setFormError(t('signer.actingDelegate.tooLongError'));
+      return;
+    }
+    const trimmedMst = !useActingDelegate ? mst.trim() : '';
+    const mstCheck = trimmedMst ? validateVietnamMst(trimmedMst) : null;
+    if (mstCheck && !mstCheck.valid) {
+      setFormError(
+        mstCheck.errorCode === 'invalid_characters'
+          ? t('signer.mstInvalidCharacters')
+          : mstCheck.errorCode === 'invalid_branch_suffix'
+            ? t('signer.mstInvalidBranchSuffix')
+            : mstCheck.errorCode === 'individual_not_allowed'
+              ? t('signer.mstIndividualNotAllowed')
+              : t('signer.mstInvalidLength'),
+      );
+      return;
+    }
+    const baseRoleLabel = useActingDelegate ? actingFormattedPreview : roleLabel.trim();
+    const effectiveRoleLabel =
+      !useActingDelegate && mstCheck?.valid
+        ? appendMstToRoleLabel(baseRoleLabel, mstCheck.normalized)
+        : baseRoleLabel;
     const trimmedPasscode = passcodeEnabled && signerRole !== 'cc' ? passcode.trim() : '';
     if (passcodeEnabled && signerRole !== 'cc' && (trimmedPasscode.length < 4 || trimmedPasscode.length > 12)) {
       setFormError(t('signer.passcodeInvalidLength'));
@@ -209,20 +541,34 @@ export function SignerPanel({
         ...(trimmedEmail ? { email: trimmedEmail } : {}),
         ...(phone.trim() ? { phone: phone.trim() } : {}),
         signerRole,
-        ...(roleLabel.trim() ? { roleLabel: roleLabel.trim() } : {}),
+        ...(effectiveRoleLabel ? { roleLabel: effectiveRoleLabel } : {}),
         deliveryMode,
         requireEmailOtp,
         ...(trimmedPasscode ? { passcode: trimmedPasscode } : {}),
         ...(trimmedPasscodeHint ? { passcodeHint: trimmedPasscodeHint } : {}),
+        ...(useActingDelegate && enableEnvelopeDelegation && !allowDelegation
+          ? { enableAllowDelegation: true }
+          : {}),
       });
       setName('');
       setEmail('');
       setPhone('');
       setRoleLabel('');
+      setMst('');
+      rolePrefilledRef.current = false;
+      mstPrefilledRef.current = false;
       setRequireEmailOtp(false);
       setPasscodeEnabled(false);
       setPasscode('');
       setPasscodeHint('');
+      setActingDelegateEnabled(false);
+      setActingMode(DEFAULT_ACTING_DELEGATE_PRESET.mode);
+      setActingPrincipal(DEFAULT_ACTING_DELEGATE_PRESET.principalTitle);
+      setActingDelegateTitle(DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle);
+      setActingAuthRef('');
+      setActingValidFrom('');
+      setActingValidUntil('');
+      setEnableEnvelopeDelegation(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : null);
     } finally {
@@ -268,6 +614,8 @@ export function SignerPanel({
               const canLinkOrRemind = !isDraft && (signer.status === 'pending' || signer.status === 'viewed');
               const isUnsigned = signer.status === 'waiting' || signer.status === 'pending' || signer.status === 'viewed';
               const canCorrect = Boolean(onCorrectSigner && isActiveEnvelope && isUnsigned);
+              const actingDelegate = parseActingDelegateRoleLabel(signer.roleLabel);
+              const actingMemo = actingDelegate ? formatActingDelegateMemoSummary(actingDelegate, locale) : null;
               return (
                 <li
                   key={signer.id}
@@ -294,6 +642,22 @@ export function SignerPanel({
                         {signer.email ? (
                           <span className="block truncate text-xs text-muted-foreground">{signer.email}</span>
                         ) : null}
+                        {actingDelegate ? (
+                          <span
+                            className="mt-0.5 block text-xs font-medium text-foreground [overflow-wrap:anywhere]"
+                            data-testid={`signer-acting-delegate-label-${signer.id}`}
+                          >
+                            {formatActingDelegateBaseTitle(actingDelegate)}
+                          </span>
+                        ) : null}
+                        {actingMemo ? (
+                          <span
+                            className="block text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                            data-testid={`signer-acting-delegate-memo-${signer.id}`}
+                          >
+                            {actingMemo}
+                          </span>
+                        ) : null}
                         {signer.delegatedFromName ? (
                           <span
                             className="mt-0.5 block truncate text-xs text-muted-foreground"
@@ -313,6 +677,13 @@ export function SignerPanel({
 
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <Badge variant="secondary">{t(`signer.roles.${signer.signerRole}`)}</Badge>
+                    {actingDelegate ? (
+                      <Badge variant="warning" data-testid={`signer-acting-delegate-badge-${signer.id}`}>
+                        {actingDelegate.mode === 'tl'
+                          ? t('signer.actingDelegate.badgeTl')
+                          : t('signer.actingDelegate.badgeKt')}
+                      </Badge>
+                    ) : null}
                     <Badge variant="outline">{t(`signer.deliveries.${signer.deliveryMode}`)}</Badge>
                     {routingMode === 'sequential' ? (
                       <Badge variant="outline">{t('signer.orderBadge', { order: String(signer.routingOrder) })}</Badge>
@@ -583,23 +954,47 @@ export function SignerPanel({
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t pt-3" data-testid="add-signer-form">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
-              {directoryOptions && directoryOptions.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                {effectiveDirectoryOptions.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    onClick={() => setDirectoryOpen((prev) => !prev)}
+                    aria-expanded={directoryOpen}
+                    data-testid="signer-directory-toggle"
+                  >
+                    {t('signer.directoryPickLabel')}
+                  </Button>
+                ) : null}
                 <Button
+                  ref={importTriggerRef}
                   type="button"
                   size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs max-sm:min-h-11"
-                  onClick={() => setDirectoryOpen((prev) => !prev)}
-                  aria-expanded={directoryOpen}
-                  data-testid="signer-directory-toggle"
+                  variant="outline"
+                  disabled={busy || submitting}
+                  className="h-7 px-2 text-xs max-md:min-h-11"
+                  onClick={() => setImportModalOpen(true)}
+                  data-testid="signer-contact-import-open"
                 >
-                  {t('signer.directoryPickLabel')}
+                  {t('signer.importContactsButton')}
                 </Button>
-              ) : null}
+              </div>
             </div>
-            {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
+            {effectiveDirectoryOptions.length > 0 ? (
+              <FrequentSignersBar
+                options={effectiveDirectoryOptions}
+                disabled={busy || submitting}
+                onPick={handlePickDirectoryOption}
+              />
+            ) : null}
+            {directoryOpen && effectiveDirectoryOptions.length > 0 ? (
               <div
                 className="space-y-2 rounded-md border bg-muted/30 p-2"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setDirectoryOpen(false);
+                }}
                 data-testid="signer-directory-panel"
               >
                 <Input
@@ -607,44 +1002,68 @@ export function SignerPanel({
                   onChange={(e) => setDirectorySearch(e.target.value)}
                   placeholder={t('signer.directorySearchPlaceholder')}
                   aria-label={t('signer.directoryPickLabel')}
-                  className="h-8 text-xs"
+                  className="h-8 text-xs max-md:min-h-11"
                   data-testid="signer-directory-search"
                 />
                 {filteredDirectoryOptions.length === 0 ? (
                   <p className="px-1 py-1 text-xs text-muted-foreground">{t('signer.directoryEmpty')}</p>
                 ) : (
                   <ul className="max-h-44 space-y-1 overflow-y-auto" role="listbox" aria-label={t('signer.directoryPickLabel')}>
-                    {filteredDirectoryOptions.map((option, optIdx) => (
-                      <li key={option.key} role="none">
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={false}
-                          className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                          onClick={() => {
-                            setName(option.name);
-                            setEmail(option.email ?? '');
-                            setPhone(option.phone ?? '');
-                            setFormError(null);
-                            setDirectoryOpen(false);
-                            setDirectorySearch('');
-                          }}
-                          data-testid={`signer-directory-option-${optIdx}`}
-                        >
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-foreground">{option.name}</span>
-                            {option.email || option.phone ? (
-                              <span className="block truncate text-xs text-muted-foreground">
-                                {[option.email, option.phone].filter(Boolean).join(' · ')}
-                              </span>
-                            ) : null}
-                          </span>
-                          <Badge variant="outline" className="shrink-0 text-xs">
-                            {option.source === 'crm' ? t('signer.directorySourceCrm') : t('signer.directorySourcePast')}
-                          </Badge>
-                        </button>
-                      </li>
-                    ))}
+                    {filteredDirectoryOptions.map((option, optIdx) => {
+                      const memberRoleLabel =
+                        option.source === 'team' && isSignerWorkspaceMemberRole(option.memberRole)
+                          ? t(`signer.directoryMemberRoles.${option.memberRole}`)
+                          : null;
+                      return (
+                        <li key={option.key} role="none">
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={false}
+                            className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                            onClick={() => handlePickDirectoryOption(option)}
+                            data-testid={`signer-directory-option-${optIdx}`}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium text-foreground">{option.name}</span>
+                              {option.email || option.phone || option.company ? (
+                                <span className="block truncate text-xs text-muted-foreground">
+                                  {[option.email, option.phone, option.company].filter(Boolean).join(' · ')}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              {option.source === 'team' ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="shrink-0 text-xs"
+                                  data-testid={`signer-directory-source-team-${optIdx}`}
+                                >
+                                  {t('signer.directorySourceTeam')}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="shrink-0 text-xs">
+                                  {option.imported
+                                    ? t('signer.directorySourceImported')
+                                    : option.source === 'crm'
+                                      ? t('signer.directorySourceCrm')
+                                      : t('signer.directorySourcePast')}
+                                </Badge>
+                              )}
+                              {memberRoleLabel ? (
+                                <Badge
+                                  variant="outline"
+                                  className="shrink-0 text-xs"
+                                  data-testid={`signer-directory-role-${optIdx}`}
+                                >
+                                  {memberRoleLabel}
+                                </Badge>
+                              ) : null}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -674,7 +1093,14 @@ export function SignerPanel({
                   id="signer-role"
                   value={signerRole}
                   className="w-full"
-                  onChange={(e) => setSignerRole(e.target.value as SignSignerRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as SignSignerRole;
+                    setSignerRole(nextRole);
+                    if (nextRole === 'cc') {
+                      setActingDelegateEnabled(false);
+                      setEnableEnvelopeDelegation(false);
+                    }
+                  }}
                 >
                   {SIGN_SIGNER_ROLES.map((role) => (
                     <NativeSelectOption key={role} value={role}>
@@ -713,9 +1139,254 @@ export function SignerPanel({
                 <Label htmlFor="signer-role-label" className="text-xs">
                   {t('signer.roleLabelHint')}
                 </Label>
-                <Input id="signer-role-label" value={roleLabel} onChange={(e) => setRoleLabel(e.target.value)} />
+                <Input
+                  id="signer-role-label"
+                  maxLength={100}
+                  value={actingDelegateEnabled && signerRole !== 'cc' ? actingFormattedPreview : roleLabel}
+                  readOnly={actingDelegateEnabled && signerRole !== 'cc'}
+                  onChange={(e) => {
+                    rolePrefilledRef.current = false;
+                    setRoleLabel(e.target.value);
+                  }}
+                />
               </div>
             </div>
+
+            {!(actingDelegateEnabled && signerRole !== 'cc') ? (
+              <>
+                <SignerRolePresetsBar
+                  value={roleLabel}
+                  disabled={busy || submitting}
+                  onSelect={(presetLabel) => {
+                    rolePrefilledRef.current = false;
+                    setRoleLabel(presetLabel);
+                    setFormError(null);
+                  }}
+                />
+
+                <VietnamMstField
+                  value={mst}
+                  disabled={busy || submitting}
+                  onChange={(nextMst) => {
+                    mstPrefilledRef.current = false;
+                    setMst(nextMst);
+                    setFormError(null);
+                  }}
+                />
+
+                <MstLookupChip
+                  taxCode={mst}
+                  disabled={busy || submitting}
+                  testIdPrefix="signer-mst"
+                  onApply={(fields) => {
+                    mstPrefilledRef.current = false;
+                    setMst(fields.normalizedTaxCode);
+                    setFormError(null);
+                  }}
+                />
+              </>
+            ) : mst.trim() ? (
+              <p className="text-xs text-muted-foreground" data-testid="signer-vietnam-mst-acting-note">
+                {t('signer.mstOmittedInActingMode')}
+              </p>
+            ) : null}
+
+            {signerRole !== 'cc' ? (
+              <div className="space-y-2">
+                <label
+                  htmlFor="signer-acting-delegate-checkbox"
+                  className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+                >
+                  <Checkbox
+                    id="signer-acting-delegate-checkbox"
+                    checked={actingDelegateEnabled}
+                    onCheckedChange={(checked) => handleToggleActingDelegate(Boolean(checked))}
+                    data-testid="signer-acting-delegate-toggle"
+                  />
+                  <span className="font-medium">{t('signer.actingDelegate.toggleLabel')}</span>
+                </label>
+
+                {actingDelegateEnabled ? (
+                  <div
+                    className="space-y-2.5 rounded-md border border-border bg-muted/20 p-2.5"
+                    data-testid="signer-acting-delegate-panel"
+                  >
+                    <p className="text-xs text-muted-foreground">{t('signer.actingDelegate.toggleHint')}</p>
+
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        {t('signer.actingDelegate.presetsLabel')}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ACTING_DELEGATE_PRESETS.map((preset) => {
+                          const presetLabel = formatActingDelegateRoleLabel(preset);
+                          const isSelectedPreset =
+                            actingMode === preset.mode &&
+                            actingPrincipal.trim() === preset.principalTitle &&
+                            actingDelegateTitle.trim() === preset.delegateTitle;
+                          return (
+                            <Button
+                              key={preset.id}
+                              type="button"
+                              size="sm"
+                              variant={isSelectedPreset ? 'secondary' : 'outline'}
+                              className="min-h-11 text-xs"
+                              onClick={() => {
+                                setActingMode(preset.mode);
+                                setActingPrincipal(preset.principalTitle);
+                                setActingDelegateTitle(preset.delegateTitle);
+                                setFormError(null);
+                              }}
+                              data-testid={`signer-acting-preset-${preset.id}`}
+                            >
+                              {presetLabel}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-acting-mode" className="text-xs">
+                        {t('signer.actingDelegate.modeLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="signer-acting-mode"
+                        value={actingMode}
+                        className="w-full"
+                        onChange={(e) => {
+                          setActingMode(e.target.value as ActingDelegateMode);
+                        }}
+                        data-testid="signer-acting-mode-select"
+                      >
+                        {ACTING_DELEGATE_MODES.map((mode) => (
+                          <NativeSelectOption key={mode} value={mode}>
+                            {t(`signer.actingDelegate.modes.${mode}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-principal" className="text-xs">
+                          {t('signer.actingDelegate.principalLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-principal"
+                          value={actingPrincipal}
+                          placeholder={t('signer.actingDelegate.principalPlaceholder')}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingPrincipal(e.target.value);
+                          }}
+                          data-testid="signer-acting-principal-input"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-delegate-title" className="text-xs">
+                          {t('signer.actingDelegate.delegateLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-delegate-title"
+                          value={actingDelegateTitle}
+                          placeholder={t('signer.actingDelegate.delegatePlaceholder')}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingDelegateTitle(e.target.value);
+                          }}
+                          data-testid="signer-acting-delegate-input"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-acting-auth-ref" className="text-xs">
+                        {t('signer.actingDelegate.authRefLabel')}
+                      </Label>
+                      <Input
+                        id="signer-acting-auth-ref"
+                        value={actingAuthRef}
+                        placeholder={t('signer.actingDelegate.authRefPlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        onChange={(e) => {
+                          setActingAuthRef(e.target.value);
+                        }}
+                        data-testid="signer-acting-auth-ref-input"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-valid-from" className="text-xs">
+                          {t('signer.actingDelegate.validFromLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-valid-from"
+                          type="date"
+                          value={actingValidFrom}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingValidFrom(e.target.value);
+                          }}
+                          data-testid="signer-acting-valid-from-input"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-valid-until" className="text-xs">
+                          {t('signer.actingDelegate.validUntilLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-valid-until"
+                          type="date"
+                          value={actingValidUntil}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingValidUntil(e.target.value);
+                          }}
+                          data-testid="signer-acting-valid-until-input"
+                        />
+                      </div>
+                    </div>
+
+                    {actingFormattedPreview ? (
+                      <div className="space-y-0.5 rounded border border-border bg-card px-2.5 py-1.5 text-xs">
+                        <p className="text-muted-foreground">{t('signer.actingDelegate.previewLabel')}</p>
+                        <p
+                          className="font-medium text-foreground [overflow-wrap:anywhere]"
+                          data-testid="signer-acting-preview"
+                        >
+                          {actingFormattedPreview}
+                        </p>
+                        {actingFormattedTruncated ? (
+                          <p
+                            className="text-xs text-destructive"
+                            data-testid="signer-acting-truncated-warning"
+                          >
+                            {t('signer.actingDelegate.tooLongError')}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {!allowDelegation ? (
+                      <label
+                        htmlFor="signer-acting-enable-delegation"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+                      >
+                        <Checkbox
+                          id="signer-acting-enable-delegation"
+                          checked={enableEnvelopeDelegation}
+                          onCheckedChange={(checked) => setEnableEnvelopeDelegation(Boolean(checked))}
+                          data-testid="signer-acting-enable-delegation-checkbox"
+                        />
+                        <span>{t('signer.actingDelegate.enableEnvelopeDelegationLabel')}</span>
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <label htmlFor="signer-otp-checkbox" className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-9">
               <Checkbox id="signer-otp-checkbox" checked={requireEmailOtp} onCheckedChange={(checked) => setRequireEmailOtp(Boolean(checked))} />
@@ -785,6 +1456,26 @@ export function SignerPanel({
               {t('signer.addButton')}
             </Button>
           </form>
+        ) : null}
+        {canEdit ? (
+          <SignerContactImportModal
+            open={importModalOpen}
+            onOpenChange={setImportModalOpen}
+            orgSlug={orgSlug}
+            userId={currentUserId}
+            existingEmails={existingDirectoryEmails}
+            existingContactIds={existingDirectoryContactIds}
+            triggerRef={importTriggerRef}
+            onContactsSaved={(contacts) => {
+              setImportedContacts((prev) => {
+                const reloaded = loadSavedSignerContacts(orgSlug, currentUserId);
+                if (reloaded.length > 0) return reloaded;
+                const byId = new Map(prev.map((c) => [c.id, c]));
+                for (const c of contacts) byId.set(c.id, c);
+                return Array.from(byId.values());
+              });
+            }}
+          />
         ) : null}
       </CardContent>
     </Card>

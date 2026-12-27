@@ -2,6 +2,7 @@
 // The Email module's contract (email plan docs/plan/email.md section 3.4-3.5, issues #540, #541):
 // sender domains, block templates, immutable published template versions, sandboxed preview, and message log.
 import { z } from 'zod';
+import { LOYALTY_TIERS_MAX, zLoyaltyAmount, zLoyaltyTierCode } from './crm-loyalty.ts';
 import { EMAIL_UTM_MAX_LENGTH, EMAIL_UTM_PARAM_PATTERN } from './email-utm.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zId } from './schemas.ts';
@@ -389,7 +390,7 @@ export const zEmailContact = z.strictObject({
   verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   erasedAt: z.iso.datetime({ offset: true }).nullable(),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.string().nullable(),
   subscriptions: z.array(zEmailSubscriptionSummary),
   createdAt: z.iso.datetime({ offset: true }),
@@ -1155,6 +1156,13 @@ export const zEmailSegmentFilter = z.strictObject({
   receivedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   clickedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   neverEmailed: z.boolean().optional(),
+  // Customer Loyalty Tier & repeat-buyer LTV rules (#12391, Wave F5).
+  loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
+  minLtv: zLoyaltyAmount.optional(),
+  repeatBuyer: z.boolean().optional(),
+  // Customer Birthday Perks & Consumable Reorder Cadence rules (#12846, Wave I2).
+  birthdayMonth: z.union([z.literal('current'), z.number().int().min(1).max(12)]).optional(),
+  reorderDue: z.boolean().optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
 
@@ -3080,6 +3088,9 @@ export type EmailDeliverabilityHealth = z.infer<typeof zEmailDeliverabilityHealt
 // and safe R2 lift strictly limited to manual suppressions (never complaint, hard_bounce, or PDPL erasure).
 export const EMAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
 export type EmailSuppressionScope = (typeof EMAIL_SUPPRESSION_SCOPES)[number];
+// The scopes a listed row can carry: the two a person can add by hand and `followup`, which only a stop reply to a follow-up email makes (#12178) and which stops that one email alone.
+export const EMAIL_SUPPRESSION_ITEM_SCOPES = ['all', 'marketing', 'followup'] as const;
+export type EmailSuppressionItemScope = (typeof EMAIL_SUPPRESSION_ITEM_SCOPES)[number];
 export const EMAIL_SUPPRESSION_REASONS = [
   'hard_bounce',
   'complaint',
@@ -3099,7 +3110,7 @@ export function canLiftEmailSuppressionReason(reason: EmailSuppressionReason): b
 }
 
 export const zEmailSuppressionListInput = z.strictObject({
-  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).optional(),
+  scope: z.enum(EMAIL_SUPPRESSION_ITEM_SCOPES).optional(),
   reason: z.enum(EMAIL_SUPPRESSION_REASONS).optional(),
   email: z.string().trim().max(320).optional(),
   limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT).default(EMAIL_SUPPRESSION_DEFAULT_LIMIT),
@@ -3111,7 +3122,7 @@ export const zEmailSuppressionItem = z.strictObject({
   id: zId,
   toHashPrefix: z.string().regex(/^[0-9a-f]{12}$/),
   maskedEmail: z.string().nullable(),
-  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+  scope: z.enum(EMAIL_SUPPRESSION_ITEM_SCOPES),
   reason: z.enum(EMAIL_SUPPRESSION_REASONS),
   createdAt: z.iso.datetime({ offset: true }),
   canLift: z.boolean(),
@@ -3358,6 +3369,24 @@ export const zEmailProviderWebhookSecretPayload = z.discriminatedUnion('provider
   }),
 ]);
 export type EmailProviderWebhookSecretPayload = z.infer<typeof zEmailProviderWebhookSecretPayload>;
+
+// System-only opt-in sequence enrollment from a published campaign landing page (#12123): runs only when the visitor
+// checked the explicit email marketing consent box. New or unconfirmed emails enter double opt-in (pending + confirm
+// mail) and enroll only after confirmation; already-subscribed contacts enroll idempotently per submissionId.
+export const zEmailSequenceEnrollFromLandingPageInput = z.strictObject({
+  submissionId: zId,
+  sequenceId: zId,
+  partyId: zId,
+  email: z.string().trim().min(3).max(254),
+  name: z.string().trim().max(120).nullable().optional(),
+  consentVersion: z.string().trim().min(1).max(64),
+  emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  consentedAt: z.iso.datetime({ offset: true }),
+  pageSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
+  pageTitle: z.string().trim().min(1).max(120),
+  reconcileOnly: z.boolean().optional(),
+});
+export type EmailSequenceEnrollFromLandingPageInput = z.infer<typeof zEmailSequenceEnrollFromLandingPageInput>;
 
 
 

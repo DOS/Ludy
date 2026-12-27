@@ -47,7 +47,7 @@ export function ChooseForm({
   const isTt133 = targetRegime === 'tt133';
   const title = t(isTt133 ? 'chooseTitle133' : 'chooseTitle', { date });
   return (
-    <div ref={formRef} className="mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={title}>
+    <div ref={formRef} className="accounting-panel-reveal mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={title}>
       <p className="text-sm font-medium text-foreground">{title}</p>
       <p className="text-sm text-muted-foreground">{t(isTt133 ? 'chooseWarning133' : 'chooseWarning')}</p>
       {isTt133 && (
@@ -61,10 +61,10 @@ export function ChooseForm({
       </label>
       <p className="text-xs text-subtle-foreground">{t('ackHint')}</p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={!notified || pending} className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onConfirm}>
+        <Button type="button" disabled={!notified || pending} className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onConfirm}>
           {t(isTt133 ? 'confirmChoose133' : 'confirmChoose', { date })}
         </Button>
-        <Button type="button" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onClose}>
+        <Button type="button" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
           {t('cancel')}
         </Button>
       </div>
@@ -154,7 +154,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const stepUpCancel = isStepUpRequired(cancel.error);
 
   return (
-    <section ref={section} tabIndex={-1} aria-label={entity.name} className="pt-4 first:pt-0 outline-none" data-testid="books-regime-entity" data-regime={entity.regime}>
+    <section ref={section} tabIndex={-1} aria-label={entity.name} className="pt-4 first:pt-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" data-testid="books-regime-entity" data-regime={entity.regime}>
       {named && <h3 className="text-sm font-semibold text-foreground">{entity.name}</h3>}
       <p className="text-sm text-foreground">{entity.regime === 'tt99' ? t('current99', { date: f.date(entity.since) }) : t('current133')}</p>
       {scheduled && (
@@ -182,7 +182,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
             <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
               {waiting.map((id, i) => (
                 <li key={id}>
-                  <Link to="/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+                  <Link to="/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
                     {t('openProposal', { n: String(i + 1) })}
                   </Link>
                 </li>
@@ -196,12 +196,12 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
 
       <div className="mt-3 flex flex-wrap gap-2">
         {actions.canChoose && offered && offeredRegime && (
-          <Button type="button" variant="outline" aria-expanded={mode === 'choose'} className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={(e) => open('choose', e.currentTarget)}>
+          <Button type="button" variant="outline" aria-expanded={mode === 'choose'} className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={(e) => open('choose', e.currentTarget)}>
             {t(offeredRegime === 'tt133' ? 'choose133' : 'choose', { date: f.date(offered) })}
           </Button>
         )}
         {actions.canTakeBack && scheduled && (
-          <Button type="button" variant="ghost" aria-expanded={mode === 'takeBack'} className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={(e) => open('takeBack', e.currentTarget)}>
+          <Button type="button" variant="ghost" aria-expanded={mode === 'takeBack'} className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={(e) => open('takeBack', e.currentTarget)}>
             {t('takeBack', { date: f.date(scheduled.effectiveFrom) })}
           </Button>
         )}
@@ -229,18 +229,18 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
       )}
 
       {mode === 'takeBack' && scheduled && (
-        <div ref={form} className="mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={t('takeBack', { date: f.date(scheduled.effectiveFrom) })}>
+        <div ref={form} className="accounting-panel-reveal mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={t('takeBack', { date: f.date(scheduled.effectiveFrom) })}>
           <p className="text-sm font-medium text-foreground">{t('takeBack', { date: f.date(scheduled.effectiveFrom) })}</p>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="destructive"
               disabled={cancel.isPending}
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => cancel.mutate({ legalEntityId: entity.legalEntityId, effectiveFrom: scheduled.effectiveFrom, idempotencyKey: cancelKey })}>
               {t('confirmTakeBack')}
             </Button>
-            <Button type="button" variant="ghost" data-initial-focus className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={close}>
+            <Button type="button" variant="ghost" data-initial-focus className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={close}>
               {t('cancel')}
             </Button>
           </div>
@@ -256,7 +256,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
       )}
 
       {/* Always on the page, so a screen reader announces the text when it is filled in. */}
-      <p className={done ? 'mt-3 text-sm text-foreground' : 'sr-only'} role="status" data-testid="books-regime-done">
+      <p className={done ? 'mt-3 text-sm text-foreground' : 'sr-only'} role="status" aria-live="polite" data-testid="books-regime-done">
         {done}
       </p>
     </section>
@@ -275,7 +275,7 @@ function Status({ entities }: { entities: readonly BooksRegimeEntity[] }) {
       ? t('statusMany', { count: entities.length })
       : t(statusKey(only), { date: f.date(statusDate) });
   return (
-    <span role="status" className="text-sm text-foreground" data-testid="books-regime-status">
+    <span role="status" aria-live="polite" className="accounting-status-badge text-sm text-foreground" data-testid="books-regime-status">
       {text}
     </span>
   );
@@ -302,10 +302,18 @@ export function BooksRegimeCard({ role }: { role: string | null | undefined }) {
         data-testid="books-regime-details"
       >
         <p className="text-sm text-muted-foreground">{t('intro')}</p>
-        {state.error && <ErrorText>{errorMessage(state.error)}</ErrorText>}
-        {!state.data && !state.error && <RowsSkeleton rows={2} />}
+        {state.error && (
+          <div className="accounting-panel-reveal mt-3">
+            <ErrorText>{errorMessage(state.error)}</ErrorText>
+          </div>
+        )}
+        {!state.data && !state.error && (
+          <div aria-busy="true" className="mt-3" data-testid="books-regime-skeleton">
+            <RowsSkeleton rows={2} className="mt-0 accounting-shimmer" />
+          </div>
+        )}
         {entities.length > 0 && (
-          <div className="mt-4 space-y-4 divide-y divide-border">
+          <div className="accounting-entry-reveal mt-4 space-y-4 divide-y divide-border">
             {entities.map((entity) => (
               <EntityBooks key={entity.legalEntityId} entity={entity} role={role} named={entities.length > 1} />
             ))}

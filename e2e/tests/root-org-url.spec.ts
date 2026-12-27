@@ -2,7 +2,7 @@
 // Verifies clean root org URLs (/<slug>/...), automatic backward-compatible /o/<slug>/* redirects
 // preserving query string and hash, and non-shadowing of static top-level routes (#8760).
 import { expect, test } from '@playwright/test';
-import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { createOrg, newEmail, signInNewUser, signOut } from '../lib/session.ts';
 
 test.describe('root org URLs and legacy /o/ redirects (#8760)', () => {
   test.setTimeout(180_000);
@@ -39,7 +39,11 @@ test.describe('root org URLs and legacy /o/ redirects (#8760)', () => {
     expect(new URL(page.url()).pathname).toBe(`/-/sign/p/${slug}`);
     await expect(page.locator('main')).toBeVisible();
 
+    // Signed-in visits to /login redirect straight back into the workspace instead of matching /$slug or stranding on /login.
     await page.goto('/login');
-    expect(new URL(page.url()).pathname).toBe('/login');
+    await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
+
+    await signOut(page);
+    await expect(page).toHaveURL(/\/login$/);
   });
 });

@@ -16,7 +16,7 @@ import {
   conversationSetIntent,
 } from './conversations.ts';
 import { createPartyAs, fillPartyContactFromConversation } from './parties.ts';
-import { zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
+import { zMcpConversationNoteAdd, zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
 
 const ADMINS = ['owner', 'admin'] as const;
 const SCOPE = 'ludy.engage.write' as const;
@@ -29,7 +29,16 @@ function twin<I, O>(name: string, base: CommandDef<I, O>): CommandDef<I, O> {
 export const mcpConversationAssign = twin('kernel.mcp.conversation_assign', conversationAssign);
 export const mcpConversationResolve = twin('kernel.mcp.conversation_resolve', conversationResolve);
 export const mcpConversationReopen = twin('kernel.mcp.conversation_reopen', conversationReopen);
-export const mcpConversationNote = twin('kernel.mcp.conversation_note', conversationNoteAdd);
+export const mcpConversationNote = defineCommand({
+  name: 'kernel.mcp.conversation_note',
+  input: zMcpConversationNoteAdd,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  mcp: { scope: SCOPE },
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: (ctx, input) => conversationNoteAdd.handler(ctx, input),
+});
 export const mcpConversationLinkContact = twin('kernel.mcp.conversation_link_contact', conversationLinkContact);
 export const mcpConversationSetIntent = twin('kernel.mcp.conversation_set_intent', conversationSetIntent);
 

@@ -373,42 +373,156 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     ]);
   });
 
+  type RpcResult = Awaited<ReturnType<typeof rpc>>;
+  type TrackedRpc = { ok: true; value: RpcResult } | { ok: false; error: unknown };
+  interface LockActivityRow {
+    pid: number;
+    state: string | null;
+    wait_event_type: string | null;
+    wait_event: string | null;
+    blockers: number[] | null;
+    query: string | null;
+  }
+
+  // Holds `hold` open in a transaction on `locker` until `expectedWaiters` ludy_app backends block on a lock, then
+  // commits `locker` and returns the RPC responses. Polling pg_stat_activity runs on a separate autocommit `observer`
+  // connection because querying pg_stat_activity inside `locker`'s open transaction freezes PostgreSQL's
+  // transaction-scoped backend status snapshot and hides newly spawned or newly blocked waiters (#12431).
+  async function runLockedRace(options: {
+    hold: string;
+    params: unknown[];
+    calls: () => Array<Promise<RpcResult>>;
+    expectedWaiters: number;
+    timeoutMs?: number;
+  }): Promise<RpcResult[]> {
+    const { hold, params, calls, expectedWaiters, timeoutMs = 8_000 } = options;
+    const locker = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let lockerConnected = false;
+    let observerConnected = false;
+    let inTransaction = false;
+    let pending: Promise<TrackedRpc[]> | null = null;
+    try {
+      await locker.connect();
+      lockerConnected = true;
+      await observer.connect();
+      observerConnected = true;
+
+      await locker.query('BEGIN');
+      inTransaction = true;
+      const { rows: pidRows } = await locker.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+      const lockerPid = pidRows[0]?.pid ?? 0;
+      await locker.query(hold, params);
+
+      const started = calls();
+      const settled: Array<TrackedRpc | undefined> = started.map(() => undefined);
+      let settledCount = 0;
+      pending = Promise.all(
+        started.map((promise, index) =>
+          promise.then(
+            (value): TrackedRpc => {
+              const entry: TrackedRpc = { ok: true, value };
+              settled[index] = entry;
+              settledCount += 1;
+              return entry;
+            },
+            (error: unknown): TrackedRpc => {
+              const entry: TrackedRpc = { ok: false, error };
+              settled[index] = entry;
+              settledCount += 1;
+              return entry;
+            },
+          ),
+        ),
+      );
+
+      const deadline = Date.now() + timeoutMs;
+      let waiting = 0;
+      while (waiting < expectedWaiters && settledCount === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const { rows } = await observer.query<{ n: number }>(
+          `SELECT count(*)::int AS n
+             FROM pg_catalog.pg_stat_activity
+            WHERE datname = pg_catalog.current_database()
+              AND usename = 'ludy_app'
+              AND pid <> $1
+              AND wait_event_type = 'Lock'`,
+          [lockerPid],
+        );
+        waiting = rows[0]?.n ?? 0;
+      }
+
+      if (waiting < expectedWaiters) {
+        const { rows: activity } = await observer.query<LockActivityRow>(
+          `SELECT pid, state, wait_event_type, wait_event,
+                  pg_catalog.pg_blocking_pids(pid) AS blockers,
+                  left(query, 200) AS query
+             FROM pg_catalog.pg_stat_activity
+            WHERE datname = pg_catalog.current_database()
+              AND usename = 'ludy_app'
+            ORDER BY pid`,
+        );
+        const settledSummary = settled
+          .map((entry, index) => {
+            if (!entry) return `#${index}:pending`;
+            if (entry.ok) return `#${index}:http-${entry.value.status}`;
+            return `#${index}:rejected(${entry.error instanceof Error ? entry.error.message : String(entry.error)})`;
+          })
+          .join(', ');
+        const reason = settledCount > 0 ? 'settled early before blocking' : `timed out after ${timeoutMs}ms`;
+        throw new Error(
+          `vendor default race ${reason}: expected ${expectedWaiters} lock waiters, saw ${waiting} (locker pid ${lockerPid}; calls: ${settledSummary}; ludy_app activity: ${JSON.stringify(activity)})`,
+        );
+      }
+
+      await locker.query('COMMIT');
+      inTransaction = false;
+      const results = await pending;
+      pending = null;
+      return results.map((entry) => {
+        if (!entry.ok) throw entry.error;
+        return entry.value;
+      });
+    } finally {
+      if (inTransaction) {
+        await locker.query('ROLLBACK').catch(() => {});
+      }
+      if (lockerConnected) {
+        await locker.end().catch(() => {});
+      }
+      if (observerConnected) {
+        await observer.end().catch(() => {});
+      }
+      // Drain any still-running RPC calls after releasing the lock so no query leaks into the next test.
+      if (pending) {
+        await pending.catch(() => {});
+      }
+    }
+  }
+
   it('records the default each change replaced when two changes for one vendor race (#368)', async () => {
     const [vendor] = (await rpc('parties/list', owner, {})).body as Array<{ id: string }>;
     const partyId = String(vendor?.id);
     const audits = async () =>
       admin(async (c) =>
-        (await c.query<{ detail: { previous: string | null; accountCode: string | null } }>(
-          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.vendor.set_default_account' AND outcome = 'ok' ORDER BY occurred_at, id`,
+        (await c.query<{ id: string; detail: { previous: string | null; accountCode: string | null } }>(
+          `SELECT id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.vendor.set_default_account' AND outcome = 'ok' ORDER BY occurred_at, id`,
           [org.orgId],
-        )).rows.map((r) => r.detail),
+        )).rows,
       );
-    // Holds `hold` open in a transaction until both changes wait on a lock, then commits it and returns the audit
-    // rows the two changes wrote.
     const race = async (hold: string, params: unknown[]) => {
-      const seen = (await audits()).length;
-      const locker = new pg.Client({ connectionString: adminUrl });
-      await locker.connect();
-      try {
-        await locker.query('BEGIN');
-        await locker.query(hold, params);
-        const changes = Promise.all([
+      const seen = new Set((await audits()).map((r) => r.id));
+      const responses = await runLockedRace({
+        hold,
+        params,
+        calls: () => [
           rpc('parties/setDefaultAccount', owner, { partyId, accountCode: '11211.VCB' }),
           rpc('parties/setDefaultAccount', owner, { partyId, accountCode: '6421' }),
-        ]);
-        for (let waiting = 0; waiting < 2; ) {
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          const { rows } = await locker.query<{ n: number }>(
-            `SELECT count(*)::int AS n FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-          );
-          waiting = rows[0]?.n ?? 0;
-        }
-        await locker.query('COMMIT');
-        expect((await changes).map((r) => r.status)).toEqual([200, 200]);
-      } finally {
-        await locker.end();
-      }
-      return (await audits()).slice(seen);
+        ],
+        expectedWaiters: 2,
+      });
+      expect(responses.map((r) => r.status)).toEqual([200, 200]);
+      return (await audits()).filter((r) => !seen.has(r.id)).map((r) => r.detail);
     };
     // The second change to run must name the first one's account as the one it replaced, never the default both saw
     // before either ran. (Audit rows carry their transaction's start time, which does not tell which ran first.)
@@ -421,19 +535,55 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     };
 
     try {
-      // A default exists (6422.MKT): both changes wait for its row.
-      chained(await race(`SELECT 1 FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2 FOR UPDATE`, [org.orgId, partyId]), '6422.MKT');
+      for (let round = 0; round < 5; round += 1) {
+        if (round > 0) {
+          expect(await rpc('parties/setDefaultAccount', owner, { partyId, accountCode: '6422.MKT' })).toMatchObject({ status: 200 });
+        }
+        // A default exists (6422.MKT): both changes wait for its row.
+        chained(await race(`SELECT 1 FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2 FOR UPDATE`, [org.orgId, partyId]), '6422.MKT');
 
-      // No default yet: both changes find no row, and their inserts wait for one being written (here 6422.MKT).
-      await admin((c) => c.query(`DELETE FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2`, [org.orgId, partyId]));
-      chained(
-        await race(`INSERT INTO ludy_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '6422.MKT')`, [org.orgId, partyId]),
-        '6422.MKT',
-      );
+        // No default yet: both changes find no row, and their inserts wait for one being written (here 6422.MKT).
+        await admin((c) => c.query(`DELETE FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2`, [org.orgId, partyId]));
+        chained(
+          await race(`INSERT INTO ludy_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '6422.MKT')`, [org.orgId, partyId]),
+          '6422.MKT',
+        );
+      }
     } finally {
       // Back to the default the next tests expect.
       expect(await rpc('parties/setDefaultAccount', owner, { partyId, accountCode: '6422.MKT' })).toMatchObject({ status: 200 });
     }
+  });
+
+  it('releases its lock and fails fast when a race stalls instead of leaking to later tests (#12431)', async () => {
+    const [vendor] = (await rpc('parties/list', owner, {})).body as Array<{ id: string }>;
+    const partyId = String(vendor?.id);
+    // Hold the row lock and launch only one waiter while expecting two: the bounded wait loop must fail fast with
+    // diagnostics, roll back locker, and drain the in-flight RPC so the row lock is released immediately.
+    await expect(
+      runLockedRace({
+        hold: `SELECT 1 FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2 FOR UPDATE`,
+        params: [org.orgId, partyId],
+        calls: () => [rpc('parties/setDefaultAccount', owner, { partyId, accountCode: '6422.MKT' })],
+        expectedWaiters: 2,
+        timeoutMs: 500,
+      }),
+    ).rejects.toThrow(/vendor default race timed out after 500ms: expected 2 lock waiters, saw [01] \(locker pid \d+/);
+
+    // Prove the row lock is completely gone right away (NOWAIT fails with 55P03 if any transaction still holds it).
+    const unlocked = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const { rows } = await c.query<{ debit_account: string }>(
+          `SELECT debit_account FROM ludy_finance.vendor_account_rule WHERE org_id = $1 AND party_id = $2 FOR UPDATE NOWAIT`,
+          [org.orgId, partyId],
+        );
+        return rows[0]?.debit_account ?? null;
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+      }
+    });
+    expect(unlocked).toBe('6422.MKT');
   });
 
   it('keeps a vendor default and a parent with active sub-accounts in use, and says why', async () => {

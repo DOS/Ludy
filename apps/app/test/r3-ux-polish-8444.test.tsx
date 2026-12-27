@@ -178,6 +178,7 @@ describe('Round 3 UX/a11y/localization & polling fixes (#8444)', () => {
         },
       ],
     };
+    cache.current.setQueryData(['org', 'get'], { slug: 'acme', localizationPack: 'vn', baseCurrency: 'VND' });
     cache.current.setQueryData(['financeRecovery', 'voidedList'], seeded);
 
     const html = renderToStaticMarkup(

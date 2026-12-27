@@ -29,6 +29,7 @@ interface PresetRow {
   unit: string | null;
   unit_price: string;
   vat_rate: string;
+  reorder_cycle_days: number | null;
   active: boolean;
   created_at: Date | string;
   updated_at: Date | string;
@@ -53,6 +54,7 @@ function presetView(row: PresetRow): QuotePreset {
     unit: row.unit,
     unitPrice: trimDecimal(row.unit_price),
     vatRate: row.vat_rate,
+    reorderCycleDays: row.reorder_cycle_days ?? null,
     active: row.active,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
@@ -100,15 +102,17 @@ export const quotePresetList = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<QuotePreset[]> => {
     const includeArchived = input.includeArchived ?? false;
+    const ids = input.ids && input.ids.length > 0 ? [...new Set(input.ids.map((id) => id.toLowerCase()))] : null;
     const rawSearch = input.q?.trim() ?? '';
     const pattern = rawSearch === '' ? null : `%${rawSearch.replace(/[\\%_]/g, '\\$&').toLowerCase()}%`;
     const limit = input.limit ?? LIST_LIMIT;
     const offset = input.offset ?? 0;
     const rows = await sql<PresetRow>`
-      SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate, p.active, p.created_at, p.updated_at
+      SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate, p.reorder_cycle_days, p.active, p.created_at, p.updated_at
       FROM ludy_crm.quote_preset p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND (${includeArchived}::boolean OR p.active)
+        AND (${ids}::uuid[] IS NULL OR p.id = ANY(${ids}::uuid[]))
         AND (${pattern}::text IS NULL OR pg_catalog.lower(p.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(p.description) LIKE ${pattern} ESCAPE '\\')
       ORDER BY p.active DESC, pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
       LIMIT ${limit} OFFSET ${offset}
@@ -143,13 +147,14 @@ export const quotePresetCreate = defineCommand({
         unit,
         unit_price: unitPrice,
         vat_rate: vatRate,
+        reorder_cycle_days: input.reorderCycleDays ?? null,
         active: true,
         created_by: userId,
         created_at: ctx.now,
         updated_by: userId,
         updated_at: ctx.now,
       })
-      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'active', 'created_at', 'updated_at'])
+      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'reorder_cycle_days', 'active', 'created_at', 'updated_at'])
       .executeTakeFirstOrThrow();
 
     ctx.audit({ presetId: inserted.id });
@@ -192,12 +197,13 @@ export const quotePresetUpdate = defineCommand({
         unit,
         unit_price: unitPrice,
         vat_rate: vatRate,
+        ...(input.reorderCycleDays !== undefined ? { reorder_cycle_days: input.reorderCycleDays } : {}),
         updated_by: userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'active', 'created_at', 'updated_at'])
+      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'reorder_cycle_days', 'active', 'created_at', 'updated_at'])
       .executeTakeFirstOrThrow();
 
     ctx.audit({ presetId: updated.id });
@@ -239,7 +245,7 @@ export const quotePresetArchive = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'active', 'created_at', 'updated_at'])
+      .returning(['id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'reorder_cycle_days', 'active', 'created_at', 'updated_at'])
       .executeTakeFirstOrThrow();
 
     ctx.audit({ presetId: updated.id, active: nextActive });

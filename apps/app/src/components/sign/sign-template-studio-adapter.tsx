@@ -97,6 +97,7 @@ export interface SignTemplateStudioAdapterProps {
   readonly onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   readonly onCommitFieldBox: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   readonly onDuplicateField?: (fieldId: string, nextBox: NormalizedBox) => void;
+  readonly onCopyFieldToNextPage?: (fieldId: string, targetPage: number, nextBox: NormalizedBox) => void;
   readonly onBatchUpdateFieldBoxes?: (
     updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
   ) => void;
@@ -193,6 +194,7 @@ export function SignTemplateStudioAdapter({
   onUpdateFieldBox,
   onCommitFieldBox,
   onDuplicateField,
+  onCopyFieldToNextPage,
   onBatchUpdateFieldBoxes,
   onBatchDeleteFields,
   onDeleteField,
@@ -774,6 +776,7 @@ export function SignTemplateStudioAdapter({
       onUpdateFieldBox={onUpdateFieldBox}
       onCommitFieldBox={onCommitFieldBox}
       {...(onDuplicateField ? { onDuplicateField } : {})}
+      {...(onCopyFieldToNextPage ? { onCopyFieldToNextPage } : {})}
       {...(onBatchUpdateFieldBoxes ? { onBatchUpdateFieldBoxes } : {})}
       {...(onBatchDeleteFields ? { onBatchDeleteFields } : {})}
       onDeleteField={onDeleteField}

@@ -9,12 +9,25 @@ import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { latestRevision } from './source-entry.ts';
 
-// True for the bank line `lineAlias` (a table alias of ludy_finance.bank_line with org_id and id) when nothing settles it and nothing waits on it.
+// True when the bank line `lineAlias` has not been dismissed by a bank feed sync removal (e.g. Plaid /transactions/sync `removed`, #13072).
+// Scoped by (org_id, legal_entity_id) rather than bank_account so remapping a bank_feed_account preserves dismissals.
+export function notFeedRemovedBankLine(lineAlias: string): RawBuilder<SqlBool> {
+  const col = (name: string) => sql.ref(`${lineAlias}.${name}`);
+  return sql<SqlBool>`NOT EXISTS (
+    SELECT 1 FROM ludy_finance.bank_feed_account bfa
+    WHERE bfa.org_id = ${col('org_id')}
+      AND bfa.legal_entity_id = ${col('legal_entity_id')}
+      AND ${col('id')} = ANY (bfa.removed_line_ids)
+  )`;
+}
+
+// True for the bank line `lineAlias` (a table alias of ludy_finance.bank_line with org_id and id) when nothing settles it, nothing waits on it, and no bank feed sync has dismissed it.
 // Stored proposal payloads keep the UUID case sent by the caller (zId is z.uuid()), so the line id is matched without case.
 export function openBankLine(lineAlias: string, pendingCommands: readonly string[]): RawBuilder<SqlBool> {
   const col = (name: string) => sql.ref(`${lineAlias}.${name}`);
   return sql<SqlBool>`(
-    NOT EXISTS (
+    ${notFeedRemovedBankLine(lineAlias)}
+    AND NOT EXISTS (
       SELECT 1 FROM ludy_finance.cash_voucher v
       JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_id = v.id AND e.source_type = ${VOUCHER_SOURCE} AND e.reverses_entry_id IS NULL AND ${latestRevision('e')}
       WHERE v.org_id = ${col('org_id')} AND (v.bank_line_id = ${col('id')} OR v.counter_bank_line_id = ${col('id')})

@@ -29,13 +29,42 @@ const render = (mode: 'login' | 'signup' | 'reset', locale: 'en' | 'vi' = 'en') 
   );
 
 describe('hosted-only sign-in (AUTH_SIGN_IN=oauth)', () => {
-  it.each(['login', 'signup', 'reset'] as const)('shows one button and no form, field, sign-up or reset in %s mode', (mode) => {
+  it.each(['login', 'reset'] as const)('shows one button and no form, field, sign-up or reset in %s mode', (mode) => {
     config.current = { signIn: 'oauth', oauthSignIn: OAUTH };
     const html = render(mode);
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain('Continue with Example ID');
     expect(html).not.toMatch(/<form|<input|type="password"|type="email"/);
     expect(html).not.toMatch(/Forgot password|Already have an account|Create account|Sign up|Reset/i);
+  });
+
+  it('shows the sign-up title, provider explanation, and legal consent links in signup mode (#13150)', () => {
+    config.current = {
+      signIn: 'oauth',
+      oauthSignIn: OAUTH,
+      termsUrl: 'https://ludy.vn/terms',
+      privacyUrl: 'https://ludy.vn/privacy',
+    };
+
+    const viHtml = render('signup', 'vi');
+    expect(viHtml.match(/<button/g)).toHaveLength(1);
+    expect(viHtml).toContain('<h1 class="mt-6 text-lg font-semibold text-foreground">Tạo tài khoản</h1>');
+    expect(viHtml).toContain('Ludy dùng tài khoản Example ID để đăng ký và đăng nhập.');
+    expect(viHtml).toContain('Tiếp tục với Example ID');
+    expect(viHtml).toContain('https://ludy.vn/terms');
+    expect(viHtml).toContain('https://ludy.vn/privacy');
+    expect(viHtml).not.toMatch(/<form|<input|type="password"|type="email"/);
+
+    const enHtml = render('signup', 'en');
+    expect(enHtml).toContain('<h1 class="mt-6 text-lg font-semibold text-foreground">Create account</h1>');
+    expect(enHtml).toContain('Ludy signs you up and in with Example ID.');
+    expect(enHtml).toContain('Continue with Example ID');
+    expect(enHtml).toContain('https://ludy.vn/terms');
+    expect(enHtml).toContain('https://ludy.vn/privacy');
+
+    config.current = { signIn: 'oauth', oauthSignIn: { ...OAUTH, name: null } };
+    expect(render('signup', 'vi')).toContain('Ludy dùng nhà cung cấp đăng nhập để tạo và xác thực tài khoản ở bước tiếp theo.');
+    expect(render('signup', 'en')).toContain('Ludy uses your sign-in provider to create and verify your account on the next screen.');
   });
 
   it('makes the button a real, enabled button: in the tab order, at least 44 px tall, with a visible label', () => {

@@ -28,6 +28,7 @@ import {
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { MEMBER_VY_RUN_ERROR_CODES, type MemberVyRunErrorCode } from '@ludy/kernel';
 import { decodeTranscriptResult, encodeTranscriptResult, TRANSCRIPT_RESULT_MAX } from '@ludy/mod-meetings';
+import type { BillingSnapshotPort } from '@ludy/kernel';
 import { memberVyRunMeter } from './ai-meter.ts';
 
 export interface MeetingsTranscribeJob {
@@ -46,6 +47,7 @@ export interface MeetingsTranscribeDeps {
   provider: TranscribeConfig;
   // The deployment's prices (AI_PRICE_*): a transcription call is priced by its audio minutes.
   price: { inputPerMTok: string; outputPerMTok: string; audioPerMinute: string };
+  billingSnapshot?: BillingSnapshotPort | undefined;
 }
 
 const SYSTEM: SystemActor = { type: 'system', component: 'meetings.transcribe' };
@@ -126,7 +128,7 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
       orgId: job.orgId,
       agentId: job.agentId,
       memberRunId: job.runId,
-      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId: job.agentId, price: deps.price }),
+      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId: job.agentId, price: deps.price, billingSnapshot: deps.billingSnapshot }),
     };
     // One chunk at a time, the gate of the audio door passed again before each one (openChunk), then the chunk behind the meter (its admit enters the context once more).
     const done: TranscriptSegment[][] = [];

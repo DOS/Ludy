@@ -13,6 +13,7 @@ import {
   SAVED_REPLY_DEAL_PLACEHOLDER,
   SAVED_REPLY_NAME_PLACEHOLDER,
   SAVED_REPLY_PLACEHOLDERS,
+  SAVED_REPLY_PORTAL_URL_PLACEHOLDER,
   zConversationBulkAssign,
   zConversationBulkResolve,
 } from '../src/index.ts';
@@ -136,7 +137,8 @@ describe('fillSavedReplyPlaceholders (#9086)', () => {
     expect(SAVED_REPLY_COMPANY_PLACEHOLDER).toBe('{công_ty}');
     expect(SAVED_REPLY_BOOKING_PLACEHOLDER).toBe('{lịch_hẹn}');
     expect(SAVED_REPLY_DEAL_PLACEHOLDER).toBe('{cơ_hội}');
-    expect(SAVED_REPLY_PLACEHOLDERS).toEqual(['{tên}', '{công_ty}', '{lịch_hẹn}', '{cơ_hội}']);
+    expect(SAVED_REPLY_PORTAL_URL_PLACEHOLDER).toBe('{{party.portal_url}}');
+    expect(SAVED_REPLY_PLACEHOLDERS).toEqual(['{tên}', '{công_ty}', '{lịch_hẹn}', '{cơ_hội}', '{{party.portal_url}}']);
     const template = 'Chào {tên} ({công_ty}), hẹn {lịch_hẹn} trao đổi về {cơ_hội}.';
     const out = fillSavedReplyPlaceholders(template, {
       contactName: 'Chị Hương',
@@ -172,6 +174,25 @@ describe('fillSavedReplyPlaceholders (#9086)', () => {
     const nfd = 'Cha\u0300o ba\u0323n \uE000';
     expect(fillSavedReplyPlaceholders(nfd, { contactName: 'Lan' })).toBe(nfd);
     expect(hasNamePlaceholder(raw)).toBe(false);
+  });
+
+  it('substitutes {{party.portal_url}} only for valid fragment customer portal URLs and drops it cleanly otherwise (#12389)', () => {
+    const validUrl = `https://app.ludy.vn/-/customer#${'A'.repeat(43)}`;
+    expect(
+      fillSavedReplyPlaceholders('Chào {tên}, anh/chị xem hồ sơ tại {{party.portal_url}} ạ.', {
+        contactName: 'Lan',
+        portalUrl: validUrl,
+      }),
+    ).toBe(`Chào Lan, anh/chị xem hồ sơ tại ${validUrl} ạ.`);
+
+    // Missing, null, or malformed URLs drop the placeholder cleanly with zero raw braces left behind.
+    for (const bad of [null, undefined, '', '   ', 'javascript:alert(1)', 'https://app.ludy.vn/-/customer?token=abc', 'https://app.ludy.vn/-/customer#short']) {
+      const out = fillSavedReplyPlaceholders('Mời anh/chị xem: {{party.portal_url}}', { portalUrl: bad });
+      expect(out).not.toContain('{{');
+      expect(out).not.toContain('}}');
+      expect(out).not.toContain('party.portal_url');
+      expect(out).toBe('Mời anh/chị xem:');
+    }
   });
 });
 

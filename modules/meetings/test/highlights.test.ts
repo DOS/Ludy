@@ -322,7 +322,7 @@ describe('highlights hardening pure helpers (#10774)', () => {
 describe('highlightAdd, highlightRemove, and highlightList hardening (#10774)', () => {
   it('exports the expected command and query registries', () => {
     expect(highlightsCommands.map((c) => c.name)).toEqual(['meetings.highlight.add', 'meetings.highlight.remove']);
-    expect(highlightsQueries.map((q) => q.name)).toEqual(['meetings.highlight.list']);
+    expect(highlightsQueries.map((q) => q.name)).toEqual(['meetings.highlight.list', 'meetings.highlight.list_reel']);
   });
 
   it('enforces lock-before-check order, deduplicated single-line anchors, explicit created_at, and zero FOR SHARE in highlightAdd', async () => {

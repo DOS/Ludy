@@ -854,6 +854,351 @@ export const VN_SME_STARTER_TEMPLATES: readonly VnSmeStarterDefinition[] = [
       },
     ],
   },
+  {
+    key: 'internal_advance_request',
+    title: 'Đề nghị tạm ứng / thanh toán nội bộ',
+    titleEn: 'Internal Advance / Expense Approval',
+    headingVi: 'ĐỀ NGHỊ TẠM ỨNG / THANH TOÁN NỘI BỘ',
+    headingEn: 'INTERNAL ADVANCE & EXPENSE APPROVAL',
+    category: 'internal_team',
+    description:
+      'Phiếu đề nghị tạm ứng công tác phí, mua sắm hoặc thanh toán chi phí nội bộ cho nhân viên SME kèm hạn hoàn ứng và duyệt chi.',
+    descriptionEn:
+      'Internal employee advance or expense reimbursement request with purpose, VND amount, settlement deadline, and manager approval.',
+    legalBasis: 'Luật Kế toán 2015, Thông tư 133/2016/TT-BTC và Luật Giao dịch điện tử 2023',
+    disclaimerVi: GENERAL_SME_DISCLAIMER_VI,
+    disclaimerEn: GENERAL_SME_DISCLAIMER_EN,
+    drafterKind: 'internal_advance_request',
+    roles: [
+      { roleKey: 'r1', roleLabel: 'Người phê duyệt (Giám đốc / Kế toán trưởng)', headingVi: 'NGƯỜI PHÊ DUYỆT' },
+      { roleKey: 'r2', roleLabel: 'Người đề nghị (Nhân viên)', headingVi: 'NGƯỜI ĐỀ NGHỊ' },
+    ],
+    variables: [
+      ...COMMON_PARTY_VARS,
+      {
+        key: 'so_de_nghi',
+        labelVi: 'Số phiếu đề nghị',
+        labelEn: 'Request number',
+        required: false,
+        example: 'TU-2026-012',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'noi_dung_chi',
+        labelVi: 'Nội dung tạm ứng / chi phí thanh toán',
+        labelEn: 'Advance or expense purpose',
+        required: true,
+        example: 'Tạm ứng công tác phí gặp khách hàng tại Đà Nẵng (03 ngày)',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'so_tien_tam_ung',
+        labelVi: 'Số tiền đề nghị (VND)',
+        labelEn: 'Requested amount (VND)',
+        required: true,
+        example: '8.500.000 VND',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'thoi_han_hoan_ung',
+        labelVi: 'Thời hạn quyết toán / hoàn ứng',
+        labelEn: 'Settlement / reconciliation deadline',
+        required: true,
+        example: 'Trong vòng 07 ngày làm việc sau khi kết thúc công tác',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'ngay_hieu_luc',
+        labelVi: 'Ngày lập đề nghị',
+        labelEn: 'Request date',
+        required: true,
+        example: '2026-12-24',
+        sourceHint: 'today',
+      },
+    ],
+    clauses: [
+      {
+        heading: 'Điều 1. Nội dung và số tiền đề nghị tạm ứng / thanh toán',
+        body: 'Theo Phiếu đề nghị số {{so_de_nghi}} lập ngày {{ngay_hieu_luc}}, nhân sự {{ten_ben_b}} (đại diện/bộ phận: {{dai_dien_ben_b}}) đề nghị {{ten_ben_a}} phê duyệt khoản tạm ứng / thanh toán nội bộ cho mục đích: {{noi_dung_chi}} với tổng số tiền là {{so_tien_tam_ung}}.',
+      },
+      {
+        heading: 'Điều 2. Chứng từ kèm theo và thời hạn hoàn ứng',
+        body: 'Người đề nghị cam kết sử dụng khoản tiền đúng mục đích đã được phê duyệt và nộp đầy đủ hóa đơn, chứng từ hợp lệ cho bộ phận kế toán trong thời hạn: {{thoi_han_hoan_ung}}. Trường hợp chi thực tế thấp hơn số tạm ứng, người đề nghị hoàn trả phần chênh lệch cho doanh nghiệp.',
+      },
+      {
+        heading: 'Điều 3. Xác nhận phê duyệt và hiệu lực điện tử',
+        body: 'Phiếu đề nghị có hiệu lực giải ngân sau khi người đề nghị và người có thẩm quyền phê duyệt ký xác nhận điện tử bên dưới theo Luật Giao dịch điện tử 2023 và quy chế tài chính nội bộ của doanh nghiệp.',
+      },
+    ],
+  },
+  {
+    key: 'employee_asset_handover',
+    title: 'Biên bản bàn giao tài sản & thiết bị nhân viên',
+    titleEn: 'Employee Asset Handover Minute',
+    headingVi: 'BIÊN BẢN BÀN GIAO TÀI SẢN VÀ THIẾT BỊ NHÂN VIÊN',
+    headingEn: 'EMPLOYEE ASSET & EQUIPMENT HANDOVER MINUTE',
+    category: 'internal_team',
+    description:
+      'Ghi nhận bàn giao máy tính, điện thoại, thẻ ra vào và thiết bị làm việc cho nhân viên: số serial, tình trạng, giá trị và trách nhiệm bảo quản.',
+    descriptionEn:
+      'Documents company laptop, phone, badge, or equipment issued to an employee with condition, value, and custody responsibilities.',
+    legalBasis: 'Bộ luật Dân sự 2015, Bộ luật Lao động 2019 và Luật Giao dịch điện tử 2023',
+    disclaimerVi: GENERAL_SME_DISCLAIMER_VI,
+    disclaimerEn: GENERAL_SME_DISCLAIMER_EN,
+    drafterKind: 'employee_asset_handover',
+    roles: [
+      { roleKey: 'r1', roleLabel: 'Bên giao (Đại diện Công ty / Hành chính IT)', headingVi: 'BÊN GIAO (CÔNG TY)' },
+      { roleKey: 'r2', roleLabel: 'Bên nhận (Nhân viên)', headingVi: 'BÊN NHẬN (NHÂN VIÊN)' },
+    ],
+    variables: [
+      ...COMMON_PARTY_VARS,
+      {
+        key: 'danh_muc_thiet_bi',
+        labelVi: 'Danh mục tài sản, mã tài sản / số serial',
+        labelEn: 'Asset list & serial numbers',
+        required: true,
+        example: '01 Laptop MacBook Air M3 (Serial: C02XYZ1234) kèm sạc chính hãng và 01 thẻ ra vào',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'tinh_trang_thiet_bi',
+        labelVi: 'Tình trạng tài sản khi bàn giao',
+        labelEn: 'Condition at handover',
+        required: true,
+        example: 'Mới 98%, hoạt động bình thường, đầy đủ phụ kiện',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'gia_tri_tai_san',
+        labelVi: 'Giá trị tham chiếu tài sản (VND)',
+        labelEn: 'Reference asset value (VND)',
+        required: false,
+        example: '28.000.000 VND',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'ngay_hieu_luc',
+        labelVi: 'Ngày bàn giao',
+        labelEn: 'Handover date',
+        required: true,
+        example: '2026-12-24',
+        sourceHint: 'today',
+      },
+    ],
+    clauses: [
+      {
+        heading: 'Điều 1. Danh mục tài sản và tình trạng bàn giao',
+        body: 'Vào ngày {{ngay_hieu_luc}}, đại diện {{ten_ben_a}} tiến hành bàn giao cho nhân viên {{ten_ben_b}} tài sản, thiết bị sau: {{danh_muc_thiet_bi}}. Tình trạng khi bàn giao: {{tinh_trang_thiet_bi}}. Giá trị tham chiếu: {{gia_tri_tai_san}}.',
+      },
+      {
+        heading: 'Điều 2. Trách nhiệm sử dụng, bảo quản và bảo mật thiết bị',
+        body: 'Bên nhận cam kết sử dụng tài sản đúng mục đích công việc, bảo quản cẩn thận, không tự ý cho mượn, cầm cố hoặc cài đặt phần mềm không có bản quyền. Khi phát sinh hư hỏng, mất mát, Bên nhận thông báo ngay cho bộ phận quản lý trong vòng 24 giờ để phối hợp xử lý.',
+      },
+      {
+        heading: 'Điều 3. Hoàn trả tài sản khi điều chuyển hoặc nghỉ việc',
+        body: 'Bên nhận có nghĩa vụ bàn giao lại đầy đủ tài sản và dữ liệu công việc theo yêu cầu của công ty khi thay đổi vị trí công tác hoặc chấm dứt hợp đồng lao động. Trường hợp hư hỏng nặng hoặc mất mát do lỗi chủ quan, việc bồi thường thực hiện theo quy định của Bộ luật Lao động 2019 và nội quy công ty.',
+      },
+    ],
+  },
+  {
+    key: 'internal_employee_nda',
+    title: 'Cam kết bảo mật thông tin nhân sự',
+    titleEn: 'Internal Employee NDA',
+    headingVi: 'CAM KẾT BẢO MẬT THÔNG TIN NHÂN SỰ',
+    headingEn: 'INTERNAL EMPLOYEE NON-DISCLOSURE AGREEMENT',
+    category: 'internal_team',
+    description:
+      'Cam kết bảo mật dữ liệu khách hàng, bảng giá, mã nguồn, tài liệu tài chính và bí mật kinh doanh dành cho nhân sự nội bộ.',
+    descriptionEn:
+      'Employee confidentiality commitment protecting customer lists, pricing, source code, financial data, and internal trade secrets.',
+    legalBasis: 'Bộ luật Lao động 2019, Bộ luật Dân sự 2015 và Luật Giao dịch điện tử 2023',
+    disclaimerVi: GENERAL_SME_DISCLAIMER_VI,
+    disclaimerEn: GENERAL_SME_DISCLAIMER_EN,
+    drafterKind: 'internal_employee_nda',
+    roles: [
+      { roleKey: 'r1', roleLabel: 'Đại diện Công ty (Người sử dụng lao động)', headingVi: 'ĐẠI DIỆN CÔNG TY' },
+      { roleKey: 'r2', roleLabel: 'Nhân sự cam kết', headingVi: 'NHÂN SỰ CAM KẾT' },
+    ],
+    variables: [
+      ...COMMON_PARTY_VARS,
+      {
+        key: 'vi_tri_cong_tac',
+        labelVi: 'Vị trí công tác / Bộ phận',
+        labelEn: 'Role / Department',
+        required: true,
+        example: 'Chuyên viên kinh doanh - Phòng Kinh doanh',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'pham_vi_thong_tin_mat',
+        labelVi: 'Phạm vi thông tin bảo mật',
+        labelEn: 'Confidential information scope',
+        required: true,
+        example: 'Danh sách khách hàng CRM, bảng giá nội bộ, hợp đồng, tài liệu kỹ thuật và số liệu tài chính',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'thoi_han_bao_mat',
+        labelVi: 'Thời hạn bảo mật sau khi nghỉ việc',
+        labelEn: 'Post-employment confidentiality period',
+        required: true,
+        example: '24 tháng kể từ ngày chấm dứt làm việc',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'ngay_hieu_luc',
+        labelVi: 'Ngày hiệu lực cam kết',
+        labelEn: 'Effective date',
+        required: true,
+        example: '2026-12-24',
+        sourceHint: 'today',
+      },
+    ],
+    clauses: [
+      {
+        heading: 'Điều 1. Phạm vi thông tin bảo mật nội bộ',
+        body: 'Kể từ ngày {{ngay_hieu_luc}}, nhân sự {{ten_ben_b}} (vị trí: {{vi_tri_cong_tac}}) cam kết bảo mật toàn bộ thông tin nội bộ của {{ten_ben_a}}, bao gồm nhưng không giới hạn ở: {{pham_vi_thong_tin_mat}}.',
+      },
+      {
+        heading: 'Điều 2. Nghĩa vụ bảo vệ dữ liệu và giới hạn sao chép',
+        body: 'Nhân sự chỉ truy cập và sử dụng thông tin mật cho đúng nhiệm vụ được giao, không tự ý sao chép, tải xuống thiết bị cá nhân, gửi ra ngoài doanh nghiệp hoặc tiết lộ cho bên thứ ba khi chưa có phê duyệt bằng văn bản của Ban Giám đốc.',
+      },
+      {
+        heading: 'Điều 3. Hoàn trả dữ liệu, thời hạn hiệu lực và xử lý vi phạm',
+        body: 'Khi chấm dứt công việc hoặc theo yêu cầu của công ty, nhân sự bàn giao và xóa toàn bộ bản sao tài liệu mật trên phương tiện cá nhân (nếu có). Nghĩa vụ bảo mật tiếp tục duy trì trong thời hạn {{thoi_han_bao_mat}}. Hành vi vi phạm có thể bị xử lý kỷ luật lao động và bồi thường thiệt hại theo quy định pháp luật Việt Nam.',
+      },
+    ],
+  },
+  {
+    key: 'company_handbook_ack',
+    title: 'Xác nhận đã đọc & tuân thủ Nội quy công ty',
+    titleEn: 'Company Handbook / Policy Acknowledgement',
+    headingVi: 'XÁC NHẬN ĐÃ ĐỌC VÀ TUÂN THỦ NỘI QUY CÔNG TY',
+    headingEn: 'COMPANY HANDBOOK & POLICY ACKNOWLEDGEMENT',
+    category: 'internal_team',
+    description:
+      'Biên bản xác nhận nhân viên mới hoặc toàn công ty đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy lao động, chính sách làm việc và bảo mật.',
+    descriptionEn:
+      'Onboarding or annual policy acknowledgement confirming the employee received, read, and agrees to follow the company handbook.',
+    legalBasis: 'Bộ luật Lao động 2019 và Luật Giao dịch điện tử 2023',
+    disclaimerVi: GENERAL_SME_DISCLAIMER_VI,
+    disclaimerEn: GENERAL_SME_DISCLAIMER_EN,
+    drafterKind: 'company_handbook_ack',
+    roles: [
+      { roleKey: 'r1', roleLabel: 'Đại diện Công ty (Nhân sự / Ban Giám đốc)', headingVi: 'ĐẠI DIỆN CÔNG TY' },
+      { roleKey: 'r2', roleLabel: 'Nhân viên xác nhận', headingVi: 'NHÂN VIÊN XÁC NHẬN' },
+    ],
+    variables: [
+      ...COMMON_PARTY_VARS,
+      {
+        key: 'phien_ban_noi_quy',
+        labelVi: 'Tên và phiên bản Nội quy / Chính sách',
+        labelEn: 'Handbook / policy version',
+        required: true,
+        example: 'Nội quy lao động & Sổ tay nhân viên phiên bản 2026.1',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'vi_tri_cong_tac',
+        labelVi: 'Vị trí công tác / Bộ phận',
+        labelEn: 'Role / Department',
+        required: true,
+        example: 'Kỹ sư phần mềm - Phòng Kỹ thuật',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'ngay_hieu_luc',
+        labelVi: 'Ngày xác nhận',
+        labelEn: 'Acknowledgement date',
+        required: true,
+        example: '2026-12-24',
+        sourceHint: 'today',
+      },
+    ],
+    clauses: [
+      {
+        heading: 'Điều 1. Xác nhận tiếp nhận và đọc hiểu tài liệu nội quy',
+        body: 'Vào ngày {{ngay_hieu_luc}}, nhân viên {{ten_ben_b}} (vị trí: {{vi_tri_cong_tac}}) xác nhận đã nhận đủ bản điện tử hoặc bản in và đã đọc hiểu toàn bộ nội dung của {{phien_ban_noi_quy}} do {{ten_ben_a}} ban hành.',
+      },
+      {
+        heading: 'Điều 2. Cam kết tuân thủ quy định làm việc và văn hóa doanh nghiệp',
+        body: 'Nhân viên cam kết tuân thủ thời giờ làm việc, quy trình phê duyệt nội bộ, quy định an toàn thông tin, sử dụng tài sản công ty và các chuẩn mực ứng xử nghề nghiệp nêu trong Nội quy. Khi có thắc mắc, nhân viên chủ động trao đổi với quản lý trực tiếp hoặc bộ phận Nhân sự.',
+      },
+      {
+        heading: 'Điều 3. Cập nhật chính sách và lưu trữ hồ sơ điện tử',
+        body: 'Doanh nghiệp có quyền cập nhật Nội quy phù hợp quy định pháp luật và thông báo cho toàn thể nhân sự trước khi áp dụng. Bản xác nhận ký điện tử này được lưu trong hồ sơ nhân sự theo Luật Giao dịch điện tử 2023.',
+      },
+    ],
+  },
+  {
+    key: 'internal_signing_auth',
+    title: 'Giấy ủy quyền ký duyệt nội bộ có thời hạn',
+    titleEn: 'Time-Bounded Internal Signing Authorization',
+    headingVi: 'GIẤY ỦY QUYỀN KÝ DUYỆT NỘI BỘ CÓ THỜI HẠN',
+    headingEn: 'TIME-BOUNDED INTERNAL SIGNING AUTHORIZATION',
+    category: 'internal_team',
+    description:
+      'Ủy quyền nội bộ có giới hạn thời gian và hạn mức để quản lý hoặc kế toán thay mặt Giám đốc ký duyệt đề nghị chi, biên bản bàn giao hoặc đơn hàng.',
+    descriptionEn:
+      'Time-bounded internal delegation allowing a manager or accountant to approve expenses, handovers, or orders up to a clear limit.',
+    legalBasis: 'Bộ luật Dân sự 2015, Luật Doanh nghiệp 2020 và Luật Giao dịch điện tử 2023',
+    disclaimerVi: GENERAL_SME_DISCLAIMER_VI,
+    disclaimerEn: GENERAL_SME_DISCLAIMER_EN,
+    drafterKind: 'internal_signing_auth',
+    roles: [
+      { roleKey: 'r1', roleLabel: 'Người ủy quyền (Đại diện pháp luật / Giám đốc)', headingVi: 'NGƯỜI ỦY QUYỀN' },
+      { roleKey: 'r2', roleLabel: 'Nhân sự được ủy quyền', headingVi: 'NHÂN SỰ ĐƯỢC ỦY QUYỀN' },
+    ],
+    variables: [
+      ...COMMON_PARTY_VARS,
+      {
+        key: 'pham_vi_ky_duyet',
+        labelVi: 'Phạm vi chứng từ / hồ sơ được ký duyệt',
+        labelEn: 'Authorized signing scope',
+        required: true,
+        example: 'Ký duyệt phiếu đề nghị tạm ứng, biên bản bàn giao và đơn đặt hàng nội bộ',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'han_muc_duyet',
+        labelVi: 'Hạn mức phê duyệt tối đa (VND)',
+        labelEn: 'Maximum approval limit (VND)',
+        required: true,
+        example: '50.000.000 VND / giao dịch',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'thoi_han_uy_quyen',
+        labelVi: 'Thời hạn hiệu lực ủy quyền',
+        labelEn: 'Authorization validity period',
+        required: true,
+        example: 'Từ ngày 2026-12-24 đến hết ngày 2027-06-30',
+        sourceHint: 'manual',
+      },
+      {
+        key: 'ngay_hieu_luc',
+        labelVi: 'Ngày lập giấy ủy quyền',
+        labelEn: 'Issue date',
+        required: true,
+        example: '2026-12-24',
+        sourceHint: 'today',
+      },
+    ],
+    clauses: [
+      {
+        heading: 'Điều 1. Phạm vi và hạn mức ký duyệt nội bộ',
+        body: 'Lập ngày {{ngay_hieu_luc}}, Người ủy quyền ({{dai_dien_ben_a}}, đại diện {{ten_ben_a}}) ủy quyền cho nhân sự {{ten_ben_b}} ({{dai_dien_ben_b}}) thay mặt ký duyệt trong phạm vi: {{pham_vi_ky_duyet}}, với hạn mức tối đa: {{han_muc_duyet}}.',
+      },
+      {
+        heading: 'Điều 2. Thời hạn hiệu lực và nguyên tắc không ủy quyền lại',
+        body: 'Giấy ủy quyền có hiệu lực trong thời gian: {{thoi_han_uy_quyen}} và tự động hết hiệu lực khi hết thời hạn hoặc khi Người ủy quyền ban hành văn bản thu hồi. Người được ủy quyền không được ủy quyền lại cho cá nhân khác.',
+      },
+      {
+        heading: 'Điều 3. Nghĩa vụ báo cáo và trách nhiệm pháp lý',
+        body: 'Người được ủy quyền chịu trách nhiệm kiểm tra tính hợp lệ của hồ sơ trước khi ký, báo cáo định kỳ các chứng từ đã duyệt và chịu trách nhiệm cá nhân đối với hành vi ký duyệt vượt quá phạm vi hoặc hạn mức nêu tại Điều 1.',
+      },
+    ],
+  },
 ];
 
 const TEMPLATE_BY_KEY = new Map<SignVnSmeStarterKey, VnSmeStarterDefinition>(
@@ -1263,8 +1608,10 @@ function buildStarterDocumentLayout(
   // Genuine field tags placed strictly here after all user/variable inputs were neutralized.
   cursor.page.text(leftX + 16, boxBottom + 42, '{{signature, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
   cursor.page.text(leftX + 16, boxBottom + 14, '{{date, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(leftX + 16, boxBottom - 16, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
   cursor.page.text(rightX + 16, boxBottom + 42, '{{signature, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
   cursor.page.text(rightX + 16, boxBottom + 14, '{{date, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(rightX + 16, boxBottom - 16, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${effectiveTitle} - Ludy eSign`;

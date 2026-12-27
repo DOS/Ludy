@@ -37,8 +37,12 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  // #13108 (Wave J1, graduated from Step 0 #13117): CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (definer-only MACHINERY table; pinned in ads-conversions.db.test.ts).
+  'ludy_ads.conversion_destination_secret.envelope',
   // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
   'ludy_crm.enrichment_connector_secret.envelope',
+  // #13111 (Wave J4, graduated from Step 0 #13118): CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection (definer-only MACHINERY table; pinned in rep-mailbox-oauth.db.test.ts).
+  'ludy_crm.rep_mailbox_credential.envelope',
   'ludy_email.dkim_key.envelope',
   // #11940 (graduated from Step 0 #11996): CredentialBroker-sealed per-org BYO email provider outbound & webhook secrets (definer-only MACHINERY table; pinned in email-provider-account.db.test.ts).
   'ludy_email.provider_account_secret.envelope',

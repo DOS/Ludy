@@ -38,13 +38,16 @@ import {
   type CashForecastPayrollOccurrence,
   type CashForecastProjectInflowItem,
   type CashForecastProjectInflowsSummary,
+  type CashForecastRecurringArSummary,
   type CashForecastRecurringExpense,
+  type CashForecastScheduledDisbursementSummary,
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type ExpenseBudgetCategory,
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import { occurrencesOf } from './cash-forecast-items.ts';
+import { computeTroughWarning } from './cash-forecast-sources.ts';
 import { canonical } from './money.ts';
 import { addDays, allocateReceivable, daysBetween, type OpenInvoice, type SaleInvoice } from './payment-reminder.ts';
 import { clampDayToMonth } from './recurring-expenses.ts';
@@ -640,7 +643,12 @@ export function detectCashDipAlert(params: {
       payrollObligations = payrollObligations.plus(item.amount);
     } else if (item.kind === 'derived_tax') {
       taxObligations = taxObligations.plus(item.amount);
-    } else if (item.kind === 'payable' || item.kind === 'unlinked_payable' || item.kind === 'approved_payment') {
+    } else if (
+      item.kind === 'payable' ||
+      item.kind === 'unlinked_payable' ||
+      item.kind === 'approved_payment' ||
+      item.kind === 'scheduled_disbursement'
+    ) {
       hasApIn30 = true;
     }
   }
@@ -756,6 +764,13 @@ export interface CashForecastInput {
   // Opt-in unbilled project milestone & retainer inflows read via cross-module contract query (false by default, #10863).
   includeProjectInflows?: boolean | undefined;
   projectInflows?: ProjectInflowsForecastInput | undefined;
+  // Source toggles and projected summaries for recurring customer invoices and scheduled Tingee disbursement batches (#13049).
+  includeOpenArAp?: boolean | undefined;
+  includeRecurringAr?: boolean | undefined;
+  includeScheduledDisbursements?: boolean | undefined;
+  includeManualItems?: boolean | undefined;
+  recurringAr?: CashForecastRecurringArSummary | undefined;
+  scheduledDisbursements?: CashForecastScheduledDisbursementSummary | undefined;
   truncated: boolean;
 }
 
@@ -764,39 +779,48 @@ const indexOf = (today: string, date: string): number => daysBetween(today, date
 
 export function buildCashForecast(input: CashForecastInput): CashForecast {
   const { today } = input;
+  const includeOpenArAp = input.includeOpenArAp ?? true;
+  const includeRecurringAr = input.includeRecurringAr ?? true;
+  const includeScheduledDisbursements = input.includeScheduledDisbursements ?? true;
+  const includeManualItems = input.includeManualItems ?? true;
+
   const items: CashForecastItem[] = [];
   let overdueReceipts = ZERO;
-  for (const r of input.receivables) {
-    const amount = new Decimal(r.amountDue);
-    if (amount.lessThanOrEqualTo(0)) continue;
-    const at = indexOf(today, r.dueDate);
-    if (at < 0) overdueReceipts = overdueReceipts.plus(amount);
-    else if (at <= CASH_FORECAST_DAYS) items.push({ kind: 'receipt', date: r.dueDate, amount: canonical(amount) });
-  }
   let estimatedPayables = false;
-  for (const p of input.payables) {
-    const amount = new Decimal(p.amountDue);
-    if (amount.lessThanOrEqualTo(0)) continue;
-    const at = indexOf(today, p.dueDate);
-    // An overdue payable is expected to be paid at once: day 0.
-    if (at <= CASH_FORECAST_DAYS) {
-      const estimated = p.estimated ?? true;
-      if (estimated) estimatedPayables = true;
-      items.push({ kind: 'payable', date: at < 0 ? today : p.dueDate, amount: canonical(amount), estimated });
+  if (includeOpenArAp) {
+    for (const r of input.receivables) {
+      const amount = new Decimal(r.amountDue);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, r.dueDate);
+      if (at < 0) overdueReceipts = overdueReceipts.plus(amount);
+      else if (at <= CASH_FORECAST_DAYS) items.push({ kind: 'receipt', date: r.dueDate, amount: canonical(amount) });
+    }
+    for (const p of input.payables) {
+      const amount = new Decimal(p.amountDue);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, p.dueDate);
+      // An overdue payable is expected to be paid at once: day 0.
+      if (at <= CASH_FORECAST_DAYS) {
+        const estimated = p.estimated ?? true;
+        if (estimated) estimatedPayables = true;
+        items.push({ kind: 'payable', date: at < 0 ? today : p.dueDate, amount: canonical(amount), estimated });
+      }
+    }
+    const unlinkedPayables = new Decimal(input.unlinkedPayables);
+    if (unlinkedPayables.greaterThan(0)) items.push({ kind: 'unlinked_payable', date: today, amount: canonical(unlinkedPayables) });
+    for (const a of input.approvedPayments) {
+      const amount = new Decimal(a.amount);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, a.payableOn);
+      if (at <= CASH_FORECAST_DAYS) items.push({ kind: 'approved_payment', date: at < 0 ? today : a.payableOn, amount: canonical(amount) });
     }
   }
-  const unlinkedPayables = new Decimal(input.unlinkedPayables);
-  if (unlinkedPayables.greaterThan(0)) items.push({ kind: 'unlinked_payable', date: today, amount: canonical(unlinkedPayables) });
-  for (const a of input.approvedPayments) {
-    const amount = new Decimal(a.amount);
-    if (amount.lessThanOrEqualTo(0)) continue;
-    const at = indexOf(today, a.payableOn);
-    if (at <= CASH_FORECAST_DAYS) items.push({ kind: 'approved_payment', date: at < 0 ? today : a.payableOn, amount: canonical(amount) });
-  }
-  for (const e of input.entered) {
-    const amount = new Decimal(e.amount);
-    if (amount.lessThanOrEqualTo(0)) continue;
-    for (const date of occurrencesOf(e, today)) items.push({ kind: e.direction === 'in' ? 'entered_in' : 'entered_out', date, amount: canonical(amount) });
+  if (includeManualItems) {
+    for (const e of input.entered) {
+      const amount = new Decimal(e.amount);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      for (const date of occurrencesOf(e, today)) items.push({ kind: e.direction === 'in' ? 'entered_in' : 'entered_out', date, amount: canonical(amount) });
+    }
   }
   const includeTaxEstimates = input.includeTaxEstimates ?? true;
   const taxEstimates: CashForecastTaxEstimate[] = [];
@@ -924,12 +948,34 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     }
   }
 
+  if (includeRecurringAr && input.recurringAr) {
+    if (input.recurringAr.truncated) truncated = true;
+    for (const recAr of input.recurringAr.items) {
+      const amount = new Decimal(recAr.amount);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, recAr.dueDate);
+      if (at < 0 || at > CASH_FORECAST_DAYS) continue;
+      items.push({ kind: 'recurring_ar', date: recAr.dueDate, amount: canonical(amount), estimated: true });
+    }
+  }
+
+  if (includeScheduledDisbursements && input.scheduledDisbursements) {
+    if (input.scheduledDisbursements.truncated) truncated = true;
+    for (const disb of input.scheduledDisbursements.items) {
+      const amount = new Decimal(disb.amount);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, disb.scheduledDate);
+      if (at < 0 || at > CASH_FORECAST_DAYS) continue;
+      items.push({ kind: 'scheduled_disbursement', date: disb.scheduledDate, amount: canonical(amount), estimated: false });
+    }
+  }
+
   const opening = new Decimal(input.openingCash);
   const inOf: DecimalValue[] = Array.from({ length: CASH_FORECAST_DAYS + 1 }, () => ZERO);
   const outOf: DecimalValue[] = Array.from({ length: CASH_FORECAST_DAYS + 1 }, () => ZERO);
   for (const item of items) {
     const at = indexOf(today, item.date);
-    if (item.kind === 'receipt' || item.kind === 'entered_in' || item.kind === 'project_inflow') {
+    if (item.kind === 'receipt' || item.kind === 'entered_in' || item.kind === 'project_inflow' || item.kind === 'recurring_ar') {
       inOf[at] = (inOf[at] ?? ZERO).plus(item.amount);
     } else {
       outOf[at] = (outOf[at] ?? ZERO).plus(item.amount);
@@ -956,16 +1002,22 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     .filter((item) => indexOf(today, item.date) <= low)
     .sort((a, b) => new Decimal(b.amount).comparedTo(a.amount) || a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind))
     .slice(0, CASH_FORECAST_TOP_ITEMS);
-  const unlinkedReceivables = Decimal.max(new Decimal(input.unlinkedReceivables), 0);
+  const unlinkedReceivables = includeOpenArAp ? Decimal.max(new Decimal(input.unlinkedReceivables), 0) : ZERO;
   const cashDipAlert = detectCashDipAlert({
     today,
     balances,
     items,
-    entered: input.entered,
+    entered: includeManualItems ? input.entered : [],
     recurringExpenses,
     overdueReceipts,
   });
-  const notIncluded = notIncludedAfter(input.entered, {
+  const troughWarning = computeTroughWarning({
+    today,
+    openingCash: canonical(opening),
+    series,
+    items,
+  });
+  const notIncluded = notIncludedAfter(includeManualItems ? input.entered : [], {
     recurringCategories: recurringExpenses.map((r) => r.category),
     hasPayroll: payrollEstimate.occurrences.some((o) => new Decimal(o.netPayAmount).greaterThan(0)),
     hasInsurance: payrollEstimate.occurrences.some((o) => new Decimal(o.statutoryInsuranceAmount).greaterThan(0)),
@@ -991,6 +1043,15 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     payrollEstimate,
     cashDipAlert,
     ...(includeProjectInflows ? { includeProjectInflows: true, projectInflows: projectInflowsSummary } : {}),
+    ...(input.recurringAr !== undefined ? { recurringAr: input.recurringAr } : {}),
+    ...(input.scheduledDisbursements !== undefined ? { scheduledDisbursements: input.scheduledDisbursements } : {}),
+    troughWarning,
+    sourceToggles: {
+      openArAp: includeOpenArAp,
+      recurringAr: includeRecurringAr,
+      scheduledDisbursements: includeScheduledDisbursements,
+      manual: includeManualItems,
+    },
     truncated,
   };
 }

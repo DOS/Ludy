@@ -28,6 +28,11 @@ const NOT_SHOWN: Record<string, string> = {
   // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
   INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
   UNAUTHORIZED: 'messenger incoming webhook http ingress',
+  // Public website live chat widget HTTP edge (#12307): external widget callers only, never returned to SPA screens.
+  ORIGIN_NOT_ALLOWED: 'public web chat widget CORS gate',
+  WEB_CHAT_SESSION_FULL: 'public web chat widget session message cap',
+  // Public gift card balance viewer HTTP edge (#12629): /api/gift-card/view answers public viewers; SPA renders its own invalid-link state.
+  GIFT_CARD_LINK_INVALID: 'public gift card balance viewer',
   // Accounting Partner Connect Slice 2 (#11760, ADR-0070): /partner/v1/* answers external accounting partner software, never the SPA.
   AMOUNT_MISMATCH: 'accounting partner api v1',
   BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',
@@ -247,6 +252,18 @@ const NOT_SHOWN: Record<string, string> = {
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',
+  // 2-Way Sales Rep Mailbox Sync worker/adapter internal refusals (#13111, Wave J4): raised only inside background worker sync/send/revoke or sealed-credential contract guards, never returned to the SPA.
+  CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
+  CREDENTIAL_REQUIRED: 'rep mailbox connect contract',
+  MAILBOX_HOST_BLOCKED: 'rep mailbox adapter egress',
+  MAILBOX_REVOKE_RETRY: 'rep mailbox worker revoke',
+  MAILBOX_SEND_FAILED: 'rep mailbox adapter send',
+  MAILBOX_SEND_UNKNOWN: 'rep mailbox adapter send',
+  MAILBOX_SYNC_FAILED: 'rep mailbox adapter sync',
+  MAILBOX_URL_INVALID: 'rep mailbox adapter egress',
+  OAUTH_EXPIRED: 'rep mailbox worker token refresh',
+  OAUTH_REFRESH_FAILED: 'rep mailbox worker token refresh',
+  SANDBOX_ONLY: 'rep mailbox sandbox adapter',
 };
 
 function sources(dir: string): string[] {

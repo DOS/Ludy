@@ -12,6 +12,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
+import { orgLocale } from './book-currency.ts';
 import { accountFor } from './domain/account-map.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -63,6 +64,9 @@ export interface LedgerBook extends LedgerReport {
   ledgers: AccountLedgerView[];
   lines: number;
   unit?: BookExportUnit;
+  localizationPack?: 'vn' | 'global';
+  receivableCode?: string;
+  payableCode?: string;
 }
 
 interface LedgerData {
@@ -479,7 +483,18 @@ export const ledgerBookQuery = defineQuery({
     const base = report(data);
     const ledgers = base.trialBalance.rows.filter((row) => row.level === 0).map((row) => ledgerView(data, row.accountCode));
     const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
-    return { ...base, ledgers, lines: data.lines.length, ...(unit ? { unit } : {}) };
+    const locale = await orgLocale(ctx);
+    const localizationPack: 'vn' | 'global' =
+      locale.localizationPack === 'global' || isInternationalRegime(data.regime) ? 'global' : 'vn';
+    return {
+      ...base,
+      ledgers,
+      lines: data.lines.length,
+      localizationPack,
+      receivableCode: base.receivables.accountCode,
+      payableCode: base.payables.accountCode,
+      ...(unit ? { unit } : {}),
+    };
   },
 });
 

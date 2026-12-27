@@ -402,10 +402,25 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
     // Besides the two mail read policies, a read policy of a table the member catalog lists may read the sealed member (the private tools of #7647 add such rows; the catalog is empty today).
     const catalog = (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.mcp_member_table`)).rows.map((r) => r.table_name);
     const mail = ['ludy_kernel.conversation.conversation_scope_read.r', 'ludy_kernel.conversation_message.conversation_message_scope_read.r'];
-    for (const p of naming.filter((x) => !mail.includes(`${x.t}.${x.n}.${x.cmd}`))) {
+    // Whole-org mcp_company read policies for Wave I1 comment automation (#12845, graduated from Step 0b #12943):
+    // all four must exist as FOR SELECT policies requiring ctx_le_scope and zero mcp_member helpers.
+    const commentCompanyRead = [
+      'ludy_kernel.conversation_comment_log.conversation_comment_log_select.r',
+      'ludy_kernel.conversation_comment_opt_out.conversation_comment_opt_out_select.r',
+      'ludy_kernel.conversation_comment_rule.conversation_comment_rule_select.r',
+      'ludy_kernel.conversation_comment_suggestion.conversation_comment_suggestion_select.r',
+    ];
+    for (const p of naming.filter((x) => !mail.includes(`${x.t}.${x.n}.${x.cmd}`) && !commentCompanyRead.includes(`${x.t}.${x.n}.${x.cmd}`))) {
       expect(catalog, `${p.t}.${p.n} names the member helper and its table is not in the member catalog`).toContain(p.t);
       expect(p.cmd, `${p.t}.${p.n}`).toBe('r');
       expect(p.text, `${p.t}.${p.n} names the company kind`).not.toMatch(/mcp_company/);
+    }
+    const foundCommentCompanyRead = naming.filter((x) => commentCompanyRead.includes(`${x.t}.${x.n}.${x.cmd}`));
+    expect(foundCommentCompanyRead.map((p) => `${p.t}.${p.n}.${p.cmd}`)).toEqual(commentCompanyRead);
+    for (const p of foundCommentCompanyRead) {
+      expect(p.cmd, `${p.t}.${p.n}`).toBe('r');
+      expect(p.text, `${p.t}.${p.n} must require whole-org le_scope`).toMatch(/ctx_le_scope/);
+      expect(p.text, `${p.t}.${p.n} must not reference mcp_member helper`).not.toMatch(/mcp_member|ctx_mcp_member_id|conversation_access_mcp_member/);
     }
     expect(naming.map((p) => `${p.t}.${p.n}.${p.cmd}`).filter((x) => mail.includes(x))).toEqual(mail);
     for (const p of rows.filter((x) => x.cmd !== 'r')) expect(p.text, `${p.t}.${p.n}`).not.toMatch(/mcp_company|mcp_member|ctx_mcp_member_id|conversation_access_mcp_member/);

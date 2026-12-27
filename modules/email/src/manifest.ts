@@ -39,6 +39,23 @@ export const emailManifest = defineModule({
       consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
       // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // Multi-branch visual customer journey definitions, enrollments, and append-only step logs (#13110).
+      journey: columns([
+        'org_id', 'id', 'name', 'description', 'template_key', 'topic_id', 'trigger_kind', 'status',
+        'graph', 'quiet_hours_enabled', 'quiet_start_hour', 'quiet_end_hour',
+        'max_steps_per_enrollment', 'max_sends_per_24h', 'requires_external_approval',
+        'content_hash', 'approved_content_hash', 'approved_by', 'approved_at',
+        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      journey_enrollment: columns([
+        'org_id', 'id', 'journey_id', 'contact_point_id', 'party_id', 'current_node_id',
+        'status', 'exit_reason', 'next_run_at', 'step_count', 'context_snapshot',
+        'enrolled_at', 'completed_at', 'updated_at',
+      ]),
+      journey_step_log: columns([
+        'org_id', 'id', 'journey_id', 'enrollment_id', 'node_id', 'node_type',
+        'step_index', 'outcome', 'next_node_id', 'detail', 'executed_at',
+      ]),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
         'open_tracking_enabled', 'monthly_send_cap', 'api_daily_send_cap',
@@ -189,6 +206,9 @@ export const emailManifest = defineModule({
     { type: 'email.campaign', table: 'campaign', legalEntityScoped: false, audit: 'command' },
     { type: 'email.campaign_approval', table: 'campaign_approval', legalEntityScoped: false, audit: 'command' },
     { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey', table: 'journey', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey_enrollment', table: 'journey_enrollment', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey_step_log', table: 'journey_step_log', legalEntityScoped: false, audit: 'command' },
     { type: 'email.marketing_setting', table: 'marketing_setting', legalEntityScoped: false, audit: 'command' },
     { type: 'email.provider_account', table: 'provider_account', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },

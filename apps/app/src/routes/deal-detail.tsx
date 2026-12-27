@@ -37,7 +37,10 @@ import { DealPropertyRail, safeMailtoHref } from '../components/deal-property-ra
 import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
+import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
+import { RepMailboxTimeline } from '../components/rep-mailbox-timeline.tsx';
+import { RetainerCard } from '../components/retainer-drawer.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, ScreenTitle } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -550,6 +553,17 @@ export function DealDetailPage() {
 
         <div className="min-w-0 flex-1 space-y-4" data-testid="deal-detail-main">
           <div className="space-y-3 empty:hidden" data-testid="deal-detail-ai-summary">
+            <RetainerCard
+              slug={slug ?? ''}
+              dealId={deal.id}
+              dealTitle={deal.title}
+              dealAmount={deal.amount}
+              dealCurrency={deal.currency}
+              stageKind={deal.stageKind}
+              canEdit={canEdit}
+              pipelines={pipelines}
+              allStages={allStages}
+            />
             <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
           </div>
@@ -571,6 +585,16 @@ export function DealDetailPage() {
             </TabsList>
 
             <TabsContent value="overview" className="space-y-4 pt-4">
+              <MeetingMemoryTimelineCard
+                key={`deal-memory-${deal.id}`}
+                slug={slug ?? ''}
+                orgId={org.data?.orgId}
+                orgRole={org.data?.role}
+                orgMembers={org.data?.members}
+                kind="deal"
+                targetId={deal.id}
+              />
+
               <Card className="p-4">
                 <h2 className="mb-3 text-sm font-semibold text-foreground">{t('detail.recentActivityTitle')}</h2>
                 <DealActivityTimeline
@@ -588,6 +612,17 @@ export function DealDetailPage() {
               </Card>
 
               <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-deal-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  contactId={deal.partyId}
+                  contactEmail={partyContact?.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
+
+              <Card className="p-4">
                 <h2 className="mb-2 text-sm font-semibold text-foreground">{t('conversations.title')}</h2>
                 <div className="[&>div]:border-t-0 [&>div]:pt-0 [&>div>p:first-child]:hidden">
                   <DealConversations dealId={deal.id} />
@@ -596,6 +631,16 @@ export function DealDetailPage() {
             </TabsContent>
 
             <TabsContent value="activity" className="space-y-4 pt-4">
+              <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-deal-activity-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  contactId={deal.partyId}
+                  contactEmail={partyContact?.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
               <Card className="p-4">
                 <h2 className="sr-only">{t('detail.tabActivity')}</h2>
                 <DealActivityTimeline

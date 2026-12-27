@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reversed & Voided Voucher Recovery Hub (/$slug/accounting/recovery, Wave 70c, Refs #8127):
+// Reversed & Voided Voucher Recovery Hub (/$slug/accounting/recovery, Wave 70c, Refs #8127, #12876):
 // Lists voided purchase/sales documents and reversed cash/bank/journal vouchers within 1-365 days,
-// with safe 1-click "Recreate as new draft" preserving 100% ledger immutability and human approval.
+// with fail-closed tenant gating, multi-currency decimal.js exposure KPIs, synced exposure/date sort,
+// and safe 1-click "Recreate as new draft" preserving 100% ledger immutability and human approval.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  LyActionDraftContract,
-  VoucherRecoveryFilterKind,
-  VoucherRecoveryItem,
+import {
+  isGlobalPack,
+  type LyActionDraftContract,
+  type VoucherRecoveryFilterKind,
+  type VoucherRecoveryItem,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -27,11 +29,17 @@ import { orpc } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { saveLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
 import {
+  VOUCHER_RECOVERY_SORT_KEYS,
   buildVoucherRecoveryCsv,
   downloadVoucherRecoveryCsv,
   filterVoucherRecoveryItems,
+  normalizeVoucherRecoveryCurrency,
+  sortVoucherRecoveryItems,
+  summarizeVoucherRecoveryExposure,
   voucherRecoveryCsvFilename,
   type VoucherRecoveryCsvLabels,
+  type VoucherRecoveryCurrencyExposure,
+  type VoucherRecoverySortKey,
 } from '../lib/voucher-recovery-csv.ts';
 
 const DAY_WINDOW_OPTIONS = [30, 90, 180, 365] as const;
@@ -77,20 +85,134 @@ function renderStatValue(count: number | undefined, isLoading: boolean, isError:
   return <span className="font-mono tabular-nums">{String(count ?? 0)}</span>;
 }
 
+function renderExposureValue(options: {
+  entries: readonly VoucherRecoveryCurrencyExposure[];
+  locale: 'vi' | 'en';
+  primaryCurrency: string;
+  isLoading: boolean;
+  isError: boolean;
+  currencyCountLabel: (count: number) => string;
+  testIdPrefix: string;
+}) {
+  const { entries, locale, primaryCurrency, isLoading, isError, currencyCountLabel, testIdPrefix } = options;
+  if (isLoading) {
+    return <Skeleton className="h-7 w-28" />;
+  }
+  if (isError) {
+    return (
+      <span
+        className="font-mono text-destructive tabular-nums"
+        data-testid={`${testIdPrefix}-error`}
+      >
+        -
+      </span>
+    );
+  }
+  if (entries.length === 0) {
+    return (
+      <span
+        className="font-mono text-lg font-semibold text-muted-foreground tabular-nums sm:text-xl"
+        data-testid={`${testIdPrefix}-zero`}
+      >
+        {formatMoney('0', locale, primaryCurrency)}
+      </span>
+    );
+  }
+  if (entries.length === 1) {
+    const only = entries[0]!;
+    return (
+      <span
+        className="break-words font-mono text-lg font-semibold text-foreground tabular-nums sm:text-xl"
+        data-testid={`${testIdPrefix}-currency-${only.currency}`}
+      >
+        {formatMoney(only.totalAmount, locale, only.currency)}
+      </span>
+    );
+  }
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+      {entries.map((entry) => (
+        <span
+          key={entry.currency}
+          className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-1.5"
+          data-testid={`${testIdPrefix}-currency-${entry.currency}`}
+        >
+          <Badge variant="outline" className="shrink-0 font-mono text-xs tabular-nums">
+            {entry.currency}
+          </Badge>
+          <span className="break-words font-mono text-base font-semibold text-foreground tabular-nums">
+            {formatMoney(entry.totalAmount, locale, entry.currency)}
+          </span>
+          <span className="text-xs font-normal text-muted-foreground tabular-nums">
+            ({currencyCountLabel(entry.count)})
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function VoucherRecoveryPage() {
   const t = useTranslations('voucherRecovery');
   const f = useFormat();
-  const locale = useLocale();
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const navigate = useNavigate();
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const params = useParams({ strict: false }) as { slug?: string } | undefined;
+  const slug = typeof params?.slug === 'string' ? params.slug.trim() : '';
   const entity = useChosenEntity();
+
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed tenant guard: never query, render, prefill, or export another org's vouchers across a slug switch.
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const primaryCurrency = normalizeVoucherRecoveryCurrency(
+    orgMatchesSlug ? org.data?.baseCurrency : undefined,
+  );
 
   const [days, setDays] = useState<number>(90);
   const [activeKind, setActiveKind] = useState<VoucherRecoveryFilterKind>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<VoucherRecoverySortKey>('newestReversed');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [csvStatus, setCsvStatus] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const searchInputId = useId();
+  const sortSelectId = useId();
+
+  // Synchronous render-time reset on [slug, entity.legalEntityId] so stale filters, sort, copy,
+  // or CSV status never leak across tenant or legal-entity switches.
+  const currentLegalEntityId = entity.legalEntityId ?? '';
+  const [seenScope, setSeenScope] = useState(() => ({
+    slug,
+    legalEntityId: currentLegalEntityId,
+  }));
+  const scopeChanged = seenScope.slug !== slug || seenScope.legalEntityId !== currentLegalEntityId;
+  if (scopeChanged) {
+    setSeenScope({ slug, legalEntityId: currentLegalEntityId });
+    setDays(90);
+    setActiveKind('all');
+    setSearchQuery('');
+    setSortBy('newestReversed');
+    setCopiedId(null);
+    setCsvStatus(null);
+  }
+  const effectiveDays = scopeChanged ? 90 : days;
+  const effectiveActiveKind = scopeChanged ? 'all' : activeKind;
+  const effectiveSearchQuery = scopeChanged ? '' : searchQuery;
+  const effectiveSortBy = scopeChanged ? 'newestReversed' : sortBy;
+  const effectiveCopiedId = scopeChanged ? null : copiedId;
+  const effectiveCsvStatus = scopeChanged ? null : csvStatus;
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+  }, [slug, currentLegalEntityId]);
 
   useEffect(() => {
     return () => {
@@ -102,45 +224,71 @@ export function VoucherRecoveryPage() {
 
   const queryInput = entity.legalEntityId
     ? {
-        days,
+        days: effectiveDays,
         kind: 'all' as const,
         limit: VOUCHER_RECOVERY_QUERY_LIMIT,
         legalEntityId: entity.legalEntityId,
       }
     : {
-        days,
+        days: effectiveDays,
         kind: 'all' as const,
         limit: VOUCHER_RECOVERY_QUERY_LIMIT,
       };
 
+  const queryEnabled = entity.ready && orgMatchesSlug && !scopeChanged;
   const recoveryQuery = useQuery({
     ...orpc.financeRecovery.voidedList.queryOptions({ input: queryInput }),
-    enabled: entity.ready,
+    enabled: queryEnabled,
   });
 
-  const data = recoveryQuery.data;
+  const orgLoadError = !orgMatchesSlug && org.isError;
+  const isWaitingForOrg = !orgMatchesSlug && !orgLoadError;
+  const isErrorState = orgLoadError || (orgMatchesSlug && recoveryQuery.isError);
+  const isLoadingState =
+    !isErrorState &&
+    (isWaitingForOrg || scopeChanged || !entity.ready || (queryEnabled && recoveryQuery.isPending));
+
+  const data = queryEnabled ? recoveryQuery.data : undefined;
   const counts = data?.counts;
   const allItems = useMemo(() => data?.items ?? [], [data?.items]);
   const totalWindowCount = Math.max(counts?.total ?? 0, allItems.length);
   const isExplicitlyTruncated =
-    !recoveryQuery.isLoading && !recoveryQuery.isError && totalWindowCount > allItems.length;
+    !isLoadingState && !isErrorState && totalWindowCount > allItems.length;
   const isAtQueryCap =
-    !recoveryQuery.isLoading &&
-    !recoveryQuery.isError &&
+    !isLoadingState &&
+    !isErrorState &&
     !isExplicitlyTruncated &&
     allItems.length >= VOUCHER_RECOVERY_QUERY_LIMIT;
 
-  const visibleItems = useMemo(
-    () => filterVoucherRecoveryItems(allItems, activeKind, searchQuery),
-    [allItems, activeKind, searchQuery],
+  const hasSearch = effectiveSearchQuery.trim() !== '';
+  const hasActiveFilters = hasSearch || effectiveActiveKind !== 'all';
+
+  const visibleItems = useMemo(() => {
+    const filtered = filterVoucherRecoveryItems(allItems, effectiveActiveKind, effectiveSearchQuery);
+    return sortVoucherRecoveryItems(filtered, effectiveSortBy);
+  }, [allItems, effectiveActiveKind, effectiveSearchQuery, effectiveSortBy]);
+
+  const exposureSummary = useMemo(
+    () =>
+      summarizeVoucherRecoveryExposure(allItems, visibleItems, {
+        primaryCurrency,
+        isFiltered: hasActiveFilters,
+      }),
+    [allItems, visibleItems, primaryCurrency, hasActiveFilters],
   );
 
-  const hasSearch = searchQuery.trim() !== '';
-  const hasActiveFilters = hasSearch || activeKind !== 'all';
-  const canExportCsv = !recoveryQuery.isLoading && !recoveryQuery.isError && visibleItems.length > 0;
+  const canExportCsv =
+    orgMatchesSlug && !scopeChanged && !isLoadingState && !isErrorState && visibleItems.length > 0;
 
   const handleExportCsv = () => {
-    if (!canExportCsv) return;
+    if (!orgMatchesSlug || scopeChanged || isLoadingState || isErrorState) return;
+    const liveSearch = searchInputRef.current ? searchInputRef.current.value : effectiveSearchQuery;
+    const exportItems = sortVoucherRecoveryItems(
+      filterVoucherRecoveryItems(allItems, effectiveActiveKind, liveSearch),
+      effectiveSortBy,
+    );
+    if (exportItems.length === 0) return;
+
     const labels: VoucherRecoveryCsvLabels = {
       headers: {
         reference: t('csv.headers.reference'),
@@ -165,16 +313,20 @@ export function VoucherRecoveryPage() {
         journalVoucher: t('itemKind.journalVoucher'),
       },
     };
-    const csv = buildVoucherRecoveryCsv(visibleItems, labels);
+    const csv = buildVoucherRecoveryCsv(exportItems, labels);
     const filename = voucherRecoveryCsvFilename({
       orgSlug: slug,
-      days,
-      kind: activeKind,
+      days: effectiveDays,
+      kind: effectiveActiveKind,
+      isGlobalPack: isGlobalOrg,
     });
     downloadVoucherRecoveryCsv(filename, csv);
+    setCsvStatus(t('csvExportedStatus', { count: String(exportItems.length) }));
   };
 
   const handleRecreate = (item: VoucherRecoveryItem) => {
+    if (!orgMatchesSlug || scopeChanged) return;
+
     if (item.kind === 'cash_voucher') {
       const note = t('prefillNote', {
         reference: item.reference,
@@ -209,6 +361,20 @@ export function VoucherRecoveryPage() {
     void navigate({ to: '/$slug/journal', params: { slug } });
   };
 
+  const handleRetry = () => {
+    if (orgLoadError) {
+      void org.refetch();
+      return;
+    }
+    void recoveryQuery.refetch();
+  };
+
+  const handleSelectKind = (nextKind: VoucherRecoveryFilterKind) => {
+    if (!orgMatchesSlug) return;
+    setActiveKind(nextKind);
+    setCsvStatus(null);
+  };
+
   const kindLabel = (item: VoucherRecoveryItem): string => {
     if (item.kind === 'document') {
       return item.direction === 'sale' ? t('itemKind.saleDocument') : t('itemKind.purchaseDocument');
@@ -225,15 +391,19 @@ export function VoucherRecoveryPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <label htmlFor="voucher-recovery-days" className="text-xs font-medium text-muted-foreground">
               {t('windowLabel')}
             </label>
             <NativeSelect
               id="voucher-recovery-days"
               className="w-44 [&_select]:min-h-11"
-              value={String(days)}
-              onChange={(event) => setDays(Number(event.target.value))}
+              value={String(effectiveDays)}
+              disabled={!orgMatchesSlug}
+              onChange={(event) => {
+                setDays(Number(event.target.value));
+                setCsvStatus(null);
+              }}
               data-testid="recovery-days-select"
             >
               {DAY_WINDOW_OPTIONS.map((option) => (
@@ -248,6 +418,7 @@ export function VoucherRecoveryPage() {
               size="sm"
               className="min-h-11 max-md:min-h-11"
               disabled={!canExportCsv}
+              aria-label={t('exportCsvAria', { count: String(visibleItems.length) })}
               onClick={handleExportCsv}
               data-testid="recovery-export-csv"
             >
@@ -271,74 +442,175 @@ export function VoucherRecoveryPage() {
 
       <StatStrip columns={4} className="mb-4" data-testid="recovery-stat-strip">
         <StatCard
+          className="min-w-0"
           label={t('stats.total')}
-          value={renderStatValue(counts?.total, recoveryQuery.isLoading, recoveryQuery.isError)}
-          hint={t('stats.windowHint', { days: String(days) })}
-          onClick={() => setActiveKind('all')}
-          active={activeKind === 'all'}
+          value={renderStatValue(counts?.total, isLoadingState, isErrorState)}
+          hint={t('stats.windowHint', { days: String(effectiveDays) })}
+          onClick={() => handleSelectKind('all')}
+          active={effectiveActiveKind === 'all'}
         />
         <StatCard
+          className="min-w-0"
           label={t('stats.document')}
-          value={renderStatValue(counts?.document, recoveryQuery.isLoading, recoveryQuery.isError)}
+          value={renderStatValue(counts?.document, isLoadingState, isErrorState)}
           hint={t('stats.documentHint')}
-          onClick={() => setActiveKind('document')}
-          active={activeKind === 'document'}
+          onClick={() => handleSelectKind('document')}
+          active={effectiveActiveKind === 'document'}
         />
         <StatCard
+          className="min-w-0"
           label={t('stats.cashVoucher')}
-          value={renderStatValue(counts?.cashVoucher, recoveryQuery.isLoading, recoveryQuery.isError)}
+          value={renderStatValue(counts?.cashVoucher, isLoadingState, isErrorState)}
           hint={t('stats.cashVoucherHint')}
-          onClick={() => setActiveKind('cash_voucher')}
-          active={activeKind === 'cash_voucher'}
+          onClick={() => handleSelectKind('cash_voucher')}
+          active={effectiveActiveKind === 'cash_voucher'}
         />
         <StatCard
+          className="min-w-0"
           label={t('stats.journalVoucher')}
-          value={renderStatValue(counts?.journalVoucher, recoveryQuery.isLoading, recoveryQuery.isError)}
+          value={renderStatValue(counts?.journalVoucher, isLoadingState, isErrorState)}
           hint={t('stats.journalVoucherHint')}
-          onClick={() => setActiveKind('journal_voucher')}
-          active={activeKind === 'journal_voucher'}
+          onClick={() => handleSelectKind('journal_voucher')}
+          active={effectiveActiveKind === 'journal_voucher'}
         />
       </StatStrip>
 
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
+      <StatStrip
+        columns={2}
+        className="mb-4 grid-cols-1 sm:grid-cols-2"
+        data-testid="recovery-exposure-strip"
+      >
+        <StatCard
+          className="min-w-0"
+          label={t('exposure.totalLabel')}
+          value={renderExposureValue({
+            entries: exposureSummary.totalByCurrency,
+            locale,
+            primaryCurrency,
+            isLoading: isLoadingState,
+            isError: isErrorState,
+            currencyCountLabel: (count) => t('exposure.currencyCount', { count: String(count) }),
+            testIdPrefix: 'recovery-exposure-total',
+          })}
+          hint={
+            isExplicitlyTruncated
+              ? t('exposure.totalTruncatedHint', {
+                  loaded: String(allItems.length),
+                  total: String(totalWindowCount),
+                })
+              : t('exposure.totalHint', { count: String(exposureSummary.totalCount) })
+          }
+          data-testid="recovery-exposure-total-card"
+        />
+        <StatCard
+          className="min-w-0"
+          label={t('exposure.filteredLabel')}
+          value={renderExposureValue({
+            entries: exposureSummary.filteredByCurrency,
+            locale,
+            primaryCurrency,
+            isLoading: isLoadingState,
+            isError: isErrorState,
+            currencyCountLabel: (count) => t('exposure.currencyCount', { count: String(count) }),
+            testIdPrefix: 'recovery-exposure-filtered',
+          })}
+          hint={
+            hasActiveFilters
+              ? t('exposure.filteredHint', {
+                  shown: String(exposureSummary.filteredCount),
+                  loaded: String(exposureSummary.totalCount),
+                })
+              : t('exposure.filteredAllHint')
+          }
+          data-testid="recovery-exposure-filtered-card"
+        />
+      </StatStrip>
+
+      <div className="mb-4 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <label htmlFor={searchInputId} className="sr-only">
             {t('searchLabel')}
           </label>
           <Input
+            ref={searchInputRef}
             id={searchInputId}
             type="search"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
+            value={effectiveSearchQuery}
+            disabled={!orgMatchesSlug}
+            onChange={(event) => {
+              setSearchQuery(event.target.value);
+              setCsvStatus(null);
+            }}
             placeholder={t('searchPlaceholder')}
-            className="min-h-11 min-w-56 flex-1 max-md:min-h-11"
+            className="min-h-11 w-full min-w-0 basis-full sm:w-auto sm:flex-1 sm:basis-0 sm:min-w-56 max-md:min-h-11"
             data-testid="recovery-search-input"
           />
-          {searchQuery !== '' && (
+          {effectiveSearchQuery !== '' && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="min-h-11 max-md:min-h-11"
-              onClick={() => setSearchQuery('')}
+              onClick={() => {
+                setSearchQuery('');
+                setCsvStatus(null);
+                if (searchInputRef.current) searchInputRef.current.value = '';
+              }}
               data-testid="recovery-search-clear"
             >
               {t('clearSearch')}
             </Button>
           )}
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+            <label
+              htmlFor={sortSelectId}
+              className="whitespace-nowrap text-xs font-medium text-muted-foreground"
+            >
+              {t('sortLabel')}
+            </label>
+            <NativeSelect
+              id={sortSelectId}
+              className="min-w-0 flex-1 sm:w-52 sm:flex-none [&_select]:min-h-11"
+              value={effectiveSortBy}
+              disabled={!orgMatchesSlug}
+              onChange={(event) => {
+                setSortBy(event.target.value as VoucherRecoverySortKey);
+                setCsvStatus(null);
+              }}
+              data-testid="recovery-sort-select"
+            >
+              {VOUCHER_RECOVERY_SORT_KEYS.map((option) => (
+                <NativeSelectOption key={option} value={option}>
+                  {t(`sort.${option}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
         </div>
-        {!recoveryQuery.isLoading && !recoveryQuery.isError && (
-          <p
-            className="text-xs text-muted-foreground tabular-nums"
-            role="status"
-            aria-live="polite"
-            data-testid="recovery-result-count"
-          >
-            {t('resultCount', {
-              shown: String(visibleItems.length),
-              total: String(totalWindowCount),
-            })}
-          </p>
+        {!isLoadingState && !isErrorState && (
+          <div className="flex flex-col items-start gap-0.5 lg:items-end">
+            <p
+              className="text-xs text-muted-foreground tabular-nums"
+              role="status"
+              aria-live="polite"
+              data-testid="recovery-result-count"
+            >
+              {t('resultCount', {
+                shown: String(visibleItems.length),
+                total: String(totalWindowCount),
+              })}
+            </p>
+            {effectiveCsvStatus && (
+              <p
+                className="text-xs text-muted-foreground tabular-nums"
+                role="status"
+                aria-live="polite"
+                data-testid="recovery-csv-status"
+              >
+                {effectiveCsvStatus}
+              </p>
+            )}
+          </div>
         )}
       </div>
 
@@ -357,8 +629,8 @@ export function VoucherRecoveryPage() {
 
       <Tabs
         className="gap-4"
-        value={activeKind}
-        onValueChange={(value) => setActiveKind(value as VoucherRecoveryFilterKind)}
+        value={effectiveActiveKind}
+        onValueChange={(value) => handleSelectKind(value as VoucherRecoveryFilterKind)}
       >
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList
@@ -368,7 +640,7 @@ export function VoucherRecoveryPage() {
             data-testid="recovery-kind-tabs"
           >
             {FILTER_TABS.map((tab) => {
-              const isSelected = activeKind === tab;
+              const isSelected = effectiveActiveKind === tab;
               const tabCount =
                 tab === 'all'
                   ? counts?.total
@@ -390,7 +662,7 @@ export function VoucherRecoveryPage() {
                     variant={isSelected ? 'secondary' : 'outline'}
                     className="tabular-nums"
                   >
-                    {recoveryQuery.isError ? '-' : String(tabCount ?? 0)}
+                    {isErrorState ? '-' : String(tabCount ?? 0)}
                   </Badge>
                 </TabsTrigger>
               );
@@ -400,23 +672,25 @@ export function VoucherRecoveryPage() {
 
         {FILTER_TABS.map((tab) => (
           <TabsContent key={tab} value={tab} className="accounting-entry-reveal">
-            {tab !== activeKind ? null : recoveryQuery.isError ? (
+            {tab !== effectiveActiveKind ? null : isErrorState ? (
               <Card className="accounting-panel-reveal border-destructive/40 bg-destructive/5 p-5" data-testid="recovery-error-state">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm text-destructive">{t('errorLoading')}</p>
+                  <p className="text-sm text-destructive">
+                    {orgLoadError ? t('errorLoadingOrg') : t('errorLoading')}
+                  </p>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     className="min-h-11"
-                    onClick={() => void recoveryQuery.refetch()}
+                    onClick={handleRetry}
                     data-testid="recovery-retry-btn"
                   >
                     {t('retryAction')}
                   </Button>
                 </div>
               </Card>
-            ) : recoveryQuery.isLoading ? (
+            ) : isLoadingState ? (
               <div className="space-y-3" data-testid="recovery-loading-state" aria-busy="true">
                 <Skeleton className="h-24 w-full rounded-lg" />
                 <Skeleton className="h-24 w-full rounded-lg" />
@@ -438,6 +712,8 @@ export function VoucherRecoveryPage() {
                       onClick={() => {
                         setSearchQuery('');
                         setActiveKind('all');
+                        setCsvStatus(null);
+                        if (searchInputRef.current) searchInputRef.current.value = '';
                       }}
                       data-testid="recovery-clear-filters"
                     >
@@ -449,87 +725,103 @@ export function VoucherRecoveryPage() {
                 <div className="accounting-panel-reveal">
                   <Empty
                     title={t('empty.title')}
-                    hint={t('empty.description', { days: String(days) })}
+                    hint={t('empty.description', { days: String(effectiveDays) })}
                   />
                 </div>
               )
             ) : (
               <div className="accounting-table-region space-y-3" data-testid="recovery-items-list">
-                {visibleItems.map((item) => (
-                  <Card
-                    key={`${item.kind}-${item.id}-${item.reversalEntryId}`}
-                    className="p-4"
-                    data-testid={`recovery-item-${item.kind}-${item.id}`}
-                  >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="outline">{kindLabel(item)}</Badge>
-                          <span className="font-mono text-sm font-semibold text-foreground">
-                            {item.reference || item.id.slice(0, 8)}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {t('voucherDateLabel', { date: f.date(item.voucherDate) })}
-                          </span>
-                          <Badge variant="secondary" className="tabular-nums">
-                            {t('reversedDateBadge', { date: f.date(item.reversedDate) })}
-                          </Badge>
+                {visibleItems.map((item) => {
+                  const displayReference = item.reference || item.id.slice(0, 8);
+                  const isCopied = effectiveCopiedId === item.id;
+                  return (
+                    <Card
+                      key={`${item.kind}-${item.id}-${item.reversalEntryId}`}
+                      className="p-4"
+                      data-testid={`recovery-item-${item.kind}-${item.id}`}
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="outline">{kindLabel(item)}</Badge>
+                            <span className="break-words font-mono text-sm font-semibold text-foreground">
+                              {displayReference}
+                            </span>
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {t('voucherDateLabel', { date: f.date(item.voucherDate) })}
+                            </span>
+                            <Badge variant="secondary" className="tabular-nums">
+                              {t('reversedDateBadge', { date: f.date(item.reversedDate) })}
+                            </Badge>
+                          </div>
+
+                          {item.partyName && (
+                            <p className="break-words text-sm font-medium text-foreground">
+                              {item.partyName}
+                            </p>
+                          )}
+
+                          {item.originalMemo && (
+                            <p className="break-words text-xs text-muted-foreground">
+                              <span className="font-medium text-foreground">{t('originalMemoLabel')}:</span>{' '}
+                              {item.originalMemo}
+                            </p>
+                          )}
+
+                          {item.reason && (
+                            <p className="break-words text-xs text-muted-foreground">
+                              <span className="font-medium text-foreground">{t('reasonLabel')}:</span>{' '}
+                              {item.reason}
+                            </p>
+                          )}
                         </div>
 
-                        {item.partyName && (
-                          <p className="text-sm font-medium text-foreground">{item.partyName}</p>
-                        )}
+                        <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+                          <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+                            {formatMoney(
+                              item.amount,
+                              locale,
+                              normalizeVoucherRecoveryCurrency(item.currency, primaryCurrency),
+                            )}
+                          </span>
 
-                        {item.originalMemo && (
-                          <p className="text-xs text-muted-foreground">
-                            <span className="font-medium text-foreground">{t('originalMemoLabel')}:</span>{' '}
-                            {item.originalMemo}
-                          </p>
-                        )}
-
-                        {item.reason && (
-                          <p className="text-xs text-muted-foreground">
-                            <span className="font-medium text-foreground">{t('reasonLabel')}:</span>{' '}
-                            {item.reason}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
-                        <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                          {formatMoney(item.amount, locale, item.currency)}
-                        </span>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link
-                            to="/$slug/journal"
-                            params={{ slug }}
-                            {...(ISO_DATE_RE.test(item.reversedDate)
-                              ? { search: { from: item.reversedDate, to: item.reversedDate } }
-                              : {})}
-                            {...(item.reversalEntryId ? { hash: `entry-${item.reversalEntryId}` } : {})}
-                            aria-label={t('inspectLedgerAria', {
-                              reference: item.reference || item.id.slice(0, 8),
-                            })}
-                            className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            data-testid={`recovery-inspect-${item.id}`}
-                          >
-                            {t('inspectLedgerAction')}
-                          </Link>
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="min-h-11"
-                            onClick={() => handleRecreate(item)}
-                            data-testid={`recovery-recreate-${item.id}`}
-                          >
-                            {copiedId === item.id ? t('recreateCopied') : t('recreateAction')}
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              to="/$slug/journal"
+                              params={{ slug }}
+                              {...(ISO_DATE_RE.test(item.reversedDate)
+                                ? { search: { from: item.reversedDate, to: item.reversedDate } }
+                                : {})}
+                              {...(item.reversalEntryId ? { hash: `entry-${item.reversalEntryId}` } : {})}
+                              aria-label={t('inspectLedgerAria', {
+                                reference: displayReference,
+                              })}
+                              className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              data-testid={`recovery-inspect-${item.id}`}
+                            >
+                              {t('inspectLedgerAction')}
+                            </Link>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11"
+                              disabled={!orgMatchesSlug}
+                              aria-label={
+                                isCopied
+                                  ? t('recreateCopiedAria', { reference: displayReference })
+                                  : t('recreateAria', { reference: displayReference })
+                              }
+                              onClick={() => handleRecreate(item)}
+                              data-testid={`recovery-recreate-${item.id}`}
+                            >
+                              {isCopied ? t('recreateCopied') : t('recreateAction')}
+                            </Button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </Card>
-                ))}
+                    </Card>
+                  );
+                })}
               </div>
             )}
           </TabsContent>

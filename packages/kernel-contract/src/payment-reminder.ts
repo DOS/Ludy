@@ -14,10 +14,48 @@ export const PAYMENT_REMINDER_CUSTOMERS_MAX = 200;
 export const zNoticeLevel = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export const zReminderStage = z.enum(['pre_due_3d', 'due', 'overdue']);
 export type ReminderStage = z.infer<typeof zReminderStage>;
+export const zCadenceStage = z.enum(['upcoming_3d', 'overdue_7d', 'overdue_30d']);
+export type CadenceStage = z.infer<typeof zCadenceStage>;
 export const zReminderChannel = z.enum(['email', 'zalo_oa']);
 export type ReminderChannel = z.infer<typeof zReminderChannel>;
 export const zPreDueDays = z.number().int().min(1).max(14);
 export const zReminderLang = z.enum(['vi', 'en']);
+
+export const zReminderRecurringTemplate = z.object({
+  id: zId,
+  label: z.string(),
+  frequency: z.string(),
+  dayOfMonth: z.number().int(),
+});
+export type ReminderRecurringTemplate = z.infer<typeof zReminderRecurringTemplate>;
+
+export const zReminderCollectionSnippet = z.object({
+  paymentUrl: z.string().nullable(),
+  vaBankCode: z.string().nullable(),
+  vaAccountNumber: z.string().nullable(),
+  vaAccountName: z.string().nullable(),
+  text: z.string(),
+});
+export type ReminderCollectionSnippet = z.infer<typeof zReminderCollectionSnippet>;
+
+export const zCadenceStageSummary = z.object({
+  stage: zCadenceStage,
+  count: z.number().int(),
+  total: z.string(),
+  partyIds: z.array(zId),
+  recurringCount: z.number().int(),
+  readySnippetCount: z.number().int(),
+});
+export type CadenceStageSummary = z.infer<typeof zCadenceStageSummary>;
+
+export const zCadenceSummary = z.object({
+  upcoming_3d: zCadenceStageSummary,
+  overdue_7d: zCadenceStageSummary,
+  overdue_30d: zCadenceStageSummary,
+  totalCount: z.number().int(),
+  totalAmount: z.string(),
+});
+export type CadenceSummary = z.infer<typeof zCadenceSummary>;
 
 // The last reminder sent to the customer, and the notice level it was at.
 export const zLastReminder = z.object({
@@ -51,6 +89,10 @@ export const zPaymentReminderCustomer = z.object({
   noticeLevel: zNoticeLevel.nullable().optional(),
   zaloAvailable: z.boolean().optional(),
   zaloUnavailableReason: z.string().nullable().optional(),
+  // Multi-stage cadence bucketing, recurring invoice template linkage, and ready Tingee snippet (#13047, Wave 28-1).
+  cadenceStage: zCadenceStage.nullable().optional(),
+  recurringTemplate: zReminderRecurringTemplate.nullable().optional(),
+  collectionSnippet: zReminderCollectionSnippet.nullable().optional(),
 });
 export type PaymentReminderCustomer = z.infer<typeof zPaymentReminderCustomer>;
 
@@ -90,6 +132,8 @@ export const zPaymentReminderList = z.object({
       overdue: z.number().int(),
     })
     .optional(),
+  // Deterministic 3-stage cadence advisor summary (#13047, Wave 28-1).
+  cadenceSummary: zCadenceSummary.optional(),
 });
 export type PaymentReminderList = z.infer<typeof zPaymentReminderList>;
 
@@ -159,6 +203,10 @@ export const zPaymentReminderDraft = z.object({
   defaultChannel: zReminderChannel.optional(),
   zaloAvailable: z.boolean().optional(),
   zaloUnavailableReason: z.string().nullable().optional(),
+  // Multi-stage cadence bucketing, recurring invoice template linkage, and ready Tingee snippet (#13047, Wave 28-1).
+  cadenceStage: zCadenceStage.nullable().optional(),
+  recurringTemplate: zReminderRecurringTemplate.nullable().optional(),
+  collectionSnippet: zReminderCollectionSnippet.nullable().optional(),
 });
 export type PaymentReminderDraft = z.infer<typeof zPaymentReminderDraft>;
 

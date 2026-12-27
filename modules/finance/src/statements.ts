@@ -23,10 +23,12 @@ import {
   STATEMENT_DRILLDOWN_LIMIT_MAX,
   STATEMENT_DRILLDOWN_MAX_SPAN_DAYS,
   isInternationalRegime,
+  zCashBasisPnlInput,
   zId,
   zLedgerPeriod,
   zStatementLineDrilldownInput,
   type AccountingRegime,
+  type CashBasisPnl,
   type InternationalAccountingRegime,
   type InternationalStatementsPayload,
   type IntlReportLineOut,
@@ -54,11 +56,13 @@ import {
   type CashFlowEntry,
 } from './domain/b03-cash-flow.ts';
 import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
+import { buildAccrualToCashBridge, buildCashBasisPnl } from './domain/cash-basis-pnl.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import {
   buildInternationalBalanceSheet,
   buildInternationalCashFlowDirect,
   buildInternationalIncomeStatement,
+  resolveInternationalStatementLine,
   trialBalanceFromEntries,
   type InternationalBalanceSheet,
   type InternationalCashFlowDirect,
@@ -83,7 +87,7 @@ import {
   type RawAccountBalanceRow,
 } from './domain/statement-variance.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
-import { b01For, b02LinesFor, type StatementsRegime } from './domain/tt99-reports.ts';
+import { b01For, b02LinesFor, B02_ROLES, type StatementsRegime } from './domain/tt99-reports.ts';
 import { effectiveBooksRegime, hasMixedChartSpans, statementsBooks } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -390,8 +394,9 @@ export function balances(
           selectFrom('ludy_finance.journal_line as c')
             .select(sql<number>`1`.as('one'))
             .whereRef('c.org_id', '=', 'j.org_id')
+            .whereRef('c.legal_entity_id', '=', 'j.legal_entity_id')
             .whereRef('c.entry_id', '=', 'j.id')
-            .where('c.account_code', 'like', `${closingAccount}%`),
+            .where(prefixConditionSql(sql.ref('c.account_code'), closingAccount)),
         ),
       ),
     );
@@ -414,7 +419,7 @@ export function balances(
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
-type RawCashLine = [string, boolean, string, string, string, boolean?];
+export type RawCashLine = [string, boolean, string, string, string, boolean?];
 type RawB09Row = { account_code: string; party_id: string | null; debit: string | null; credit: string | null };
 type RawB09Party = { id: string; name: string; tax_code: string | null };
 
@@ -431,7 +436,7 @@ interface SnapshotResult {
 
 const emptySplit = (): Record<Part, BalanceRow[]> => ({ b01: [], b02: [], start: [], last_year: [], previous: [] });
 
-function groupCashEntries(raw: ReadonlyArray<RawCashLine>): IntlCashFlowEntry[] {
+export function groupCashEntries(raw: ReadonlyArray<RawCashLine>): IntlCashFlowEntry[] {
   const byId = new Map<string, { entryId: string; reversal: boolean; fxRevaluation?: boolean; lines: CashFlowEntry['lines'][number][] }>();
   for (const [entryId, reversal, accountCode, debit, credit, fxRevaluation] of raw) {
     let entry = byId.get(entryId);
@@ -495,7 +500,7 @@ const cashOpeningSql = (
     AND ${prefixDisjunctionSql(sql.ref('l.account_code'), cashPrefixes)}
 )`;
 
-const cashEntriesSql = (
+export const cashEntriesSql = (
   ctx: QueryContext,
   legalEntityId: string,
   from: string,
@@ -1175,10 +1180,22 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
       lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
       previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime, bookCurrency),
     };
+    const variance = buildStatementsVariance({
+      regime,
+      bookCurrency,
+      b01Lines: body.b01.lines,
+      b01StartOfYearAmounts: comparison.startOfYear?.amounts ?? null,
+      b02Lines: body.b02.lines,
+      b02LastYearAmounts: comparison.lastYear?.amounts ?? null,
+      b02PreviousAmounts: comparison.previous?.amounts ?? null,
+      b03Lines: body.b03?.lines,
+      b03LastYearAmounts: body.b03?.lastYear?.amounts ?? null,
+    });
     return {
       ...body,
       ...(unit ? { unit } : {}),
       comparison,
+      variance,
     };
   }
   const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup!);
@@ -1189,6 +1206,7 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
   };
   const variance = buildStatementsVariance({
     regime,
+    bookCurrency,
     b01Lines: body.b01.lines,
     b01StartOfYearAmounts: comparison.startOfYear?.amounts ?? null,
     b02Lines: body.b02.lines,
@@ -1925,6 +1943,208 @@ async function queryB03Drilldown(
   };
 }
 
+async function queryInternationalStatementDrilldown(
+  ctx: QueryContext,
+  legalEntityId: string,
+  regime: InternationalAccountingRegime,
+  statement: 'b01' | 'b02',
+  lineCode: string,
+  fromDate: string,
+  toDate: string,
+  compareFromDate: string | null,
+  compareToDate: string | null,
+  effectiveLimit: number,
+): Promise<StatementLineDrilldown> {
+  const resolved = resolveInternationalStatementLine(regime, statement, lineCode);
+  if (!resolved) {
+    throw new DomainError('NOT_FOUND', 404, 'Statement line not found');
+  }
+
+  const rules: readonly ExpandedAccountRule[] = resolved.rules;
+  const prefixes = collectDisjointPrefixes(rules);
+  const hasComparison =
+    statement === 'b01' ? compareToDate !== null : compareFromDate !== null && compareToDate !== null;
+  if (prefixes.length === 0) {
+    return {
+      legalEntityId,
+      regime,
+      statement,
+      lineCode: resolved.code,
+      lineLabel: resolved.labelEn,
+      fromDate,
+      toDate,
+      compareFromDate,
+      compareToDate,
+      lineTotal: {
+        current: '0',
+        prior: hasComparison ? '0' : null,
+        deltaVnd: hasComparison ? '0' : null,
+        deltaPct: null,
+        direction: hasComparison ? 'flat' : null,
+      },
+      accounts: [],
+      vouchers: [],
+      truncated: false,
+    };
+  }
+
+  const closingAccount = accountFor(regime, 'pnl_summary');
+
+  // Single READ COMMITTED snapshot for balances + top contributing vouchers.
+  const currentBalQuery =
+    statement === 'b01'
+      ? balances(ctx, legalEntityId, null, toDate, false, prefixes, undefined, regime)
+      : balances(ctx, legalEntityId, fromDate, toDate, true, prefixes, undefined, regime);
+
+  let balUnion = currentBalQuery.select(sql.lit('current').as('part'));
+  if (hasComparison && compareToDate !== null) {
+    const priorBalQuery =
+      statement === 'b01'
+        ? balances(ctx, legalEntityId, null, compareToDate, false, prefixes, undefined, regime)
+        : balances(ctx, legalEntityId, compareFromDate, compareToDate, true, prefixes, undefined, regime);
+    balUnion = balUnion.unionAll(priorBalQuery.select(sql.lit('prior').as('part')));
+  }
+
+  const lineImpactExpr = sql.join(
+    rules.map((rule) => ruleLineImpactSql(statement, rule)),
+    sql` + `,
+  );
+  const needsByPartyDup =
+    statement === 'b01' &&
+    rules.some((rule) => rule.byParty === true && (rule.take === 'debit' || rule.take === 'credit'));
+  const closingExcludeSql =
+    statement === 'b02'
+      ? sql`AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line AS cl
+          WHERE cl.org_id = j.org_id
+            AND cl.legal_entity_id = j.legal_entity_id
+            AND cl.entry_id = j.id
+            AND ${prefixConditionSql(sql.ref('cl.account_code'), closingAccount)}
+        )`
+      : sql``;
+
+  // Stage 1: compute line_impact once per journal_line and rank the top effectiveLimit + 1 entries
+  // without touching metadata tables.
+  const scoredLinesSql = sql`
+    SELECT
+      j.id,
+      j.entry_date,
+      j.description,
+      j.source_type,
+      j.source_id,
+      (j.reverses_entry_id IS NOT NULL) AS reversal,
+      l.account_code,
+      l.party_id,
+      (${lineImpactExpr}) AS line_impact
+    FROM ludy_finance.journal_entry AS j
+    INNER JOIN ludy_finance.journal_line AS l
+      ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+    ${needsByPartyDup ? sql`LEFT JOIN ludy_kernel.party AS lp_raw ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id` : sql``}
+    WHERE j.org_id = ${ctx.orgId}::uuid
+      AND j.legal_entity_id = ${legalEntityId}::uuid
+      AND l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${legalEntityId}::uuid
+      AND j.entry_date >= ${fromDate}::date
+      AND j.entry_date <= ${toDate}::date
+      AND ${prefixDisjunctionSql(sql.ref('l.account_code'), prefixes)}
+      ${closingExcludeSql}
+  `;
+
+  const rankedEntriesSql = sql`
+    SELECT
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal,
+      ARRAY_AGG(DISTINCT sl.account_code ORDER BY sl.account_code) FILTER (WHERE sl.line_impact <> 0) AS account_codes,
+      ARRAY_AGG(DISTINCT sl.party_id) FILTER (WHERE sl.party_id IS NOT NULL) AS line_party_ids,
+      SUM(sl.line_impact) AS amount_num
+    FROM scored_lines AS sl
+    GROUP BY
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal
+    HAVING SUM(sl.line_impact) <> 0
+    ORDER BY pg_catalog.abs(SUM(sl.line_impact)) DESC, sl.entry_date DESC, sl.id DESC
+    LIMIT ${effectiveLimit + 1}
+  `;
+
+  // Stage 2: run the metadata LEFT JOINs strictly on the <= effectiveLimit + 1 winning rows.
+  const topVouchersSql = enrichRankedDrilldownVouchersSql(ctx, legalEntityId, 'ranked_entries');
+
+  interface IntlDrilldownSnapshotRow {
+    balances: Array<BalanceRow & { part: string }>;
+    vouchers: DrilldownVoucherRow[];
+  }
+
+  const [{ rows }, chart] = await Promise.all([
+    sql<IntlDrilldownSnapshotRow>`
+      WITH bal AS (${balUnion}),
+      cur_party_net AS (
+        SELECT b.account_code, b.party_id, COALESCE(SUM(b.debit - b.credit), 0::numeric) AS net
+        FROM bal AS b
+        WHERE b.part = 'current'
+        GROUP BY b.account_code, b.party_id
+      ),
+      scored_lines AS MATERIALIZED (${scoredLinesSql}),
+      ranked_entries AS (${rankedEntriesSql}),
+      top_vouchers AS (${topVouchersSql})
+      SELECT
+        (SELECT coalesce(json_agg(json_build_object(
+          'part', b.part,
+          'account_code', b.account_code,
+          'party_id', b.party_id,
+          'reversal', b.reversal,
+          'debit', b.debit::text,
+          'credit', b.credit::text
+        ) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
+        (SELECT coalesce(json_agg(row_to_json(v) ORDER BY pg_catalog.abs(v.amount_vnd::numeric) DESC, v.entry_date DESC, v.entry_id DESC), '[]'::json) FROM top_vouchers AS v) AS vouchers
+    `.execute(ctx.trx),
+    chartAccounts(ctx, undefined, { legalEntityId, date: toDate }),
+  ]);
+
+  const snap = rows[0];
+  if (!snap) throw new Error('the international statement drilldown snapshot returned no row');
+
+  const byPart = new Map<string, BalanceRow[]>();
+  for (const { part, ...row } of snap.balances ?? []) {
+    const list = byPart.get(part) ?? [];
+    list.push(row);
+    byPart.set(part, list);
+  }
+
+  const currentMap = evaluateRulesByAccount(statement, rules, toRawAccountRows(byPart.get('current') ?? []));
+  const priorMap = hasComparison
+    ? evaluateRulesByAccount(statement, rules, toRawAccountRows(byPart.get('prior') ?? []))
+    : null;
+
+  const { accounts, lineTotal } = buildDrilldownAccounts(currentMap, priorMap, chart);
+  const rawVouchers = snap.vouchers ?? [];
+  const truncated = rawVouchers.length > effectiveLimit;
+  const vouchers = rawVouchers.slice(0, effectiveLimit).map(mapVoucherRow);
+
+  return {
+    legalEntityId,
+    regime,
+    statement,
+    lineCode: resolved.code,
+    lineLabel: resolved.labelEn,
+    fromDate,
+    toDate,
+    compareFromDate,
+    compareToDate,
+    lineTotal,
+    accounts,
+    vouchers,
+    truncated,
+  };
+}
+
 export const statementLineDrilldownQuery = defineQuery({
   name: 'finance.statement.line_drilldown',
   input: zStatementLineDrilldownInput,
@@ -1968,7 +2188,25 @@ export const statementLineDrilldownQuery = defineQuery({
     const effectiveLimit = Math.min(input.limit ?? STATEMENT_DRILLDOWN_LIMIT_DEFAULT, STATEMENT_DRILLDOWN_LIMIT_MAX);
     const eff = await effectiveBooksRegime(ctx, legalEntityId, input.toDate);
     if (isInternationalRegime(eff.regime)) {
-      throw new DomainError('INVALID', 422, 'Statement line drilldown is currently supported for Vietnam TT133 and TT99 statements only');
+      if (input.statement === 'b03') {
+        throw new DomainError(
+          'INVALID',
+          422,
+          'Statement line drilldown for international standards currently supports Balance Sheet (b01) and Income Statement (b02) lines only',
+        );
+      }
+      return queryInternationalStatementDrilldown(
+        ctx,
+        legalEntityId,
+        eff.regime,
+        input.statement,
+        input.lineCode,
+        input.fromDate,
+        input.toDate,
+        compareFromDate,
+        compareToDate,
+        effectiveLimit,
+      );
     }
     const spans = [
       { from: input.fromDate, to: input.toDate },
@@ -2017,6 +2255,147 @@ export const statementsPeriodQuery = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn tháng kết thúc năm tài chính');
     }
     return comparedStatements(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.fiscalYearEndMonth);
+  },
+});
+
+function dayBeforeIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
+  const prev = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+}
+
+function sumNetBalance(rows: ReadonlyArray<BalanceRow>, side: 'debit' | 'credit'): string {
+  let total = money(0);
+  for (const r of rows) {
+    const d = parseDecimal(r.debit ?? '0');
+    const c = parseDecimal(r.credit ?? '0');
+    total = total.plus(side === 'debit' ? d.minus(c) : c.minus(d));
+  }
+  return canonical(total);
+}
+
+export const cashBasisPnlQuery = defineQuery({
+  name: 'finance.statements.cash_basis_pnl',
+  input: zCashBasisPnlInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<CashBasisPnl> => {
+    const [legalEntityId, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
+    const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+    const period = ledgerPeriod(input.period, fyEndMonth);
+    const spans = [{ from: period.from, to: period.to }];
+    const eff = await effectiveBooksRegime(ctx, legalEntityId, period.to);
+    const isIntl = isInternationalRegime(eff.regime);
+    const books = isIntl
+      ? { regime: eff.regime, mixedCharts: await hasMixedChartSpans(ctx, legalEntityId, eff.regime, spans) }
+      : await statementsBooks(ctx, legalEntityId, period.to, spans);
+    const regime = books.regime;
+    const tagTouches521 = regime === 'tt99';
+    const cashPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [
+          accountFor(regime, 'cash_on_hand'),
+          accountFor(regime, 'bank_account'),
+          accountFor(regime, 'cash_in_transit'),
+        ]
+      : regime === 'tt99'
+        ? ['111', '112', '113']
+        : ['111', '112'];
+    const arPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : '131';
+    const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
+    const depPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [accountFor(regime, 'accumulated_depreciation'), accountFor(regime, 'accumulated_amortization')]
+      : ['214'];
+    const depExcludeDisposalPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [accountFor(regime, 'fixed_assets'), accountFor(regime, 'intangible_assets')]
+      : ['211', '213', '217'];
+    const openDate = dayBeforeIso(period.from);
+
+    const balQuery = b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521, regime)
+      .select(sql.lit('b02').as('part'))
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, openDate, false, [arPrefix], undefined, regime))
+          .select(sql.lit('ar_open').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false, [arPrefix], undefined, regime))
+          .select(sql.lit('ar_close').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, openDate, false, [apPrefix], undefined, regime))
+          .select(sql.lit('ap_open').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false, [apPrefix], undefined, regime))
+          .select(sql.lit('ap_close').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, period.from, period.to, true, depPrefixes, depExcludeDisposalPrefixes, regime))
+          .select(sql.lit('dep').as('part')),
+      );
+
+    interface CashPnlSnapshotRow {
+      balances: Array<BalanceRow & { part: string }>;
+      cash_lines: RawCashLine[];
+    }
+    const { rows } = await sql<CashPnlSnapshotRow>`
+      WITH bal AS (${balQuery})
+      SELECT
+        (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text, 'touches_521', b.touches_521)), '[]'::json) FROM bal AS b) AS balances,
+        ${cashEntriesSql(ctx, legalEntityId, period.from, period.to, cashPrefixes)} AS cash_lines
+    `.execute(ctx.trx);
+
+    const row = rows[0];
+    if (!row) throw new Error('the cash-basis P&L snapshot returned no row');
+    const byPart: Record<string, BalanceRow[]> = {};
+    for (const { part, ...b } of row.balances) (byPart[part] ??= []).push(b);
+
+    let accrualNetProfit: string;
+    if (isInternationalRegime(regime)) {
+      const tb = trialBalanceFromEntries(asEntries(byPart.b02 ?? [], period.from, legalEntityId, bookCurrency), {
+        legalEntityId,
+        from: period.from,
+        to: period.to,
+        bookCurrency,
+        excludeAccountPrefixes: [accountFor(regime, 'pnl_summary')],
+      });
+      accrualNetProfit = buildInternationalIncomeStatement(regime, tb, { currency: bookCurrency }).profitBeforeTax;
+    } else {
+      const b02 = buildB02(
+        asEntries(byPart.b02 ?? [], period.from, legalEntityId, bookCurrency),
+        legalEntityId,
+        period.from,
+        period.to,
+        bookCurrency,
+        b02LinesFor(regime),
+      );
+      const profitCode = B02_ROLES[regime].profit;
+      accrualNetProfit = b02.lines.find((l) => l.code === profitCode)?.amount ?? '0';
+    }
+
+    const cashPnl = buildCashBasisPnl(groupCashEntries(row.cash_lines ?? []), regime, bookCurrency);
+    const bridge = buildAccrualToCashBridge({
+      regime,
+      accrualNetProfit,
+      cashNetOperatingProfit: cashPnl.cashNetOperatingProfit,
+      arOpening: sumNetBalance(byPart.ar_open ?? [], 'debit'),
+      arClosing: sumNetBalance(byPart.ar_close ?? [], 'debit'),
+      apOpening: sumNetBalance(byPart.ap_open ?? [], 'credit'),
+      apClosing: sumNetBalance(byPart.ap_close ?? [], 'credit'),
+      depreciationPeriod: sumNetBalance(byPart.dep ?? [], 'credit'),
+    });
+
+    return {
+      period: period.period,
+      from: period.from,
+      to: period.to,
+      regime,
+      currency: bookCurrency,
+      ...cashPnl,
+      bridge,
+      ...(books.mixedCharts ? { mixedCharts: true } : {}),
+    };
   },
 });
 

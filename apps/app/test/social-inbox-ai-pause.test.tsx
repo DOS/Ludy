@@ -123,6 +123,9 @@ vi.mock('../src/components/conversation-email-address.tsx', () => ({
   EmailAddressChip: ({ address }: { address?: string | null }) =>
     address ? <div data-testid="inbox-forward-address">{address}</div> : null,
 }));
+vi.mock('../src/components/web-chat-widget-card.tsx', () => ({
+  WebChatWidgetCard: () => <div data-testid="inbox-web-chat-widget-stub" />,
+}));
 
 const trackProps = <T extends object>(obj: T): T =>
   new Proxy(obj, {

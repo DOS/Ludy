@@ -752,7 +752,7 @@ export class S3BlobStore implements BlobStore {
   }
 
   private isStaleOrgDedupe(key: string, lastModified: Date | undefined): boolean {
-    return key.startsWith('org/') && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
+    return (key.startsWith('org/') || key.startsWith('coworker/')) && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
   }
 
   private async finishPut(

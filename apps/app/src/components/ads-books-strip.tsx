@@ -17,7 +17,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdsBankLines } from './ads-bank-lines.tsx';
 import { AdsPlatformInvoices } from './ads-platform-invoices.tsx';
 import { DataTable, TableSkeleton } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { DOCUMENTS_LIST_LIMIT, AD_PLATFORM_SELLER_NAMES, booksDifference, booksExpense, booksMonths, documentCounts, documentsRange, errorCode } from '../lib/ads.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -89,9 +89,9 @@ function BooksTable({
                 {monthLabel(row.month)}
                 {row.month === todayMonth && <span className="ml-2 text-xs text-subtle-foreground">{t('books.monthOpen')}</span>}
               </TableCell>
-              <TableCell className="text-right text-foreground tabular-nums">{f.money(row.spend, 'VND')}</TableCell>
-              <TableCell className="text-right text-foreground tabular-nums">{f.money(books, 'VND')}</TableCell>
-              <TableCell className={`text-right tabular-nums ${isZeroAmount(difference) ? 'text-muted-foreground' : 'font-medium text-foreground'}`}>{f.money(difference, 'VND')}</TableCell>
+              <TableCell className="text-right text-foreground tabular-nums">{f.money(row.spend)}</TableCell>
+              <TableCell className="text-right text-foreground tabular-nums">{f.money(books)}</TableCell>
+              <TableCell className={`text-right tabular-nums ${isZeroAmount(difference) ? 'text-muted-foreground' : 'font-medium text-foreground'}`}>{f.money(difference)}</TableCell>
               {range && (
                 <TableCell className="text-foreground">
                   {documents.isPending ? (
@@ -150,6 +150,7 @@ export function AdsBooksStrip({
 }) {
   const t = useTranslations('ads');
   const headingId = useId();
+  const book = useOrgCurrency();
   if (!financeOn) return null;
   const code = account.expenseAccountCode;
   const rows = booksMonths(months);
@@ -160,8 +161,8 @@ export function AdsBooksStrip({
       </h2>
       {code === null ? (
         <p className="text-sm text-muted-foreground">{t('books.noCode')}</p>
-      ) : account.currency !== 'VND' ? (
-        <p className="text-sm text-muted-foreground">{t('books.notVnd', { currency: account.currency ?? '' })}</p>
+      ) : account.currency !== book ? (
+        <p className="text-sm text-muted-foreground">{book === 'VND' ? t('books.notVnd', { currency: account.currency ?? '' }) : t('books.notBookCurrency', { currency: account.currency ?? '', book })}</p>
       ) : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('books.noMonths')}</p>
       ) : (

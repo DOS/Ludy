@@ -159,6 +159,10 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', 'crm-booking-prep')]: {
     reason: 'cron tick of the booking brief sweep (#6512): only orgs that turned it on (crm.booking_prep.set_enabled, owner or admin), words from deal facts through the AI budget meter, written by a system-only command, nothing sent to anyone',
   },
+  // - crm-retainer-renewal: daily cron tick of the CRM recurring retainer auto-renewal sweep (#12304, Wave E2). Opens at most one renewal deal per cycle idempotently, drafts Dy's renewal quote + polite check-in proposal via the AI budget meter (with 100% deterministic AI-off fallback), and files a pending human-approval proposal via kernel.proposal.request_system; nothing is sent to customers without human approval.
+  [otherSendKey('startWorker', 'crm-retainer-renewal')]: {
+    reason: 'daily cron tick of the CRM recurring retainer auto-renewal sweep (#12304): opens due renewal deals idempotently for active retainers created by CRM editors, drafts Dy check-in words through the AI budget meter (with AI-off fallback), and files a pending Inbox approval proposal via kernel.proposal.request_system; nothing is sent to customers without human approval',
+  },
   // - kernel-coworker-provision-sweep: the 5-minute cron tick that creates or ends the Gm agent of an org at the agent gateway (#7278).
   //   It reads, through a worker-only definer, each org's status, age and gm entitlement row (a new org with no row, or a row an owner or admin disabled through kernel.coworker.entitlement.set), sends the org id and a fixed name
   //   (no customer data), and records the result through the system-only kernel.coworker.provision.record; nothing is sent to anyone and no tenant money moves (the operator's gateway account is billed per agent made, for orgs at most
@@ -235,12 +239,29 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey(`${QUEUES.messengerHookSweep} handler`, QUEUES.messengerHookDeliver)]: { command: 'messenger.outgoing_webhook.create' },
   // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to the dedicated sign-pdf-seal-csc (['tenant_url']) queue; each exists only for a CSC endpoint an owner or admin configured through sign.seal_config.upsert (R2 external).
   [otherSendKey(`${QUEUES.signPdfSeal} handler`, QUEUES.signPdfSealCsc)]: { command: 'sign.seal_config.upsert' },
+  // Weekly Uy/Dy Inbox repeated-question FAQ mining sweep (#12306, Wave E4): mines recent resolved conversations deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone.
+  [otherSendKey('startWorker', QUEUES.conversationFaqMine)]: {
+    reason: 'weekly cron tick of Uy/Dy Inbox repeated-question FAQ mining sweep (#12306): mines recent resolved conversations deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone',
+  },
+  // Weekly Dy uncaptured high-intent comment mining sweep (#12845, Wave I1, graduated from Step 0 #12857): mines recent uncaptured FB/IG comments deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter with phone PII redacted, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone.
+  [otherSendKey('startWorker', QUEUES.conversationCommentMine)]: {
+    reason: 'weekly cron tick of Dy uncaptured high-intent comment mining sweep (#12845): mines recent uncaptured FB/IG comments deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter with phone PII redacted, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone',
+  },
+  // Tingee supplier batch payout reconciliation, webhook-claim, and read-only status-poll sweep (Wave 26-1, Step 0 #12945, docs/plan/tingee-disbursement.md): claims/verifies parked disbursement_webhook_notice rows, moves stale submitting items to ambiguous, and polls submitted/ambiguous items via read-only getDisbursementStatus for batches approved by R3 finance.disbursement_batch.approve_dispatch; never re-submits transfers and never auto-posts ledger entries.
+  [otherSendKey('startWorker', 'finance-disbursement-reconcile')]: {
+    reason: 'scheduled reconciliation, webhook-claim, and read-only status-poll tick for Tingee supplier batch payout (#12945, Wave 26-1): verifies parked disbursement_webhook_notice rows, transitions stale submitting items to ambiguous, and polls submitted/ambiguous items via getDisbursementStatus; never re-submits transfers and never auto-posts ledger entries',
+  },
+  [otherSendKey('finance-disbursement-reconcile handler', 'finance-disbursement-reconcile')]: {
+    reason: 'bounded backoff status-poll re-enqueue for in-flight Tingee supplier batch payout reconciliation (#12945, Wave 26-1): read-only getDisbursementStatus poll for submitted/ambiguous items from R3-approved batches; never re-submits transfers and never auto-posts ledger entries',
+  },
+  // Wave J1 outbound Ad Conversions API retry sweep (#13108, graduated from Step 0 #13117): the minute sweep (egress: 'none') hands due retryable queued conversion deliveries to ads-conversion-deliver; each exists only for a destination configured by an owner or admin via ads.conversion.destination_save (R2 external) and a consent-verified conversion event.
+  [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, and messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1.
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), and ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117).
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

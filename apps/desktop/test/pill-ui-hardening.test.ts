@@ -18,6 +18,11 @@ import {
 
 interface FakeEvent {
   key?: string;
+  code?: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
   repeat?: boolean;
   isComposing?: boolean;
   keyCode?: number;
@@ -131,11 +136,16 @@ const ALL_PILL_IDS = [
   'pill-note-input',
   'pill-note-save',
   'pill-note-status',
+  'pill-sync-badge',
+  'pill-recent-markers',
+  'pill-recent-markers-list',
   'pill-audio-health',
   'pill-health-app',
   'pill-health-mic',
   'pill-tag-decision',
+  'pill-tag-pricing',
   'pill-tag-action',
+  'pill-tag-risk',
   'pill-tag-question',
 ] as const;
 
@@ -157,7 +167,7 @@ function createPillHarness(options?: { omitIds?: readonly string[]; withContains
   const withContains = options?.withContains ?? true;
   const noteBarChildren = new Set<unknown>();
   const docListeners = new Map<string, Set<() => void>>();
-  const winListeners = new Map<string, Set<() => void>>();
+  const winListeners = new Map<string, Set<(ev?: FakeEvent) => void>>();
 
   const doc = {
     hidden: false,
@@ -186,27 +196,45 @@ function createPillHarness(options?: { omitIds?: readonly string[]; withContains
     const el = makeHardeningEl(id, onFocus, id === 'pill-note-bar' && withContains ? noteBarChildren : undefined);
     byId.set(id, el);
   }
-  for (const childId of ['pill-note-input', 'pill-note-save', 'pill-tag-decision', 'pill-tag-action', 'pill-tag-question']) {
+  for (const childId of [
+    'pill-note-input',
+    'pill-note-save',
+    'pill-tag-decision',
+    'pill-tag-pricing',
+    'pill-tag-action',
+    'pill-tag-risk',
+    'pill-tag-question',
+  ]) {
     const child = byId.get(childId);
     if (child) noteBarChildren.add(child);
   }
   byId.get('pill-note-bar')?.classList.add('hidden');
   byId.get('pill-notes-count')?.classList.add('hidden');
   byId.get('pill-note-status')?.classList.add('hidden');
+  byId.get('pill-sync-badge')?.classList.add('hidden');
+  byId.get('pill-recent-markers')?.classList.add('hidden');
   byId.get('pill-audio-health')?.classList.add('hidden');
 
-  const dispatchWindow = (type: string) => {
-    for (const cb of Array.from(winListeners.get(type) ?? [])) cb();
+  const dispatchWindow = (type: string, opts?: Partial<Omit<FakeEvent, 'defaultPrevented' | 'preventDefault'>>) => {
+    const ev: FakeEvent = {
+      ...opts,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    for (const cb of Array.from(winListeners.get(type) ?? [])) cb(ev);
+    return ev;
   };
 
   const makeWindow = (bridge: Record<string, unknown>) => ({
     ludyDesktopBridge: bridge,
-    addEventListener(type: string, cb: () => void) {
-      const set = winListeners.get(type) ?? new Set<() => void>();
+    addEventListener(type: string, cb: (ev?: FakeEvent) => void) {
+      const set = winListeners.get(type) ?? new Set<(ev?: FakeEvent) => void>();
       set.add(cb);
       winListeners.set(type, set);
     },
-    removeEventListener(type: string, cb: () => void) {
+    removeEventListener(type: string, cb: (ev?: FakeEvent) => void) {
       winListeners.get(type)?.delete(cb);
     },
   });
@@ -251,9 +279,14 @@ describe('pill-ui hardening (#11275)', () => {
     expect(hasPillNoteBody('   ')).toBe(false);
     expect(hasPillNoteBody('[Quyết định]')).toBe(false);
     expect(hasPillNoteBody('[Quyết định] ')).toBe(false);
+    expect(hasPillNoteBody('[Giá/Chốt]')).toBe(false);
+    expect(hasPillNoteBody('[Giá/Chốt] ')).toBe(false);
     expect(hasPillNoteBody('  [Việc cần làm]   ')).toBe(false);
+    expect(hasPillNoteBody('[Rủi ro] ')).toBe(false);
     expect(hasPillNoteBody('[Câu hỏi]\u200B\u202E ')).toBe(false);
     expect(hasPillNoteBody('[Quyết định] '.normalize('NFD'))).toBe(false);
+    expect(hasPillNoteBody('[Giá/Chốt] 15tr')).toBe(true);
+    expect(hasPillNoteBody('[Rủi ro] Thiếu hàng')).toBe(true);
     expect(hasPillNoteBody('[Quyết định] Chốt giá 15tr')).toBe(true);
     expect(hasPillNoteBody('[Câu hỏi] 👨‍💻')).toBe(true);
     expect(hasPillNoteBody('[Q4]')).toBe(true);
@@ -682,12 +715,12 @@ describe('pill-ui hardening (#11275)', () => {
       const saveBtn = h.byId.get('pill-note-save')!;
       const noteBar = h.byId.get('pill-note-bar')!;
       const decisionChip = h.byId.get('pill-tag-decision')!;
-      const actionChip = h.byId.get('pill-tag-action')!;
-      const questionChip = h.byId.get('pill-tag-question')!;
+      const pricingChip = h.byId.get('pill-tag-pricing')!;
 
-      // Clicking any quick-tag chip and immediately submitting refuses to send a tag-only note.
-      for (const chip of [decisionChip, actionChip, questionChip]) {
-        chip.dispatch('click');
+      // Manual tag-only drafts submitted via Enter or Save button are refused without calling pillQuickNote.
+      for (const prefix of ['[Quyết định] ', '[Giá/Chốt] ', '[Việc cần làm] ', '[Rủi ro] ', '[Câu hỏi] ']) {
+        input.value = prefix;
+        input.dispatch('input');
         input.dispatch('keydown', { key: 'Enter', repeat: false });
         saveBtn.dispatch('click');
         await flush();
@@ -695,17 +728,20 @@ describe('pill-ui hardening (#11275)', () => {
       expect(submitted).toEqual([]);
       expect(input.value).toBe('[Câu hỏi] ');
 
-      // Vietnamese IME compositionstart blocks Enter submit and Escape collapse even if ev.isComposing is false.
+      // Vietnamese IME compositionstart blocks Enter submit, Escape collapse, marker chip click, and Alt+1..5 shortcuts.
       input.value = '[Câu hỏi] Khi nào bàn giao';
       input.dispatch('input');
       input.dispatch('compositionstart');
 
       const enterDuringIme = input.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13 });
       const escDuringIme = input.dispatch('keydown', { key: 'Escape', isComposing: false, keyCode: 27 });
+      const altDuringIme = h.dispatchWindow('keydown', { altKey: true, key: '1', code: 'Digit1' });
+      decisionChip.dispatch('click');
       await flush();
 
       expect(enterDuringIme.defaultPrevented).toBe(false);
       expect(escDuringIme.defaultPrevented).toBe(false);
+      expect(altDuringIme.defaultPrevented).toBe(false);
       expect(submitted).toEqual([]);
       expect(noteBar.classList.contains('hidden')).toBe(false);
 
@@ -718,13 +754,30 @@ describe('pill-ui hardening (#11275)', () => {
       expect(submitted).toEqual([{ text: '[Câu hỏi] Khi nào bàn giao', elapsedSeconds: 42 }]);
       expect(input.value).toBe('');
 
+      // 1-click marker chip and Alt+2 shortcut send canonical markers cleanly; key repeat is ignored.
+      pricingChip.dispatch('click');
+      await flush();
+      expect(submitted[1]).toEqual({ text: '[Giá/Chốt]', elapsedSeconds: 42 });
+
+      const repeatAlt = h.dispatchWindow('keydown', { altKey: true, key: '4', code: 'Digit4', repeat: true });
+      const validAlt = h.dispatchWindow('keydown', { altKey: true, key: '4', code: 'Digit4', repeat: false });
+      await flush();
+      expect(repeatAlt.defaultPrevented).toBe(false);
+      expect(validAlt.defaultPrevented).toBe(true);
+      expect(submitted[2]).toEqual({ text: '[Rủi ro]', elapsedSeconds: 42 });
+
       // Window blur resets stuck composition state so Escape/Enter remain usable.
       input.dispatch('compositionstart');
       h.dispatchWindow('blur');
       input.dispatch('keydown', { key: 'Escape' });
       expect(noteBar.classList.contains('hidden')).toBe(true);
 
+      // After dispose(), window Alt+1..5 shortcuts are completely detached.
       dispose();
+      const afterDisposeAlt = h.dispatchWindow('keydown', { altKey: true, key: '1', code: 'Digit1' });
+      await flush();
+      expect(afterDisposeAlt.defaultPrevented).toBe(false);
+      expect(submitted).toHaveLength(3);
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;

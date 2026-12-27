@@ -39,6 +39,7 @@ import {
   type HrShiftScheduleAiPorts,
 } from '../src/hr-shift-schedule-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -99,9 +100,7 @@ suite('HR Stage 18 S18-3 Ly shift schedule check AI (#7866)', () => {
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -132,9 +131,7 @@ suite('HR Stage 18 S18-3 Ly shift schedule check AI (#7866)', () => {
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('enforces RBAC, org_id + L1 legal-entity scoping, AI-off fallback, zero-PII prompt, and clean audit rows', async () => {

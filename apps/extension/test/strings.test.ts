@@ -198,6 +198,30 @@ describe('popup strings', () => {
     }
   });
 
+  it('includes 1-tap Moment Bookmark labels, status announcements, and remembered consent hint with zero em dashes (#12365)', () => {
+    expect(VIETNAMESE.recMomentTags).toEqual({
+      important: 'Quan trọng',
+      action: 'Việc cần làm',
+      decision: 'Quyết định',
+      pricing: 'Giá/Chốt',
+    });
+    expect(ENGLISH.recMomentTags).toEqual({
+      important: 'Important',
+      action: 'Action',
+      decision: 'Decision',
+      pricing: 'Pricing/Deal',
+    });
+    expect(VIETNAMESE.consentRemembered).toBe('Đã nhớ từ lần trước');
+    expect(ENGLISH.consentRemembered).toBe('Remembered from last time');
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.recMomentSaved).toContain('{time}');
+      expect(strings.recMomentSaved).toContain('{tag}');
+      expect(strings.recMomentSaved).not.toContain('\u2014');
+      expect(strings.consentRemembered).not.toContain('\u2014');
+      expect(strings.recQuickTagGroupLabel).not.toContain('\u2014');
+    }
+  });
+
   it('uses null-prototype catalogs and nested maps so prototype keys resolve to undefined (#10469)', () => {
     const nestedMapKeys = [
       'agendaCountdown',
@@ -205,6 +229,7 @@ describe('popup strings', () => {
       'meetingLanguages',
       'meetingVisibilities',
       'consentMethods',
+      'recMomentTags',
       'recentStatus',
       'recentFilters',
       'recentFilterEmpty',

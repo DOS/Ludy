@@ -73,12 +73,12 @@ describe('edition URLs and metadata origins (#11157)', () => {
 
     expect(appUrlsForEdition('global', '')).toEqual({
       appUrl: GLOBAL_APP_URL,
-      signInUrl: 'https://app.ludy.so/login',
+      signInUrl: 'https://app.ludy.so/login?auto=1',
       signUpUrl: 'https://app.ludy.so/login?mode=signup',
     });
     expect(appUrlsForEdition('vn', '')).toEqual({
       appUrl: VN_APP_URL,
-      signInUrl: 'https://app.ludy.vn/login',
+      signInUrl: 'https://app.ludy.vn/login?auto=1',
       signUpUrl: 'https://app.ludy.vn/login?mode=signup',
     });
     // Self-hosted override via NEXT_PUBLIC_APP_URL still wins when explicitly set,

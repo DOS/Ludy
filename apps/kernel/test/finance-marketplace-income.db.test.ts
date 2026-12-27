@@ -304,9 +304,15 @@ suite('marketplace income reports (#2516)', () => {
     const one = await read(o, workbook(lines(o.a, o.b), 125750, 'bản một'));
     const two = await read(o, workbook(lines(o.a, o.b), 125750, 'bản hai'));
     const results = await Promise.allSettled([confirm(o, one.fileId), confirm(o, two.fileId, o.owner)]);
-    const outcomes = results.map((r) => (r.status === 'fulfilled' ? 'ok' : (r.reason as { code?: string }).code)).sort();
-    // Whichever is second sees the first's settlement, by its own check or by the database's guard: either way it is the same refusal, and exactly one settlement stands.
-    expect(outcomes).toEqual(['MARKETPLACE_INCOME_OVERLAP', 'ok']);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    // Whichever is second sees the first's settlement, by its period check or its line check (or the database's guard):
+    // either way it gets a 409 concurrency refusal, and exactly one settlement with two lines stands.
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const reason = rejected[0]?.reason as { code?: string; status?: number };
+    expect(reason.status).toBe(409);
+    expect(['MARKETPLACE_INCOME_OVERLAP', 'MARKETPLACE_INCOME_REPEATED_LINES']).toContain(reason.code);
     expect(await settlements(o)).toHaveLength(1);
     expect(await settlementLines(o)).toHaveLength(2);
   });

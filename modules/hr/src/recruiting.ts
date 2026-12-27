@@ -16,6 +16,7 @@ import {
   HR_PDPL_CONSENT_VERSION,
   auditValue,
   isEffectiveHoliday,
+  isGlobalPack,
   tableWrite,
   weekdayOf,
   zHrCandidateAdd,
@@ -63,6 +64,7 @@ import {
   type HrReturningApplicationItem,
   type HrReturningMatchMode,
   type HrScorecardRecommendation,
+  type LocalizationPack,
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -2187,15 +2189,25 @@ export const candidateHire = defineCommand({
       throw new DomainError('HR_CANDIDATE_ALREADY_HIRED', 409, 'Ứng viên này đã được nhận việc rồi');
     }
 
-    const opening = existing.opening_id
-      ? await ctx.trx
-          .selectFrom('ludy_hr.job_opening')
-          .select(['id', 'department_id', 'title', 'contract_type', 'region', 'pay_function'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.opening_id)
-          .forShare()
-          .executeTakeFirst()
-      : undefined;
+    const [tenantLocale, opening] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      existing.opening_id
+        ? ctx.trx
+            .selectFrom('ludy_hr.job_opening')
+            .select(['id', 'department_id', 'title', 'contract_type', 'region', 'pay_function'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.opening_id)
+            .forShare()
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+    const localizationPack: LocalizationPack =
+      tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+    const globalPack = isGlobalPack(localizationPack);
 
     const syncOfferTerms = input.syncOfferTerms !== false;
     const syncPreboarding = input.syncPreboarding !== false;
@@ -2268,6 +2280,7 @@ export const candidateHire = defineCommand({
               effectiveFrom,
               offer.probation_months,
               input.probationRoleTier ?? 'college_or_above',
+              { isGlobalPack: globalPack },
             )
           : undefined;
     const offerProvidedProbation =
@@ -2277,7 +2290,7 @@ export const candidateHire = defineCommand({
     const probationRoleTier =
       input.probationRoleTier !== undefined
         ? input.probationRoleTier
-        : offerProvidedProbation
+        : offerProvidedProbation && !globalPack
           ? 'college_or_above'
           : undefined;
 
@@ -2297,6 +2310,7 @@ export const candidateHire = defineCommand({
         probationWage,
       },
       payFunction,
+      { isGlobalPack: globalPack },
     );
 
     let employeeId: string;

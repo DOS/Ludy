@@ -27,6 +27,8 @@ const KERNEL_OWN = new Set([
   'kernel.task.rerouted',
   'kernel.personal_data.notified',
   'kernel.proposal.original_flagged',
+  'kernel.conversation.note_mentioned',
+  'kernel.quota.soft_reached',
   'kernel.agent.proposal_requested',
   'kernel.agent.proposal_approved',
   // Projects events the kernel's notification dispatch consumes (in KERNEL_NOTIFYING_EVENTS).
@@ -38,6 +40,7 @@ const KERNEL_OWN = new Set([
   'kernel.conversation.hide_queued',
   'kernel.conversation.reply_queued',
   'kernel.conversation.sync_queued',
+  'kernel.coworker.attachment.extract_queued',
   'kernel.zalo.broadcast_queued',
   'kernel.member.removed',
   'kernel.calendar.write_back_changed',

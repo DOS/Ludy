@@ -670,6 +670,85 @@ describe('configuration guards', () => {
       await rm(dist, { recursive: true, force: true });
     }
   });
+
+  // #12173: hashed Vite build outputs under /assets/h/* get long-term immutable caching on 200 responses only;
+  // index.html, fixed-name /assets/* files, and 404/error responses never receive immutable or a one-year max-age.
+  it('serves /assets/h/* with immutable Cache-Control on 200 only, never on fixed-name assets, index.html, or 404s (#12173)', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'crove-assets-cache-'));
+    try {
+      await mkdir(join(dist, 'assets', 'h'), { recursive: true });
+      writeFileSync(join(dist, 'index.html'), '<!doctype html><title>Ludy</title>');
+      writeFileSync(join(dist, 'assets', 'h', 'index-DpyCznnu.js'), 'export const ok = true;\n');
+      writeFileSync(join(dist, 'assets', 'h', 'index-Abc12345.css'), 'body { color: #000; }\n');
+      writeFileSync(join(dist, 'assets', 'h', 'inter-Def67890.woff2'), 'wOF2');
+      writeFileSync(join(dist, 'assets', 'sw.js'), '// sw\n');
+      writeFileSync(join(dist, 'assets', 'theme-boot.js'), '// theme\n');
+      writeFileSync(join(dist, 'assets', 'manifest.webmanifest'), JSON.stringify({ name: 'Ludy', short_name: 'Ludy' }));
+      writeFileSync(join(dist, 'assets', 'connect-meta.json'), '{"version":1}');
+      writeFileSync(join(dist, 'assets', 'icon-192.png'), 'png');
+      writeFileSync(join(dist, 'assets', 'icon-512.png'), 'png');
+      writeFileSync(join(dist, 'assets', 'icon-maskable-512.png'), 'png');
+
+      const app = createHttpApp({
+        config: loadConfig({ ...base, WEB_DIST: dist }),
+        runtime: { installed: () => true, modules: () => ['kernel'] } as unknown as Runtime,
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('not used');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
+
+      for (const path of ['/assets/h/index-DpyCznnu.js', '/assets/h/index-Abc12345.css', '/assets/h/inter-Def67890.woff2']) {
+        const get = await app.request(path);
+        expect(get.status, `GET ${path}`).toBe(200);
+        expect(get.headers.get('cache-control'), `GET ${path}`).toBe('public, max-age=31536000, immutable');
+
+        const head = await app.request(path, { method: 'HEAD' });
+        expect(head.status, `HEAD ${path}`).toBe(200);
+        expect(head.headers.get('cache-control'), `HEAD ${path}`).toBe('public, max-age=31536000, immutable');
+      }
+
+      for (const path of [
+        '/',
+        '/index.html',
+        '/assets/sw.js',
+        '/assets/theme-boot.js',
+        '/assets/manifest.webmanifest',
+        '/assets/connect-meta.json',
+        '/assets/icon-192.png',
+        '/assets/icon-512.png',
+        '/assets/icon-maskable-512.png',
+      ]) {
+        const res = await app.request(path);
+        expect(res.status, path).toBe(200);
+        const cc = res.headers.get('cache-control') ?? '';
+        expect(cc, path).not.toContain('immutable');
+        expect(cc, path).not.toContain('31536000');
+      }
+
+      const missing = await app.request('/assets/h/does-not-exist.js');
+      expect(missing.status).toBe(404);
+      const missingCc = missing.headers.get('cache-control') ?? '';
+      expect(missingCc).not.toContain('immutable');
+      expect(missingCc).not.toContain('31536000');
+
+      const missingHead = await app.request('/assets/h/does-not-exist.js', { method: 'HEAD' });
+      expect(missingHead.status).toBe(404);
+      const missingHeadCc = missingHead.headers.get('cache-control') ?? '';
+      expect(missingHeadCc).not.toContain('immutable');
+      expect(missingHeadCc).not.toContain('31536000');
+
+      const badRange = await app.request('/assets/h/index-DpyCznnu.js', { headers: { range: 'bytes=999999-' } });
+      expect(badRange.status).toBe(416);
+      const badRangeCc = badRange.headers.get('cache-control') ?? '';
+      expect(badRangeCc).not.toContain('immutable');
+      expect(badRangeCc).not.toContain('31536000');
+    } finally {
+      await rm(dist, { recursive: true, force: true });
+    }
+  });
 });
 
 // #892: the deploy's smoke test reads the build and the migrations missing from the ledger.

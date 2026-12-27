@@ -5,8 +5,11 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { SIGN_READERS,
   SIGN_WRITERS,
+  assertEsignQuotaForCreate,
+  assertQuoteDiscountApproved,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
+  getContextEsignQuota,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
@@ -733,6 +736,7 @@ const envelopeCreateRevision = defineCommand({
       'inspect_status',
       'share_summary_with_signers',
       'shared_summary_json',
+      'seller_contact_json',
       'auto_remind_before_expiry',
       'expires_at',
       'voided_at',
@@ -753,6 +757,7 @@ const envelopeCreateRevision = defineCommand({
       'generation',
       'source_sha256',
       'inspect_status',
+      'packet_role',
       'created_at',
       'updated_at',
     ]),
@@ -803,6 +808,7 @@ const envelopeCreateRevision = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignEnvelopeCreateRevisionResult> => {
     const userId = userIdOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.deposit_profile:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
     );
@@ -851,6 +857,7 @@ const envelopeCreateRevision = defineCommand({
 
     const childSourceKind = parent.source_kind;
     const childSourceId = parent.source_id;
+    if (childSourceKind === 'crm_quote' && childSourceId) await assertQuoteDiscountApproved(ctx, childSourceId, userId);
     assertCanCreateEnvelopeForSource(ctx, childSourceKind);
     await assertCanUseProjectAcceptanceSource(ctx, childSourceKind, childSourceId);
 
@@ -1022,6 +1029,10 @@ const envelopeCreateRevision = defineCommand({
             !input.sourceFileId && parent.shared_summary_json
               ? JSON.stringify(parent.shared_summary_json)
               : null,
+          seller_contact_json:
+            childSourceKind !== 'hr_contract' && parent.seller_contact_json
+              ? JSON.stringify(parent.seller_contact_json)
+              : null,
           auto_remind_before_expiry: parent.auto_remind_before_expiry,
           expires_at: expiresAt,
           created_by: userId,
@@ -1044,6 +1055,7 @@ const envelopeCreateRevision = defineCommand({
                   storageKey: primaryFile.storage_key,
                   generation: primaryFile.generation,
                   sourceSha256: primaryFile.sha256,
+                  packetRole: d.packet_role,
                 }
               : {
                   oldId: d.id,
@@ -1053,6 +1065,7 @@ const envelopeCreateRevision = defineCommand({
                   storageKey: d.storage_key,
                   generation: d.generation,
                   sourceSha256: d.source_sha256,
+                  packetRole: d.packet_role,
                 },
           )
         : [
@@ -1064,6 +1077,7 @@ const envelopeCreateRevision = defineCommand({
               storageKey: primaryFile.storage_key,
               generation: primaryFile.generation,
               sourceSha256: primaryFile.sha256,
+              packetRole: 'contract' as const,
             },
           ];
 
@@ -1079,6 +1093,7 @@ const envelopeCreateRevision = defineCommand({
           storage_key: d.storageKey,
           generation: d.generation,
           source_sha256: d.sourceSha256,
+          packet_role: d.packetRole,
           inspect_status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,

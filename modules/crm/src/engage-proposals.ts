@@ -9,8 +9,12 @@ import {
   vietnamDate,
   zApprovedCall,
   zBookingTypeCreateProposal,
+  zCrmCustomFieldFillProposal,
+  zId,
+  zLifecycleSendReminderInput,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
+  zSalesOrderSendPaymentLinkProposal,
   type DirectOrderLineInput,
   type StockItem,
 } from '@ludy/kernel-contract';
@@ -18,13 +22,20 @@ import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-ru
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
+import { bookingSendDepositReminder } from './booking-deposits.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderZnsNotify } from './order-zns.ts';
 import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
-import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
+import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
+import { salesOrderCancel, salesOrderConfirm, salesOrderDeliver } from './sales-orders.ts';
+import { servicePackSendRenewal } from './service-packs.ts';
+import { groupSessionSendWaitlistOffer } from './group-sessions.ts';
+import { giftCardSendExpiryReminder } from './gift-cards.ts';
+import { affiliateSendSettlementNotice } from './affiliates.ts';
+import { restockWaitlistSendNotice } from './restock-waitlist.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -388,6 +399,27 @@ export const bookingRebookInviteApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending ONE transactional booking deposit reminder email (#12388, Wave F2):
+// Dy proposes via `ludy_booking_send_deposit_reminder`; a human approves in the Inbox before
+// `crm.booking.send_deposit_reminder` runs as the approving human (enforcing pending hold, non-expired,
+// non-suppressed, and once-only checks).
+export const bookingSendDepositReminderApproved = defineCommand({
+  name: 'crm.booking.send_deposit_reminder_approved',
+  input: zApprovedCall(bookingSendDepositReminder.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.booking_deposit_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const reminded = await ctx.run<Record<string, unknown>>('crm.booking.send_deposit_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.booking.send_deposit_reminder' });
+    return reminded;
+  },
+});
+
 // Refuse Zalo ZNS proposals for global orgs that do not have an active Zalo OA channel configured (#11197).
 async function assertOrgZnsAvailableForProposal(ctx: CommandContext): Promise<void> {
   const { rows } = await sql<{ localization_pack: string | null; has_active_zalo_oa: boolean }>`
@@ -486,7 +518,26 @@ export const salesOrderDeliverApproved = defineCommand({
   },
 });
 
-// Proposal-only twin for cancelling a confirmed sales order (#8176, e.g. after GHN returned/cancelled/lost):
+// Proposal-only twin for confirming a self-service landing-page sales order (#12504, Wave G1):
+// Dy proposes confirmation with the order's version; a human approves before crm.sales_order.confirm runs.
+export const salesOrderConfirmApproved = defineCommand({
+  name: 'crm.sales_order.confirm_approved',
+  input: zApprovedCall(salesOrderConfirm.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_confirm',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const confirmed = await ctx.run<Record<string, unknown>>('crm.sales_order.confirm', input.payload);
+    ctx.audit({ approved_command: 'crm.sales_order.confirm' });
+    return confirmed;
+  },
+});
+
+// Proposal-only twin for cancelling a confirmed or pending sales order (#8176, #12504):
 // Dy proposes with a reason; a person approves before crm.sales_order.cancel runs with the order's version check.
 export const salesOrderCancelApproved = defineCommand({
   name: 'crm.sales_order.cancel_approved',
@@ -528,19 +579,452 @@ export const whatsappTemplateSendApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy structured custom field auto-fill (#12122, Wave D2):
+// An AI coworker proposes typed custom field values with citations via `ludy_crm_custom_field_fill_propose`;
+// a human approves in the Inbox before `crm.custom_field.set_values` applies them with source = 'ai_accepted'
+// and confirmOverwriteVerified = false (never silently overwriting a human-verified value).
+export const customFieldFillApproved = defineCommand({
+  name: 'crm.custom_field.fill_approved',
+  input: zApprovedCall(zCrmCustomFieldFillProposal),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.custom_field_fill',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({
+    type: input.payload.entityType === 'deal' ? 'crm.deal' : 'kernel.party',
+    id: input.payload.entityId,
+  }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const fieldIds = input.payload.values.map((entry) => entry.fieldId);
+    await ctx.run('crm.custom_field.set_values', {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      values: input.payload.values.map((entry) => ({ fieldId: entry.fieldId, value: entry.value })),
+      source: 'ai_accepted',
+      confirmOverwriteVerified: false,
+    });
+    ctx.audit({
+      approved_command: 'crm.custom_field.set_values',
+      fieldCount: fieldIds.length,
+    });
+    // Return only non-personal metadata so proposal.result and idempotency_key.response never retain PDPL custom-field values.
+    return {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      fieldIds,
+      fieldCount: fieldIds.length,
+    };
+  },
+});
+
+// Proposal-only twin for Dy sending an order tracking/payment link reminder into a customer's conversation (#12303, Wave E1):
+// Dy proposes the order, target conversation, and reminder copy via `ludy_order_send_payment_link`; a human approves in the Inbox.
+// At approval time: verifies the order is confirmed & unpaid, verifies the conversation belongs to the order's customer with a
+// person-confirmed link (`party_linked_by = 'person'`), mints a fresh active link (`crm.sales_order.link_create`), appends the
+// server-constructed public URL to the message, and sends via `kernel.conversation.reply`.
+// NEVER returns the raw token or customer text in proposal.result (non-sensitive IDs only).
+function buildPublicOrderUrl(path: string): string {
+  const candidates = [process.env.APP_URL?.trim(), process.env.PUBLIC_URL?.trim()];
+  for (const rawBase of candidates) {
+    if (!rawBase) continue;
+    try {
+      const parsed = new URL(rawBase);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return `${parsed.origin}${path}`;
+      }
+    } catch {
+      // Try next configured base URL.
+    }
+  }
+  throw new DomainError(
+    'PUBLIC_URL_UNCONFIGURED',
+    503,
+    'Chưa cấu hình địa chỉ ứng dụng công khai (APP_URL/PUBLIC_URL) để gửi liên kết thanh toán',
+  );
+}
+
+const PAYMENT_LINK_MESSAGE_BIDI_ZERO_WIDTH_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const PAYMENT_LINK_MESSAGE_URL_RE = /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+const PAYMENT_LINK_MESSAGE_ACCOUNT_RE = /\d[\d\s.-]{5,}\d/;
+
+function hasStealthControlChar(value: string): boolean {
+  if (PAYMENT_LINK_MESSAGE_BIDI_ZERO_WIDTH_RE.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertSafePaymentLinkProposalMessage(message: string, allowedRefs: readonly (string | null | undefined)[]): string {
+  const trimmed = message.trim();
+  if (!trimmed || hasStealthControlChar(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung tin nhắn nhắc thanh toán chứa ký tự không hợp lệ');
+  }
+  if (PAYMENT_LINK_MESSAGE_URL_RE.test(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được chứa liên kết ngoài; hệ thống sẽ tự gắn liên kết đơn hàng chính thức');
+  }
+  // Allow the order's own official number (e.g. DH-2027-0001) and transfer code while rejecting arbitrary account/phone digits.
+  let withoutAllowedRefs = trimmed;
+  for (const ref of allowedRefs) {
+    if (!ref) continue;
+    const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    withoutAllowedRefs = withoutAllowedRefs.replace(new RegExp(escaped, 'gi'), ' ');
+  }
+  if (PAYMENT_LINK_MESSAGE_ACCOUNT_RE.test(withoutAllowedRefs)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được tự điền số tài khoản, số điện thoại hoặc số tiền; hệ thống lấy từ đơn hàng');
+  }
+  return trimmed;
+}
+
+export const salesOrderSendPaymentLinkApproved = defineCommand({
+  name: 'crm.sales_order.send_payment_link_approved',
+  input: zApprovedCall(zSalesOrderSendPaymentLinkProposal),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.order_payment_link_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+
+    // Lock order first, then conversation (consistent lock order, no nullable LEFT JOIN FOR UPDATE),
+    // so concurrent payment confirmation or party re-linking cannot slip between check and send.
+    const { rows: orderRows } = await sql<{
+      id: string;
+      number: string;
+      status: string;
+      payment_status: string;
+      has_payable_total: boolean;
+      payment_code: string | null;
+      party_id: string;
+      quote_id: string | null;
+    }>`
+      SELECT id, number, status, payment_status, (total > 0) AS has_payable_total, payment_code, party_id, quote_id
+      FROM ludy_crm.sales_order
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.orderId}::uuid
+      FOR UPDATE`.execute(ctx.trx);
+    const order = orderRows[0];
+    if (!order) {
+      throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
+    }
+    const { rows: milestoneRows } = await sql<{
+      id: string;
+      position: number;
+      status: string;
+      payment_code: string | null;
+      proposed_ref_id: string | null;
+    }>`
+      SELECT id, position, status, payment_code, proposed_ref_id
+      FROM ludy_crm.sales_order_payment_milestone
+      WHERE org_id = ${ctx.orgId}::uuid AND order_id = ${order.id}::uuid
+      ORDER BY position ASC
+      FOR UPDATE`.execute(ctx.trx);
+    const nextPending = milestoneRows.find((m) => m.status === 'pending');
+    let targetMilestoneId: string | null = null;
+    let targetMilestoneCode: string | null = null;
+    if (input.payload.milestoneId) {
+      const target = milestoneRows.find((m) => m.id === input.payload.milestoneId);
+      if (!target) {
+        throw new DomainError('ORDER_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy đợt thanh toán này trên đơn hàng');
+      }
+      if (target.status !== 'pending') {
+        throw new DomainError('MILESTONE_ALREADY_SETTLED', 409, 'Đợt thanh toán này đã được xử lý nên không gửi nhắc nữa');
+      }
+      if (nextPending && target.id !== nextPending.id) {
+        throw new DomainError(
+          'ORDER_MILESTONE_INVALID',
+          409,
+          'Chỉ gửi liên kết thanh toán cho đợt tiếp theo đang chờ thu tiền',
+        );
+      }
+      if (target.proposed_ref_id !== null) {
+        throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán này đang có khoản khớp sao kê chờ xác nhận');
+      }
+      targetMilestoneId = target.id;
+      targetMilestoneCode = target.payment_code;
+    } else if (milestoneRows.length > 0) {
+      if (!nextPending) {
+        throw new DomainError('ORDER_ALREADY_PAID', 409, 'Tất cả các đợt thanh toán của đơn hàng này đã được xử lý');
+      }
+      if (nextPending.proposed_ref_id !== null) {
+        throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán tiếp theo đang có khoản khớp sao kê chờ xác nhận');
+      }
+      targetMilestoneId = nextPending.id;
+      targetMilestoneCode = nextPending.payment_code;
+    }
+    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message, [
+      order.number,
+      order.payment_code,
+      targetMilestoneCode,
+    ]);
+    if (order.status !== 'confirmed') {
+      throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
+    }
+    if (!order.has_payable_total) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần gửi liên kết thanh toán');
+    }
+    if (order.payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán nên không gửi nhắc thanh toán nữa');
+    }
+    if (order.payment_status === 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+    if (order.quote_id) {
+      const { rows: quoteRows } = await sql<{ payment_status: string }>`
+        SELECT payment_status FROM ludy_crm.quote
+        WHERE org_id = ${ctx.orgId}::uuid AND id = ${order.quote_id}::uuid
+        FOR SHARE`.execute(ctx.trx);
+      if (quoteRows[0] && quoteRows[0].payment_status !== 'unpaid') {
+        throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
+      }
+    }
+    // Every paid or partly paid collection counts here, with Finance on or off (#12423).
+    await assertNothingCollected(ctx, order.id);
+
+    const { rows: convRows } = await sql<{
+      id: string;
+      party_id: string | null;
+      party_linked_by: string | null;
+      last_seq: number;
+    }>`
+      SELECT id, party_id, party_linked_by, last_seq
+      FROM ludy_kernel.conversation
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.conversationId}::uuid
+      FOR UPDATE`.execute(ctx.trx);
+    const conv = convRows[0];
+    if (!conv) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện để gửi liên kết thanh toán');
+    }
+    if (!order.party_id || !conv.party_id || order.party_id !== conv.party_id) {
+      throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này không thuộc về khách hàng của đơn hàng');
+    }
+    if (conv.party_linked_by !== 'person') {
+      throw new DomainError(
+        'CONVERSATION_PARTY_UNVERIFIED',
+        422,
+        'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư trước khi gửi liên kết thanh toán',
+      );
+    }
+
+    // Validate public origin before minting a capability link so a misconfigured host never orphans a link.
+    const link = await createSalesOrderLinkInTx(ctx, {
+      orderId: input.payload.orderId,
+    });
+    const orderUrl = buildPublicOrderUrl(link.path);
+    const body = `${safeMessage}\n${orderUrl}`;
+    const reply = await ctx.run<{ messageId: string; seq: number }>('kernel.conversation.reply', {
+      conversationId: input.payload.conversationId,
+      body,
+      lastSeenSeq: input.payload.lastSeenSeq ?? conv.last_seq,
+    });
+    ctx.audit({
+      approved_command: 'crm.sales_order.send_payment_link_approved',
+      orderId: order.id,
+      ...(targetMilestoneId ? { milestoneId: targetMilestoneId } : {}),
+      conversationId: conv.id,
+      linkId: link.linkId,
+      messageId: reply.messageId,
+    });
+    // Strictly non-sensitive IDs only: never persist the raw capability token or message text in proposal.result.
+    return {
+      orderId: order.id,
+      ...(targetMilestoneId ? { milestoneId: targetMilestoneId } : {}),
+      conversationId: conv.id,
+      linkId: link.linkId,
+      messageId: reply.messageId,
+      seq: reply.seq,
+    };
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded service pack renewal reminder email (and optional renewal quote, #12506):
+// Dy proposes via `ludy_crm_service_pack_send_renewal`; a human approves in the Inbox before
+// `crm.service_pack.send_renewal` runs as the approving human (enforcing non-cancelled, valid email,
+// and fail-closed suppression checks).
+export const servicePackSendRenewalApproved = defineCommand({
+  name: 'crm.service_pack.send_renewal_approved',
+  input: zApprovedCall(servicePackSendRenewal.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.service_pack_renewal_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.customer_service_pack', id: input.payload.packId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.service_pack.send_renewal', input.payload);
+    ctx.audit({ approved_command: 'crm.service_pack.send_renewal' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a group session waitlist seat-opening offer email (#12628, Wave H2):
+// Dy proposes via `ludy_crm_group_session_send_waitlist_offer`; a human approves in the Inbox before
+// `crm.group_session.send_waitlist_offer` runs as the approving human (enforcing scheduled session,
+// open seat capacity, valid non-erased recipient email, and fail-closed suppression checks).
+export const groupSessionSendWaitlistOfferApproved = defineCommand({
+  name: 'crm.group_session.send_waitlist_offer_approved',
+  input: zApprovedCall(groupSessionSendWaitlistOffer.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.group_session_waitlist_offer_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.group_session_registration', id: input.payload.registrationId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.group_session.send_waitlist_offer', input.payload);
+    ctx.audit({ approved_command: 'crm.group_session.send_waitlist_offer' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded gift card / store credit expiry reminder email (#12629, Wave H3):
+// Dy proposes via `ludy_crm_gift_card_send_expiry_reminder`; a human approves in the Inbox before
+// `crm.gift_card.send_expiry_reminder` runs as the approving human (enforcing active balance, valid email,
+// and fail-closed suppression checks). Custom subject/body must carry expectedBalanceAmount so partial
+// redemptions between proposal creation and approval are rejected cleanly instead of sending stale copy.
+const zGiftCardExpiryReminderProposalPayload = giftCardSendExpiryReminder.input.superRefine((payload, ctx) => {
+  if ((payload.subject !== undefined || payload.body !== undefined) && payload.expectedBalanceAmount === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['expectedBalanceAmount'],
+      message: 'expectedBalanceAmount is required when providing custom subject or body',
+    });
+  }
+});
+
+export const giftCardSendExpiryReminderApproved = defineCommand({
+  name: 'crm.gift_card.send_expiry_reminder_approved',
+  input: zApprovedCall(zGiftCardExpiryReminderProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.gift_card_expiry_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.gift_card', id: input.payload.giftCardId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.gift_card.send_expiry_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.gift_card.send_expiry_reminder' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded CTV monthly commission settlement notice email (#12847, Wave I3):
+// Dy proposes via `ludy_crm_affiliate_send_settlement_notice`; an owner/admin approves in the Inbox before
+// `crm.affiliate.send_settlement_notice` runs as the approving human (enforcing RBAC, valid non-suppressed email,
+// non-empty statement, and expectedNetPayableVnd staleness guard when custom copy is provided).
+const zAffiliateSettlementNoticeProposalPayload = affiliateSendSettlementNotice.input.superRefine((payload, ctx) => {
+  if (payload.subject !== undefined || payload.body !== undefined) {
+    if (payload.expectedNetPayableVnd === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedNetPayableVnd'],
+        message: 'expectedNetPayableVnd is required when providing custom subject or body',
+      });
+    }
+    if (payload.expectedSettled === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedSettled'],
+        message: 'expectedSettled is required when providing custom subject or body',
+      });
+    }
+  }
+});
+
+export const affiliateSendSettlementNoticeApproved = defineCommand({
+  name: 'crm.affiliate.send_settlement_notice_approved',
+  input: zApprovedCall(zAffiliateSettlementNoticeProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.affiliate_settlement_notice_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.payload.affiliatePartnerId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.affiliate.send_settlement_notice', input.payload);
+    ctx.audit({ approved_command: 'crm.affiliate.send_settlement_notice' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded 1-to-1 birthday perk or consumable reorder reminder (#12846, Wave I2):
+// Runs only from an approved proposal as the approving human (enforcing active party, pinned subscribed contactPointId,
+// optional party-locked voucher, internal /p/<slug> checkout path, and fail-closed suppression checks).
+const zLifecycleSendReminderProposalPayload = zLifecycleSendReminderInput.extend({
+  contactPointId: zId,
+});
+
+export const lifecycleSendReminderApproved = defineCommand({
+  name: 'crm.lifecycle.send_reminder_approved',
+  input: zApprovedCall(zLifecycleSendReminderProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.lifecycle_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.lifecycle_reminder', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.lifecycle.send_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.lifecycle.send_reminder' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded back-in-stock notice to a waitlisted contact (#12849, Wave I5):
+// Dy proposes via `ludy_crm_restock_waitlist_send_notice`; a human approves in the Inbox before
+// `crm.restock_waitlist.send_notice` runs as the approving human (enforcing waiting status, in-stock item,
+// non-erased canonical contact email, and fail-closed suppression checks).
+export const restockWaitlistSendNoticeApproved = defineCommand({
+  name: 'crm.restock_waitlist.send_notice_approved',
+  input: zApprovedCall(restockWaitlistSendNotice.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.restock_waitlist_notice_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.restock_waitlist', id: input.payload.waitlistId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.restock_waitlist.send_notice', input.payload);
+    ctx.audit({ approved_command: 'crm.restock_waitlist.send_notice' });
+    return sent;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
   salesOrderCreateDirectApproved,
+  salesOrderSendPaymentLinkApproved,
   eventTypeCreateApproved,
   bookingCreateApproved,
   bookingMoveApproved,
   bookingCancelApproved,
   bookingRebookInviteApproved,
+  bookingSendDepositReminderApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
   whatsappTemplateSendApproved,
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
+  salesOrderConfirmApproved,
   salesOrderCancelApproved,
+  customFieldFillApproved,
+  servicePackSendRenewalApproved,
+  groupSessionSendWaitlistOfferApproved,
+  giftCardSendExpiryReminderApproved,
+  affiliateSendSettlementNoticeApproved,
+  lifecycleSendReminderApproved,
+  restockWaitlistSendNoticeApproved,
 ];

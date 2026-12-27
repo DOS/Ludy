@@ -149,7 +149,7 @@ export const bankMatchGroups = defineQuery({
       return line ? [line] : [];
     });
     const hasExistingVoucher = await linesWithLinkableVouchers(ctx, orderedOpen);
-    const matchedByLine = await lineMatchesFor(ctx, orderedOpen, parties);
+    const matchedByLine = await lineMatchesFor(ctx, orderedOpen, parties, bookCurrency);
 
     type PreparedRow = {
       id: string;

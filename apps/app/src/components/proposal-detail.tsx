@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, isInflow, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
+import { Decimal, highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -17,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { CostObjectTagBadge } from './finance/cost-object-tag-input.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { ENGAGE_ITEM_FLAG_NOTE_ID, ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey, isEngageItemFlagged } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
@@ -35,7 +37,8 @@ import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
 import { monthLabel, nextDay, postingDateAllowed } from '../lib/period-lock.ts';
-import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
 import { isAdsManageChange, visibleBidi } from '../lib/ads-change.ts';
 import { invoiceCheckMessage } from '../lib/invoice-checks.ts';
 import { parseExchangeRate } from '../lib/exchange-rate.ts';
@@ -54,7 +57,7 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { bankMatchTag } from '../lib/proposal-source.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
-import { ConfidenceTierBadge } from './proposal-badges.tsx';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from './proposal-badges.tsx';
 
 const CHECK_TONE = { pass: 'success', warn: 'warning', fail: 'destructive' } as const;
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕' } as const;
@@ -460,6 +463,14 @@ export function VoucherCard({
             <p className="mt-1 text-sm text-foreground">{voucher.personName}</p>
           </div>
         )}
+        {voucher.costObject && (
+          <div>
+            <p className="text-xs text-subtle-foreground">{t('voucherCostObject')}</p>
+            <div className="mt-1">
+              <CostObjectTagBadge tag={voucher.costObject} testId="voucher-cost-object" />
+            </div>
+          </div>
+        )}
       </div>
       {feeSettlement && feeFormula && (
         <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fee-settlement">
@@ -544,6 +555,11 @@ export function VoucherCard({
                 <TableCell className="py-2 px-0 text-foreground">
                   <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
                   {j.memo && <p className="text-xs text-subtle-foreground">{j.memo}</p>}
+                  {j.costObject && (
+                    <div className="mt-1">
+                      <CostObjectTagBadge tag={j.costObject} testId={`voucher-line-cost-object-${i + 1}`} />
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
@@ -619,6 +635,11 @@ export function JournalVoucherCard({
                   <span className="font-mono">{l.account}</span> <span className="text-subtle-foreground">{accountName(l.account)}</span>
                   {l.party && <p className="text-xs text-muted-foreground">{l.party.taxCode ? `${l.party.name} (${l.party.taxCode})` : l.party.name}</p>}
                   <p className="text-xs text-subtle-foreground">{l.memo ?? voucher.description}</p>
+                  {l.costObject && (
+                    <div className="mt-1">
+                      <CostObjectTagBadge tag={l.costObject} testId={`journal-voucher-line-cost-object-${i + 1}`} />
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</TableCell>
@@ -670,7 +691,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const ti = useTranslations('inbox');
   const coworkerNames = useCoworkerNames();
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
   // While the file is being read again, poll until the new reading (or its failure) arrives; with the invalidation
   // stream up, its extraction hint refreshes the page instead.
   const live = useStreamLive();
@@ -684,7 +705,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const accounts = useQuery({ ...orpc.accounts.list.queryOptions(), enabled: finance });
   // The audit log is for owners and admins (kernel.audit.list), so only they get the link to a decision's rows (#1445).
   const org = useQuery(orpc.org.get.queryOptions());
-  const canReadAudit = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const orgSlug = org.data?.slug;
+  const orgMatchesSlug = orgSlug === undefined || orgSlug === slug;
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
+  );
+  const canReadAudit = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
+  const [whyExpanded, setWhyExpanded] = useState(true);
+  const whyPanelId = useId();
+  useEffect(() => {
+    setWhyExpanded(true);
+  }, [slug, id]);
   const [lineAccounts, setLineAccounts] = useState<Record<number, string>>({});
   const [dueDateDraft, setDueDateDraft] = useState<string | null>(null);
   const dueDateInputId = useId();
@@ -1731,28 +1762,175 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             </Card>
           )}
 
-          {item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (
-            <Card padding="md" className="block" data-testid="confidence-reasons">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium text-muted-foreground">{t('confidenceTitle')}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
-                  {item.confidenceScore && (
-                    <span className="text-xs text-subtle-foreground tabular-nums">
-                      {t('confidenceScoreLabel', { score: item.confidenceScore })}
-                    </span>
-                  )}
+          {orgMatchesSlug && item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (() => {
+            const reasons = item.confidenceReasons ?? [];
+            const isFinanceProposal = item.kind.startsWith('finance.') && !ads && !issue && engage === null && !engageHidden;
+            const rawScore = item.confidenceScore?.trim();
+            const scorePercent =
+              rawScore && /^\d+(\.\d+)?$/.test(rawScore)
+                ? new Decimal(rawScore).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
+                : null;
+            // When an unconverted foreign invoice awaits its exchange rate (needsRate), label the server-flagged high_value_amount
+            // cap in the invoice's own currency rather than the org book currency so we neither drop the server reason nor misstate the currency.
+            const confidenceCurrency = needsRate ? normalizeOrgCurrency(currency) : bookCurrency;
+            const rawThreshold = highValueThresholdForCurrency(confidenceCurrency);
+            const thresholdFormatted = formatMoney(
+              rawThreshold,
+              locale === 'en' ? 'en' : 'vi',
+              confidenceCurrency,
+            );
+            const hasHighValueCap = reasons.includes('high_value_amount');
+            const hasDuplicateCheckFlag = (payload?.checks ?? []).some(
+              (c) => c.id === 'duplicate' && c.status !== 'pass',
+            );
+            const hasDuplicate =
+              Boolean(item.duplicateOf) || reasons.includes('possible_duplicate') || hasDuplicateCheckFlag;
+            const hasOverrideHistory = reasons.includes('rule_history_overridden');
+            const showDuplicateCheck = (payload !== null && item.extracted) || hasDuplicate;
+            const showOverrideCheck = (payload !== null && item.extracted) || hasOverrideHistory;
+            const proposedByLy =
+              !item.requestedByAgent &&
+              !item.requestedByMcp &&
+              ((payload !== null && item.extracted) || voucher?.matchedBy?.kind === 'suggested');
+            const baseBasis = payload
+              ? payload.extractionMethod === 'einvoice_xml'
+                ? item.signatureStatus === 'verified'
+                  ? t('whyProposed.basis.xmlVerified')
+                  : t('whyProposed.basis.xmlUnverified')
+                : payload.extractionMethod === 'pdf_text_ai'
+                  ? t('whyProposed.basis.pdfAi')
+                  : payload.extractionMethod === 'image_ai'
+                    ? t('whyProposed.basis.imageAi')
+                    : t('whyProposed.basis.invoiceOther')
+              : voucher
+                ? voucher.matchedBy?.kind === 'suggested'
+                  ? voucher.matchedBy.reason
+                    ? t('whyProposed.basis.voucherSuggested', {
+                        reason: root(`proposalSurface.bankMatchReasons.${voucher.matchedBy.reason}`),
+                      })
+                    : t('whyProposed.basis.voucherSuggestedGeneric')
+                  : voucher.matchedBy?.kind === 'manual'
+                    ? t('whyProposed.basis.voucherManual')
+                    : t('whyProposed.basis.voucherGeneral')
+                : t('whyProposed.basis.nonInvoice');
+            const basisText =
+              payload && unclassified > 0
+                ? t('whyProposed.basisWithUnclassified', { basis: baseBasis, count: unclassified })
+                : payload && source
+                  ? t('whyProposed.basisWithRule', { basis: baseBasis, rule: t(`proposedBySource.${source}`) })
+                  : baseBasis;
+            const activeChecks = [...(payload?.checks ?? []), ...(voucher?.checks ?? [])];
+            const passCount = activeChecks.filter((c) => c.status === 'pass').length;
+            const warnCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'warn').length : item.warnChecks;
+            const failCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'fail').length : item.failedChecks;
+            const anomalyCount = item.anomalyChecks ?? 0;
+            const hasCheckSummary = activeChecks.length > 0 || warnCount > 0 || failCount > 0 || anomalyCount > 0;
+            const checksSummary = !hasCheckSummary
+              ? t('whyProposed.checksNone')
+              : anomalyCount > 0
+                ? t('whyProposed.checksTallyAnomaly', {
+                    pass: passCount,
+                    warn: warnCount,
+                    fail: failCount,
+                    anomaly: anomalyCount,
+                  })
+                : t('whyProposed.checksTally', { pass: passCount, warn: warnCount, fail: failCount });
+            const whyToggleLabel = proposedByLy
+              ? t('whyProposed.title', { name: coworkerNames.finance })
+              : t('whyProposed.neutralTitle');
+            return (
+              <Card padding="md" className="block space-y-3" data-testid="confidence-reasons">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-muted-foreground">{t('confidenceTitle')}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
+                    {item.confidenceScore && (
+                      <span className="text-xs text-subtle-foreground tabular-nums">
+                        {t('confidenceScoreLabel', { score: item.confidenceScore })}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {(item.confidenceReasons ?? []).map((reason) => (
-                  <Badge key={reason} variant="secondary" data-testid={`confidence-reason-${reason}`}>
-                    {root(`inbox.confidence.reasons.${reason}`)}
-                  </Badge>
-                ))}
-              </div>
-            </Card>
-          )}
+                <div className="flex flex-wrap gap-1.5">
+                  <ConfidenceReasonChips reasons={reasons} bookCurrency={confidenceCurrency} />
+                </div>
+                {isFinanceProposal && (
+                  <div className="border-t border-border pt-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-auto min-h-11 px-2 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-expanded={whyExpanded}
+                      aria-controls={whyExpanded ? whyPanelId : undefined}
+                      aria-label={t('whyProposed.toggleAria', { label: whyToggleLabel, title: titleText })}
+                      data-testid="why-proposed-toggle"
+                      onClick={() => setWhyExpanded((prev) => !prev)}
+                    >
+                      {whyToggleLabel}
+                    </Button>
+                    {whyExpanded && (
+                      <div
+                        id={whyPanelId}
+                        className="mt-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
+                        data-testid="why-proposed-panel"
+                      >
+                        <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+                          <div className="sm:col-span-2">
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.basisLabel')}</dt>
+                            <dd className="text-foreground" data-testid="why-proposed-basis">{basisText}</dd>
+                          </div>
+                          {scorePercent && item.confidenceScore && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.scoreLabel')}</dt>
+                              <dd className="tabular-nums text-foreground" data-testid="why-proposed-score">
+                                {t('whyProposed.scoreValue', {
+                                  tier: root(`inbox.confidence.tiers.${item.confidenceTier}`),
+                                  percent: scorePercent,
+                                  score: item.confidenceScore,
+                                })}
+                              </dd>
+                            </div>
+                          )}
+                          <div>
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.checksLabel')}</dt>
+                            <dd className="tabular-nums text-foreground" data-testid="why-proposed-checks">{checksSummary}</dd>
+                          </div>
+                          {hasHighValueCap && (
+                            <div className="sm:col-span-2">
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
+                              <dd className="font-medium text-warning" data-testid="why-proposed-high-value">
+                                {t('whyProposed.highValueCapped', { threshold: thresholdFormatted })}
+                              </dd>
+                            </div>
+                          )}
+                          {showDuplicateCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
+                              <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
+                                {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
+                              </dd>
+                            </div>
+                          )}
+                          {showOverrideCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
+                              <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
+                                {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                        <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">
+                          {t('whyProposed.deterministicNote')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+            );
+          })()}
 
           {payload && (
             <Card padding="md" className="block">

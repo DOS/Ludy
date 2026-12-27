@@ -43,6 +43,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { readAccessibleOrgFile } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { isCalendarDate, money, normalizeNumber, parseTaxCode, toMoney, type TaxCodeInfo } from '@ludy/l10n-vn';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { portalStatus } from './domain/portal-status.ts';
@@ -731,6 +732,7 @@ async function loadBankLinesForReconcile(
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('l.value_date', '>=', windowFrom)
     .where('l.value_date', '<=', windowTo)
+    .where(notFeedRemovedBankLine('l'))
     .orderBy('l.value_date')
     .orderBy('l.id')
     .limit(PORTAL_THREE_WAY_BANK_LIMIT + 1)

@@ -1188,6 +1188,27 @@ export function ownerDisplayName(profiles: ReadonlyMap<string, MemberProfile>, o
   return profile.displayName ?? profile.email ?? null;
 }
 
+export function safePublicMemberName(
+  profiles: ReadonlyMap<string, MemberProfile>,
+  userId: string,
+  fallback: string,
+  maxLen = 120,
+): string {
+  const display = profiles.get(userId)?.displayName?.trim() ?? '';
+  if (display.length > 0 && !display.includes('@')) {
+    if (display.length <= maxLen) return display;
+    let end = maxLen;
+    if (end > 0) {
+      const code = display.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    return display.slice(0, end);
+  }
+  return fallback;
+}
+
 type SeatStatus = ProjectSeat['status'];
 
 export async function countHiddenProjectTasks(trx: Trx, orgId: string, projectId: string): Promise<number> {

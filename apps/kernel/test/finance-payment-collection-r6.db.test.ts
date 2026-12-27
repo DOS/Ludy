@@ -498,4 +498,129 @@ suite('payment collection R6-1 hardening (#9669)', () => {
     expect(retryProposal?.date).toBe('2025-01-15');
     expect(retryProposal?.lines[0]?.amount).toBe('330000');
   });
+
+  it('binds dispatch_target to intent/VA bank_tingee connection, fails closed on revocation, and preserves legacy NULL fallback (#13072)', async () => {
+    const owner = await seedUser('bind-owner');
+    const { orgId } = await createOrg(rt, asUser(owner.userId), `Org Bind ${randomUUID().slice(0, 6)}`);
+    const systemActor = { type: 'system' as const, component: 'finance.payment_collection' };
+
+    const connA = randomUUID();
+    const connB = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by, updated_at)
+         VALUES
+           ($1, $2, 'bank_tingee', 'tingee-acct-a', 'Tingee A', 'active', $4, pg_catalog.now() - interval '10 minutes'),
+           ($1, $3, 'bank_tingee', 'tingee-acct-b', 'Tingee B', 'active', $4, pg_catalog.now())`,
+        [orgId, connA, connB, owner.userId],
+      );
+    });
+
+    // Request live link and VA bound explicitly to connA even though connB has a newer updated_at.
+    const intent = (await rt.execute(
+      'finance.payment_collection.request_live_link',
+      {
+        connectionId: connA,
+        referenceKind: 'invoice',
+        referenceId: 'INV-BIND-01',
+        amount: '450000.00',
+        currency: 'VND',
+        description: 'Bound to connA',
+      },
+      { orgId, actor: asUser(owner.userId) },
+    )) as PaymentCollectionIntentView;
+    expect(intent.connectionId).toBe(connA);
+
+    const va = (await rt.execute(
+      'finance.payment_collection.request_live_va',
+      {
+        connectionId: connA,
+        scopeKind: 'invoice',
+        referenceId: 'INV-BIND-VA-01',
+        accountName: 'CONG TY BIND',
+        bankCode: 'MB',
+        expectedAmount: '450000.00',
+        currency: 'VND',
+      },
+      { orgId, actor: asUser(owner.userId) },
+    )) as VirtualAccountAssignmentView;
+    expect(va.connectionId).toBe(connA);
+
+    // dispatch_target must pick connA (not newer sibling connB) for create_link, create_va, and close_va.
+    const linkTarget = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'create_link', intentId: intent.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(linkTarget.connectionId).toBe(connA);
+
+    const vaCreateTarget = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'create_va', vaAssignmentId: va.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(vaCreateTarget.connectionId).toBe(connA);
+
+    const vaCloseTarget = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'close_va', vaAssignmentId: va.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(vaCloseTarget.connectionId).toBe(connA);
+
+    // Revoke connA while connB remains active: dispatch_target MUST fail closed (null) and never switch to connB.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`,
+        [orgId, connA],
+      );
+    });
+
+    const revokedLink = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'create_link', intentId: intent.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(revokedLink.connectionId).toBeNull();
+
+    const revokedVaCreate = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'create_va', vaAssignmentId: va.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(revokedVaCreate.connectionId).toBeNull();
+
+    const revokedVaClose = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'close_va', vaAssignmentId: va.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(revokedVaClose.connectionId).toBeNull();
+
+    // Legacy row with channel_connection_id IS NULL still falls back to the org's latest active bank_tingee connection (connB).
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.payment_collection_intent SET channel_connection_id = NULL WHERE org_id = $1 AND id = $2`,
+        [orgId, intent.id],
+      );
+    });
+    const legacyFallback = (await workerRt.query(
+      'finance.payment_collection.dispatch_target',
+      { kind: 'create_link', intentId: intent.id },
+      { orgId, actor: systemActor },
+    )) as { connectionId: string | null };
+    expect(legacyFallback.connectionId).toBe(connB);
+
+    // Partial-column ON DELETE SET NULL (channel_connection_id) clears only channel_connection_id, keeping org_id intact.
+    await admin(async (c) => {
+      await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [orgId, connA]);
+      const check = await c.query<{ org_id: string; channel_connection_id: string | null }>(
+        `SELECT org_id, channel_connection_id FROM ludy_finance.virtual_account_assignment WHERE org_id = $1 AND id = $2`,
+        [orgId, va.id],
+      );
+      expect(check.rows).toHaveLength(1);
+      expect(check.rows[0]?.org_id).toBe(orgId);
+      expect(check.rows[0]?.channel_connection_id).toBeNull();
+    });
+  });
 });

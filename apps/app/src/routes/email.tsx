@@ -43,6 +43,7 @@ import { EmailProviderSettingsCard } from '../components/email-provider-settings
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
+import { JourneyBuilderPanel } from '../components/marketing/journey-builder.tsx';
 import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
 import { EmailSuppressionsCard } from '../components/email-suppressions-card.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
@@ -1464,7 +1465,7 @@ export function EmailQuickStartBanner({
   );
 }
 
-const EMAIL_CAMPAIGNS_GROUP: readonly EmailTab[] = ['campaigns', 'sequences'];
+const EMAIL_CAMPAIGNS_GROUP: readonly EmailTab[] = ['campaigns', 'sequences', 'journeys'];
 const EMAIL_AUDIENCES_GROUP: readonly EmailTab[] = ['audiences', 'contacts', 'import'];
 
 export function EmailPage() {
@@ -1541,9 +1542,15 @@ export function EmailPage() {
     switch (tab) {
       case 'campaigns':
       case 'sequences':
+      case 'journeys':
         return {
           title: tNav('engageSidebar.emailCampaigns'),
-          subtitle: tab === 'sequences' ? t('sequences.subtitle') : t('campaigns.subtitle'),
+          subtitle:
+            tab === 'journeys'
+              ? t('journeys.subtitle')
+              : tab === 'sequences'
+                ? t('sequences.subtitle')
+                : t('campaigns.subtitle'),
         };
       case 'audiences':
       case 'contacts':
@@ -1618,6 +1625,9 @@ export function EmailPage() {
           </TabsContent>
           <TabsContent value="sequences" keepMounted>
             <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} localizationPack={orgLocalizationPack} />
+          </TabsContent>
+          <TabsContent value="journeys" keepMounted>
+            <JourneyBuilderPanel topics={topics} role={memberRole} active={tab === 'journeys'} localizationPack={orgLocalizationPack} />
           </TabsContent>
         </Tabs>
       ) : isAudiencesGroup ? (

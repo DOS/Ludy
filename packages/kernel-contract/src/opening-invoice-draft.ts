@@ -5,7 +5,7 @@
 // It never writes to ludy_finance.opening_invoice: the human reviews, edits, and saves via finance.opening_invoice.replace.
 import { z } from 'zod';
 import { zOpeningInvoiceRow } from './opening-invoice.ts';
-import { zId, zLocalDate, zMoney } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const OPENING_INVOICE_STATEMENT_TEXT_MAX = 50_000;
 
@@ -49,6 +49,8 @@ export const zOpeningInvoiceDraftSource = z.object({
   accountCode: z.string(),
   openingDate: zLocalDate,
   lineAmount: zMoney,
+  bookCurrency: zBaseCurrency.optional(),
+  side: z.enum(['receivable', 'payable']).optional(),
 });
 export type OpeningInvoiceDraftSource = z.infer<typeof zOpeningInvoiceDraftSource>;
 

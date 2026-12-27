@@ -240,5 +240,62 @@ describe('only titles and decisions that compete for a sentence are told apart',
     expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.'))).toBe(false);
     expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Gửi báo giá cho khách Bình.'))).toBe(true);
   });
+  it('drops a note that leaves out one of two decisions that share most of their words', () => {
+    const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Gửi báo giá cho khách An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Không gửi báo giá cho khách Bình.')).toBe(true);
+  });
 });
 
+describe('two lines of the minutes that read alike are each read for their own words (#12208)', () => {
+  const twins: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ hai' }, { title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ năm' }];
+  const twinOwners: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ hai' }, { title: 'Gửi báo giá', who: 'Hương', when: 'trước thứ năm' }];
+  it('reads two items with one title and one owner, due on two days, in either order, and drops one left out or a day that is not the minutes', () => {
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ năm.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ năm.', '- Bách gửi báo giá trước thứ hai.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twins), '- Bách gửi báo giá trước thứ hai.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ sáu.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ hai.'))).toBe(true);
+  });
+  it('reads two items with one title and two owners as written and drops them with the owners swapped', () => {
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Hương gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ năm.'))).toBe(true);
+    // A restating sentence that names both owners with one item's day gives the other owner a wrong day: the same-title exemption does not cover it.
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.', 'Nhắc lại: Bách và Hương gửi báo giá trước thứ năm.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.', 'Nhắc lại: Bách và Hương gửi báo giá trước thứ hai.'))).toBe(true);
+  });
+  it('reads two decisions that differ by the object and the negation said in one sentence, and drops the sentence with a negation turned', () => {
+    const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(true);
+    // The two decisions also said as one clause about both customers, or with a third sentence that turns the first: the clause holds "An", which only the first decision has, so it is read for that one.
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách An và khách Bình.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách Bình và khách An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.', '- Không gửi báo giá cho khách An.'))).toBe(true);
+  });
+});
+
+describe('a line said with its verb turned to the opposite is refused, and a faithful or reworded one is read (#12192)', () => {
+  const one = (decision: string) => F([], [decision]);
+  it('drops an end of a verb pair exchanged for the other, in Vietnamese and in English', () => {
+    expect(noteOmitsOrMisattributes(one('Duyệt đề xuất giá mới.'), '- Hủy đề xuất giá mới.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Approve the new price proposal.'), '- Reject the new price proposal.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Keep the butter price for the Tet orders.'), '- Stop the butter price for the Tet orders.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Tăng giá bơ hai phần trăm.'), '- Giảm giá bơ hai phần trăm.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Mở thêm ca sáng thứ bảy.'), '- Đóng thêm ca sáng thứ bảy.')).toBe(true);
+  });
+  it('drops a negated verb that the old negation check let through because "hết" says "until the end" ("Không giữ giá bơ đến hết tháng năm")', () => {
+    expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Không giữ giá bơ đến hết tháng năm.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Giữ giá bơ đến hết tháng năm.')).toBe(false);
+  });
+  it('drops a cancelling verb turned to its opposite in a decision (a verb dropped or added alone is not read, #12192), and reads the faithful lines', () => {
+    const items: Item[] = [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }];
+    expect(noteOmitsOrMisattributes(F(items), '- Hương kiểm kê kho bột trước thứ năm.')).toBe(false);
+    expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Duyệt đơn hàng của An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Hủy đơn hàng của An.')).toBe(false);
+  });
+  it('reads a verb reworded to another of the same end ("Duyệt" as "Chấp nhận", "Approve" as "Accept")', () => {
+    expect(noteOmitsOrMisattributes(one('Duyệt đề xuất giá mới.'), '- Chấp nhận đề xuất giá mới.')).toBe(false);
+    expect(noteOmitsOrMisattributes(one('Approve the new price proposal.'), '- Accept the new price proposal.')).toBe(false);
+  });
+});

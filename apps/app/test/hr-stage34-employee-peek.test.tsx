@@ -630,6 +630,36 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     expect(ReExportedDetail).toBe(DirectDetail);
   });
 
+  it('opens the timeline tab and the job and pay change drawer from the peek sheet (#12520)', async () => {
+    const { container } = await mountPage();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-open"]')!);
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-peek-tab-timeline"]')!);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="hr-lifecycle-timeline"]')).toBeTruthy();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-job-pay-change-open"]')!);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="hr-job-pay-change-drawer"]')).toBeTruthy();
+  });
+
+  it('opens the pending and scheduled change queues from the watch links (#12520)', async () => {
+    const approvals = await mountPage({ search: '?tab=approvals&section=job_pay_changes' });
+    await flushMicrotasks();
+    expect(approvals.container.querySelector('[data-testid="hr-job-pay-changes-pending"]')).toBeTruthy();
+    await domHarness.teardownScopedDom();
+    const directory = await mountPage({ search: '?tab=directory&filter=scheduled_changes' });
+    await flushMicrotasks();
+    expect(directory.container.querySelector('[data-testid="hr-job-pay-changes-scheduled"]')).toBeTruthy();
+    const chip = directory.container.querySelector('[data-testid="hr-filter-chip-scheduled-changes"]');
+    expect(chip?.getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('opens Peek Drawer on row click, Enter, and J/K, closes on Escape/Đóng keeping PeekSheet mounted, and enforces #9330 peek.open Escape unlock', async () => {
     const { container, dispatchWindowKey, pressEscape } = await mountPage();
 

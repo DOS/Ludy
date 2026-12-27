@@ -144,6 +144,8 @@ export interface StartRequest {
   streamId: string;
   // The address of that tab when the browser gave it (ADR-0055 slice 1, #4123): the server reads which call it names and stores nothing of the address.
   joinUrl?: string;
+  // The active tab id being recorded, used only by the background worker to mount/unmount the optional floating capture bar (#12817).
+  tabId?: number;
   // Optional pre-tag links chosen before starting (#8723).
   projectId?: string;
   partyId?: string;
@@ -242,6 +244,25 @@ export type StartReply =
   | { ok: false; reason: StartFailure; held?: CaptureHeld };
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };
 export type PauseReply = { ok: true; paused: boolean; elapsedMs: number; resumedAt?: number } | { ok: false; reason: 'idle' | 'error' };
+export type LiveNoteSyncState = 'idle' | 'saved' | 'queued' | 'error';
+export type LiveNoteEnqueueReply =
+  | {
+      ok: true;
+      handled: true;
+      status: 'saved' | 'queued';
+      elapsedSeconds: number;
+      stamp: string;
+      text: string;
+      isBookmark: boolean;
+      savedAt: string;
+      pendingCount: number;
+    }
+  | {
+      ok: false;
+      handled: true;
+      code: 'MEETING_CAPTURE_ENDED' | 'NOTES_TOO_LONG' | 'QUEUE_FULL' | 'IDLE' | 'INVALID' | 'FAILED';
+      pendingCount: number;
+    };
 
 export interface RecordingState {
   meetingId: string;
@@ -253,6 +274,7 @@ export interface RecordingState {
   orgId?: string;
   address?: string;
   tokenId?: string;
+  tabId?: number;
   paused?: boolean;
   elapsedMs?: number;
   resumedAt?: number;
@@ -374,6 +396,7 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
   const visibility = readOwn(raw, 'visibility');
   const streamId = readOwn(raw, 'streamId');
   const joinUrl = readOwn(raw, 'joinUrl');
+  const tabId = readOwn(raw, 'tabId');
   const projectId = readOwn(raw, 'projectId');
   const partyId = readOwn(raw, 'partyId');
   const validConsentMethod = cleanNonEmptyString(consentMethod);
@@ -382,6 +405,7 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
   if (typeof consentAgreed !== 'boolean' || typeof keepVideo !== 'boolean' || typeof liveNotes !== 'boolean') return null;
   // The tab's address is a hint: anything that is not an https address is left out, never a reason to refuse the start, and only its host and path are kept.
   const address = tabAddress(joinUrl);
+  const validTabId = typeof tabId === 'number' && Number.isSafeInteger(tabId) && tabId >= 0 ? normalizeZero(tabId) : undefined;
   const validTemplate = optionalSummaryTemplate(summaryTemplate);
   const validLanguage = optionalMeetingLanguage(language);
   const validVisibility = optionalMeetingVisibility(visibility);
@@ -398,6 +422,7 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
     ...(validLanguage ? { language: validLanguage } : {}),
     ...(validVisibility ? { visibility: validVisibility } : {}),
     ...(address ? { joinUrl: address } : {}),
+    ...(validTabId !== undefined ? { tabId: validTabId } : {}),
     ...(validProjectId ? { projectId: validProjectId } : {}),
     ...(validPartyId ? { partyId: validPartyId } : {}),
   };

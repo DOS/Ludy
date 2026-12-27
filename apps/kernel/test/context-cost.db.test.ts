@@ -156,7 +156,14 @@ suite('context cost micro-benchmark (#117)', () => {
     // Through a pool, 8 callers sharing 4 connections: the reset runs after release, off the caller's path, but it
     // keeps the connection out of the pool for one more round trip.
     for (const [label, make] of [
-      ['pg.Pool (no reset)', () => new pg.Pool({ connectionString: appUrl, max: 4 })],
+      ['pg.Pool (no reset)', () => {
+        const p = new pg.Pool({ connectionString: appUrl, max: 4 });
+        p.on('error', (error: Error) => {
+          if ((error as { code?: string }).code === '57P01') return;
+          console.error('[db-test] idle client error', error.message);
+        });
+        return p;
+      }],
       ['createPool (reset on release)', () => createPool({ connectionString: appUrl, max: 4 })],
     ] as const) {
       const pool = make();

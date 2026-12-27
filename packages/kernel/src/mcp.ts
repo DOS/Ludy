@@ -527,6 +527,53 @@ export const mcpPropose = defineCommand({
       const revision = typeof input.payload.revision === 'number' ? input.payload.revision : undefined;
       await preflightZaloBroadcastSendProposal(ctx, broadcastId, revision, ctx.now);
     }
+    let storedPayload: Record<string, unknown> = input.payload;
+    if (input.command === 'crm.gift_card.send_expiry_reminder_approved') {
+      const giftCardId = typeof input.payload.giftCardId === 'string' ? input.payload.giftCardId : '';
+      const { rows: cardRows } = await sql<{ party_id: string | null; party_email: string | null }>`
+        SELECT gc.party_id,
+               pt.email AS party_email
+          FROM ludy_crm.gift_card gc
+          LEFT JOIN ludy_kernel.party pt0
+            ON pt0.org_id = gc.org_id
+           AND pt0.id = gc.party_id
+           AND pt0.erased_at IS NULL
+          LEFT JOIN ludy_kernel.party pt
+            ON pt.org_id = pt0.org_id
+           AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+           AND pt.erased_at IS NULL
+         WHERE gc.org_id = ${ctx.orgId}::uuid
+           AND gc.id = ${giftCardId}::uuid
+           AND gc.erased_at IS NULL
+         LIMIT 1
+      `.execute(ctx.trx);
+      const cardRow = cardRows[0];
+      if (!cardRow) {
+        throw new DomainError('GIFT_CARD_NOT_FOUND', 404, 'Không tìm thấy thẻ quà tặng');
+      }
+      if (!cardRow.party_id) {
+        throw new DomainError('GIFT_CARD_NO_PARTY', 422, 'Thẻ quà tặng chưa gắn khách hàng nên không có địa chỉ email nhận nhắc hạn');
+      }
+      const normalizedEmail = cardRow.party_email?.trim().toLowerCase() ?? '';
+      if (!normalizedEmail || !normalizedEmail.includes('@')) {
+        throw new DomainError('GIFT_CARD_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi nhắc hạn thẻ');
+      }
+      const requestedEmail =
+        typeof input.payload.expectedRecipientEmail === 'string'
+          ? input.payload.expectedRecipientEmail.trim().toLowerCase()
+          : undefined;
+      if (requestedEmail !== undefined && requestedEmail !== normalizedEmail) {
+        throw new DomainError(
+          'GIFT_CARD_RECIPIENT_CHANGED',
+          409,
+          'Địa chỉ email nhận nhắc hạn của khách hàng đã thay đổi; vui lòng tải lại và thử lại',
+        );
+      }
+      storedPayload = { ...input.payload, expectedRecipientEmail: normalizedEmail };
+      if (Buffer.byteLength(JSON.stringify(storedPayload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) {
+        throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
+      }
+    }
     const kind = info.proposalKind;
     // The Inbox renders a proposal by its kind and a title built here from the client's self-declared name (marked as such), never from text the call supplied.
     const title = `Ứng dụng AI “${plainLine(mcp.clientName, 120)}” đề xuất: ${kind}`.slice(0, 300);
@@ -539,7 +586,7 @@ export const mcpPropose = defineCommand({
           kind,
           command: input.command,
           title,
-          payload: JSON.stringify(input.payload),
+          payload: JSON.stringify(storedPayload),
           // The approver snapshot and the title are the database's (the guard stamps eligible_approvers from approval_eligible_now, the trigger the title from the catalog's kind): placeholders here.
           eligible_approvers: [],
           // The grant (an agent entry, never an approver) and the person who connected it (a user entry): the grantor stands for what their AI app asks, so with two or more eligible approvers someone else approves

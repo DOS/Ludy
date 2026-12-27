@@ -57,7 +57,7 @@ export function parseOrgPathname(pathname: string): ParsedOrgPath | null {
   }
 
   if (NON_ORG_ROOTS.has(firstLower)) return null;
-  if ((firstLower === 'meetings' || firstLower === 'marketplace') && decodeLower(parts[2] ?? '') === 'oauth') {
+  if ((firstLower === 'meetings' || firstLower === 'marketplace' || firstLower === 'bank-feed') && decodeLower(parts[2] ?? '') === 'oauth') {
     return null;
   }
 

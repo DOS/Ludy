@@ -9,6 +9,11 @@ import {
   buildHrExecutiveDashboardInput,
   buildHrExecutiveDigestInput,
   classifyOpsPulseError,
+  projectAttendanceWorkbenchTodayWatches,
+  projectJobPayChangeTodayWatches,
+  projectLeaveCalendarTodayWatches,
+  projectRecruitingPipelineTodayWatches,
+  type HrActionFeedDisplayItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
   type HrExecutiveDigestResult,
@@ -51,6 +56,54 @@ export async function loadHrOpsActionFeed(
   try {
     const value = await deps.client.hr.today.actionFeed(buildHrActionFeedInput(input));
     return { ok: true, value };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayJobPayWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectJobPayChangeTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayLeaveCalendarWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectLeaveCalendarTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayAttendanceWorkbenchWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectAttendanceWorkbenchTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayRecruitingWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectRecruitingPipelineTodayWatches(today.items) };
   } catch (error) {
     return mapOpsPulseError(error, deps.onKernelError);
   }

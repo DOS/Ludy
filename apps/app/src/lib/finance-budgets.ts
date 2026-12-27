@@ -2,14 +2,31 @@
 // Pure client-side helpers for the Monthly Expense Budgets & Recurring Fixed-Expense Drafts workbench (Wave 65c).
 // All monetary values stay canonical decimal strings (never JS number arithmetic); the kernel enforces every rule again.
 import {
+  EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
+  EXPENSE_BUDGET_WARNING_PCT_MAX,
+  EXPENSE_BUDGET_WARNING_PCT_MIN,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
+  isInternationalRegime,
+  type BudgetLineCategory,
+  type BudgetRollupGranularity,
+  type BudgetRollupLine,
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetRegime,
   type ExpenseBudgetStatus,
+  type FinanceExpenseBudgetsRollup,
   type RecurringExpenseTemplateView,
   type RecurringExpenseVoucherType,
 } from '@ludy/kernel-contract';
+import {
+  BUDGET_PACING_CSV_UTF8_BOM,
+  escapeCsvDecimalCell,
+  escapeCsvTextCell,
+  neutralizeCsvFormulaText,
+  pacingStatusToCsvCode,
+  type BudgetPacingCsvHeaders,
+  type BudgetPacingSummary,
+} from './budget-pacing.ts';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export type BudgetStatusFilter = 'all' | 'flagged' | 'over';
@@ -27,6 +44,16 @@ export function isBudgetManagerRole(role: string | null | undefined): boolean {
 export function canGenerateRecurringDrafts(role: string | null | undefined): boolean {
   return Boolean(role && DRAFT_REQUESTER_ROLES.has(role));
 }
+
+const GLOBAL_DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseBudgetCategory, string> = {
+  rent: '6200',
+  payroll_bhxh: '6200',
+  ads: '6100',
+  saas_software: '6200',
+  utilities: '6200',
+  logistics: '6100',
+  office_other: '6300',
+};
 
 export const DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY: Record<ExpenseBudgetRegime, Record<ExpenseBudgetCategory, string>> = {
   tt133: {
@@ -47,13 +74,22 @@ export const DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY: Record<ExpenseBudgetRegime, Re
     logistics: '6417',
     office_other: '6428',
   },
+  us_gaap: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
+  uk_gaap: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
+  ifrs_sme: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
 };
 
-export function defaultCashAccountForVoucherType(voucherType: RecurringExpenseVoucherType): string {
+export function defaultCashAccountForVoucherType(voucherType: RecurringExpenseVoucherType, regime?: ExpenseBudgetRegime): string {
+  if (regime && isInternationalRegime(regime)) {
+    return voucherType === 'cash_payment' ? '1000' : '1010';
+  }
   return voucherType === 'cash_payment' ? '1111' : '1121';
 }
 
-export function cashAccountPrefixForVoucherType(voucherType: RecurringExpenseVoucherType): string {
+export function cashAccountPrefixForVoucherType(voucherType: RecurringExpenseVoucherType, regime?: ExpenseBudgetRegime): string {
+  if (regime && isInternationalRegime(regime)) {
+    return voucherType === 'cash_payment' ? '1000' : '1010';
+  }
   return voucherType === 'cash_payment' ? '111' : '112';
 }
 
@@ -73,6 +109,214 @@ export function recentBudgetMonths(todayIso: string, count = 12): string[] {
     }
   }
   return result;
+}
+
+export function recentBudgetQuarters(todayIso: string, count = 8): string[] {
+  const match = /^(\d{4})-(\d{2})/.exec(todayIso);
+  let y = match ? Number(match[1]) : 2026;
+  const m = match ? Number(match[2]) : 1;
+  let q = Math.floor((m - 1) / 3) + 1;
+  const result: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    result.push(`${String(y).padStart(4, '0')}-Q${String(q)}`);
+    q -= 1;
+    if (q === 0) {
+      q = 4;
+      y -= 1;
+    }
+  }
+  return result;
+}
+
+export function recentBudgetYears(todayIso: string, count = 4): string[] {
+  const match = /^(\d{4})/.exec(todayIso);
+  const startYear = match ? Number(match[1]) : 2026;
+  return Array.from({ length: count }, (_, i) => String(startYear - i).padStart(4, '0'));
+}
+
+export function isValidWarningPct(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^\d{2}$/.test(trimmed)) return false;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isInteger(n) && n >= EXPENSE_BUDGET_WARNING_PCT_MIN && n <= EXPENSE_BUDGET_WARNING_PCT_MAX;
+}
+
+export function parseWarningPctOrDefault(raw: string): number {
+  if (!isValidWarningPct(raw)) return EXPENSE_BUDGET_WARNING_PCT_DEFAULT;
+  return Number.parseInt(raw.trim(), 10);
+}
+
+export function buildBudgetVyPrompt(input: {
+  period: string;
+  granularity: BudgetRollupGranularity;
+  lang: 'vi' | 'en';
+  alertsCount: number;
+  criticalCount: number;
+  summaryFacts?: string | undefined;
+}): string {
+  const { period, granularity, lang, alertsCount, criticalCount, summaryFacts } = input;
+  const factsSuffix = summaryFacts ? ` (${summaryFacts})` : '';
+  if (lang === 'en') {
+    const scope = granularity === 'year' ? `YTD ${period}` : granularity === 'quarter' ? `quarter ${period}` : `month ${period}`;
+    if (alertsCount === 0) {
+      return `Analyze Budget vs Actual (Revenue, COGS, OpEx, Operating profit) for ${scope}${factsSuffix}.`;
+    }
+    return `Analyze Budget vs Actual for ${scope}${factsSuffix} focusing on ${String(alertsCount)} flagged variance alert(s) (${String(criticalCount)} critical) and suggest concrete actions.`;
+  }
+  const scope = granularity === 'year' ? `lũy kế năm ${period}` : granularity === 'quarter' ? `quý ${period}` : `tháng ${period}`;
+  if (alertsCount === 0) {
+    return `Phân tích Ngân sách & Thực chi (Doanh thu, Giá vốn, Chi phí, Lợi nhuận hoạt động) cho ${scope}${factsSuffix}.`;
+  }
+  return `Phân tích Ngân sách & Thực chi ${scope}${factsSuffix}, tập trung vào ${String(alertsCount)} cảnh báo lệch (${String(criticalCount)} nghiêm trọng) và đề xuất hướng xử lý.`;
+}
+
+export interface BudgetRollupCsvHeaders {
+  period: string;
+  lineType: string;
+  categoryCode: string;
+  accountCodes: string;
+  lineName: string;
+  currency: string;
+  budget: string;
+  actual: string;
+  variance: string;
+  utilizationPct: string;
+  warningPct: string;
+  status: string;
+}
+
+export interface BuildBudgetRollupCsvInput {
+  rollup: FinanceExpenseBudgetsRollup;
+  headers: BudgetRollupCsvHeaders;
+  categoryNames: Readonly<Partial<Record<BudgetLineCategory, string>>>;
+  summaryNames: {
+    grossProfit: string;
+    opexTotal: string;
+    netProfit: string;
+  };
+  kindNames: {
+    revenue: string;
+    cogs: string;
+    opex: string;
+    summary: string;
+  };
+}
+
+export function buildBudgetRollupCsv(input: BuildBudgetRollupCsvInput): string {
+  const { rollup } = input;
+  const currency = (rollup.currency || 'VND').trim().toUpperCase() || 'VND';
+  const headerCells = [
+    input.headers.period,
+    input.headers.lineType,
+    input.headers.categoryCode,
+    input.headers.accountCodes,
+    input.headers.lineName,
+    input.headers.currency,
+    input.headers.budget,
+    input.headers.actual,
+    input.headers.variance,
+    input.headers.utilizationPct,
+    input.headers.warningPct,
+    input.headers.status,
+  ];
+  const lines: string[] = [headerCells.map(escapeBudgetCsvTextCell).join(',')];
+
+  const pushLine = (line: BudgetRollupLine) => {
+    const lineIncomplete =
+      line.kind === 'opex'
+        ? (line.coveredMonths ?? line.monthsInPeriod) < line.monthsInPeriod
+        : line.monthsWithManual < line.monthsInPeriod;
+    lines.push(
+      [
+        escapeBudgetCsvTextCell(rollup.period),
+        escapeBudgetCsvTextCell(input.kindNames[line.kind]),
+        escapeBudgetCsvTextCell(line.category),
+        escapeBudgetCsvTextCell(line.accountPrefixes.join('; ')),
+        escapeBudgetCsvTextCell(input.categoryNames[line.category] ?? line.category),
+        escapeBudgetCsvTextCell(currency),
+        escapeBudgetCsvDecimalCell(line.budget),
+        escapeBudgetCsvDecimalCell(line.actual),
+        escapeBudgetCsvDecimalCell(line.variance),
+        escapeBudgetCsvDecimalCell(line.percentUsed),
+        escapeBudgetCsvDecimalCell(String(line.warningPct)),
+        escapeBudgetCsvTextCell(lineIncomplete ? '' : budgetStatusToCsvCode(line.status)),
+      ].join(','),
+    );
+  };
+
+  pushLine(rollup.summary.revenue);
+  pushLine(rollup.summary.cogs);
+  lines.push(
+    [
+      escapeBudgetCsvTextCell(rollup.period),
+      escapeBudgetCsvTextCell(input.kindNames.summary),
+      escapeBudgetCsvTextCell('gross_profit'),
+      escapeBudgetCsvTextCell(''),
+      escapeBudgetCsvTextCell(input.summaryNames.grossProfit),
+      escapeBudgetCsvTextCell(currency),
+      escapeBudgetCsvDecimalCell(rollup.summary.grossProfit.budget),
+      escapeBudgetCsvDecimalCell(rollup.summary.grossProfit.actual),
+      escapeBudgetCsvDecimalCell(rollup.summary.grossProfit.variance),
+      escapeBudgetCsvDecimalCell(rollup.summary.grossProfit.marginPct),
+      escapeBudgetCsvTextCell(''),
+      escapeBudgetCsvTextCell(''),
+    ].join(','),
+  );
+  for (const row of rollup.opexCategories) {
+    pushLine(row);
+  }
+  const allOpexComplete = rollup.opexCategories.every(
+    (row) => (row.coveredMonths ?? row.monthsInPeriod) >= row.monthsInPeriod,
+  );
+  lines.push(
+    [
+      escapeBudgetCsvTextCell(rollup.period),
+      escapeBudgetCsvTextCell(input.kindNames.summary),
+      escapeBudgetCsvTextCell('opex_total'),
+      escapeBudgetCsvTextCell(''),
+      escapeBudgetCsvTextCell(input.summaryNames.opexTotal),
+      escapeBudgetCsvTextCell(currency),
+      escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.budget),
+      escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.actual),
+      escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.variance),
+      escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.percentUsed),
+      escapeBudgetCsvDecimalCell(String(EXPENSE_BUDGET_WARNING_PCT_DEFAULT)),
+      escapeBudgetCsvTextCell(allOpexComplete ? budgetStatusToCsvCode(rollup.summary.opexTotal.status) : ''),
+    ].join(','),
+  );
+  lines.push(
+    [
+      escapeBudgetCsvTextCell(rollup.period),
+      escapeBudgetCsvTextCell(input.kindNames.summary),
+      escapeBudgetCsvTextCell('net_profit'),
+      escapeBudgetCsvTextCell(''),
+      escapeBudgetCsvTextCell(input.summaryNames.netProfit),
+      escapeBudgetCsvTextCell(currency),
+      escapeBudgetCsvDecimalCell(rollup.summary.netProfit.budget),
+      escapeBudgetCsvDecimalCell(rollup.summary.netProfit.actual),
+      escapeBudgetCsvDecimalCell(rollup.summary.netProfit.variance),
+      escapeBudgetCsvDecimalCell(rollup.summary.netProfit.marginPct),
+      escapeBudgetCsvTextCell(''),
+      escapeBudgetCsvTextCell(''),
+    ].join(','),
+  );
+
+  return `${BUDGET_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+}
+
+export function budgetRollupCsvFilename(period: string, orgSlug?: string): string {
+  const cleanSlug = (orgSlug ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '');
+  const safePeriod = /^20\d{2}(?:-(?:0[1-9]|1[0-2])|-Q[1-4])?$/.test(period) ? period : 'export';
+  return sanitizeDownloadFilename(`${cleanSlug ? `${cleanSlug}-` : ''}budget-rollup-${safePeriod}.csv`);
 }
 
 export function filterBudgetRows(
@@ -106,14 +350,7 @@ export function countBudgetRowsByFilter(
 
 export type BudgetCsvStatus = 'on_track' | 'warning' | 'over_budget';
 
-export const BUDGET_CSV_UTF8_BOM = '\uFEFF';
-
-const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
-// Leading ASCII whitespace, C0/C1 controls, or Unicode format/invisible chars spreadsheets may strip before evaluating a formula.
-const LEADING_FORMULA_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
-// Strict canonical decimal string (optional leading '-', no leading '+', no scientific notation or formula operators).
-const CANONICAL_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
-const CSV_NEEDS_QUOTING_RE = /[",;\t\r\n]/;
+export const BUDGET_CSV_UTF8_BOM = BUDGET_PACING_CSV_UTF8_BOM;
 
 export function budgetStatusToCsvCode(status: ExpenseBudgetStatus): BudgetCsvStatus {
   if (status === 'over') return 'over_budget';
@@ -122,37 +359,15 @@ export function budgetStatusToCsvCode(status: ExpenseBudgetStatus): BudgetCsvSta
 }
 
 export function neutralizeBudgetCsvText(raw: string): string {
-  if (raw.length === 0) return '';
-  const unmasked = raw.replace(LEADING_FORMULA_MASK_RE, '');
-  if (
-    FORMULA_INJECTION_PREFIX_RE.test(raw) ||
-    FORMULA_INJECTION_PREFIX_RE.test(raw.trimStart()) ||
-    FORMULA_INJECTION_PREFIX_RE.test(unmasked)
-  ) {
-    return `'${raw}`;
-  }
-  return raw;
-}
-
-function quoteCsvValue(value: string): string {
-  if (CSV_NEEDS_QUOTING_RE.test(value)) {
-    return `"${value.replaceAll('"', '""')}"`;
-  }
-  return value;
+  return neutralizeCsvFormulaText(raw);
 }
 
 export function escapeBudgetCsvTextCell(raw: string | null | undefined): string {
-  return quoteCsvValue(neutralizeBudgetCsvText(raw ?? ''));
+  return escapeCsvTextCell(raw);
 }
 
 export function escapeBudgetCsvDecimalCell(raw: string | null | undefined): string {
-  if (raw === null || raw === undefined) return '';
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return '';
-  if (CANONICAL_DECIMAL_RE.test(trimmed)) {
-    return trimmed;
-  }
-  return escapeBudgetCsvTextCell(raw);
+  return escapeCsvDecimalCell(raw);
 }
 
 export interface BudgetVsActualCsvHeaders {
@@ -174,10 +389,13 @@ export interface BuildBudgetVsActualCsvInput {
   rows: readonly ExpenseBudgetCategoryRow[];
   headers: BudgetVsActualCsvHeaders;
   categoryNames: Readonly<Partial<Record<ExpenseBudgetCategory, string>>>;
+  pacing?: BudgetPacingSummary | undefined;
+  pacingHeaders?: BudgetPacingCsvHeaders | undefined;
 }
 
 export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): string {
   const currency = (input.currency || 'VND').trim().toUpperCase() || 'VND';
+  const includePacing = Boolean(input.pacing && input.pacingHeaders);
   const headerCells = [
     input.headers.period,
     input.headers.categoryCode,
@@ -189,12 +407,22 @@ export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): stri
     input.headers.variance,
     input.headers.utilizationPct,
     input.headers.status,
+    ...(includePacing && input.pacingHeaders
+      ? [
+          input.pacingHeaders.elapsedPct,
+          input.pacingHeaders.projectedEom,
+          input.pacingHeaders.projectedVariance,
+          input.pacingHeaders.pacingStatus,
+        ]
+      : []),
   ];
   const lines: string[] = [headerCells.map(escapeBudgetCsvTextCell).join(',')];
 
   for (const row of input.rows) {
     const categoryName = input.categoryNames[row.category] ?? row.category;
     const accountCodes = row.accountPrefixes.join('; ');
+    const rowPacing = includePacing ? input.pacing?.byCategory[row.category] : undefined;
+    const isActivePacing = Boolean(includePacing && input.pacing?.isActiveMonth && rowPacing);
     const rowCells = [
       escapeBudgetCsvTextCell(input.period),
       escapeBudgetCsvTextCell(row.category),
@@ -206,6 +434,14 @@ export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): stri
       escapeBudgetCsvDecimalCell(row.remaining),
       escapeBudgetCsvDecimalCell(row.percentUsed),
       escapeBudgetCsvTextCell(budgetStatusToCsvCode(row.status)),
+      ...(includePacing
+        ? [
+            escapeBudgetCsvDecimalCell(isActivePacing ? input.pacing?.elapsedPct : null),
+            escapeBudgetCsvDecimalCell(isActivePacing ? rowPacing?.projectedEomSpend : null),
+            escapeBudgetCsvDecimalCell(isActivePacing ? rowPacing?.projectedVariance : null),
+            escapeBudgetCsvTextCell(isActivePacing && rowPacing ? pacingStatusToCsvCode(rowPacing.pacingStatus) : ''),
+          ]
+        : []),
     ];
     lines.push(rowCells.join(','));
   }
@@ -385,7 +621,7 @@ export function blankRecurringTemplateDraft(regime: ExpenseBudgetRegime): Recurr
     amount: '',
     partyId: '',
     expenseAccount: DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime].rent,
-    cashAccount: defaultCashAccountForVoucherType('bank_debit'),
+    cashAccount: defaultCashAccountForVoucherType('bank_debit', regime),
     dayOfMonth: '5',
     active: true,
   };
@@ -415,6 +651,7 @@ function hasControlChar(value: string): boolean {
 
 export function validateRecurringTemplateDraft(
   draft: RecurringTemplateDraft,
+  regime?: ExpenseBudgetRegime,
 ): Partial<Record<RecurringTemplateDraftError, true>> {
   const errors: Partial<Record<RecurringTemplateDraftError, true>> = {};
   const label = draft.label.trim();
@@ -429,16 +666,23 @@ export function validateRecurringTemplateDraft(
     errors.expenseAccount = true;
   }
   const cashAccount = draft.cashAccount.trim();
-  const expectedPrefix = cashAccountPrefixForVoucherType(draft.voucherType);
+  const cashPrefixMatches = regime
+    ? cashAccount.startsWith(cashAccountPrefixForVoucherType(draft.voucherType, regime))
+    : draft.voucherType === 'cash_payment'
+      ? cashAccount.startsWith('111') || cashAccount.startsWith('1000')
+      : cashAccount.startsWith('112') || cashAccount.startsWith('1010');
   if (
     cashAccount.length === 0 ||
     cashAccount.length > 20 ||
     hasControlChar(cashAccount) ||
-    !cashAccount.startsWith(expectedPrefix)
+    !cashPrefixMatches
   ) {
     errors.cashAccount = true;
   }
-  if (expenseAccount.startsWith('331') && draft.partyId.trim() === '') {
+  const requiresParty = regime
+    ? expenseAccount.startsWith(isInternationalRegime(regime) ? '2000' : '331')
+    : expenseAccount.startsWith('331') || expenseAccount.startsWith('2000');
+  if (requiresParty && draft.partyId.trim() === '') {
     errors.partyId = true;
   }
   const day = Number.parseInt(draft.dayOfMonth.trim(), 10);

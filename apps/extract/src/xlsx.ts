@@ -32,6 +32,8 @@ export interface XlsxLimits {
   maxColumns: number;
   // Characters kept of one cell's text.
   maxCellChars: number;
+  // When true (summary extractors like xlsx_text), stop at maxRows instead of throwing XlsxError and flag Sheet.truncated.
+  truncateRows?: boolean;
 }
 
 export const XLSX_LIMITS: XlsxLimits = {
@@ -63,6 +65,8 @@ export interface Sheet {
   rows: SheetRow[];
   // true when the workbook counts days from 1904 (Excel for Mac before 2011).
   date1904: boolean;
+  // true when rows or columns were clipped to limits (set when truncateRows is enabled or columns exceed maxColumns).
+  truncated?: boolean;
 }
 
 const OLE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -414,8 +418,9 @@ function readCell(attrs: Map<string, string>, xml: string, from: number, limit: 
   }
 }
 
-function readRows(xml: string, from: number, limit: number, strings: string[], styles: CellStyles, limits: XlsxLimits): SheetRow[] {
+function readRows(xml: string, from: number, limit: number, strings: string[], styles: CellStyles, limits: XlsxLimits): { rows: SheetRow[]; truncated: boolean } {
   const rows: SheetRow[] = [];
+  let truncated = false;
   let nextRow = 1;
   let p = from;
   for (let tag = nextTag(xml, p, limit); tag; tag = nextTag(xml, p, limit)) {
@@ -443,15 +448,24 @@ function readRows(xml: string, from: number, limit: number, strings: string[], s
       if (cellTag.selfClosing) continue;
       const cellClose = closeOf(xml, cellTag, rowClose.at);
       q = cellClose.end;
-      if (column >= limits.maxColumns) continue;
+      if (column >= limits.maxColumns) {
+        truncated = true;
+        continue;
+      }
       const cell = readCell(attrs, xml, cellTag.end, cellClose.at, strings, styles, limits);
       if (cell) cells.set(column, cell);
     }
     if (cells.size === 0) continue;
-    if (rows.length >= limits.maxRows) throw new XlsxError(`Tệp Excel có hơn ${limits.maxRows} dòng; hãy chia thành nhiều tệp`);
+    if (rows.length >= limits.maxRows) {
+      if (limits.truncateRows) {
+        truncated = true;
+        break;
+      }
+      throw new XlsxError(`Tệp Excel có hơn ${limits.maxRows} dòng; hãy chia thành nhiều tệp`);
+    }
     rows.push({ rowNo, cells });
   }
-  return rows;
+  return { rows, truncated };
 }
 
 const WANTED = new Set(['[Content_Types].xml', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml', 'xl/styles.xml']);
@@ -514,7 +528,8 @@ export function readSheetAt(bytes: Uint8Array, index: number, limits: XlsxLimits
     p = tag.end;
     if (tag.local !== 'sheetData' || tag.closing) continue;
     if (tag.selfClosing) break;
-    return { name, rows: readRows(xml, tag.end, closeOf(xml, tag, xml.length).at, strings, styles, limits), date1904 };
+    const parsed = readRows(xml, tag.end, closeOf(xml, tag, xml.length).at, strings, styles, limits);
+    return { name, rows: parsed.rows, date1904, ...(parsed.truncated ? { truncated: true } : {}) };
   }
   return { name, rows: [], date1904 };
 }

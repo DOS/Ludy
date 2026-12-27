@@ -84,7 +84,11 @@ describe('UX-A (#9227): Tabs, SegmentedControl, DisclosureCard, Sheet/Dialog, an
     expect(closedMountedHtml).toContain('aria-expanded="false"');
     expect(closedMountedHtml).toContain('data-slot="disclosure-card-content"');
     expect(closedMountedHtml).toContain('ludy-disclosure-content');
-    expect(closedMountedHtml).toContain('min-h-0 overflow-hidden');
+    // Uses overflow-clip (not overflow-hidden) so opening height transitions never create a
+    // programmatic scroll container that shifts inner controls between mousedown and mouseup (#12433),
+    // and keeps min-w-0 so the Safari/Firefox grid fallback still lets inner overflow-x-auto regions shrink.
+    expect(closedMountedHtml).toContain('min-h-0 min-w-0 overflow-clip');
+    expect(closedMountedHtml).not.toContain('overflow-hidden');
     expect(closedMountedHtml).toContain('hidden=""');
     expect(closedMountedHtml).toContain('inert=""');
 

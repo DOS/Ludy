@@ -91,6 +91,7 @@ const LABELS = {
     daysRemaining: (n: number) => `Còn ${n} ngày`,
     dueToday: 'Đến hạn hôm nay',
     invoice: (symbol: string, number: string) => `số ${number}, ký hiệu ${symbol}`,
+    invoiceNoSeries: (number: string) => `số ${number}`,
     openingInvoice: (number: string) => `số dư đầu kỳ, hóa đơn số ${number}`,
     total: 'Tổng cộng',
     totalBooked: 'Tổng cộng (ghi sổ)',
@@ -116,6 +117,7 @@ const LABELS = {
     daysRemaining: (n: number) => `Due in ${n} day${n === 1 ? '' : 's'}`,
     dueToday: 'Due today',
     invoice: (symbol: string, number: string) => `no. ${number}, series ${symbol}`,
+    invoiceNoSeries: (number: string) => `no. ${number}`,
     openingInvoice: (number: string) => `opening balance, invoice no. ${number}`,
     total: 'Total',
     totalBooked: 'Total (booked)',
@@ -136,12 +138,14 @@ const LABELS = {
   },
 } as const;
 
-// An invoice's series and number come from an e-invoice file: one line each, whatever they hold.
+// An invoice's series and number come from an e-invoice or international invoice record: one line each, whatever they hold.
 function invoiceName(invoice: PaymentReminderInvoice, lang: 'vi' | 'en'): string {
+  const number = oneLine(invoice.number, 50);
   // An invoice behind the opening balance has no series: it is named as the opening balance's, with its number (#6898).
-  if (invoice.opening) return LABELS[lang].openingInvoice(oneLine(invoice.number, 50));
-  const symbol = oneLine(invoice.series, 50) || '-';
-  return LABELS[lang].invoice(symbol, oneLine(invoice.number, 50));
+  if (invoice.opening) return LABELS[lang].openingInvoice(number);
+  const symbol = oneLine(invoice.series, 50);
+  if (!symbol || symbol === '-') return LABELS[lang].invoiceNoSeries(number);
+  return LABELS[lang].invoice(symbol, number);
 }
 
 // The amount formatted by mail language: Vietnamese uses '.' grouping / ',' decimal / "đồng"; English uses ',' grouping / '.' decimal / ISO code.

@@ -44,6 +44,7 @@ export interface CounterpartyLineageSignerInput {
   readonly envelopeId: string;
   readonly name: string;
   readonly email: string | null;
+  readonly roleLabel?: string | null | undefined;
   readonly userId: string | null;
   readonly routingOrder: number;
 }
@@ -303,6 +304,25 @@ export function buildCounterpartyLineage(input: BuildCounterpartyLineageInput): 
 
   const toNode = (env: CounterpartyLineageEnvelopeInput, depth: number): SignCounterpartyLineageNode => {
     const ob = obligationByEnvelope.get(env.id);
+    const nodeSigners = [...(signersByEnvelope.get(env.id) ?? [])]
+      .filter((s) => s.userId === null)
+      .sort((a, b) => a.routingOrder - b.routingOrder);
+    const emailSet = new Set<string>();
+    const signerEmails: string[] = [];
+    const roleLabelSet = new Set<string>();
+    const signerRoleLabels: string[] = [];
+    for (const signer of nodeSigners) {
+      const normalizedEmail = signer.email?.trim().toLowerCase() ?? '';
+      if (normalizedEmail.length > 0 && !emailSet.has(normalizedEmail)) {
+        emailSet.add(normalizedEmail);
+        signerEmails.push(normalizedEmail);
+      }
+      const trimmedRoleLabel = signer.roleLabel?.trim() ?? '';
+      if (trimmedRoleLabel.length > 0 && !roleLabelSet.has(trimmedRoleLabel)) {
+        roleLabelSet.add(trimmedRoleLabel);
+        signerRoleLabels.push(trimmedRoleLabel);
+      }
+    }
     return {
       id: env.id,
       title: env.title,
@@ -319,6 +339,8 @@ export function buildCounterpartyLineage(input: BuildCounterpartyLineageInput): 
       currency: ob?.currency ?? null,
       obligationStatus: ob?.status ?? null,
       sourceFileId: env.sourceFileId,
+      signerEmails,
+      signerRoleLabels,
     };
   };
 
@@ -417,10 +439,15 @@ export function buildCounterpartyLineage(input: BuildCounterpartyLineageInput): 
     if (searchQuery.length > 0) {
       const nameMatch = foldCounterpartySearchText(g.displayName).includes(searchQuery);
       const emailMatch = g.email !== null && foldCounterpartySearchText(g.email).includes(searchQuery);
-      const titleMatch = g.chains.some((chain) =>
-        chain.nodes.some((node) => foldCounterpartySearchText(node.title).includes(searchQuery)),
+      const nodeMatch = g.chains.some((chain) =>
+        chain.nodes.some(
+          (node) =>
+            foldCounterpartySearchText(node.title).includes(searchQuery) ||
+            (node.signerEmails ?? []).some((e) => foldCounterpartySearchText(e).includes(searchQuery)) ||
+            (node.signerRoleLabels ?? []).some((lbl) => foldCounterpartySearchText(lbl).includes(searchQuery)),
+        ),
       );
-      if (!nameMatch && !emailMatch && !titleMatch) {
+      if (!nameMatch && !emailMatch && !nodeMatch) {
         continue;
       }
     }
@@ -513,7 +540,7 @@ const envelopeCounterpartyLineage = defineQuery({
     const [signerRows, obligationRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.signer')
-        .select(['envelope_id', 'name', 'email', 'user_id', 'routing_order'])
+        .select(['envelope_id', 'name', 'email', 'role_label', 'user_id', 'routing_order'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', 'in', envelopeIds)
         .where('signer_role', '!=', 'cc')
@@ -552,6 +579,7 @@ const envelopeCounterpartyLineage = defineQuery({
       envelopeId: s.envelope_id,
       name: s.name,
       email: s.email,
+      roleLabel: s.role_label,
       userId: s.user_id,
       routingOrder: s.routing_order,
     }));

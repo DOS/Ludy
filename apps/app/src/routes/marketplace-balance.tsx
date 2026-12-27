@@ -7,6 +7,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import type { MarketplaceBalanceRow, MarketplaceFacts } from '@ludy/kernel-contract';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -33,13 +34,15 @@ function CoworkerLine({ legalEntityId, ready }: { legalEntityId: string | undefi
   if (!facts.data) {
     if (!ready) return null;
     return facts.error ? (
-      <p className="mb-4 text-sm text-subtle-foreground" data-testid="marketplace-line-error">
+      <p className="accounting-panel-reveal mb-4 text-sm text-subtle-foreground" data-testid="marketplace-line-error">
         {t('lineError')}
       </p>
     ) : (
-      <p className="mb-4 text-sm text-subtle-foreground" data-testid="marketplace-line-loading">
-        {t('lineLoading')}
-      </p>
+      <div aria-busy="true" className="accounting-shimmer mb-4 rounded-md border border-border p-3" data-testid="marketplace-line-loading">
+        <span className="sr-only">{t('lineLoading')}</span>
+        <Skeleton className="my-0.5 h-4 w-3/4" />
+        <Skeleton className="mt-2 h-3 w-1/2" />
+      </div>
     );
   }
   const parts: string[] = [];
@@ -54,7 +57,7 @@ function CoworkerLine({ legalEntityId, ready }: { legalEntityId: string | undefi
   const answer = line.data && sameFacts(line.data.facts, facts.data) ? line.data : null;
   const ai = answer?.ai;
   return (
-    <section className="mb-4 rounded-md border border-border p-3 text-sm" data-testid="marketplace-line">
+    <section className="accounting-entry-reveal mb-4 rounded-md border border-border p-3 text-sm" data-testid="marketplace-line">
       <p className="text-foreground" data-testid="marketplace-line-facts">
         {parts.length > 0 ? parts.join(' - ') : t('lineNothing')}
       </p>
@@ -126,36 +129,45 @@ export function MarketplaceBalancePage() {
   return (
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <CoworkerLine legalEntityId={entity.legalEntityId} ready={entity.ready} />
+      {/* Always on the page, so a screen reader hears the facts when they arrive, and then only the sentence that is added to them. */}
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="marketplace-balance-live-status">
+        <CoworkerLine legalEntityId={entity.legalEntityId} ready={entity.ready} />
+      </div>
       <MarketplaceActions legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {balance.isPending ? (
-        <TableSkeleton columns={5} />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="marketplace-balance-skeleton">
+          <TableSkeleton columns={5} rows={4} rowClassName="min-h-11 py-2" />
+        </div>
       ) : balance.error ? (
-        <ErrorText>{errorMessage(balance.error)}</ErrorText>
+        <div className="accounting-panel-reveal">
+          <ErrorText>{errorMessage(balance.error)}</ErrorText>
+        </div>
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <DataTable head={[t('platform'), t('salesPosted'), t('paidOut'), t('awaitingPayout'), t('feesAwaitingInvoice')]} numeric={[1, 2, 3, 4]} stacked>
-            {rows.map((r) => (
-              <TableRow key={`${r.legalEntityId}-${r.platform}`} data-testid="marketplace-balance-row">
-                <TableCell>{r.platformName}</TableCell>
-                <TableCell data-label={t('salesPosted')} className={NUM}>{f.money(r.salesPosted)}</TableCell>
-                <TableCell data-label={t('paidOut')} className={NUM}>{f.money(r.paidOut)}</TableCell>
-                <TableCell data-label={t('awaitingPayout')} className={NUM} data-testid="marketplace-balance-awaiting">
-                  {f.money(r.awaitingPayout)}
-                </TableCell>
-                <TableCell data-label={t('feesAwaitingInvoice')} className={NUM}>
-                  {f.money(r.feesAwaitingInvoice)}
-                  {r.feesOverdue && r.feesAgeDays !== null ? (
-                    <p className="mt-1 text-xs text-warning" data-testid="marketplace-balance-fees-overdue">
-                      {t('feesOverdue', { days: String(r.feesAgeDays) })}
-                    </p>
-                  ) : null}
-                </TableCell>
-              </TableRow>
-            ))}
-          </DataTable>
+          <div className="accounting-table-region accounting-stacked-cv accounting-entry-reveal">
+            <DataTable head={[t('platform'), t('salesPosted'), t('paidOut'), t('awaitingPayout'), t('feesAwaitingInvoice')]} numeric={[1, 2, 3, 4]} stacked>
+              {rows.map((r) => (
+                <TableRow key={`${r.legalEntityId}-${r.platform}`} data-testid="marketplace-balance-row">
+                  <TableCell>{r.platformName}</TableCell>
+                  <TableCell data-label={t('salesPosted')} className={NUM}>{f.money(r.salesPosted)}</TableCell>
+                  <TableCell data-label={t('paidOut')} className={NUM}>{f.money(r.paidOut)}</TableCell>
+                  <TableCell data-label={t('awaitingPayout')} className={NUM} data-testid="marketplace-balance-awaiting">
+                    {f.money(r.awaitingPayout)}
+                  </TableCell>
+                  <TableCell data-label={t('feesAwaitingInvoice')} className={NUM}>
+                    {f.money(r.feesAwaitingInvoice)}
+                    {r.feesOverdue && r.feesAgeDays !== null ? (
+                      <p className="mt-1 text-xs text-warning" data-testid="marketplace-balance-fees-overdue">
+                        {t('feesOverdue', { days: String(r.feesAgeDays) })}
+                      </p>
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </DataTable>
+          </div>
           <FeeNotes legalEntityId={entity.legalEntityId} rows={rows} />
           <p className="mt-3 text-sm text-subtle-foreground" data-testid="marketplace-balance-note">
             {t('note')}

@@ -141,6 +141,7 @@ interface VietQrCandidate {
   account_ok: boolean;
   doc_ok: boolean;
   voided: boolean;
+  in_disbursement: boolean;
   frozen: string | null;
   export_count: number;
   exported_at: Date | null;
@@ -167,6 +168,15 @@ function assertSupplierPaymentVietQrEligible(
     verb: 'tạo',
     object: 'mã VietQR',
   });
+
+  if (row.in_disbursement) {
+    throw new DomainError(
+      'SUPPLIER_PAYMENT_IN_DISBURSEMENT',
+      409,
+      'Khoản chi đang nằm trong một lô chi hộ tự động nên không thể tạo mã VietQR hoặc bàn giao thủ công',
+      { paymentId: row.id },
+    );
+  }
 
   const supplierName = cleanBankText(row.supplier_name ?? '');
   if (!row.doc_ok || supplierName === '') {
@@ -221,6 +231,15 @@ export const supplierPaymentVietQrGet = defineQuery({
               AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
              (d.id IS NOT NULL AND d.direction = 'purchase' AND d.party_id = p.party_id AND d.legal_entity_id = p.legal_entity_id) AS doc_ok,
              (v.document_id IS NOT NULL) AS voided,
+             EXISTS (
+               SELECT 1 FROM ludy_finance.disbursement_batch_item i
+               WHERE i.org_id = p.org_id
+                 AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
+             ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,
              a.number_sealed, a.account_holder_sealed AS holder_sealed, a.bank_name,
@@ -297,6 +316,14 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
     const paymentId = input.paymentId.toLowerCase();
     const reexport = input.reexport === true;
 
+    // Acquire row lock FIRST in its own statement so READ COMMITTED snapshots after lock wakeup
+    // always observe committed disbursement_batch_item changes from racing reconcile_status/approve_dispatch.
+    await sql`
+      SELECT p.id FROM ludy_finance.supplier_payment p
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${paymentId}::uuid
+       FOR UPDATE OF p
+    `.execute(ctx.trx);
+
     const { rows } = await sql<VietQrCandidate>`
       SELECT p.id, p.legal_entity_id, p.party_id, p.status, p.currency, p.amount::text AS amount,
              coalesce(
@@ -309,6 +336,15 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
               AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
              (d.id IS NOT NULL AND d.direction = 'purchase' AND d.party_id = p.party_id AND d.legal_entity_id = p.legal_entity_id) AS doc_ok,
              (v.document_id IS NOT NULL) AS voided,
+             EXISTS (
+               SELECT 1 FROM ludy_finance.disbursement_batch_item i
+               WHERE i.org_id = p.org_id
+                 AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
+             ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,
              NULL::text AS number_sealed, NULL::text AS holder_sealed, a.bank_name,

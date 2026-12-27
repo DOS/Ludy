@@ -677,6 +677,9 @@ importers:
       '@ludy/payment-collection':
         specifier: workspace:*
         version: link:../../packages/payment-collection
+      '@ludy/payment-disbursement':
+        specifier: workspace:*
+        version: link:../../packages/payment-disbursement
       '@ludy/sign':
         specifier: workspace:*
         version: link:../../packages/sign
@@ -926,6 +929,9 @@ importers:
       '@ludy/agent':
         specifier: workspace:*
         version: link:../../packages/agent
+      '@ludy/bank-feed':
+        specifier: workspace:*
+        version: link:../../packages/bank-feed
       '@ludy/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -1110,6 +1116,9 @@ importers:
       '@ludy/kernel-runtime':
         specifier: workspace:*
         version: link:../../packages/kernel-runtime
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../../packages/l10n-vn
       kysely:
         specifier: 'catalog:'
         version: 0.29.6
@@ -1158,7 +1167,11 @@ importers:
         specifier: 'catalog:'
         version: typescript@6.0.3
 
-  packages/bank-feed: {}
+  packages/bank-feed:
+    dependencies:
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../l10n-vn
 
   packages/channel: {}
 
@@ -1282,6 +1295,8 @@ importers:
   packages/misa-amis: {}
 
   packages/payment-collection: {}
+
+  packages/payment-disbursement: {}
 
   packages/sign: {}
 

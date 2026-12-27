@@ -52,9 +52,10 @@ async function allocatedVoucherRows(
   direction: 'sale' | 'purchase',
   bookCurrency: string,
   beforeEntryDate?: string,
+  accountPrefixOverride?: string,
 ): Promise<Array<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>> {
   const isSale = direction === 'sale';
-  const accountPrefix = isSale ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
+  const accountPrefix = accountPrefixOverride ?? (isSale ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT);
   const voucherTypes = isSale ? sql`('cash_receipt', 'bank_credit')` : sql`('cash_payment', 'bank_debit')`;
   const netControl = isSale ? sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)` : sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)`;
   const { rows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
@@ -162,12 +163,17 @@ async function allocatedVoucherRows(
 }
 
 // Explicit per-invoice VND payments on purchase documents (#9193), by document id (lower case), capped at each invoice's total.
-export async function namedPaymentsByDocument(ctx: QueryContext, documentIds: readonly string[], beforeEntryDate?: string): Promise<Map<string, DecimalValue>> {
+export async function namedPaymentsByDocument(
+  ctx: QueryContext,
+  documentIds: readonly string[],
+  beforeEntryDate?: string,
+  accountPrefix: string = PAYABLE_ACCOUNT,
+): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (documentIds.length === 0) return out;
   const bookCurrency = await orgBookCurrency(ctx);
   const ids = [...new Set(documentIds.map((id) => id.toLowerCase()))];
-  const rows = await allocatedVoucherRows(ctx, ids, 'purchase', bookCurrency, beforeEntryDate);
+  const rows = await allocatedVoucherRows(ctx, ids, 'purchase', bookCurrency, beforeEntryDate, accountPrefix);
   const sums = new Map<string, DecimalValue>();
   const totals = new Map<string, DecimalValue>();
   for (const r of rows) {
@@ -186,12 +192,17 @@ export async function namedPaymentsByDocument(ctx: QueryContext, documentIds: re
 // one customer) whose proposal names the invoice (via explicit `invoiceAllocations` #9193, `matchedBy.invoice` #6770, or an unambiguous `LDY` bank tag #7910) and that are not reversed (and, with `beforeEntryDate`, posted and not yet reversed by that day, the boundary the balance uses), of what each credited to 131 (its entry's
 // 131 credit lines, never more than the voucher's amount: a person who keeps the suggested match but sends part of the money to another account has not paid that part of the invoice), cut to the invoice's total. A voucher
 // that names one invoice but pays several is counted for the one it names, up to that invoice's total; the rest stays in the balance, and the oldest-first rule lays it as before. Invoices with nothing named are absent.
-export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: readonly string[], beforeEntryDate?: string): Promise<Map<string, DecimalValue>> {
+export async function namedReceiptsByDocument(
+  ctx: QueryContext,
+  documentIds: readonly string[],
+  beforeEntryDate?: string,
+  accountPrefix: string = RECEIVABLE_ACCOUNT,
+): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (documentIds.length === 0) return out;
   const bookCurrency = await orgBookCurrency(ctx);
   const ids = [...new Set(documentIds.map((id) => id.toLowerCase()))];
-  const allocationRows = await allocatedVoucherRows(ctx, ids, 'sale', bookCurrency, beforeEntryDate);
+  const allocationRows = await allocatedVoucherRows(ctx, ids, 'sale', bookCurrency, beforeEntryDate, accountPrefix);
   const { rows: proposalRows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
     WITH target_docs AS MATERIALIZED (
       SELECT d.id,
@@ -249,7 +260,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
              AND e.source_id = cv.id
              AND e.reverses_entry_id IS NULL
              AND ${latestRevision('e')}
-             AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
+             AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
         ) x
        WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
     )
@@ -340,7 +351,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
              AND e.source_id = cv.id
              AND e.reverses_entry_id IS NULL
              AND ${latestRevision('e')}
-             AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
+             AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
         ) x
        WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
     )

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, MAX_MEMBER_NAV_PINNED_PATHS, isGlobalPack } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -27,17 +27,15 @@ import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting 
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { orpc } from '../lib/api.ts';
+import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
   clearAppRailPins,
-  reorderAppRailPin,
+  createAppRailPinSyncController,
   resolvePinnedNavItems,
-  toggleAppRailPin,
-  unpinAppRailItem,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -127,6 +125,15 @@ export function OrgLayout() {
   // belong to no app: the shell shows the rail and no secondary menu there (#3588). Settings shows its own sub-page menu (#4499).
   const { pathname } = useLocation();
   const resolvedPathname = useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).pathname });
+  const contentPathname = useRouterState({
+    select: (s) => {
+      const leaf = Array.isArray(s.matches) ? s.matches.at(-1) : undefined;
+      return leaf?.status === 'pending' ? s.location.pathname : (s.resolvedLocation ?? s.location).pathname;
+    },
+  });
+  const isRoutePending = useRouterState({
+    select: (s) => s.status === 'pending' && s.location.pathname !== (s.resolvedLocation ?? s.location).pathname,
+  });
   const screenApp = appOfPath(pathname);
   const [menuOpen, setMenuOpen] = useState(false);
   // The active top header sticks to the top: a control the keyboard focuses stops below it, never under it (#1575, #4926).
@@ -402,7 +409,7 @@ export function OrgLayout() {
       })),
     };
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
-  const fullBleed = isFullBleedWorkspacePath(pathname);
+  const fullBleed = isFullBleedWorkspacePath(contentPathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -450,18 +457,62 @@ export function OrgLayout() {
     () => (me.isSuccess && orgIdHere && userIdHere ? { orgId: orgIdHere, userId: userIdHere } : null),
     [me.isSuccess, orgIdHere, userIdHere],
   );
+  const pinScopeKey = pinScope ? `${pinScope.userId}:${pinScope.orgId}` : null;
   const pinnedPaths = useAppRailPins(pinScope);
+  const navPrefsQuery = useQuery({
+    ...orpc.navPrefs.get.queryOptions(),
+    enabled: Boolean(pinScope),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const activeQueryClientRef = useRef(activeQueryClient);
+  activeQueryClientRef.current = activeQueryClient;
+  const pinSyncRef = useRef<ReturnType<typeof createAppRailPinSyncController> | null>(null);
+  if (!pinSyncRef.current) {
+    pinSyncRef.current = createAppRailPinSyncController({
+      maxServerPaths: MAX_MEMBER_NAV_PINNED_PATHS,
+      saveToServer: async (targetSlug, paths) => {
+        if (getCurrentOrg() === targetSlug) {
+          await activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
+        }
+        return clientForOrg(targetSlug).navPrefs.set({ pinnedPaths: paths });
+      },
+      onServerSaved: (_scopeKey, targetSlug, saved) => {
+        if (getCurrentOrg() !== targetSlug) return;
+        void activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
+        activeQueryClientRef.current.setQueryData(orpc.navPrefs.get.queryKey(), saved);
+      },
+    });
+  }
+  useEffect(() => {
+    pinSyncRef.current?.setActiveScope(pinScopeKey);
+  }, [pinScopeKey]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
+    if (getCurrentOrg() !== slug) return;
+    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
+  }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey) return;
+    const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [pinScope, pinScopeKey, slug]);
   const pinnedNavItems = useMemo(() => resolvePinnedNavItems(pinnedPaths, NAV), [pinnedPaths, NAV]);
   const pinnedPathSet = useMemo(() => new Set<string>(pinnedPaths), [pinnedPaths]);
   const visiblePinnedPathSet = useMemo(() => new Set<string>(pinnedNavItems.map((item) => item.to)), [pinnedNavItems]);
   const handleTogglePin = (to: NavItem['to']) => {
-    if (pinScope) toggleAppRailPin(pinScope, to);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'toggle', to });
   };
   const handleUnpinItem = (to: NavItem['to']) => {
-    if (pinScope) unpinAppRailItem(pinScope, to);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'unpin', to });
   };
   const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
-    if (pinScope) reorderAppRailPin(pinScope, to, direction, visiblePinnedPathSet);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'reorder', to, direction, visiblePaths: visiblePinnedPathSet });
   };
   const recentScope = useMemo(
     () => ({ orgId: orgIdHere, userId: userIdHere }),
@@ -1040,11 +1091,20 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+              'relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
+            {isRoutePending && (
+              <div
+                aria-hidden="true"
+                data-testid="route-pending-bar"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/15 print:hidden"
+              >
+                <div className="h-full w-1/3 animate-pulse bg-primary motion-reduce:w-full motion-reduce:animate-none" />
+              </div>
+            )}
             <OrgLeftNotice />
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>

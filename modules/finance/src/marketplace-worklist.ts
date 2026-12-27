@@ -18,6 +18,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { booksFromRows, type BooksRow } from './books.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
@@ -217,9 +218,10 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
         if (adjustable === null) continue;
         const lines = (
           await sql<{ id: string; value_date: string; amount: string; bank_ref: string | null }>`
-            SELECT id, value_date::text, amount::text, bank_ref FROM ludy_finance.bank_line
-            WHERE org_id = ${ctx.orgId}::uuid AND legal_entity_id = ${p.legal_entity_id}::uuid AND amount = ${money(p.received).toFixed()}::numeric AND value_date >= ${p.period_start}::date
-            ORDER BY value_date, id LIMIT ${MAX_CANDIDATES * 3}`.execute(ctx.trx)
+            SELECT l.id, l.value_date::text, l.amount::text, l.bank_ref FROM ludy_finance.bank_line l
+            WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${p.legal_entity_id}::uuid AND l.amount = ${money(p.received).toFixed()}::numeric AND l.value_date >= ${p.period_start}::date
+              AND ${notFeedRemovedBankLine('l')}
+            ORDER BY l.value_date, l.id LIMIT ${MAX_CANDIDATES * 3}`.execute(ctx.trx)
         ).rows;
         const states = await bankLineStates(ctx, lines.map((l) => l.id));
         const free: MarketplaceWorklist['payouts'][number]['candidates'] = [];

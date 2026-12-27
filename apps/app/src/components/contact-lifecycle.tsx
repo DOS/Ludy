@@ -8,6 +8,7 @@ import {
   PARTY_LIFECYCLE_STAGES,
   PARTY_PROFILE_NOTES_MAX,
   TARGET_ACCOUNT_TIERS,
+  isValidBirthdayParts,
   type PartyLifecycleStage,
   type PartyProfile,
   type TargetAccountTier,
@@ -15,6 +16,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -71,39 +73,81 @@ export function ContactLifecycleBadges({ profile }: { profile?: PartyProfile | n
   );
 }
 
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+
+function formatBirthdayDisplay(profile?: PartyProfile | null | undefined): string | null {
+  if (!profile || profile.birthMonth == null || profile.birthDay == null) return null;
+  const dd = String(profile.birthDay).padStart(2, '0');
+  const mm = String(profile.birthMonth).padStart(2, '0');
+  return profile.birthYear != null ? `${dd}/${mm}/${profile.birthYear}` : `${dd}/${mm}`;
+}
+
 export function ContactLifecycleEditor({
   partyId,
+  partyKind = 'person',
   initialProfile,
   canEdit,
 }: {
   partyId: string;
+  partyKind?: 'person' | 'organization' | undefined;
   initialProfile?: PartyProfile | null | undefined;
   canEdit: boolean;
 }) {
+  const showBirthday = partyKind === 'person';
   const t = useTranslations('contacts.lifecycle');
   const [editing, setEditing] = useState(false);
   const [stage, setStage] = useState<PartyLifecycleStage>(initialProfile?.lifecycleStage ?? 'lead');
   const [tier, setTier] = useState<'' | TargetAccountTier>(initialProfile?.targetTier ?? '');
   const [ownerUserId, setOwnerUserId] = useState<string>(initialProfile?.targetOwnerUserId ?? '');
   const [notes, setNotes] = useState<string>(initialProfile?.targetNotes ?? '');
+  const [birthMonth, setBirthMonth] = useState<string>(initialProfile?.birthMonth != null ? String(initialProfile.birthMonth) : '');
+  const [birthDay, setBirthDay] = useState<string>(initialProfile?.birthDay != null ? String(initialProfile.birthDay) : '');
+  const [birthYear, setBirthYear] = useState<string>(initialProfile?.birthYear != null ? String(initialProfile.birthYear) : '');
+  const [birthdayError, setBirthdayError] = useState(false);
 
   const org = useQuery(orpc.org.get.queryOptions());
   const memberList = org.data?.members ?? [];
 
+  const parseBirthday = (): { ok: true; birthMonth: number | null; birthDay: number | null; birthYear: number | null } | { ok: false } => {
+    if (!showBirthday) {
+      return { ok: true, birthMonth: null, birthDay: null, birthYear: null };
+    }
+    const mStr = birthMonth.trim();
+    const dStr = birthDay.trim();
+    const yStr = birthYear.trim();
+    if (!mStr && !dStr && !yStr) {
+      return { ok: true, birthMonth: null, birthDay: null, birthYear: null };
+    }
+    const m = mStr ? Number(mStr) : null;
+    const d = dStr ? Number(dStr) : null;
+    const y = yStr ? Number(yStr) : null;
+    if (!isValidBirthdayParts(m, d, y)) return { ok: false };
+    return { ok: true, birthMonth: m, birthDay: d, birthYear: y };
+  };
+
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (parsedBirthday: { birthMonth: number | null; birthDay: number | null; birthYear: number | null }) =>
       client.crm.contacts.setProfile({
         partyId,
         lifecycleStage: stage,
         targetTier: tier === '' ? null : tier,
         targetOwnerUserId: ownerUserId === '' ? null : ownerUserId,
         targetNotes: notes.trim() === '' ? null : notes.trim(),
+        ...(showBirthday
+          ? {
+              birthMonth: parsedBirthday.birthMonth,
+              birthDay: parsedBirthday.birthDay,
+              birthYear: parsedBirthday.birthYear,
+            }
+          : {}),
       }),
     onSuccess: () => {
       setEditing(false);
+      setBirthdayError(false);
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.getProfile.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.lifecycle.dueList.key() });
     },
   });
 
@@ -112,8 +156,14 @@ export function ContactLifecycleEditor({
     setTier(initialProfile?.targetTier ?? '');
     setOwnerUserId(initialProfile?.targetOwnerUserId ?? '');
     setNotes(initialProfile?.targetNotes ?? '');
+    setBirthMonth(initialProfile?.birthMonth != null ? String(initialProfile.birthMonth) : '');
+    setBirthDay(initialProfile?.birthDay != null ? String(initialProfile.birthDay) : '');
+    setBirthYear(initialProfile?.birthYear != null ? String(initialProfile.birthYear) : '');
+    setBirthdayError(false);
     setEditing(true);
   };
+
+  const birthdayText = showBirthday ? formatBirthdayDisplay(initialProfile) : null;
 
   const ownerMember = initialProfile?.targetOwnerUserId
     ? memberList.find((m) => m.userId === initialProfile.targetOwnerUserId)
@@ -144,6 +194,12 @@ export function ContactLifecycleEditor({
 
       {!editing ? (
         <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+          {birthdayText && (
+            <div className="flex gap-2" data-testid="contact-birthday-value">
+              <dt className="text-subtle-foreground">{t('birthday')}</dt>
+              <dd className="tabular-nums text-foreground">{birthdayText}</dd>
+            </div>
+          )}
           {ownerName && (
             <div className="flex gap-2">
               <dt className="text-subtle-foreground">{t('owner')}</dt>
@@ -222,6 +278,84 @@ export function ContactLifecycleEditor({
             </NativeSelect>
           </div>
 
+          {showBirthday && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor={`birth-day-${partyId}`} className="text-xs text-subtle-foreground">
+                  {t('birthdayLabel')}
+                </Label>
+                {(birthDay || birthMonth || birthYear) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className={PHONE_TARGET}
+                    onClick={() => {
+                      setBirthDay('');
+                      setBirthMonth('');
+                      setBirthYear('');
+                      setBirthdayError(false);
+                    }}
+                    data-testid="contact-birthday-clear"
+                  >
+                    {t('birthdayClear')}
+                  </Button>
+                )}
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Input
+                  id={`birth-day-${partyId}`}
+                  inputMode="numeric"
+                  maxLength={2}
+                  placeholder={t('birthDayPlaceholder')}
+                  aria-label={t('birthDayLabel')}
+                  className={PHONE_TARGET}
+                  value={birthDay}
+                  onChange={(e) => {
+                    setBirthDay(e.target.value.replace(/\D/g, ''));
+                    setBirthdayError(false);
+                  }}
+                  data-testid="contact-birth-day-input"
+                />
+                <NativeSelect
+                  id={`birth-month-${partyId}`}
+                  size="sm"
+                  className={PHONE_TARGET}
+                  aria-label={t('birthMonthLabel')}
+                  value={birthMonth}
+                  onChange={(e) => {
+                    setBirthMonth(e.target.value);
+                    setBirthdayError(false);
+                  }}
+                  data-testid="contact-birth-month-select"
+                >
+                  <NativeSelectOption value="">{t('birthMonthPlaceholder')}</NativeSelectOption>
+                  {MONTHS.map((m) => (
+                    <NativeSelectOption key={m} value={String(m)}>
+                      {t('birthMonthOption', { month: String(m) })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Input
+                  id={`birth-year-${partyId}`}
+                  inputMode="numeric"
+                  maxLength={4}
+                  placeholder={t('birthYearPlaceholder')}
+                  aria-label={t('birthYearLabel')}
+                  className={PHONE_TARGET}
+                  value={birthYear}
+                  onChange={(e) => {
+                    setBirthYear(e.target.value.replace(/\D/g, ''));
+                    setBirthdayError(false);
+                  }}
+                  data-testid="contact-birth-year-input"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">{t('birthdayHint')}</p>
+              {birthdayError && <ErrorText>{t('birthdayInvalid')}</ErrorText>}
+            </div>
+          )}
+
           <div className="space-y-1">
             <Label htmlFor={`target-notes-${partyId}`} className="text-xs text-subtle-foreground">
               {t('notes')}
@@ -246,7 +380,15 @@ export function ContactLifecycleEditor({
               className={PHONE_TARGET}
               loading={save.isPending}
               disabled={save.isPending}
-              onClick={() => save.mutate()}
+              onClick={() => {
+                const parsed = parseBirthday();
+                if (!parsed.ok) {
+                  setBirthdayError(true);
+                  return;
+                }
+                setBirthdayError(false);
+                save.mutate(parsed);
+              }}
               data-testid="contact-lifecycle-save"
             >
               {t('save')}

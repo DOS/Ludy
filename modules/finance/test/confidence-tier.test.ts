@@ -5,7 +5,13 @@ import { describe, expect, it } from 'vitest';
 import {
   CONFIDENCE_REASON_CODES as CONTRACT_REASON_CODES,
   CONFIDENCE_TIERS as CONTRACT_TIERS,
+  CURRENCY_MINOR_UNITS,
 } from '@ludy/kernel-contract';
+import {
+  HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL,
+  HIGH_VALUE_THRESHOLDS_BY_CURRENCY,
+  highValueThresholdForCurrency,
+} from '@ludy/l10n-vn';
 import {
   CONFIDENCE_REASON_CODES,
   CONFIDENCE_TIERS,
@@ -15,6 +21,7 @@ import {
   evaluateProposalConfidence,
   type ProposalConfidenceInput,
 } from '../src/domain/confidence-tier.ts';
+import { matchLine } from '../src/domain/bank-match.ts';
 
 const RULE_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -290,5 +297,150 @@ describe('evaluateBankAccountSuggestionConfidence', () => {
     });
     expect(aiHighValue.tier).toBe('medium');
     expect(aiHighValue.reasons).toEqual(['bank_account_ai_suggested', 'high_value_amount']);
+  });
+});
+
+describe('currency-aware high-value confidence thresholds (#12641)', () => {
+  it('resolves exact VND 20M threshold, SME thresholds for every CURRENCY_MINOR_UNITS code, and safe fallbacks', () => {
+    expect(highValueThresholdForCurrency()).toBe('20000000');
+    expect(highValueThresholdForCurrency(null)).toBe('20000000');
+    expect(highValueThresholdForCurrency('')).toBe('20000000');
+    expect(highValueThresholdForCurrency('  vnd  ')).toBe('20000000');
+
+    for (const code of ['USD', 'EUR', 'GBP', 'SGD', 'AUD', 'CAD'] as const) {
+      expect(highValueThresholdForCurrency(code), code).toBe('1000');
+      expect(highValueThresholdForCurrency(code.toLowerCase()), code.toLowerCase()).toBe('1000');
+    }
+    expect(highValueThresholdForCurrency('JPY')).toBe('150000');
+    expect(highValueThresholdForCurrency('KRW')).toBe('1300000');
+
+    for (const code of Object.keys(CURRENCY_MINOR_UNITS)) {
+      expect(Object.hasOwn(HIGH_VALUE_THRESHOLDS_BY_CURRENCY, code), code).toBe(true);
+      expect(highValueThresholdForCurrency(code), code).toMatch(/^\d+(\.\d+)?$/);
+    }
+
+    // Unmapped ISO 4217 code and prototype-pollution keys fall back safely to global SME default.
+    expect(highValueThresholdForCurrency('CHF')).toBe(HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL);
+    expect(highValueThresholdForCurrency('__proto__')).toBe(HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL);
+    expect(highValueThresholdForCurrency('constructor')).toBe(HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL);
+    expect(highValueThresholdForCurrency('toString')).toBe(HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL);
+  });
+
+  it('caps high-value non-VND proposals (USD, EUR, GBP, SGD, JPY, KRW) strictly below high while keeping sub-threshold amounts in high', () => {
+    const usdBelow = evaluateProposalConfidence({ ...cleanXmlInput, total: '999.99', bookCurrency: 'USD' });
+    expect(usdBelow.tier).toBe('high');
+    expect(usdBelow.reasons).not.toContain('high_value_amount');
+
+    const usdHigh = evaluateProposalConfidence({ ...cleanXmlInput, total: '50000', bookCurrency: 'USD' });
+    expect(usdHigh.tier).toBe('medium');
+    expect(usdHigh.score).toBe('0.79');
+    expect(usdHigh.reasons).toContain('high_value_amount');
+
+    const eurHigh = evaluateProposalConfidence({ ...cleanXmlInput, total: '2500', bookCurrency: 'EUR' });
+    expect(eurHigh.tier).toBe('medium');
+    expect(eurHigh.reasons).toContain('high_value_amount');
+
+    const gbpHigh = evaluateProposalConfidence({ ...cleanXmlInput, total: '1500', bookCurrency: 'GBP' });
+    expect(gbpHigh.tier).toBe('medium');
+    expect(gbpHigh.reasons).toContain('high_value_amount');
+
+    const sgdBoundary = evaluateProposalConfidence({ ...cleanXmlInput, total: '1000.00', bookCurrency: 'SGD' });
+    expect(sgdBoundary.tier).toBe('medium');
+    expect(sgdBoundary.reasons).toContain('high_value_amount');
+
+    const jpyBelow = evaluateProposalConfidence({ ...cleanXmlInput, total: '149999', bookCurrency: 'JPY' });
+    expect(jpyBelow.tier).toBe('high');
+    const jpyBoundary = evaluateProposalConfidence({ ...cleanXmlInput, total: '150000', bookCurrency: 'JPY' });
+    expect(jpyBoundary.tier).toBe('medium');
+    expect(jpyBoundary.reasons).toContain('high_value_amount');
+
+    const krwBoundary = evaluateProposalConfidence({ ...cleanXmlInput, total: '1300000', bookCurrency: 'KRW' });
+    expect(krwBoundary.tier).toBe('medium');
+    expect(krwBoundary.reasons).toContain('high_value_amount');
+  });
+
+  it('caps high-value non-VND bank matches and bank account suggestions using bookCurrency (including negative outflows)', () => {
+    const usdMatchBelow = evaluateBankMatchConfidence({
+      reason: 'invoice',
+      candidateCount: 1,
+      amount: '999.99',
+      bookCurrency: 'USD',
+    });
+    expect(usdMatchBelow.tier).toBe('high');
+    expect(usdMatchBelow.reasons).toEqual(['bank_match_strong']);
+
+    const usdMatchHigh = evaluateBankMatchConfidence({
+      reason: 'tax_code',
+      candidateCount: 1,
+      amount: '50000',
+      bookCurrency: 'USD',
+    });
+    expect(usdMatchHigh.tier).toBe('medium');
+    expect(usdMatchHigh.score).toBe('0.79');
+    expect(usdMatchHigh.reasons).toEqual(['bank_match_strong', 'high_value_amount']);
+
+    const eurOutflowHigh = evaluateBankMatchConfidence({
+      reason: 'invoice',
+      candidateCount: 1,
+      amount: '-2500.50',
+      bookCurrency: 'EUR',
+    });
+    expect(eurOutflowHigh.tier).toBe('medium');
+    expect(eurOutflowHigh.reasons).toContain('high_value_amount');
+
+    const gbpAccountBelow = evaluateBankAccountSuggestionConfidence({
+      source: 'learned',
+      amount: '750',
+      bookCurrency: 'GBP',
+    });
+    expect(gbpAccountBelow.reasons).not.toContain('high_value_amount');
+
+    const gbpAccountHigh = evaluateBankAccountSuggestionConfidence({
+      source: 'learned',
+      amount: '1500',
+      bookCurrency: 'GBP',
+    });
+    expect(gbpAccountHigh.tier).toBe('medium');
+    expect(gbpAccountHigh.reasons).toEqual(['bank_account_learned', 'high_value_amount']);
+  });
+
+  it('propagates bookCurrency through domain matchLine so non-VND high-value strong matches cap below high', () => {
+    const parties = [{ id: 'p-1', name: 'Acme Global LLC', taxCode: '0309876546' }];
+    const usdHigh = matchLine(
+      { description: 'WIRE 0309876546 INV 101', amount: '50000' },
+      parties,
+      [{ partyId: 'p-1', series: 'INV', number: '101', total: '50000' }],
+      [],
+      [],
+      [],
+      undefined,
+      [],
+      'USD',
+    );
+    expect(usdHigh.suggested?.partyId).toBe('p-1');
+    expect(usdHigh.confidenceTier).toBe('medium');
+    expect(usdHigh.confidenceScore).toBe('0.79');
+    expect(usdHigh.confidenceReasons).toEqual(['bank_match_strong', 'high_value_amount']);
+
+    const usdSmall = matchLine(
+      { description: 'WIRE 0309876546 INV 102', amount: '500' },
+      parties,
+      [{ partyId: 'p-1', series: 'INV', number: '102', total: '500' }],
+      [],
+      [],
+      [],
+      undefined,
+      [],
+      'USD',
+    );
+    expect(usdSmall.confidenceTier).toBe('high');
+    expect(usdSmall.confidenceReasons).toEqual(['bank_match_strong']);
+
+    // Default VND preserves zero regression: 50,000 VND stays high, 20,000,000 VND caps to medium.
+    const vndSmall = matchLine({ description: 'CK 0309876546', amount: '50000' }, parties, [], []);
+    expect(vndSmall.confidenceTier).toBe('high');
+    const vndHigh = matchLine({ description: 'CK 0309876546', amount: '20000000' }, parties, [], []);
+    expect(vndHigh.confidenceTier).toBe('medium');
+    expect(vndHigh.confidenceReasons).toContain('high_value_amount');
   });
 });

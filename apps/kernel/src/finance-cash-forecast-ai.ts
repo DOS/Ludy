@@ -7,9 +7,21 @@
 // The note is read, never written: nothing here stores a text or changes the books, and it is not a command. When there is no model, the AI budget is spent, the member's calls are too frequent, the call
 // fails or its text is refused, the answer names the state (`ai`) with no words and the screen shows the figures alone (the lowest balance is in the forecast itself, so it is shown either way). An answer is
 // kept for a while by its facts, so reopening the screen does not pay for the same note twice. A failure is named, never quoted: neither the figures nor the model's answer is logged.
-import { AiBudgetExhaustedError, cashForecastFactsText, cashForecastQuiet, type CashForecastFacts, type InboxReader } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  cashForecastFactsText,
+  cashForecastQuiet,
+  normalizeAgentCurrency,
+  type CashForecastFacts,
+  type InboxReader,
+} from '@ludy/agent';
 import type { CashForecast, CashForecastExplanation } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
+
+export interface CashForecastAiOptions {
+  currency?: string | undefined;
+  regime?: CashForecastFacts['regime'] | undefined;
+}
 
 export interface CashForecastAi {
   reader: Pick<InboxReader, 'cashForecastSentence'> | null;
@@ -29,7 +41,12 @@ export function cashForecastAi(reader: CashForecastAi['reader'], budget: DraftBu
 }
 
 // What the note is written from: the opening cash and its day, the low point, the three checkpoints, the largest items up to the low day and what is left out. The same figures the screen shows.
-export function cashForecastFacts(forecast: CashForecast, language: 'vi' | 'en'): CashForecastFacts {
+export function cashForecastFacts(
+  forecast: CashForecast,
+  language: 'vi' | 'en',
+  options?: CashForecastAiOptions,
+): CashForecastFacts {
+  const currency = normalizeAgentCurrency(options?.currency);
   return {
     language,
     asOf: forecast.asOf,
@@ -54,6 +71,8 @@ export function cashForecastFacts(forecast: CashForecast, language: 'vi' | 'en')
         }
       : {}),
     truncated: forecast.truncated,
+    ...(currency !== 'VND' ? { currency } : {}),
+    ...(options?.regime !== undefined ? { regime: options.regime } : {}),
   };
 }
 
@@ -64,10 +83,11 @@ export async function explainCashForecast(
   forecast: CashForecast,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  options?: CashForecastAiOptions,
 ): Promise<CashForecastExplanation> {
   const answer = (state: CashForecastExplanation['ai'], text: string | null = null): CashForecastExplanation => ({ ai: state, text });
   if (!ai.reader) return answer('off');
-  const facts = cashForecastFacts(forecast, language);
+  const facts = cashForecastFacts(forecast, language, options);
   if (forecast.empty || cashForecastQuiet(facts)) return answer('quiet');
   const key = `${orgId}\n${forecast.legalEntityId}\n${language}\n${cashForecastFactsText(facts)}`;
   const hit = ai.kept.get(key);

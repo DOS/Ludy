@@ -259,6 +259,23 @@ describe('meeting-brief pure hardening helpers (#11069)', () => {
       }, '2026-12-31'),
     ).toBe('');
   });
+
+  it('refuses a calendar day before year 100 and keeps year 100 and later, leap days included (#11123)', () => {
+    const fmt = (d: string) => `fmt:${d}`;
+    // Before year 100: refused outright, as the open-actions filters do, both as a bare day and as the day of a timestamp.
+    expect(safeBriefFormatDate(fmt, '0001-01-01')).toBe('');
+    expect(safeBriefFormatDate(fmt, '0099-12-31')).toBe('');
+    expect(safeBriefFormatDate(fmt, '0099-12-31T10:00:00.000Z')).toBe('');
+    expect(safeBriefVnDate('0099-12-31T10:00:00.000Z')).toBe('');
+    // From year 100: read as written.
+    expect(safeBriefFormatDate(fmt, '0100-01-01')).toBe('fmt:0100-01-01');
+    expect(safeBriefFormatDate(fmt, '1999-12-31')).toBe('fmt:1999-12-31');
+    // The leap day: 2000 is a leap year, 1900, 0100 and 2023 are not.
+    expect(safeBriefFormatDate(fmt, '2000-02-29')).toBe('fmt:2000-02-29');
+    expect(safeBriefFormatDate(fmt, '1900-02-29')).toBe('');
+    expect(safeBriefFormatDate(fmt, '0100-02-29')).toBe('');
+    expect(safeBriefFormatDate(fmt, '2023-02-29')).toBe('');
+  });
 });
 
 describe('meeting-brief mounted hardening behavior (#11069)', () => {

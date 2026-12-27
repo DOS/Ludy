@@ -3,8 +3,8 @@
 // - USD / global org defaults quotes to USD and 0% VAT, computes cent-accurate Decimal line totals,
 //   freezes currency after send via ludy_crm.quote_guard, exposes currency + localizationPack in
 //   quote_link_view, stamps deterministic English PDF sha256, enqueues English USD quote email,
-//   propagates USD to accepted Sales Orders, rejects non-VND VN e-invoice drafts cleanly, and groups
-//   mixed-currency reports without ever summing across currencies.
+//   propagates USD to accepted Sales Orders, converts Global USD orders into USD sales invoice drafts while
+//   rejecting cross-currency handoffs cleanly, and groups mixed-currency reports without ever summing across currencies.
 // - VND / vn org preserves default VND currency, 10% VAT, zero-decimal rounding, Vietnamese PDF sha256,
 //   and single-currency report output.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
@@ -18,6 +18,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   vietnamToday,
   type Deal,
+  type EInvoiceDraft,
   type PipelineStage,
   type Quote,
   type QuoteDecided,
@@ -212,7 +213,8 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
       ),
     ).rejects.toThrow();
 
-    // 5. Accepting the USD quote produces a USD Sales Order and valid USD handoff; VN e-invoice draft rejects non-VND cleanly.
+    // 5. Accepting the USD quote produces a USD Sales Order and valid USD handoff; Global USD org drafts a USD sales invoice
+    // with exact cent rounding while rejecting cross-currency handoffs cleanly (#12740).
     const decided = await o.exec<QuoteDecided>(o.member, 'crm.quote.accept', {
       quoteId: saved.id,
       version: sent.quote.version,
@@ -226,8 +228,14 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
 
     const handoff = await o.query<SalesOrderHandoff>(o.member, 'crm.sales_order.handoff', { orderId: decided.orderId! });
     expect(handoff.currency).toBe('USD');
+    const usdDraft = await o.exec<EInvoiceDraft>(o.owner, 'finance.einvoice.draft_from_order', { handoff });
+    expect(usdDraft.currency).toBe('USD');
+    expect(usdDraft.subtotal).toBe('99.98');
+    expect(usdDraft.vatAmount).toBe('0');
+    expect(usdDraft.total).toBe('99.98');
+    expect(usdDraft.issues).toEqual([]);
     await expect(
-      o.exec(o.owner, 'finance.einvoice.draft_from_order', { handoff }),
+      o.exec(o.owner, 'finance.einvoice.draft_from_order', { handoff: { ...handoff, currency: 'EUR' } }),
     ).rejects.toMatchObject({ code: 'EINVOICE_CURRENCY_UNSUPPORTED', status: 422 });
 
     // 6. Second quote in EUR sent by email enqueues English EUR email and revises preserving EUR.
@@ -406,6 +414,22 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
     });
     const order = await o.query<SalesOrder>(o.member, 'crm.sales_order.get', { orderId: decided.orderId! });
     expect(order.currency).toBe('VND');
+    const vnHandoff = await o.query<SalesOrderHandoff>(o.member, 'crm.sales_order.handoff', { orderId: decided.orderId! });
+    const usdCrossCurrencyHandoff: SalesOrderHandoff = {
+      ...vnHandoff,
+      currency: 'USD',
+      lines: vnHandoff.lines.map((line) => ({
+        ...line,
+        amount: '1000.5',
+        vatAmount: '100.05',
+      })),
+      subtotal: '1000.5',
+      vatAmount: '100.05',
+      total: '1100.55',
+    };
+    await expect(
+      o.exec(o.owner, 'finance.einvoice.draft_from_order', { handoff: usdCrossCurrencyHandoff }),
+    ).rejects.toMatchObject({ code: 'EINVOICE_CURRENCY_UNSUPPORTED', status: 422 });
 
     const report = await o.query<QuoteReport>(o.member, 'crm.quote.report', { days: null });
     expect(report.mixedCurrencies).toBe(false);

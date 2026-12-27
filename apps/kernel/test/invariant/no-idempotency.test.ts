@@ -90,6 +90,12 @@ interface PendingNoIdempotency {
 // #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): notes.notebook_share_link.create graduated to active list below.
 // #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
+// #12303 (Wave E1, graduated from Step 0 #12323): crm.sales_order.link_create graduated to active list below.
+// #12389 (Wave F3, graduated from Step 0 #12399): crm.customer_portal.link_create graduated to active list below.
+// #12508 (Wave G4, graduated from Step 0 #12532): crm.feedback.link_create graduated to active list below.
+// #12629 (Wave H3, graduated from Step 0 #12638): crm.gift_card.link_create graduated to active list below.
+// #12908 (Wave 25-1, graduated from Step 0b #12942): finance.payment_collection.hook_set graduated to active list below.
+// #12946 (Wave 26-1, graduated from Step 0 #12945): finance.disbursement.hook_set graduated to active list below.
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
@@ -119,12 +125,18 @@ function noIdempotencyListProblems(
 
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
+    'crm.customer_portal.link_create',
+    'crm.feedback.link_create',
+    'crm.gift_card.link_create',
+    'crm.sales_order.link_create',
     'finance.balance_confirmation.create',
     'finance.balance_confirmation.link_rotate',
     'finance.bank_feed.hook_set',
+    'finance.disbursement.hook_set',
     'finance.document_request.create',
     'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',
+    'finance.payment_collection.hook_set',
     'hr.attendance.qr.rotate',
     'hr.kiosk.device.pair',
     'hr.kiosk.device.rotateToken',

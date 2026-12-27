@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Inbound HTTP webhook handler for payment collection providers (Tingee and offline sandbox; Issue #9532).
-// Validates raw-body HMAC-SHA512 signature and +/-5 minute timestamp replay window before executing
-// finance.payment_collection.record_webhook_payment through Runtime.execute().
+// Offline sandbox inbound HTTP webhook handler for payment collection (dev/tests only; Issue #9532).
+// Live ADR-0025 Tingee webhook parking lives in protected-path apps/kernel/src/payment-collection-webhook.ts.
 import { createHash } from 'node:crypto';
 import type { PaymentCollectionProvider } from '@ludy/payment-collection';
 import type { RecordWebhookPaymentResult } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
+import {
+  MAX_PAYMENT_COLLECTION_HOOK_BYTES,
+  PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
+} from './payment-collection-webhook.ts';
 
-export const MAX_PAYMENT_COLLECTION_HOOK_BYTES = 16 * 1024;
-export const PAYMENT_COLLECTION_HOOKS_PER_MINUTE = 60;
+export { MAX_PAYMENT_COLLECTION_HOOK_BYTES, PAYMENT_COLLECTION_HOOKS_PER_MINUTE };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hasControlCharacter = (text: string): boolean => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
@@ -40,7 +42,8 @@ export async function acceptPaymentCollectionWebhook(
   }
   const timestamp = request.headers['x-request-timestamp'];
   const signature = request.headers['x-signature'];
-  const fine = (v: string | undefined, max: number): v is string => typeof v === 'string' && v.length >= 1 && v.length <= max && !hasControlCharacter(v);
+  const fine = (v: string | undefined, max: number): v is string =>
+    typeof v === 'string' && v.length >= 1 && v.length <= max && !hasControlCharacter(v);
   if (!fine(timestamp, 40) || !fine(signature, 256)) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }

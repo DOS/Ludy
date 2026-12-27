@@ -16,6 +16,7 @@ import {
   CSV_UTF8_BOM,
   buildCreditWatchlistCsv,
   buildWorkingCapitalAgingCsv,
+  buildWorkingCapitalExecutiveCsv,
   creditWatchlistCsvFilename,
   downloadWorkingCapitalCsv,
   formatWorkingCapitalDecimalCell,
@@ -23,8 +24,10 @@ import {
   sanitizeCsvFilenameSegment,
   sanitizeWorkingCapitalCsvCell,
   workingCapitalAgingCsvFilename,
+  workingCapitalExecutiveCsvFilename,
   type CreditWatchlistCsvLabels,
   type WorkingCapitalAgingCsvLabels,
+  type WorkingCapitalExecutiveCsvLabels,
 } from '../src/lib/working-capital-csv.ts';
 
 const cache = vi.hoisted(() => ({
@@ -148,6 +151,7 @@ const SAMPLE_WORKBENCH: FinanceWorkingCapitalOut = {
     periodDays: 25,
     closingAr: '205000000',
     closingAp: '100000000',
+    closingInventory: '38000000',
     netArMinusAp: '105000000',
     periodRevenue: '150000000',
     periodCogs: '95000000',
@@ -156,7 +160,10 @@ const SAMPLE_WORKBENCH: FinanceWorkingCapitalOut = {
     dpoDenominatorSource: 'cogs',
     dsoDays: '34.2',
     dpoDays: '26.3',
+    dioDays: '10.0',
     netWorkingCapitalGapDays: '7.9',
+    cashConversionCycleDays: '17.9',
+    cccIncludesInventory: true,
   },
   concentration: {
     customerAr: {
@@ -269,6 +276,39 @@ const SAMPLE_WORKBENCH: FinanceWorkingCapitalOut = {
     marginPressureCount: 1,
     criticalCount: 1,
   },
+  topSlowPayingCustomers: [
+    {
+      partyId: CUSTOMER_A_ID,
+      partyName: 'Công ty TNHH Minh Phát',
+      totalOpenAr: '112750000',
+      overdueTotal: '60000000',
+      overdueSharePct: '53.22',
+      maxDaysOverdue: 95,
+      overdueInvoiceCount: 2,
+    },
+    {
+      partyId: CUSTOMER_B_ID,
+      partyName: null,
+      totalOpenAr: '20000000',
+      overdueTotal: '20000000',
+      overdueSharePct: '100.00',
+      maxDaysOverdue: 40,
+      overdueInvoiceCount: 1,
+    },
+  ],
+  topUpcomingSupplierPayables: [
+    {
+      partyId: SUPPLIER_A_ID,
+      partyName: 'Nhà cung cấp Vật tư Việt',
+      totalOpenAp: '35000000',
+      dueSoonAmount: '25000000',
+      overdueAmount: '10000000',
+      earliestDueDate: '2026-11-20',
+      daysUntilDue: -5,
+      openInvoiceCount: 2,
+      dueDateEstimated: false,
+    },
+  ],
   truncated: false,
 };
 
@@ -334,6 +374,7 @@ const EMPTY_WORKBENCH: FinanceWorkingCapitalOut = {
     periodDays: 25,
     closingAr: '0',
     closingAp: '0',
+    closingInventory: '0',
     netArMinusAp: '0',
     periodRevenue: '0',
     periodCogs: '0',
@@ -342,7 +383,10 @@ const EMPTY_WORKBENCH: FinanceWorkingCapitalOut = {
     dpoDenominatorSource: 'none',
     dsoDays: null,
     dpoDays: null,
+    dioDays: null,
     netWorkingCapitalGapDays: null,
+    cashConversionCycleDays: null,
+    cccIncludesInventory: false,
   },
   concentration: {
     customerAr: {
@@ -389,6 +433,8 @@ const EMPTY_WORKBENCH: FinanceWorkingCapitalOut = {
     marginPressureCount: 0,
     criticalCount: 0,
   },
+  topSlowPayingCustomers: [],
+  topUpcomingSupplierPayables: [],
 };
 
 function collectKeyPaths(node: unknown, prefix = ''): string[] {
@@ -453,8 +499,8 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
     expect(html).toContain('data-testid="working-capital-kpi-strip"');
     expect(html).toContain('34,2 ngày');
     expect(html).toContain('26,3 ngày');
-    expect(html).toContain('+7,9 ngày');
-    expect(html).toContain('Cần tự tài trợ vốn lưu động');
+    expect(html).toContain('+17,9 ngày');
+    expect(html).toContain('Gồm tồn kho DIO 10 ngày (DIO + DSO - DPO)');
 
     // All 5 AR/AP aging buckets + undated/advances disclosures on AR
     expect(html).toContain('Chưa quá hạn');
@@ -553,7 +599,10 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
         ...SAMPLE_WORKBENCH.ratios,
         dsoDays: null,
         dpoDays: '42.5',
+        dioDays: null,
         netWorkingCapitalGapDays: null,
+        cashConversionCycleDays: null,
+        cccIncludesInventory: false,
         dpoDenominatorSource: 'purchases',
       },
       watchlist: [],
@@ -579,7 +628,10 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
         ...SAMPLE_WORKBENCH.ratios,
         dsoDays: '18.0',
         dpoDays: '30.5',
+        dioDays: null,
         netWorkingCapitalGapDays: '-12.5',
+        cashConversionCycleDays: '-12.5',
+        cccIncludesInventory: false,
       },
     };
     const htmlFloat = await renderWorkbench(floatWorkbench, 'en');
@@ -975,5 +1027,96 @@ describe('working-capital-csv (#12111)', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
       vi.useRealTimers();
     }
+  });
+
+  it('renders CCC KPI, Top-5 slow payers & upcoming supplier payables with 1-click links and executive CSV export (#13050)', async () => {
+    const html = await renderWorkbench(SAMPLE_WORKBENCH, 'vi');
+    expect(html).toContain('data-testid="working-capital-kpi-ccc"');
+    expect(html).toContain('data-testid="working-capital-export-executive-csv"');
+    expect(html).toContain('data-testid="working-capital-cash-action-hub"');
+    expect(html).toContain('data-testid="working-capital-top-slow-payers"');
+    expect(html).toContain('data-testid="working-capital-top-upcoming-payables"');
+    expect(html).toContain('data-testid="working-capital-slow-payer-remind-0"');
+    expect(html).toContain('/demo/payment-reminders');
+    expect(html).toContain('data-testid="working-capital-upcoming-payable-pay-0"');
+    expect(html).toContain('/demo/vendors');
+    expect(html).not.toContain(CUSTOMER_B_ID);
+    expect(html).not.toMatch(/Ask\s+Ly|Hỏi\s+Ly/i);
+
+    const execLabels: WorkingCapitalExecutiveCsvLabels = {
+      headers: {
+        section: 'Section',
+        item: 'Metric / Party',
+        amount: 'Amount',
+        daysOrShare: 'Days / Share (%)',
+        statusOrDue: 'Due date / Notes',
+        currency: 'Currency',
+      },
+      sections: {
+        kpi: 'Executive KPIs',
+        slowPayers: 'Top-5 Slow-Paying Customers',
+        upcomingPayables: 'Top-5 Upcoming Supplier Payables',
+        metadata: 'Data Integrity',
+      },
+      kpis: {
+        period: 'Analysis period',
+        asOf: 'As-of date',
+        openAr: 'Open AR',
+        openAp: 'Open AP',
+        netArMinusAp: 'Net AR - AP',
+        closingInventory: 'Closing inventory',
+        dsoDays: 'DSO',
+        dpoDays: 'DPO',
+        dioDays: 'DIO',
+        cccDays: 'CCC',
+        arOverdue: 'AR overdue',
+        apOverdue: 'AP overdue',
+      },
+      unnamedCustomer: 'Unnamed customer',
+      unnamedSupplier: 'Unnamed supplier',
+      notAvailable: 'N/A',
+      cccWithInventoryNote: 'DIO + DSO - DPO',
+      cccServiceNote: 'DSO - DPO',
+      truncatedNote: 'Partial data',
+      estimatedDueDatesNote: 'Estimated due dates',
+    };
+    const csv = buildWorkingCapitalExecutiveCsv(
+      {
+        ...SAMPLE_WORKBENCH,
+        topSlowPayingCustomers: [
+          {
+            partyId: CUSTOMER_A_ID,
+            partyName: '=SUM(A1:A5)',
+            totalOpenAr: '10000000',
+            overdueTotal: '10000000',
+            overdueSharePct: '100.00',
+            maxDaysOverdue: 45,
+            overdueInvoiceCount: 1,
+          },
+        ],
+      },
+      'VND',
+      execLabels,
+    );
+    expect(csv.startsWith(CSV_UTF8_BOM)).toBe(true);
+    expect(csv).toContain("'=SUM(A1:A5)");
+    expect(csv).toContain('Executive KPIs,CCC,,17.9,DIO + DSO - DPO,');
+    expect(workingCapitalExecutiveCsvFilename('2026-11', '2026-11-25', 'acme')).toBe(
+      'acme-working-capital-executive-2026-11-2026-11-25.csv',
+    );
+
+    // Cash-only SME with inventory + live CCC is NOT treated as empty
+    const cashOnlyInventory: FinanceWorkingCapitalOut = {
+      ...EMPTY_WORKBENCH,
+      ratios: {
+        ...EMPTY_WORKBENCH.ratios,
+        closingInventory: '50000000',
+        dioDays: '15.0',
+        cashConversionCycleDays: '15.0',
+        cccIncludesInventory: true,
+      },
+    };
+    expect(isEmptyWorkingCapital(EMPTY_WORKBENCH)).toBe(true);
+    expect(isEmptyWorkingCapital(cashOnlyInventory)).toBe(false);
   });
 });

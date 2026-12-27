@@ -4722,6 +4722,39 @@ export async function loadMeetingBriefFacts(
 }
 
 /**
+ * Loads deterministic pre-meeting context facts for an upcoming calendar event
+ * (`meetings.brief.facts` with `{ meetingId: null, agendaId }`, zero AI, row-secured per member).
+ */
+export async function loadAgendaBriefFacts(
+  deps: MeetingActionDeps,
+  input: {
+    agendaId: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingBriefFacts>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const normalizedAgendaId = typeof input.agendaId === 'string' ? input.agendaId.trim() : '';
+  if (!isValidUuid(normalizedAgendaId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.brief.facts({
+      meetingId: null,
+      agendaId: normalizedAgendaId,
+    });
+    return {
+      ok: true,
+      value: sanitizeMeetingBriefFacts(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
  * Lazily checks whether the member's Vy can write a 2-3 sentence brief recap (`meetings.brief.status`).
  * Skips the RPC completely when `aiEnabled === false`.
  */

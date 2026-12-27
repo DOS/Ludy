@@ -245,6 +245,7 @@ suite('crm.quote_preset & crm.mcp.quote_presets on PostgreSQL (#9084)', () => {
     const source = await rt.query<QuoteSuggestSource>('crm.quote.suggest_source', { dealId: deal.id }, { actor: asUser(orgA.member), orgId: orgA.orgId });
     expect(source.presets).toEqual([
       {
+        id: activePreset.id,
         name: 'Gói chuẩn\u200B\nABC',
         description: 'Tư vấn vận hành chuẩn',
         unit: 'gói',

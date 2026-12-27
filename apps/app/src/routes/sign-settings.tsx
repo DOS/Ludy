@@ -29,6 +29,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { SIGN_EMBED_ORIGINS_MAX, normalizeSignEmbedOrigin, type SignBrandingSaveInput } from '@ludy/kernel-contract';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { PersonalCaWalkthrough } from '../components/sign/personal-ca-walkthrough.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignApprovalThresholdCard } from '../components/sign/sign-approval-threshold-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
@@ -58,6 +59,10 @@ import {
   type SignMemberSignatureItem,
   type SignOrgStampItem,
 } from '../lib/sign-api.ts';
+import {
+  SIGNATURE_CAPTION_MAX_CHARS,
+  sanitizeSignatureCaption,
+} from '../features/sign/signature-caption.ts';
 import {
   SIGNATURE_PHOTO_ACCEPT,
   cleanupSignatureOrStampImageFile,
@@ -170,6 +175,8 @@ export function buildLiveCredentials(
 export interface SignSettingsViewProps {
   role: string | null | undefined;
   settings: SignCaSettingsResult;
+  scope?: 'org' | 'member';
+  envelopesHref?: string | null | undefined;
   busyProvider?: SignCaProvider | null;
   onSaveSandbox?: (input: { label: string; certRef: string }) => void;
   onTestConnection?: (connectionId: string, provider: SignCaProvider) => void;
@@ -184,6 +191,8 @@ export interface SignSettingsViewProps {
 export function SignSettingsView({
   role,
   settings,
+  scope = 'org',
+  envelopesHref = null,
   busyProvider = null,
   onSaveSandbox,
   onTestConnection,
@@ -193,7 +202,10 @@ export function SignSettingsView({
 }: SignSettingsViewProps) {
   const t = useTranslations('sign.ca');
   const f = useFormat();
-  const canEdit = canManageSignCa(role);
+  const isMemberScope = scope === 'member';
+  const canEdit = isMemberScope ? Boolean(role && role !== 'viewer') : canManageSignCa(role);
+  const idPrefix = isMemberScope ? 'member-ca' : 'ca';
+  const testPrefix = isMemberScope ? 'sign-member-ca' : 'sign-ca';
 
   const byProvider = new Map<SignCaProvider, SignCaConnectionRecord>();
   for (const conn of settings.connections) {
@@ -244,19 +256,45 @@ export function SignSettingsView({
   };
 
   return (
-    <div className="space-y-6" data-testid="sign-settings-page">
+    <div className="space-y-6" data-testid={isMemberScope ? 'sign-member-ca-settings-section' : 'sign-settings-page'}>
       <div className="space-y-1">
-        <h2 className="text-base font-semibold tracking-tight text-foreground">{t('title')}</h2>
-        <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+        <h2 className="text-base font-semibold tracking-tight text-foreground">
+          {isMemberScope ? t('memberTitle') : t('title')}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {isMemberScope ? t('memberSubtitle') : t('subtitle')}
+        </p>
       </div>
 
       {!canEdit ? (
-        <Alert data-testid="sign-ca-readonly-banner">
-          <AlertDescription>{t('readOnlyNotice')}</AlertDescription>
+        <Alert data-testid={`${testPrefix}-readonly-banner`}>
+          <AlertDescription>{isMemberScope ? t('memberReadOnlyNotice') : t('readOnlyNotice')}</AlertDescription>
         </Alert>
       ) : null}
 
-      <Card data-testid="sign-ca-sandbox-card">
+      {isMemberScope ? (
+        <PersonalCaWalkthrough
+          sandboxConnection={sandboxConn}
+          liveCaEnabled={settings.liveCaEnabled}
+          canEdit={canEdit}
+          busy={busyProvider === 'sandbox'}
+          envelopesHref={envelopesHref}
+          onEnableSandbox={
+            onSaveSandbox
+              ? () =>
+                  onSaveSandbox({
+                    label: sandboxLabel.trim() || 'Sandbox PAdES',
+                    certRef: sandboxCertRef.trim() || 'sandbox-default',
+                  })
+              : undefined
+          }
+          onTestSandbox={
+            onTestConnection ? (connectionId) => onTestConnection(connectionId, 'sandbox') : undefined
+          }
+        />
+      ) : null}
+
+      <Card data-testid={`${testPrefix}-sandbox-card`}>
         <CardHeader className="space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base">{t('sandboxSectionTitle')}</CardTitle>
@@ -268,7 +306,7 @@ export function SignSettingsView({
                     ? 'secondary'
                     : 'outline'
               }
-              data-testid="sign-ca-sandbox-status"
+              data-testid={`${testPrefix}-sandbox-status`}
             >
               {sandboxConn
                 ? t(`connectionStatus.${sandboxConn.status}`)
@@ -293,18 +331,18 @@ export function SignSettingsView({
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="ca-sandbox-label">{t('labelField')}</Label>
+                  <Label htmlFor={`${idPrefix}-sandbox-label`}>{t('labelField')}</Label>
                   <Input
-                    id="ca-sandbox-label"
+                    id={`${idPrefix}-sandbox-label`}
                     value={sandboxLabel}
                     placeholder={t('labelPlaceholder')}
                     onChange={(e) => setSandboxLabel(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="ca-sandbox-cert-ref">{t('certRefField')}</Label>
+                  <Label htmlFor={`${idPrefix}-sandbox-cert-ref`}>{t('certRefField')}</Label>
                   <Input
-                    id="ca-sandbox-cert-ref"
+                    id={`${idPrefix}-sandbox-cert-ref`}
                     value={sandboxCertRef}
                     placeholder={t('certRefPlaceholder')}
                     onChange={(e) => setSandboxCertRef(e.target.value)}
@@ -316,6 +354,7 @@ export function SignSettingsView({
                 <Button
                   type="button"
                   size="sm"
+                  className="min-h-11 sm:min-h-9"
                   loading={busyProvider === 'sandbox'}
                   disabled={!sandboxLabel.trim()}
                   onClick={() =>
@@ -324,7 +363,7 @@ export function SignSettingsView({
                       certRef: sandboxCertRef.trim() || 'sandbox-default',
                     })
                   }
-                  data-testid="sign-ca-sandbox-save"
+                  data-testid={`${testPrefix}-sandbox-save`}
                 >
                   {sandboxConn?.status === 'active' ? t('saveButton') : t('enableSandboxButton')}
                 </Button>
@@ -334,9 +373,10 @@ export function SignSettingsView({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className="min-h-11 sm:min-h-9"
                     loading={busyProvider === 'sandbox'}
                     onClick={() => onTestConnection?.(sandboxConn.id, 'sandbox')}
-                    data-testid="sign-ca-sandbox-test"
+                    data-testid={`${testPrefix}-sandbox-test`}
                   >
                     {t('testButton')}
                   </Button>
@@ -347,9 +387,10 @@ export function SignSettingsView({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className="min-h-11 sm:min-h-9"
                     loading={busyProvider === 'sandbox'}
                     onClick={() => onDisableConnection?.(sandboxConn.id, 'sandbox')}
-                    data-testid="sign-ca-sandbox-disable"
+                    data-testid={`${testPrefix}-sandbox-disable`}
                   >
                     {t('disableButton')}
                   </Button>
@@ -377,11 +418,11 @@ export function SignSettingsView({
         </div>
 
         {!settings.liveCaEnabled ? (
-          <Alert data-testid="sign-ca-legal-gate-banner">
+          <Alert data-testid={`${testPrefix}-legal-gate-banner`}>
             <AlertDescription>{t('legalGateHint')}</AlertDescription>
           </Alert>
         ) : !settings.brokerAvailable && canEdit ? (
-          <Alert data-testid="sign-ca-broker-missing-banner">
+          <Alert data-testid={`${testPrefix}-broker-missing-banner`}>
             <AlertDescription>{t('brokerMissingNotice')}</AlertDescription>
           </Alert>
         ) : null}
@@ -394,12 +435,12 @@ export function SignSettingsView({
             const builtCredentials = buildLiveCredentials(provider, form);
 
             return (
-              <Card key={provider} data-testid={`sign-ca-provider-${provider}`}>
+              <Card key={provider} data-testid={`${testPrefix}-provider-${provider}`}>
                 <CardHeader className="space-y-1 pb-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <CardTitle className="text-sm">{t(`providers.${provider}`)}</CardTitle>
                     {!settings.liveCaEnabled ? (
-                      <Badge variant="brand" data-testid={`sign-ca-gated-badge-${provider}`}>
+                      <Badge variant="brand" data-testid={`${testPrefix}-gated-badge-${provider}`}>
                         {t('legalGateBadge')}
                       </Badge>
                     ) : (
@@ -437,21 +478,21 @@ export function SignSettingsView({
                     {canEdit ? (
                       <div className="space-y-2.5">
                         <div className="space-y-1">
-                          <Label htmlFor={`ca-${provider}-label`} className="text-xs">
+                          <Label htmlFor={`${idPrefix}-${provider}-label`} className="text-xs">
                             {t('labelField')}
                           </Label>
                           <Input
-                            id={`ca-${provider}-label`}
+                            id={`${idPrefix}-${provider}-label`}
                             value={form.label}
                             onChange={(e) => updateLiveField(provider, 'label', e.target.value)}
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor={`ca-${provider}-cert-ref`} className="text-xs">
+                          <Label htmlFor={`${idPrefix}-${provider}-cert-ref`} className="text-xs">
                             {t('certRefField')}
                           </Label>
                           <Input
-                            id={`ca-${provider}-cert-ref`}
+                            id={`${idPrefix}-${provider}-cert-ref`}
                             value={form.certRef}
                             onChange={(e) => updateLiveField(provider, 'certRef', e.target.value)}
                           />
@@ -460,21 +501,21 @@ export function SignSettingsView({
                         {provider === 'vnpt_smartca' ? (
                           <>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-sp-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-sp-id`} className="text-xs">
                                 {t('spIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-sp-id`}
+                                id={`${idPrefix}-${provider}-sp-id`}
                                 value={form.spId}
                                 onChange={(e) => updateLiveField(provider, 'spId', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-sp-password`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-sp-password`} className="text-xs">
                                 {t('spPasswordField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-sp-password`}
+                                id={`${idPrefix}-${provider}-sp-password`}
                                 type="password"
                                 autoComplete="new-password"
                                 value={form.spPassword}
@@ -482,21 +523,21 @@ export function SignSettingsView({
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-user-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-user-id`} className="text-xs">
                                 {t('userIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-user-id`}
+                                id={`${idPrefix}-${provider}-user-id`}
                                 value={form.userId}
                                 onChange={(e) => updateLiveField(provider, 'userId', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-serial`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-serial`} className="text-xs">
                                 {t('serialNumberField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-serial`}
+                                id={`${idPrefix}-${provider}-serial`}
                                 value={form.serialNumber}
                                 onChange={(e) => updateLiveField(provider, 'serialNumber', e.target.value)}
                               />
@@ -507,21 +548,21 @@ export function SignSettingsView({
                         {provider === 'viettel_mysign' ? (
                           <>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-client-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-client-id`} className="text-xs">
                                 {t('clientIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-client-id`}
+                                id={`${idPrefix}-${provider}-client-id`}
                                 value={form.clientId}
                                 onChange={(e) => updateLiveField(provider, 'clientId', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-client-secret`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-client-secret`} className="text-xs">
                                 {t('clientSecretField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-client-secret`}
+                                id={`${idPrefix}-${provider}-client-secret`}
                                 type="password"
                                 autoComplete="new-password"
                                 value={form.clientSecret}
@@ -529,21 +570,21 @@ export function SignSettingsView({
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-user-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-user-id`} className="text-xs">
                                 {t('userIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-user-id`}
+                                id={`${idPrefix}-${provider}-user-id`}
                                 value={form.userId}
                                 onChange={(e) => updateLiveField(provider, 'userId', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-profile-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-profile-id`} className="text-xs">
                                 {t('profileIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-profile-id`}
+                                id={`${idPrefix}-${provider}-profile-id`}
                                 value={form.profileId}
                                 onChange={(e) => updateLiveField(provider, 'profileId', e.target.value)}
                               />
@@ -554,22 +595,22 @@ export function SignSettingsView({
                         {provider === 'misa_wesign' ? (
                           <>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-client-id`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-client-id`} className="text-xs">
                                 {t('clientIdField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-client-id`}
+                                id={`${idPrefix}-${provider}-client-id`}
                                 placeholder="Client ID"
                                 value={form.clientId}
                                 onChange={(e) => updateLiveField(provider, 'clientId', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-client-key`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-client-key`} className="text-xs">
                                 {t('clientKeyField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-client-key`}
+                                id={`${idPrefix}-${provider}-client-key`}
                                 type="password"
                                 autoComplete="new-password"
                                 placeholder="Client Secret / Client Key"
@@ -578,21 +619,21 @@ export function SignSettingsView({
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-username`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-username`} className="text-xs">
                                 {t('usernameField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-username`}
+                                id={`${idPrefix}-${provider}-username`}
                                 value={form.username}
                                 onChange={(e) => updateLiveField(provider, 'username', e.target.value)}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-password`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-password`} className="text-xs">
                                 {t('passwordField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-password`}
+                                id={`${idPrefix}-${provider}-password`}
                                 type="password"
                                 autoComplete="new-password"
                                 value={form.password}
@@ -600,11 +641,11 @@ export function SignSettingsView({
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label htmlFor={`ca-${provider}-tax-code`} className="text-xs">
+                              <Label htmlFor={`${idPrefix}-${provider}-tax-code`} className="text-xs">
                                 {t('taxCodeField')}
                               </Label>
                               <Input
-                                id={`ca-${provider}-tax-code`}
+                                id={`${idPrefix}-${provider}-tax-code`}
                                 value={form.taxCode}
                                 onChange={(e) => updateLiveField(provider, 'taxCode', e.target.value)}
                               />
@@ -613,18 +654,18 @@ export function SignSettingsView({
                         ) : null}
 
                         <div className="space-y-1">
-                          <Label htmlFor={`ca-${provider}-endpoint`} className="text-xs">
+                          <Label htmlFor={`${idPrefix}-${provider}-endpoint`} className="text-xs">
                             {t('endpointUrlField')}
                           </Label>
                           <Input
-                            id={`ca-${provider}-endpoint`}
+                            id={`${idPrefix}-${provider}-endpoint`}
                             value={form.baseUrl}
                             placeholder={provider === 'misa_wesign' ? 'https://developer.misa.vn/apis' : 'https://'}
-                            aria-describedby={provider === 'misa_wesign' ? 'ca-misa_wesign-endpoint-hint' : undefined}
+                            aria-describedby={provider === 'misa_wesign' ? `${idPrefix}-misa_wesign-endpoint-hint` : undefined}
                             onChange={(e) => updateLiveField(provider, 'baseUrl', e.target.value)}
                           />
                           {provider === 'misa_wesign' ? (
-                            <p id="ca-misa_wesign-endpoint-hint" className="text-xs text-muted-foreground">
+                            <p id={`${idPrefix}-misa_wesign-endpoint-hint`} className="text-xs text-muted-foreground">
                               {t('misaEndpointHint')}
                             </p>
                           ) : null}
@@ -649,7 +690,7 @@ export function SignSettingsView({
                                 credentials: builtCredentials,
                               });
                             }}
-                            data-testid={`sign-ca-save-${provider}`}
+                            data-testid={`${testPrefix}-save-${provider}`}
                           >
                             {t('saveButton')}
                           </Button>
@@ -669,17 +710,17 @@ export function SignSettingsView({
                         {provider === 'misa_wesign' && conn?.status === 'active' ? (
                           <div
                             className="mt-3 space-y-2 rounded-md border border-border bg-muted/40 p-3"
-                            data-testid="sign-ca-misa-otp-section"
+                            data-testid={`${testPrefix}-misa-otp-section`}
                           >
                             <Label
-                              htmlFor="ca-misa_wesign-otp"
+                              htmlFor={`${idPrefix}-misa_wesign-otp`}
                               className="block text-xs font-medium text-foreground"
                             >
                               {t('misaOtpPrompt')}
                             </Label>
                             <div className="flex flex-wrap items-center gap-2">
                               <Input
-                                id="ca-misa_wesign-otp"
+                                id={`${idPrefix}-misa_wesign-otp`}
                                 inputMode="numeric"
                                 autoComplete="one-time-code"
                                 maxLength={16}
@@ -687,7 +728,7 @@ export function SignSettingsView({
                                 placeholder={t('misaOtpPlaceholder')}
                                 value={misaOtpCode}
                                 onChange={(e) => setMisaOtpCode(e.target.value)}
-                                data-testid="sign-ca-misa-otp-input"
+                                data-testid={`${testPrefix}-misa-otp-input`}
                               />
                               <Button
                                 type="button"
@@ -701,7 +742,7 @@ export function SignSettingsView({
                                   onVerifyMisaOtp?.(conn.id, clean);
                                   setMisaOtpCode('');
                                 }}
-                                data-testid="sign-ca-misa-otp-submit"
+                                data-testid={`${testPrefix}-misa-otp-submit`}
                               >
                                 {t('misaOtpSubmitButton')}
                               </Button>
@@ -722,7 +763,7 @@ export function SignSettingsView({
         </div>
       </div>
 
-      <p className="text-xs text-muted-foreground" data-testid="sign-ca-usb-note">
+      <p className="text-xs text-muted-foreground" data-testid={`${testPrefix}-usb-note`}>
         {t('usbTokenNotice')}
       </p>
     </div>
@@ -740,6 +781,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
   const [editingKind, setEditingKind] = useState<'signature' | 'initials' | null>(null);
   const [deletingKind, setDeletingKind] = useState<'signature' | 'initials' | null>(null);
   const [archivingStamp, setArchivingStamp] = useState<SignOrgStampItem | null>(null);
+  const [signatureCaption, setSignatureCaption] = useState('');
 
   const [stampSourceTab, setStampSourceTab] = useState<'generate' | 'upload'>('generate');
   const [stampTitle, setStampTitle] = useState('');
@@ -757,6 +799,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     setEditingKind(null);
     setDeletingKind(null);
     setArchivingStamp(null);
+    setSignatureCaption('');
     setStampTitle('');
     setStampSubtitle('');
     setStampUploadFile(null);
@@ -1005,6 +1048,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
 
   const canManageStamps = stampsQuery.data?.canManage ?? false;
   const stamps = stampsQuery.data?.items ?? [];
+  const sanitizedSignatureCaption = sanitizeSignatureCaption(signatureCaption);
 
   return (
     <div className="space-y-6" data-testid="sign-settings-profiles-section">
@@ -1013,7 +1057,8 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
           <CardTitle>{t('memberSectionTitle')}</CardTitle>
           <CardDescription>{t('memberSectionHint')}</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
           {memberSigQuery.isLoading ? (
             <ListSkeleton rows={2} />
           ) : memberSigQuery.error ? (
@@ -1122,6 +1167,44 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
               );
             })
           )}
+          </div>
+
+          <div
+            className="space-y-2 rounded-lg border border-border bg-muted/20 p-4"
+            data-testid="member-signature-caption-settings"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="member-signature-caption-input">{t('signatureCaptionLabel')}</Label>
+              <span
+                className="text-xs text-muted-foreground tabular-nums"
+                data-testid="member-signature-caption-counter"
+              >
+                {Array.from(sanitizedSignatureCaption).length}/{SIGNATURE_CAPTION_MAX_CHARS}
+              </span>
+            </div>
+            <Input
+              id="member-signature-caption-input"
+              className="min-h-11"
+              maxLength={SIGNATURE_CAPTION_MAX_CHARS}
+              placeholder={t('signatureCaptionPlaceholder')}
+              aria-describedby="member-signature-caption-hint"
+              value={signatureCaption}
+              onChange={(e) => setSignatureCaption(e.target.value)}
+              data-testid="member-signature-caption-input"
+            />
+            <p id="member-signature-caption-hint" className="text-xs text-muted-foreground">
+              {t('signatureCaptionHint')}
+            </p>
+            {sanitizedSignatureCaption ? (
+              <div
+                className="flex flex-wrap items-center gap-2 rounded-md border border-field-border bg-background px-3 py-2 text-xs text-foreground"
+                data-testid="member-signature-caption-preview"
+              >
+                <span className="text-muted-foreground">{t('signatureCaptionPreviewLabel')}</span>
+                <span className="font-medium">{sanitizedSignatureCaption}</span>
+              </div>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
 
@@ -1401,9 +1484,13 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
       <SignaturePadModal
         open={editingKind !== null}
         mode={editingKind ?? 'signature'}
+        defaultCaption={editingKind === 'signature' ? sanitizedSignatureCaption : ''}
         onOpenChange={(next) => !next && setEditingKind(null)}
-        onConfirm={({ pngDataUrl, kind, typedText }) => {
+        onConfirm={({ pngDataUrl, kind, typedText, caption }) => {
           if (!editingKind) return;
+          if (editingKind === 'signature' && caption !== undefined) {
+            setSignatureCaption(caption);
+          }
           upsertSigMutation.mutate({
             kind: editingKind,
             signatureKind: kind === 'typed' ? 'type' : 'draw',
@@ -2242,9 +2329,15 @@ export function SignSettingsPage() {
     queryFn: () => signApi.getCaSettings(),
   });
   const [busyProvider, setBusyProvider] = useState<SignCaProvider | null>(null);
+  const [busyMemberProvider, setBusyMemberProvider] = useState<SignCaProvider | null>(null);
   const [activeTab, setActiveTab] = useState<string>('settings-branding');
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
   const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
+  const memberSettingsQuery = useQuery({
+    queryKey: ['sign', 'member-ca-settings', slug],
+    queryFn: () => signApi.getMemberCaSettings(),
+    enabled: Boolean(orgQuery.data && orgQuery.data.slug === slug),
+  });
   const prevSlugForResetRef = useRef<string | null>(slug);
   const tabButtonRefs = useRef<Partial<Record<SignSettingsTabKind, HTMLButtonElement | null>>>({});
 
@@ -2308,6 +2401,77 @@ export function SignSettingsPage() {
   const invalidateCa = async () => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'ca-settings'] });
   };
+
+  const invalidateMemberCa = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'member-ca-settings'] });
+  };
+
+  const memberSaveMutation = useMutation({
+    mutationFn: async (input: {
+      provider: SignCaProvider;
+      label: string;
+      certRef: string;
+      credentials?: SignCaCredentialsInput;
+    }) => {
+      setBusyMemberProvider(input.provider);
+      return signApi.saveMemberCaConnection({
+        provider: input.provider,
+        label: input.label,
+        certRef: input.certRef,
+        status: 'active',
+        ...(input.credentials ? { credentials: input.credentials } : {}),
+      });
+    },
+    onSuccess: async () => {
+      toast(t('savedToast'));
+      await invalidateMemberCa();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+    onSettled: () => setBusyMemberProvider(null),
+  });
+
+  const memberTestMutation = useMutation({
+    mutationFn: async (input: { connectionId: string; provider: SignCaProvider }) => {
+      setBusyMemberProvider(input.provider);
+      return signApi.testMemberCaConnection(input.connectionId);
+    },
+    onSuccess: async () => {
+      toast(t('testedToast'));
+      await invalidateMemberCa();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+    onSettled: () => setBusyMemberProvider(null),
+  });
+
+  const memberVerifyMisaOtpMutation = useMutation({
+    mutationFn: async (input: { connectionId: string; otp: string }) => {
+      setBusyMemberProvider('misa_wesign');
+      return signApi.verifyMemberMisaCaOtp(input);
+    },
+    onSuccess: async (result) => {
+      if (result.lastTestState === 'works') {
+        toast(t('misaOtpVerifiedToast'));
+      } else {
+        toast(t('misaOtpPrompt'), 'error');
+      }
+      await invalidateMemberCa();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+    onSettled: () => setBusyMemberProvider(null),
+  });
+
+  const memberDisableMutation = useMutation({
+    mutationFn: async (input: { connectionId: string; provider: SignCaProvider }) => {
+      setBusyMemberProvider(input.provider);
+      return signApi.disableMemberCaConnection(input.connectionId);
+    },
+    onSuccess: async () => {
+      toast(t('disabledToast'));
+      await invalidateMemberCa();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+    onSettled: () => setBusyMemberProvider(null),
+  });
 
   const saveMutation = useMutation({
     mutationFn: async (input: {
@@ -2557,24 +2721,23 @@ export function SignSettingsPage() {
         </TabsContent>
 
         <TabsContent value="settings-ca" keepMounted>
-          <section id="settings-ca" className="scroll-mt-20 space-y-6">
-            {!orgQuery.isPending ? (
-              <SignSealConfigCard slug={slug} role={orgQuery.data?.role} />
-            ) : null}
-            {orgQuery.isPending || settingsQuery.isPending ? (
+          <section id="settings-ca" className="scroll-mt-20 space-y-8">
+            {orgQuery.isPending || memberSettingsQuery.isPending ? (
               <ListSkeleton />
-            ) : settingsQuery.error ? (
-              <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
+            ) : memberSettingsQuery.error ? (
+              <ErrorText>{errorMessage(memberSettingsQuery.error)}</ErrorText>
             ) : (
               <SignSettingsView
+                scope="member"
+                envelopesHref={slug ? `/${slug}/sign/envelopes` : null}
                 role={orgQuery.data?.role}
-                settings={settingsQuery.data}
-                busyProvider={busyProvider}
+                settings={memberSettingsQuery.data}
+                busyProvider={busyMemberProvider}
                 onSaveSandbox={({ label, certRef }) =>
-                  saveMutation.mutate({ provider: 'sandbox', label, certRef })
+                  memberSaveMutation.mutate({ provider: 'sandbox', label, certRef })
                 }
                 onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
-                  saveMutation.mutate({
+                  memberSaveMutation.mutate({
                     provider,
                     label,
                     certRef,
@@ -2582,16 +2745,54 @@ export function SignSettingsPage() {
                   })
                 }
                 onTestConnection={(connectionId, provider) =>
-                  testMutation.mutate({ connectionId, provider })
+                  memberTestMutation.mutate({ connectionId, provider })
                 }
                 onVerifyMisaOtp={(connectionId, otp) =>
-                  verifyMisaOtpMutation.mutate({ connectionId, otp })
+                  memberVerifyMisaOtpMutation.mutate({ connectionId, otp })
                 }
                 onDisableConnection={(connectionId, provider) =>
-                  disableMutation.mutate({ connectionId, provider })
+                  memberDisableMutation.mutate({ connectionId, provider })
                 }
               />
             )}
+
+            <div className="border-t border-border pt-6 space-y-6">
+              {!orgQuery.isPending ? (
+                <SignSealConfigCard slug={slug} role={orgQuery.data?.role} />
+              ) : null}
+              {orgQuery.isPending || settingsQuery.isPending ? (
+                <ListSkeleton />
+              ) : settingsQuery.error ? (
+                <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
+              ) : (
+                <SignSettingsView
+                  scope="org"
+                  role={orgQuery.data?.role}
+                  settings={settingsQuery.data}
+                  busyProvider={busyProvider}
+                  onSaveSandbox={({ label, certRef }) =>
+                    saveMutation.mutate({ provider: 'sandbox', label, certRef })
+                  }
+                  onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
+                    saveMutation.mutate({
+                      provider,
+                      label,
+                      certRef,
+                      credentials,
+                    })
+                  }
+                  onTestConnection={(connectionId, provider) =>
+                    testMutation.mutate({ connectionId, provider })
+                  }
+                  onVerifyMisaOtp={(connectionId, otp) =>
+                    verifyMisaOtpMutation.mutate({ connectionId, otp })
+                  }
+                  onDisableConnection={(connectionId, provider) =>
+                    disableMutation.mutate({ connectionId, provider })
+                  }
+                />
+              )}
+            </div>
           </section>
         </TabsContent>
 

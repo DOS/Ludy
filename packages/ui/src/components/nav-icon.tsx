@@ -165,9 +165,9 @@ const ICONS = {
 
 type NavIconName = keyof typeof ICONS
 
-function NavIcon({ name, className, ...props }: { name: NavIconName } & React.ComponentProps<"svg">) {
+function NavIcon({ name, className, strokeWidth = 1.5, ...props }: { name: NavIconName } & React.ComponentProps<"svg">) {
   const Icon = ICONS[name]
-  return <Icon data-slot="nav-icon" aria-hidden="true" strokeWidth={1.5} className={cn("size-4 shrink-0", className)} {...props} />
+  return <Icon data-slot="nav-icon" aria-hidden="true" strokeWidth={strokeWidth} className={cn("size-4 shrink-0", className)} {...props} />
 }
 
 export { NavIcon, type NavIconName }

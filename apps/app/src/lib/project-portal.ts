@@ -428,6 +428,57 @@ export async function downloadProjectPortalDeliverable(
   return { kind: 'ok', blob };
 }
 
+export async function downloadProjectPortalDrawingRevision(
+  rawToken: string,
+  drawingRevisionId: string,
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalDeliverableDownloadActionResult> {
+  const token = rawToken.trim();
+  const revId = drawingRevisionId.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !revId) {
+    return { kind: 'invalidLink' };
+  }
+  const res = await doFetch(apiUrl('/api/projects/portal/deliverable/download'), {
+    method: 'POST',
+    headers: buildPortalHeaders(token),
+    body: JSON.stringify({ token, drawingRevisionId: revId }),
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (!res.ok) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'error',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Download failed',
+    };
+  }
+  const contentType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (
+    contentType &&
+    (contentType === 'image/svg+xml' ||
+      contentType === 'text/html' ||
+      contentType === 'application/xhtml+xml' ||
+      contentType === 'application/xml' ||
+      contentType === 'text/xml' ||
+      contentType === 'text/javascript' ||
+      contentType === 'application/javascript')
+  ) {
+    return { kind: 'error', code: 'UNSUPPORTED_FILE_TYPE', message: 'Blocked content type' };
+  }
+  const blob = await res.blob();
+  return { kind: 'ok', blob };
+}
+
 export type ProjectIntakeLoadResult =
   | { kind: 'ok'; view: ProjectIntakePublicView }
   | { kind: 'invalid' }

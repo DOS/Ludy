@@ -10,10 +10,10 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { booksOn, regimeOf } from './books.ts';
+import { booksOn, dayAfter, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
-import { firstPostedMonth, type OpeningDepreciationCheck } from './domain/opening-depreciation.ts';
+import { defaultAccumulatedAccount, firstPostedMonth, type OpeningDepreciationCheck } from './domain/opening-depreciation.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { openingEntryInForce } from './opening-balance.ts';
 
@@ -21,28 +21,30 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 // The check for one legal entity, null when the register holds no asset with a brought-forward amount (nothing to reconcile, so no row on the screen and none in the month close).
 export async function openingDepreciationFor(ctx: QueryContext, legalEntityId: string): Promise<OpeningDepreciationCheck | null> {
-  const { rows: registeredRows } = await sql<{ account: string; registered: string }>`
-    SELECT coalesce(accumulated_account, '214') AS account,
+  const { rows: registeredRows } = await sql<{
+    accumulated_account: string | null;
+    asset_account: string;
+    regime: string;
+    registered: string;
+  }>`
+    SELECT accumulated_account,
+           asset_account,
+           regime,
            pg_catalog.sum(brought_forward_amount)::text AS registered
       FROM ludy_finance.fixed_asset
      WHERE org_id = ${ctx.orgId}::uuid
        AND legal_entity_id = ${legalEntityId}::uuid
        AND kind = 'fixed_asset'
        AND brought_forward_months > 0
-     GROUP BY coalesce(accumulated_account, '214')`.execute(ctx.trx);
+     GROUP BY accumulated_account, asset_account, regime`.execute(ctx.trx);
   if (registeredRows.length === 0) return null;
 
-  const registered = new Map<string, ReturnType<typeof money>>();
-  for (const r of registeredRows) {
-    registered.set(r.account, money(r.registered));
-  }
-
   const entry = await openingEntryInForce(ctx, legalEntityId);
+  const openingRegime = entry ? regimeOf((await booksOn(ctx, legalEntityId, dayAfter(entry.entryDate))).regime.toLowerCase()) : null;
   const byAccount = new Map<string, string>();
-  if (entry) {
-    const regime = regimeOf(await booksOn(ctx, legalEntityId, entry.entryDate));
-    const accumFilter = isInternationalRegime(regime)
-      ? sql`(${prefixConditionSql(sql.ref('l.account_code'), accountFor(regime, 'accumulated_depreciation'))} OR ${prefixConditionSql(sql.ref('l.account_code'), accountFor(regime, 'accumulated_amortization'))})`
+  if (entry && openingRegime) {
+    const accumFilter = isInternationalRegime(openingRegime)
+      ? sql`(${prefixConditionSql(sql.ref('l.account_code'), accountFor(openingRegime, 'accumulated_depreciation'))} OR ${prefixConditionSql(sql.ref('l.account_code'), accountFor(openingRegime, 'accumulated_amortization'))})`
       : prefixConditionSql(sql.ref('l.account_code'), '214');
     const { rows: lines } = await sql<{ account_code: string; net_credit: string }>`
       SELECT l.account_code, pg_catalog.sum(l.credit - l.debit)::text AS net_credit
@@ -52,6 +54,14 @@ export async function openingDepreciationFor(ctx: QueryContext, legalEntityId: s
         AND ${accumFilter}
       GROUP BY l.account_code`.execute(ctx.trx);
     for (const l of lines) byAccount.set(l.account_code, l.net_credit);
+  }
+
+  const registered = new Map<string, ReturnType<typeof money>>();
+  for (const r of registeredRows) {
+    const explicit = r.accumulated_account?.trim();
+    const fallbackRegime = openingRegime ?? regimeOf(r.regime.toLowerCase());
+    const account = explicit ? explicit : defaultAccumulatedAccount(fallbackRegime, r.asset_account);
+    registered.set(account, (registered.get(account) ?? money(0)).plus(money(r.registered)));
   }
 
   const codes = [...new Set([...registered.keys(), ...byAccount.keys()])].sort();

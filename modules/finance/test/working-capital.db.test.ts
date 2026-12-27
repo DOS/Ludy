@@ -419,6 +419,11 @@ suite('Working Capital Workbench DB integration (Wave 7C-2A, #10960)', () => {
     expect(wbBeforeStart.ratios.periodRevenue).toBe('0');
     expect(wbBeforeStart.ratios.dsoDays).toBeNull();
     expect(wbBeforeStart.ratios.dpoDays).toBeNull();
+    expect(wbBeforeStart.ratios.dioDays).toBeNull();
+    expect(wbBeforeStart.ratios.cashConversionCycleDays).toBeNull();
+    expect(wbBeforeStart.topSlowPayingCustomers.length).toBeGreaterThan(0);
+    expect(wbBeforeStart.topUpcomingSupplierPayables.length).toBeGreaterThan(0);
+    expect(() => zFinanceWorkingCapitalOut.parse(wbBeforeStart)).not.toThrow();
 
     // Cross-org RLS isolation: Org B sees zero balances and cannot read Org A's legal entity
     const wbOrgB = await rt.query<WorkingCapitalWorkbench>(
@@ -428,7 +433,11 @@ suite('Working Capital Workbench DB integration (Wave 7C-2A, #10960)', () => {
     );
     expect(wbOrgB.arAging.totalOpen).toBe('0');
     expect(wbOrgB.apAging.totalOpen).toBe('0');
+    expect(wbOrgB.ratios.closingInventory).toBe('0');
+    expect(wbOrgB.ratios.cashConversionCycleDays).toBeNull();
     expect(wbOrgB.watchlist).toEqual([]);
+    expect(wbOrgB.topSlowPayingCustomers).toEqual([]);
+    expect(wbOrgB.topUpcomingSupplierPayables).toEqual([]);
 
     await expect(
       rt.query(

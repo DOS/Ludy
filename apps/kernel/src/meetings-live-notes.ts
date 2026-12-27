@@ -26,6 +26,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { LIVE_LINE_TEXT_MAX, LIVE_WINDOW_PIECES, zLiveResult } from '@ludy/kernel-contract';
 import { TRANSCRIPT_RESULT_MAX, liveContainerHeader, livePieceFile } from '@ludy/mod-meetings';
+import type { BillingSnapshotPort } from '@ludy/kernel';
 import { memberVyRunMeter } from './ai-meter.ts';
 import { failureCode } from './meetings-transcribe.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
@@ -47,6 +48,7 @@ export interface MeetingsLiveNotesDeps {
   measurer: MediaMeasurer;
   provider: TranscribeConfig;
   price: { inputPerMTok: string; outputPerMTok: string; audioPerMinute: string };
+  billingSnapshot?: BillingSnapshotPort | undefined;
 }
 
 const SYSTEM: SystemActor = { type: 'system', component: 'meetings.live_notes' };
@@ -142,7 +144,7 @@ export async function runMeetingsLiveNotes(deps: MeetingsLiveNotesDeps, job: Mee
       orgId: job.orgId,
       agentId: job.agentId,
       memberRunId: job.runId,
-      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId: job.agentId, price: deps.price }),
+      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId: job.agentId, price: deps.price, billingSnapshot: deps.billingSnapshot }),
     };
     const lines: Array<[number, number, number, string]> = [];
     // The header of the first piece, read when the first later piece needs it.

@@ -10,8 +10,10 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   ADVANCE_SETTLE_CANDIDATES_MAX,
+  isInternationalRegime,
   zAdvanceSettleCandidates,
   zAdvanceSettleCandidatesInput,
+  type AccountingRegime,
   type AdvanceSettleCandidate,
   type AdvanceSettleCandidates,
   type AdvanceSettleCandidatesInput,
@@ -23,22 +25,40 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
 import { classifyAdvanceMatchReason, compactAdvanceSummary } from './domain/advance-settle.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const SETTLERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xem chứng từ quyết toán tạm ứng');
 const partyNotFound = () => new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng tạm ứng');
 
-async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCandidatesInput): Promise<AdvanceSettleCandidates> {
+export interface AdvanceSettlementAccounts {
+  readonly advance: string;
+  readonly payable: string;
+  readonly cash: string;
+}
+
+export function advanceSettlementAccountsForRegime(regime: AccountingRegime): AdvanceSettlementAccounts {
+  return {
+    advance: accountFor(regime, 'employee_advances'),
+    payable: accountFor(regime, 'accounts_payable'),
+    cash: accountFor(regime, 'cash_on_hand'),
+  };
+}
+
+export async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCandidatesInput): Promise<AdvanceSettleCandidates> {
   if (ctx.actor.type !== 'user') throw usersOnly();
   const bookCurrency = await orgBookCurrency(ctx);
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const { advance: advanceAccount } = advanceSettlementAccountsForRegime(regime);
 
   // Resolve input party to its canonical kept party within this org.
   const partyRow = await ctx.trx
@@ -56,7 +76,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
   const keptPartyId = partyRow.kept_id;
   const partyName = partyRow.kept_name.slice(0, 300);
 
-  // Open 141 balance for this canonical person in this entity through asOf.
+  // Open employee advance balance for this canonical person in this entity through asOf.
   const partyGroupIds = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${keptPartyId}::uuid OR pg.duplicate_of = ${keptPartyId}::uuid)`;
   const balRes = await sql<{ balance: string | null }>`
     SELECT sum(l.debit) - sum(l.credit) AS balance
@@ -64,7 +84,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
-      AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+      AND ${prefixConditionSql(sql.ref('l.account_code'), advanceAccount)}
       AND j.entry_date <= ${asOf}::date
       AND l.party_id IN (${partyGroupIds})`.execute(ctx.trx);
   const rawBalance: InstanceType<typeof Decimal> = new Decimal(balRes.rows[0]?.balance ?? '0');
@@ -93,7 +113,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+        AND ${prefixConditionSql(sql.ref('l.account_code'), advanceAccount)}
         AND j.entry_date <= ${asOf}::date
         AND l.party_id IN (${partyGroupIds})
         AND j.reverses_entry_id IS NULL
@@ -260,6 +280,8 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const accounts = advanceSettlementAccountsForRegime(regime);
 
   const partyRow = await ctx.trx
     .selectFrom('ludy_kernel.party as p')
@@ -280,7 +302,7 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
-      AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+      AND ${prefixConditionSql(sql.ref('l.account_code'), accounts.advance)}
       AND j.entry_date <= ${asOf}::date
       AND l.party_id IN (${partyGroupIds})`.execute(ctx.trx);
   const rawBalance = new Decimal(balRes.rows[0]?.balance ?? '0');
@@ -323,7 +345,7 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
           AND sp.status IN ('approved', 'paid')
       )`)
       .execute();
-      
+
     if (docs.length !== new Set(input.selectedIds).size) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Chứng từ được chọn không hợp lệ hoặc đã được thanh toán.', { problems: ['INVALID_DOCUMENT'] });
     }
@@ -331,26 +353,29 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
     for (const doc of docs) {
       const docTotal = new Decimal(doc.total);
       totalDebit = totalDebit.plus(docTotal);
-      lines.push({ account: '331', partyId: doc.supplier_party_id, debit: canonical(docTotal), credit: '0' });
+      lines.push({ account: accounts.payable, partyId: doc.supplier_party_id, debit: canonical(docTotal), credit: '0' });
     }
   }
 
   if (input.refundAmount && new Decimal(input.refundAmount).greaterThan(0)) {
-    const refundStr = assertBookAmount(input.refundAmount, bookCurrency);
+    const refundStr = assertBookAmount(input.refundAmount, bookCurrency, { account: accounts.cash });
     const refund = new Decimal(refundStr);
     totalDebit = totalDebit.plus(refund);
-    lines.push({ account: '111', partyId: null, debit: refundStr, credit: '0' });
+    lines.push({ account: accounts.cash, partyId: null, debit: refundStr, credit: '0' });
   }
 
   if (totalDebit.lessThanOrEqualTo(0) || totalDebit.greaterThan(rawBalance)) {
-    throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng quyết toán vượt quá số dư tạm ứng TK 141 đang mở.', { problems: ['EXCEEDS_OPEN_141'] });
+    const msg = isInternationalRegime(regime)
+      ? `Settlement total exceeds open employee advance balance (Account ${accounts.advance}).`
+      : 'Tổng quyết toán vượt quá số dư tạm ứng TK 141 đang mở.';
+    throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, msg, { problems: ['EXCEEDS_OPEN_141'] });
   }
 
-  lines.push({ account: '141', partyId: keptPartyId, debit: '0', credit: canonical(totalDebit) });
+  lines.push({ account: accounts.advance, partyId: keptPartyId, debit: '0', credit: canonical(totalDebit) });
 
   return {
     date: asOf,
-    description: 'Quyết toán tạm ứng',
+    description: isInternationalRegime(regime) ? 'Staff advance settlement' : 'Quyết toán tạm ứng',
     legalEntityId: entity,
     lines,
   };

@@ -4,8 +4,17 @@
 // GL TK 152/153/155/156 vs sub-ledger tie-out, TT 48/2019/TT-BTC Art. 4 TK 2294 provision hint,
 // and metered PII-free Ly commentary.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
 import { zStockCostingMethod } from './stock.ts';
+
+export const INVENTORY_PROVISION_EXPENSE_ACCOUNTS = ['632', '5000'] as const;
+export type InventoryProvisionExpenseAccount = (typeof INVENTORY_PROVISION_EXPENSE_ACCOUNTS)[number];
+export const zInventoryProvisionExpenseAccount = z.enum(INVENTORY_PROVISION_EXPENSE_ACCOUNTS);
+
+export const INVENTORY_PROVISION_CONTRA_ACCOUNTS = ['2294', '1290'] as const;
+export type InventoryProvisionContraAccount = (typeof INVENTORY_PROVISION_CONTRA_ACCOUNTS)[number];
+export const zInventoryProvisionContraAccount = z.enum(INVENTORY_PROVISION_CONTRA_ACCOUNTS);
 
 export const INVENTORY_HEALTH_ITEMS_MAX = 2000;
 export const INVENTORY_HEALTH_SLOW_DEAD_MAX = 50;
@@ -181,8 +190,8 @@ export const zInventoryProvisionHint = z.object({
   proposalTag: z.string().min(1).max(40),
   pendingProposalId: zId.nullable(),
   accounts: z.object({
-    expense: z.literal('632'),
-    provision: z.literal('2294'),
+    expense: zInventoryProvisionExpenseAccount,
+    provision: zInventoryProvisionContraAccount,
   }),
   requiresHumanApproval: z.literal(true),
 });
@@ -195,7 +204,7 @@ export const zFinanceInventoryHealthOut = z.object({
   flowTo: zLocalDate,
   asOf: zLocalDate,
   legalEntityId: zId,
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zAccountingRegime,
   costingMethod: zStockCostingMethod,
   gl: zInventoryGlBreakdown,
   aging: zInventoryAgingSummary,

@@ -25,6 +25,12 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
+import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
+import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
+import { ReferralProgramPanel } from '../components/referral-program-panel.tsx';
+import { ServicePacksTab } from '../components/service-packs-tab.tsx';
+import { PriceListsBundlesTab } from '../components/price-lists-bundles-tab.tsx';
 import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
@@ -295,7 +301,9 @@ export function DealsPage() {
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stagesQueryInput }));
   // When the Deals list is filtered to a single pipeline in a multi-pipeline org, load all pipelines' stages
   // for DealBulkBar so users can bulk-move deals across active pipelines without clearing the filter (#12026).
-  const needsAllStagesForBulk = canEdit && view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId);
+  const needsAllStagesForBulk =
+    canEdit &&
+    ((view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId)) || view === 'renewals');
   const allStages = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: needsAllStagesForBulk,
@@ -417,6 +425,12 @@ export function DealsPage() {
     setBar(astToDealFilter(next));
     setSort(nextSort);
   };
+  const dealCustomFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({ input: { entityType: 'deal' } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const dealCustomFields = Array.isArray(dealCustomFieldsQuery.data) ? dealCustomFieldsQuery.data : [];
   const deals = useInfiniteQuery({
     ...orpc.crm.deals.list.infiniteOptions({
       // With a filter or a sort the list pages by the last deal and its sort value; without, the newest-first cursor of before.
@@ -535,13 +549,31 @@ export function DealsPage() {
               <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
                 <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
                 <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
+                <TabsTrigger value="hot_leads" data-testid="hot-leads-tab">
+                  {t('view.hotLeads')}
+                </TabsTrigger>
                 <TabsTrigger value="next" data-testid="next-steps-tab">
                   {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
+                </TabsTrigger>
+                <TabsTrigger value="renewals" data-testid="renewals-tab">
+                  {t('view.renewals')}
+                </TabsTrigger>
+                <TabsTrigger value="promos" data-testid="promos-tab">
+                  {t('view.promos')}
+                </TabsTrigger>
+                <TabsTrigger value="referrals" data-testid="referrals-tab">
+                  {t('view.referrals')}
+                </TabsTrigger>
+                <TabsTrigger value="packs" data-testid="packs-tab">
+                  {t('view.packs')}
+                </TabsTrigger>
+                <TabsTrigger value="pricing" data-testid="pricing-tab">
+                  {t('view.pricing')}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
-          {hasMultiplePipelines && view !== 'next' && (
+          {hasMultiplePipelines && view !== 'hot_leads' && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
             <NativeSelect
               size="sm"
               aria-label={t('pipeline.switcherLabel')}
@@ -594,8 +626,25 @@ export function DealsPage() {
           )}
         </div>
       </header>
-      {view === 'next' ? (
+      {view === 'hot_leads' ? (
+        <HotLeadsQueue slug={slug} canEdit={canEdit} canManage={canManage} />
+      ) : view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
+      ) : view === 'renewals' ? (
+        <DealRenewalsTab
+          slug={slug}
+          canEdit={canEdit}
+          pipelines={activePipelines}
+          allStages={allStages.data ?? stageList}
+        />
+      ) : view === 'promos' ? (
+        <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
+      ) : view === 'referrals' ? (
+        <ReferralProgramPanel canManage={canManage} canEdit={canEdit} />
+      ) : view === 'packs' ? (
+        <ServicePacksTab slug={slug} canEdit={canEdit} canManage={canManage} baseCurrency={baseCurrency} />
+      ) : view === 'pricing' ? (
+        <PriceListsBundlesTab canManage={canManage} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}
@@ -621,6 +670,7 @@ export function DealsPage() {
               cardFields={displayPrefs.cardFields}
               onToggleCardField={displayPrefsActions.toggleCardField}
               onResetCardFields={displayPrefsActions.resetCardFields}
+              customFields={dealCustomFields}
               onClearAll={() => {
                 setBar(EMPTY_DEAL_FILTER);
                 setSort(null);
@@ -699,6 +749,7 @@ export function DealsPage() {
                 pipelines={activePipelines}
                 members={members}
                 orgSlug={slug}
+                hasCustomFields={!dealCustomFieldsQuery.isSuccess || dealCustomFields.length > 0}
                 onClearSelection={() => setSelectedIds(new Set())}
               />
               <DataTable head={head} numeric={[4]} stacked>

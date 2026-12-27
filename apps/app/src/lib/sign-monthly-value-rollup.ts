@@ -302,7 +302,7 @@ export function computeSignHomeMonthlyValueRollup(params: {
   readonly now?: Date | string | undefined;
   readonly timeZone?: string | undefined;
 }): SignMonthlyValueRollupResult {
-  const envelopeSourceKinds: Record<string, string> = {};
+  const envelopeSourceKinds = Object.create(null) as Record<string, string>;
   for (const env of params.envelopes ?? []) {
     if (env.sourceKind) {
       envelopeSourceKinds[env.id] = env.sourceKind;
@@ -321,7 +321,9 @@ export function computeSignHomeMonthlyValueRollup(params: {
   }));
   const rollupDeposits: SignMonthlyValueDepositItem[] = params.deposits.map((dep) => ({
     envelopeId: dep.envelopeId,
-    sourceKind: envelopeSourceKinds[dep.envelopeId] ?? null,
+    sourceKind: Object.hasOwn(envelopeSourceKinds, dep.envelopeId)
+      ? (envelopeSourceKinds[dep.envelopeId] ?? null)
+      : null,
     amount: dep.amount,
     currency: dep.currency,
     completedAt: dep.completedAt,

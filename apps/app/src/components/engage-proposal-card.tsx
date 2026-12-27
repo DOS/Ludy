@@ -17,21 +17,29 @@ function screenOf(
   kind: string,
   fields: readonly { key: string; value: string }[],
 ): {
-  to: "social" | "ads" | "bookings" | "email" | "conversation";
+  to: "social" | "ads" | "bookings" | "email" | "conversation" | "deal";
   postId?: string;
   threadId?: string;
+  dealId?: string;
   label:
     | "engageOpenPost"
     | "engageOpenAds"
     | "engageOpenBookings"
     | "engageOpenEmail"
-    | "engageOpenThread";
+    | "engageOpenThread"
+    | "engageOpenDeal";
 } | null {
+  if (kind === "crm.retainer_renewal") {
+    const dealId = fields.find(
+      (f) => f.key === "renewalDealId" && UUID_TEXT.test(f.value),
+    )?.value;
+    return dealId ? { to: "deal", dealId, label: "engageOpenDeal" } : null;
+  }
   if (kind.startsWith("social.")) {
     const postId = fields.find((f) => f.key === "postId")?.value;
     return postId ? { to: "social", postId, label: "engageOpenPost" } : null;
   }
-  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct") {
+  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct" || kind === "crm.order_payment_link_send") {
     const threadId = fields.find(
       (f) => f.key === "conversationId" && UUID_TEXT.test(f.value),
     )?.value;
@@ -41,7 +49,11 @@ function screenOf(
   if (kind.startsWith("email."))
     return { to: "email", label: "engageOpenEmail" };
   if (kind.startsWith("ads.")) return { to: "ads", label: "engageOpenAds" };
-  if (kind.startsWith("crm.booking_") || kind === "crm.event_type_create")
+  if (
+    kind.startsWith("crm.booking_") ||
+    kind === "crm.event_type_create" ||
+    kind === "crm.group_session_waitlist_offer_send"
+  )
     return { to: "bookings", label: "engageOpenBookings" };
   return null;
 }
@@ -62,13 +74,24 @@ const KIND_KEYS = [
   "crm_booking_move",
   "crm_booking_cancel",
   "crm_booking_rebook_invite",
+  "crm_booking_deposit_reminder_send",
   "crm_booking_zns_remind",
   "crm_order_zns_notify",
   "crm_whatsapp_template_send",
   "crm_order_shipment_create",
   "crm_sales_order_create_direct",
+  "crm_sales_order_confirm",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
+  "crm_order_payment_link_send",
+  "crm_custom_field_fill",
+  "crm_retainer_renewal",
+  "crm_service_pack_renewal_send",
+  "crm_group_session_waitlist_offer_send",
+  "crm_gift_card_expiry_reminder_send",
+  "crm_affiliate_settlement_notice_send",
+  "crm_lifecycle_reminder_send",
+  "crm_restock_waitlist_notice_send",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -85,6 +108,7 @@ const KIND_KEYS = [
   "ads_budget_lower",
   "ads_schedule_shorten",
   "ads_manage_cancel",
+  "ads_conversion_action",
 ] as const;
 const FIELD_KEYS = [
   "body",
@@ -124,6 +148,7 @@ const FIELD_KEYS = [
   "due",
   "sendAt",
   "orderId",
+  "message",
   "lineNo",
   "quantity",
   "deliveredOn",
@@ -179,12 +204,46 @@ const FIELD_KEYS = [
   "utmCampaign",
   "utmContent",
   "steps",
+  "entityType",
+  "entityId",
+  "values",
+  "retainerId",
+  "cycleId",
+  "renewalDealId",
+  "cadence",
+  "renewalDate",
+  "validUntil",
+  "checkinDraft",
+  "aiOrigin",
+  "packId",
+  "registrationId",
+  "giftCardId",
+  "affiliatePartnerId",
+  "statementMonth",
+  "expectedNetPayableVnd",
+  "kind",
+  "cycleKey",
+  "dueOn",
+  "quotePresetId",
+  "sourceOrderId",
+  "promoCodeId",
+  "checkoutSlug",
+  "locale",
+  "waitlistId",
+  "subject",
+  "createQuote",
+  "destinationId",
+  "action",
+  "triggerSalesOrderPaid",
+  "triggerDealWon",
+  "triggerBookingScheduled",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 // The words of the `about` lines (a label outside them cannot arrive: the contract's enum is the same list) and of the states a quote and a launch can be in (a state outside them shows as it is).
 const ABOUT_KEYS = [
+  "requiresDiscountApproval",
   "channel",
   "contact",
   "customerMessage",
@@ -263,6 +322,39 @@ const ABOUT_KEYS = [
   "orderItems",
   "orderTotal",
   "orderStockLinks",
+  "customFieldTarget",
+  "customFieldUpdates",
+  "paymentStatus",
+  "paymentCode",
+  "retainerTitle",
+  "retainerCadence",
+  "renewalDate",
+  "renewalDeal",
+  "renewalLines",
+  "renewalCheckin",
+  "servicePack",
+  "servicePackRemaining",
+  "servicePackExpiresAt",
+  "groupSession",
+  "groupSessionStartsAt",
+  "groupSessionCapacity",
+  "giftCard",
+  "giftCardBalance",
+  "giftCardExpiresAt",
+  "affiliatePartner",
+  "statementMonth",
+  "lifecycleKind",
+  "dueOn",
+  "product",
+  "promoCode",
+  "checkoutPath",
+  "restockItem",
+  "restockPage",
+  "restockWaitlistStatus",
+  "conversionDestination",
+  "conversionPlatform",
+  "conversionStatus",
+  "conversionFailures",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -290,6 +382,9 @@ const STATE_KEYS = [
   "stopped",
   "failed",
   "cancelled",
+  "waiting",
+  "notified",
+  "erased",
   "applied",
   "unclear",
 ] as const;
@@ -407,15 +502,20 @@ const ABOUT_MONEY_LABELS = [
   "zaloBroadcastCost",
   "zaloBroadcastCap",
   "whatsappCost",
+  "giftCardBalance",
 ] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
-const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd"] as const;
+const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd", "expectedNetPayableVnd"] as const;
 const BOOLEAN_FIELDS = [
   "hidden",
   "queue",
   "stopOnReply",
   "stopOnUnsubscribe",
   "utmEnabled",
+  "createQuote",
+  "triggerSalesOrderPaid",
+  "triggerDealWon",
+  "triggerBookingScheduled",
 ] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
@@ -435,7 +535,17 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   assigneePositionId: ["assignee"],
   broadcastId: ["zaloBroadcastText", "zaloBroadcastCost"],
   campaignId: ["campaign"],
+  entityId: ["party", "customFieldTarget"],
   id: ["campaign", "sequenceName"],
+  retainerId: ["retainerTitle"],
+  cycleId: ["retainerTitle", "renewalDate"],
+  renewalDealId: ["renewalDeal"],
+  packId: ["servicePack"],
+  registrationId: ["guest", "groupSession"],
+  giftCardId: ["giftCard"],
+  affiliatePartnerId: ["affiliatePartner"],
+  waitlistId: ["restockItem"],
+  destinationId: ["conversionDestination"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;
@@ -601,6 +711,21 @@ export function EngageProposalCard({
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
       return true;
+    if (
+      kindKey === "crm_retainer_renewal" &&
+      ((f.key === "cadence" && aboutLabels.has("retainerCadence")) ||
+        (f.key === "renewalDate" && aboutLabels.has("renewalDate")) ||
+        (f.key === "checkinDraft" && aboutLabels.has("renewalCheckin")))
+    )
+      return true;
+    // Server-resolved customFieldUpdates shows field name, type, [PII] tag, value diff, warnings, and citation;
+    // hide raw JSON `values` (with raw field UUIDs) only when customFieldUpdates is present so no write is ever hidden.
+    if (
+      f.key === "values" &&
+      kindKey === "crm_custom_field_fill" &&
+      aboutLabels.has("customFieldUpdates")
+    )
+      return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))
       return UUID_TEXT.test(f.value);
@@ -611,6 +736,18 @@ export function EngageProposalCard({
   const fieldValue = (f: { key: string; value: string }): string => {
     if (f.key === "detector" && (f.value === "keyword" || f.value === "ai"))
       return t(`engageAboutValue.suppression_detector_${f.value}`);
+    if (
+      f.key === "cadence" &&
+      (f.value === "monthly" || f.value === "quarterly" || f.value === "annual")
+    )
+      return t(`engageAboutValue.retainer_cadence_${f.value}`);
+    if (
+      f.key === "aiOrigin" &&
+      (f.value === "ai" || f.value === "deterministic")
+    )
+      return f.value === "ai"
+        ? t("engageAboutValue.retainer_origin_ai")
+        : t("engageAboutValue.retainer_origin_deterministic");
     if (
       f.key === "triggerKind" &&
       (f.value === "topic_subscribed" ||
@@ -657,7 +794,11 @@ export function EngageProposalCard({
       return fmt.money(f.value, "VND");
     if (f.key === "dailyBudget" && DECIMAL_TEXT.test(f.value))
       return fmt.money(f.value, budgetCurrency);
-    if (f.key === "lines" && kindKey === "crm_sales_order_create_direct") {
+    if (
+      f.key === "lines" &&
+      (kindKey === "crm_sales_order_create_direct" ||
+        kindKey === "crm_retainer_renewal")
+    ) {
       try {
         const parsed: unknown = JSON.parse(f.value);
         if (Array.isArray(parsed)) {
@@ -678,7 +819,10 @@ export function EngageProposalCard({
                   ? ` (-${row.discountPercent.trim()}%)`
                   : "";
               const vat = typeof row.vatRate === "string" && row.vatRate.trim() !== "" ? ` · ${row.vatRate.trim()}` : "";
-              const hasStockId = typeof row.stockItemId === "string" && row.stockItemId.trim() !== "";
+              const hasStockId =
+                kindKey === "crm_sales_order_create_direct" &&
+                typeof row.stockItemId === "string" &&
+                row.stockItemId.trim() !== "";
               let stock = "";
               if (hasStockId) {
                 const resolved = orderStockLinksByLine.get(idx + 1);
@@ -711,6 +855,9 @@ export function EngageProposalCard({
     return f.value;
   };
   const mismatch = aboutLabels.has("recipientMismatch");
+  const discountAbove = engage.about.find(
+    (a) => a.label === "requiresDiscountApproval",
+  )?.value;
   const unverifiedEmail = engage.about.some(
     (a) => a.label === "contactEmailTrust" && a.value === "unverified",
   );
@@ -740,6 +887,7 @@ export function EngageProposalCard({
   const shownAbout = engage.about.filter(
     (a) =>
       a.label !== "recipientMismatch" &&
+      a.label !== "requiresDiscountApproval" &&
       a.label !== "conversationMoved" &&
       a.label !== "contactEmailTrust" &&
       a.label !== "contactPhoneTrust" &&
@@ -770,7 +918,8 @@ export function EngageProposalCard({
         a.label === "launchState" ||
         a.label === "changeState" ||
         a.label === "campaignState" ||
-        a.label === "sequenceState") &&
+        a.label === "sequenceState" ||
+        a.label === "restockWaitlistStatus") &&
       isStateKey(a.value)
     )
       return t(`engageAboutValue.${a.value}`);
@@ -835,6 +984,12 @@ export function EngageProposalCard({
     if (a.label === "whatsappPayment") {
       if (a.value === "unrecorded")
         return t("engageAboutValue.whatsapp_payment_unrecorded");
+    }
+    if (
+      a.label === "retainerCadence" &&
+      (a.value === "monthly" || a.value === "quarterly" || a.value === "annual")
+    ) {
+      return t(`engageAboutValue.retainer_cadence_${a.value}`);
     }
     if (
       a.label === "suppressionDetector" &&
@@ -934,6 +1089,28 @@ export function EngageProposalCard({
             {t("engageSuppressionNote")}
           </p>
         </>
+      ) : kind === "crm.retainer_renewal" ? (
+        <>
+          <CoworkerAttribution
+            coworker="sales"
+            badgeLabel={
+              status === "pending" ? t("engageCoworkerBadge") : undefined
+            }
+            tag={
+              engage.fields.some(
+                (f) => f.key === "aiOrigin" && f.value === "ai",
+              )
+                ? "ai"
+                : "rule"
+            }
+          />
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="engage-coworker-tainted"
+          >
+            {t("engageRetainerRenewalNote")}
+          </p>
+        </>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
@@ -1006,6 +1183,19 @@ export function EngageProposalCard({
             {t("engageRedFlag")}:{" "}
           </strong>
           {t("engageAboutValue.stockLinkWarning")}
+        </p>
+      )}
+      {discountAbove !== undefined && (
+        // The quote's discount is above the threshold the org set (#11936): approving sends it, so the approver reads the percent first.
+        <p
+          role="note"
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          data-testid="engage-discount-above"
+        >
+          <strong className="font-semibold">{t("engageWarning")}: </strong>
+          {t("engageAboutValue.requiresDiscountApproval", {
+            value: discountAbove,
+          })}
         </p>
       )}
       {itemFlagged && (
@@ -1218,6 +1408,17 @@ export function EngageProposalCard({
           to="/$slug/bookings"
           params={{ slug }}
           className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
+        >
+          {t(screen.label)}
+        </Link>
+      )}
+      {screen?.to === "deal" && screen.dealId && (
+        <Link
+          to="/$slug/deals/$dealId"
+          params={{ slug, dealId: screen.dealId }}
+          search={{}}
+          className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
+          data-testid="engage-open-deal"
         >
           {t(screen.label)}
         </Link>

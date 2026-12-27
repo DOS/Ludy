@@ -80,6 +80,7 @@ const SAMPLE_WORKBENCH: WorkingCapitalWorkbench = {
     periodDays: 31,
     closingAr: '150000000',
     closingAp: '60000000',
+    closingInventory: '25000000',
     netArMinusAp: '90000000',
     periodRevenue: '100000000',
     periodCogs: '75000000',
@@ -88,7 +89,10 @@ const SAMPLE_WORKBENCH: WorkingCapitalWorkbench = {
     dpoDenominatorSource: 'cogs',
     dsoDays: '46.5',
     dpoDays: '24.8',
+    dioDays: '10.3',
     netWorkingCapitalGapDays: '21.7',
+    cashConversionCycleDays: '32.0',
+    cccIncludesInventory: true,
   },
   concentration: {
     customerAr: {
@@ -177,6 +181,8 @@ const SAMPLE_WORKBENCH: WorkingCapitalWorkbench = {
     marginPressureCount: 1,
     criticalCount: 1,
   },
+  topSlowPayingCustomers: [],
+  topUpcomingSupplierPayables: [],
   truncated: false,
 };
 

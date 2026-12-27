@@ -46,6 +46,7 @@ export interface SalesInvoiceHandoffSearch {
   buyerTaxCode?: string;
   partyId?: string;
   sourceKind?: string;
+  envelopeId?: string;
 }
 
 export const ACCEPTANCE_SEARCH_DESCRIPTION_MAX = 300;
@@ -98,6 +99,7 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
   const rawBuyerTaxCode = typeof search.buyerTaxCode === 'string' ? stripUnsafeSearchChars(search.buyerTaxCode) : '';
   const rawPartyId = typeof search.partyId === 'string' ? stripUnsafeSearchChars(search.partyId) : '';
   const rawSourceKind = typeof search.sourceKind === 'string' ? stripUnsafeSearchChars(search.sourceKind) : '';
+  const rawEnvelopeId = typeof search.envelopeId === 'string' ? stripUnsafeSearchChars(search.envelopeId) : '';
 
   const description = rawDescription ? sliceCodePoints(rawDescription, ACCEPTANCE_SEARCH_DESCRIPTION_MAX) : undefined;
   const reference = rawReference ? sliceCodePoints(rawReference, ACCEPTANCE_SEARCH_REFERENCE_MAX) : undefined;
@@ -133,6 +135,10 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
     SALES_INVOICE_SEARCH_SOURCE_KIND_RE.test(rawSourceKind)
       ? rawSourceKind
       : undefined;
+  const envelopeId =
+    rawEnvelopeId && SALES_INVOICE_SEARCH_UUID_RE.test(rawEnvelopeId)
+      ? rawEnvelopeId.toLowerCase()
+      : undefined;
 
   return {
     ...(description ? { description } : {}),
@@ -145,6 +151,7 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
     ...(buyerTaxCode ? { buyerTaxCode } : {}),
     ...(partyId ? { partyId } : {}),
     ...(sourceKind ? { sourceKind } : {}),
+    ...(envelopeId ? { envelopeId } : {}),
   };
 }
 
@@ -202,6 +209,7 @@ export function buildSalesInvoiceEnvelopeSearch(input: {
     ...(input.buyerName ? { buyerName: input.buyerName } : {}),
     ...(input.buyerTaxCode ? { buyerTaxCode: input.buyerTaxCode } : {}),
     ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
+    ...(input.envelopeId ? { envelopeId: input.envelopeId } : {}),
   };
   return parseSalesInvoiceHandoffSearch(candidate);
 }

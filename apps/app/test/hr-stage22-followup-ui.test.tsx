@@ -30,6 +30,35 @@ const hookDriver = vi.hoisted(() => ({
   mutationCursor: 0,
 }));
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({ open = false, children }: { open?: boolean; children?: ReactNode }) =>
+      h('div', { 'data-slot': 'sheet', 'data-open': open ? 'true' : 'false' }, open ? children : null),
+    SheetContent: ({
+      children,
+      closeLabel,
+      side = 'right',
+      showCloseButton: _showCloseButton,
+      finalFocus: _finalFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      side?: string;
+      showCloseButton?: boolean;
+      finalFocus?: unknown;
+      [k: string]: unknown;
+    }) => h('section', { role: 'dialog', 'data-slot': 'sheet-content', 'data-side': side, 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('header', { 'data-slot': 'sheet-header', ...rest }, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', { 'data-slot': 'sheet-title', ...rest }, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('p', { 'data-slot': 'sheet-description', ...rest }, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', { 'data-slot': 'sheet-body', ...rest }, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('footer', { 'data-slot': 'sheet-footer', ...rest }, children),
+    SheetClose: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('button', { type: 'button', 'data-slot': 'sheet-close', ...rest }, children),
+  };
+});
+
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
 }));

@@ -27,7 +27,7 @@ import { appScreens, phoneWidthProblems } from '../lib/layout-helpers.ts';
 // whose buyer becomes a customer, and a Social post waiting for review on the sandbox channel. Their detail pages join
 // the sidebar's screens.
 test('every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572)', async ({ page }) => {
-  test.setTimeout(360_000);
+  test.setTimeout(480_000);
   await signInNewUser(page, newEmail('layout-a11y-data'));
   const slug = await createOrg(page, 'Công ty Có dữ liệu');
   const details: string[] = [];

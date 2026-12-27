@@ -375,6 +375,9 @@ const schema = z.object({
   AUTH_SIGN_IN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(['form', 'oauth']).default('form')),
   // The words on the OAuth button ("Continue with ..."): a plain label, at most 40 characters.
   AUTH_OAUTH_NAME: optional,
+  // Public landing URL the browser navigates to after local sign-out in AUTH_SIGN_IN=oauth mode (#12672).
+  // Unset: stay on /login with the manual sign-in button (self-hosted default).
+  AUTH_POST_LOGOUT_URL: optional,
   // Policy P11: R3 needs MFA in the last 5 minutes. off is accepted on local URLs only.
   AUTH_STEP_UP: z.enum(['required', 'off']).default('required'),
   // Mirrors GOTRUE_MAILER_AUTOCONFIRM so the kernel can refuse unsafe public deployments.
@@ -622,6 +625,17 @@ const schema = z.object({
   BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
   // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
   BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
+  // Global read-only bank feeds (ADR-0039, Wave 26-2 #12947): all off by default so `docker compose up` reaches no external host.
+  BANK_FEED_WISE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_WISE_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_STRIPE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_CLIENT_ID: optional,
+  BANK_FEED_PLAID_SECRET: optional,
+  BANK_FEED_GOCARDLESS: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_GOCARDLESS_SECRET_ID: optional,
+  BANK_FEED_GOCARDLESS_SECRET_KEY: optional,
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -866,6 +880,14 @@ const schema = z.object({
   CALENDAR_MICROSOFT_CLIENT_ID: optional,
   CALENDAR_MICROSOFT_CLIENT_SECRET: optional,
   CALENDAR_MICROSOFT_TENANT: optional,
+  // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4): optional operator OAuth web clients
+  // with redirect URIs APP_URL/crm/mailbox/oauth/{gmail,outlook}/callback. When absent locally, sandbox mode stays usable in docker compose up.
+  CRM_GMAIL_CLIENT_ID: optional,
+  CRM_GMAIL_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_CLIENT_ID: optional,
+  CRM_OUTLOOK_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_TENANT: optional,
+  CRM_MAILBOX_SANDBOX: optional.pipe(z.enum(['true', 'false']).optional()),
   // Zoom recordings (Meetings C3, #3175): the operator's own Zoom OAuth app, a user-managed app (authorization code with PKCE; a self-hoster's own private app needs no Zoom review) with the granular
   // cloud recording read scopes and the redirect URL APP_URL/meetings/oauth/zoom/callback (docs/runbooks/meetings-zoom.md). Off by default: with neither set there is no Zoom adapter and no Zoom connection. Both or neither.
   ZOOM_OAUTH_CLIENT_ID: optional,
@@ -1179,6 +1201,15 @@ const schema = z.object({
   GITHUB_APP_SLUG: optional.pipe(z.string().regex(/^[a-z0-9-]{1,100}$/, 'GITHUB_APP_SLUG is a GitHub App URL slug').optional()),
   GITHUB_APP_WEBHOOK_SECRET: optional.pipe(z.string().min(16).max(500).optional()),
   GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: optional.pipe(z.string().min(16).max(500).optional()),
+  // Vendor-neutral signed HTTP billing entitlements and usage reporting (docs/plan/ludy-cloud-billing-entitlements.md, #12738).
+  // Unset by default so self-hosted deployments run with selfHostBilling and zero external billing dependencies.
+  BILLING_ENTITLEMENTS_URL: optional,
+  BILLING_ENTITLEMENTS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_SECRET: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_SECRET: optional,
+  BILLING_AI_CURRENCY: optional.pipe(z.enum(['VND', 'USD']).optional()),
+  BILLING_USAGE_REPORT_URL: optional,
   // Role passwords applied by `migrate` (self-host).
   LUDY_APP_DB_PASSWORD: optional,
   LUDY_WORKER_DB_PASSWORD: optional,
@@ -1720,6 +1751,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CALENDAR_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CALENDAR_GOOGLE_CLIENT_ID)) throw new Error('CALENDAR_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CALENDAR_MICROSOFT_CLIENT_ID) !== Boolean(config.CALENDAR_MICROSOFT_CLIENT_SECRET)) throw new Error('set both CALENDAR_MICROSOFT_CLIENT_ID and CALENDAR_MICROSOFT_CLIENT_SECRET, or neither');
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CALENDAR_MICROSOFT_CLIENT_ID)) throw new Error('CALENDAR_MICROSOFT_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
+  if (Boolean(config.CRM_GMAIL_CLIENT_ID) !== Boolean(config.CRM_GMAIL_CLIENT_SECRET)) throw new Error('set both CRM_GMAIL_CLIENT_ID and CRM_GMAIL_CLIENT_SECRET, or neither');
+  if (config.CRM_GMAIL_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CRM_GMAIL_CLIENT_ID)) throw new Error('CRM_GMAIL_CLIENT_ID is the client id of a Google OAuth web client');
+  if (Boolean(config.CRM_OUTLOOK_CLIENT_ID) !== Boolean(config.CRM_OUTLOOK_CLIENT_SECRET)) throw new Error('set both CRM_OUTLOOK_CLIENT_ID and CRM_OUTLOOK_CLIENT_SECRET, or neither');
+  if (config.CRM_OUTLOOK_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CRM_OUTLOOK_CLIENT_ID)) throw new Error('CRM_OUTLOOK_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
   if (Boolean(config.MEETINGS_GOOGLE_CLIENT_ID) !== Boolean(config.MEETINGS_GOOGLE_CLIENT_SECRET)) throw new Error('set both MEETINGS_GOOGLE_CLIENT_ID and MEETINGS_GOOGLE_CLIENT_SECRET, or neither');
   if (config.MEETINGS_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.MEETINGS_GOOGLE_CLIENT_ID)) throw new Error('MEETINGS_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY) !== Boolean(config.MEETINGS_GOOGLE_PICKER_APP_ID)) throw new Error('set both MEETINGS_GOOGLE_PICKER_API_KEY and MEETINGS_GOOGLE_PICKER_APP_ID, or neither');
@@ -1781,6 +1816,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_SEPAY_SANDBOX === 'true' && config.BANK_FEED_SEPAY !== 'true') throw new Error('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
   if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_WISE_SANDBOX === 'true' && config.BANK_FEED_WISE !== 'true') throw new Error('BANK_FEED_WISE_SANDBOX=true is set without BANK_FEED_WISE=true');
+  if (config.BANK_FEED_WISE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_WISE=true seals each org\'s Wise token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_STRIPE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_STRIPE=true seals each org\'s Stripe restricted key: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_PLAID_SANDBOX === 'true' && config.BANK_FEED_PLAID !== 'true') throw new Error('BANK_FEED_PLAID_SANDBOX=true is set without BANK_FEED_PLAID=true');
+  if (Boolean(config.BANK_FEED_PLAID_CLIENT_ID) !== Boolean(config.BANK_FEED_PLAID_SECRET)) {
+    throw new Error('set both BANK_FEED_PLAID_CLIENT_ID and BANK_FEED_PLAID_SECRET, or neither');
+  }
+  if (config.BANK_FEED_PLAID === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_PLAID=true seals each org\'s Plaid token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (Boolean(config.BANK_FEED_GOCARDLESS_SECRET_ID) !== Boolean(config.BANK_FEED_GOCARDLESS_SECRET_KEY)) {
+    throw new Error('set both BANK_FEED_GOCARDLESS_SECRET_ID and BANK_FEED_GOCARDLESS_SECRET_KEY, or neither');
+  }
+  if (config.BANK_FEED_GOCARDLESS === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_GOCARDLESS=true seals each org\'s GoCardless requisition: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
@@ -1916,6 +1971,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       if (!URL.canParse(origin) || new URL(origin).origin !== origin) throw new Error('MCP_ALLOWED_ORIGINS lists origins only (scheme, host, optional port), comma separated');
     }
   }
+  // Wave J4 (#13111): the offline rep mailbox sandbox lets a member log synthetic emails and mark them sent
+  // without contacting Gmail or Microsoft 365, so refuse CRM_MAILBOX_SANDBOX=true on any non-local deployment URL.
+  if (
+    config.CRM_MAILBOX_SANDBOX === 'true' &&
+    (!isLocalUrl(config.PUBLIC_URL) || (config.APP_URL !== undefined && !isLocalUrl(config.APP_URL)))
+  ) {
+    throw new Error(
+      'CRM_MAILBOX_SANDBOX=true simulates mailbox sync and outbound replies without a provider; it is for local development only: set CRM_MAILBOX_SANDBOX=false',
+    );
+  }
   if (!isLocalUrl(config.PUBLIC_URL)) {
     // A hosted login on this machine would send every visitor to their own localhost.
     for (const [name, value] of [['AUTH_HOSTED_LOGIN_URL', config.AUTH_HOSTED_LOGIN_URL], ['AUTH_HOSTED_LOGIN_TOKEN_URL', config.AUTH_HOSTED_LOGIN_TOKEN_URL]] as const) {
@@ -1924,6 +1989,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The same for the OAuth sign-in: its authorize and token endpoints are under PUBLIC_AUTH_URL (issue #4704).
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
+    }
+    if (config.AUTH_SIGN_IN === 'oauth' && config.AUTH_POST_LOGOUT_URL !== undefined && isLocalUrl(config.AUTH_POST_LOGOUT_URL)) {
+      throw new Error('AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL is a localhost address on a public PUBLIC_URL; use an https address');
     }
     if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
       throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
@@ -1964,6 +2032,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // SePay's sandbox host answers with test data, so a public deployment keeps to production.
     if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
       throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
+    }
+    if (config.BANK_FEED_WISE_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_WISE_SANDBOX=true reads Wise\'s sandbox environment; it is for local/UAT runs only');
+    }
+    if (config.BANK_FEED_PLAID_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_PLAID_SANDBOX=true reads Plaid\'s sandbox environment; it is for local/UAT runs only');
     }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {
@@ -2051,7 +2125,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.CRM_GMAIL_CLIENT_ID, config.CRM_OUTLOOK_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }
@@ -2093,7 +2167,106 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (live && !config.PUBLIC_AUTH_ANON_KEY && isHostedSupabase(live)) {
     throw new Error('hosted Supabase Auth needs PUBLIC_AUTH_ANON_KEY (the publishable key) for the R3 live check');
   }
+  validateBillingConfig(config, env);
   return config;
+}
+
+const BILLING_KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function validateBillingEndpointUrl(
+  name: 'BILLING_ENTITLEMENTS_URL' | 'BILLING_USAGE_REPORT_URL',
+  raw: string,
+  config: Pick<Config, 'PUBLIC_URL'>,
+  env: NodeJS.ProcessEnv,
+): void {
+  if (!URL.canParse(raw)) {
+    throw new Error(`${name} is not a valid URL`);
+  }
+  const url = new URL(raw);
+  if (url.username !== '' || url.password !== '') {
+    throw new Error(`${name} must not include userinfo credentials`);
+  }
+  if (url.search !== '' || raw.includes('?')) {
+    throw new Error(`${name} must not include a query string`);
+  }
+  if (url.hash !== '' || raw.includes('#')) {
+    throw new Error(`${name} must not include a URL fragment`);
+  }
+  const allowLoopbackHttp = env.NODE_ENV === 'test' && isLocalUrl(raw);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopbackHttp)) {
+    throw new Error(`${name} must use https (http is allowed only on loopback when NODE_ENV=test)`);
+  }
+  if (!isLocalUrl(config.PUBLIC_URL) && isLocalUrl(raw)) {
+    throw new Error(`${name} must not be a localhost address on a public PUBLIC_URL`);
+  }
+}
+
+function validateBillingConfig(config: Config, env: NodeJS.ProcessEnv): void {
+  const hasUrl = config.BILLING_ENTITLEMENTS_URL !== undefined;
+  const hasPrevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID !== undefined;
+  const hasPrevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET !== undefined;
+
+  if (!hasUrl) {
+    if (
+      config.BILLING_ENTITLEMENTS_KEY_ID !== undefined ||
+      config.BILLING_ENTITLEMENTS_SECRET !== undefined ||
+      hasPrevKeyId ||
+      hasPrevSecret ||
+      config.BILLING_AI_CURRENCY !== undefined ||
+      config.BILLING_USAGE_REPORT_URL !== undefined
+    ) {
+      throw new Error('BILLING_* settings require BILLING_ENTITLEMENTS_URL');
+    }
+    return;
+  }
+
+  validateBillingEndpointUrl('BILLING_ENTITLEMENTS_URL', config.BILLING_ENTITLEMENTS_URL as string, config, env);
+
+  if (config.BILLING_ENTITLEMENTS_KEY_ID === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_KEY_ID');
+  }
+  if (!BILLING_KEY_ID_RE.test(config.BILLING_ENTITLEMENTS_KEY_ID)) {
+    throw new Error('BILLING_ENTITLEMENTS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_SECRET');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET.length < 32) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET must be at least 32 characters');
+  }
+  if (/change-?me/i.test(config.BILLING_ENTITLEMENTS_SECRET)) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET still has a sample value');
+  }
+  if (config.BILLING_AI_CURRENCY === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_AI_CURRENCY (VND or USD)');
+  }
+
+  if (hasPrevKeyId !== hasPrevSecret) {
+    throw new Error('set both BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID and BILLING_ENTITLEMENTS_PREVIOUS_SECRET, or neither');
+  }
+  if (hasPrevKeyId && hasPrevSecret) {
+    const prevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID as string;
+    const prevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET as string;
+    if (!BILLING_KEY_ID_RE.test(prevKeyId)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+    }
+    if (prevKeyId === config.BILLING_ENTITLEMENTS_KEY_ID) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must differ from BILLING_ENTITLEMENTS_KEY_ID');
+    }
+    if (prevSecret.length < 32) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must be at least 32 characters');
+    }
+    if (/change-?me/i.test(prevSecret)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET still has a sample value');
+    }
+    if (prevSecret === config.BILLING_ENTITLEMENTS_SECRET) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must differ from BILLING_ENTITLEMENTS_SECRET');
+    }
+  }
+
+  if (config.BILLING_USAGE_REPORT_URL !== undefined) {
+    validateBillingEndpointUrl('BILLING_USAGE_REPORT_URL', config.BILLING_USAGE_REPORT_URL, config, env);
+  }
 }
 
 // The domains CHANNEL_ZALO_MEDIA_HOSTS names, in lower case; none when it is unset.

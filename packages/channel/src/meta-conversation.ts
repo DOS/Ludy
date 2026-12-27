@@ -422,6 +422,7 @@ function eventFromChange(pageId: string, entryTime: unknown, change: WebhookChan
       text: rawMessage,
       at,
       hidden: verb === 'hide',
+      moderation: true,
       ...(rawMessage === '' ? { hiddenOnly: true } : {}),
     };
   }

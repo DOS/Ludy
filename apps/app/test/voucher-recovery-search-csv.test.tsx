@@ -173,7 +173,10 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => ({
             queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
-            queryFn: async () => testState.result,
+            queryFn: async () =>
+              path[0] === 'org' && path[1] === 'get'
+                ? { slug: 'demo-org', localizationPack: 'vn', baseCurrency: 'VND' }
+                : testState.result,
           });
         }
         if (prop === 'mutationOptions') {
@@ -488,6 +491,11 @@ describe('VoucherRecoveryPage SSR, deep-link, interactive search/CSV, and guardr
   beforeEach(() => {
     harness.installScopedDom();
     testState.qc.clear();
+    testState.qc.setQueryData(['org', 'get'], {
+      slug: 'demo-org',
+      localizationPack: 'vn',
+      baseCurrency: 'VND',
+    });
     testState.result = null;
     testState.capturedLinks = [];
   });

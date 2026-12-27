@@ -7,15 +7,70 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, tingeeBankFeed } from './tingee.ts';
 import { SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, sepayBankFeed } from './sepay.ts';
+import { WISE_PRODUCTION_HOST, WISE_SANDBOX_HOST, wiseBankFeed } from './wise.ts';
+import { STRIPE_HOST, stripeBankFeed } from './stripe.ts';
+import { PLAID_PRODUCTION_HOST, PLAID_SANDBOX_HOST, plaidBankFeed } from './plaid.ts';
+import { GOCARDLESS_HOST, gocardlessBankFeed } from './gocardless.ts';
+import { calendarDay, firstDayAfterDay, firstDayOfDayToken, firstDayOfIsoInstant, firstDayOfVietnamStamp } from './cursor.ts';
 
 export { TINGEE_HOSTS, TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, TingeeError, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, minifyJson, type TingeeErrorKind, type TingeeOptions } from './tingee.ts';
 export { SEPAY_HOSTS, SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, SepayError, parseSepaySecret, sepayBankFeed, signSepayWebhook, type SepayErrorKind, type SepayOptions } from './sepay.ts';
+export { WISE_HOSTS, WISE_PRODUCTION_HOST, WISE_SANDBOX_HOST, WiseError, parseWiseSecret, wiseBankFeed, type WiseOptions } from './wise.ts';
+export { STRIPE_HOST, STRIPE_HOSTS, StripeError, fromStripeMinorUnits, parseStripeSecret, stripeBankFeed, type StripeOptions } from './stripe.ts';
+export {
+  PLAID_HOSTS,
+  PLAID_PRODUCTION_HOST,
+  PLAID_SANDBOX_HOST,
+  PlaidError,
+  createPlaidLinkToken,
+  exchangePlaidPublicToken,
+  parsePlaidSecret,
+  plaidBankFeed,
+  type PlaidExchangeInput,
+  type PlaidExchangeResult,
+  type PlaidLinkTokenInput,
+  type PlaidLinkTokenResult,
+  type PlaidOptions,
+  type PlaidSecret,
+} from './plaid.ts';
+export {
+  GOCARDLESS_HOST,
+  GOCARDLESS_HOSTS,
+  GocardlessError,
+  createGocardlessRequisition,
+  getGocardlessRequisition,
+  gocardlessBankFeed,
+  listGocardlessInstitutions,
+  parseGocardlessSecret,
+  type GocardlessInstitution,
+  type GocardlessOptions,
+  type GocardlessRequisitionResult,
+  type GocardlessRequisitionStatus,
+  type GocardlessSecret,
+} from './gocardless.ts';
+export { BankFeedError, type BankFeedErrorKind } from './error.ts';
 
-export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay'] as const;
+export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay', 'bank_wise', 'bank_stripe', 'bank_plaid', 'bank_gocardless'] as const;
 export type BankFeedProviderId = (typeof BANK_FEED_PROVIDERS)[number];
 
 export function isBankFeedProvider(value: string): value is BankFeedProviderId {
   return (BANK_FEED_PROVIDERS as readonly string[]).includes(value);
+}
+
+// How each provider's cursor is read for the first day a next pull fetches whole (cursor.ts). The type asks every provider for its reader, so a new one cannot be left out.
+const CURSOR_FLOORS: Readonly<Record<BankFeedProviderId, (cursor: string) => string | null>> = {
+  bank_sandbox: firstDayAfterDay,
+  bank_tingee: firstDayOfVietnamStamp,
+  bank_sepay: firstDayOfVietnamStamp,
+  bank_wise: firstDayOfIsoInstant,
+  bank_stripe: firstDayOfDayToken,
+  bank_plaid: () => null,
+  bank_gocardless: calendarDay,
+};
+
+// The first day (YYYY-MM-DD) whose transactions a feed will all still fetch after this cursor (#4218), or null for a cursor its provider does not write or a provider that is not here. Pure.
+export function firstDayStillFetched(provider: string, cursor: string): string | null {
+  return isBankFeedProvider(provider) ? CURSOR_FLOORS[provider](cursor) : null;
 }
 
 // An account a credential reaches, as the provider names it.
@@ -25,6 +80,8 @@ export interface BankFeedAccount {
   // How the books learn the account's number (the digits a statement file is matched on, #2183). Left out: the account's external id IS its number (the test feed, Tingee). A string: the provider names the account by an
   // opaque id of its own (SePay's), and this is the number it reports with the grouping separators (spaces, dots, dashes) removed ('' when it reports none), so the id's digits are never read as a number.
   accountNumber?: string;
+  // ISO 4217 3-letter uppercase currency code of the account, when reported by the provider (#12927).
+  currency?: string;
 }
 
 // One transaction as the bank reports it: a signed decimal amount (money in positive), the balance after it when the
@@ -35,12 +92,16 @@ export interface BankFeedTransaction {
   amount: string;
   balance: string | null;
   reference: string;
+  // ISO 4217 3-letter uppercase currency code of the transaction, when reported by the provider (#12927).
+  currency?: string;
 }
 
 // A pull: the transactions after the cursor, oldest first, the cursor to pull from next time, and whether more are
 // waiting beyond this page.
 export interface BankFeedPull {
   transactions: BankFeedTransaction[];
+  // Bank transaction references the provider reported as removed in this sync page (e.g. Plaid /transactions/sync `removed`, #13072).
+  removedReferences?: readonly string[];
   cursor: string;
   more: boolean;
 }
@@ -157,6 +218,16 @@ export function bankFeedHostedProviders(options: {
   uat?: boolean;
   sepay?: boolean;
   sepaySandbox?: boolean;
+  wise?: boolean;
+  wiseSandbox?: boolean;
+  stripe?: boolean;
+  plaid?: boolean;
+  plaidSandbox?: boolean;
+  plaidClientId?: string | undefined;
+  plaidSecret?: string | undefined;
+  gocardless?: boolean;
+  gocardlessSecretId?: string | undefined;
+  gocardlessSecretKey?: string | undefined;
   fetchImpl?: Fetch;
   now?: () => Date;
 }): Readonly<Record<string, BankFeedProvider>> {
@@ -177,6 +248,37 @@ export function bankFeedHostedProviders(options: {
       ...(options.now ? { now: options.now } : {}),
     });
   }
+  if (options.wise === true) {
+    const host = options.wiseSandbox === true ? WISE_SANDBOX_HOST : WISE_PRODUCTION_HOST;
+    providers.bank_wise = wiseBankFeed({
+      fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
+      host,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  if (options.stripe === true) {
+    providers.bank_stripe = stripeBankFeed({
+      fetch: allowlistedFetch([STRIPE_HOST], options.fetchImpl ?? fetch),
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  if (options.plaid === true) {
+    const host = options.plaidSandbox === true ? PLAID_SANDBOX_HOST : PLAID_PRODUCTION_HOST;
+    providers.bank_plaid = plaidBankFeed({
+      fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
+      host,
+      ...(options.plaidClientId ? { clientId: options.plaidClientId } : {}),
+      ...(options.plaidSecret ? { secret: options.plaidSecret } : {}),
+    });
+  }
+  if (options.gocardless === true) {
+    providers.bank_gocardless = gocardlessBankFeed({
+      fetch: allowlistedFetch([GOCARDLESS_HOST], options.fetchImpl ?? fetch),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.gocardlessSecretId ? { secretId: options.gocardlessSecretId } : {}),
+      ...(options.gocardlessSecretKey ? { secretKey: options.gocardlessSecretKey } : {}),
+    });
+  }
   return providers;
 }
 
@@ -185,8 +287,8 @@ export function bankFeedHostedProviders(options: {
 // and reports, for each day, the same transactions every time it is asked (references derived from the account and
 // the day), so overlapping pulls and statement files exercise the dedupe. The cursor is the last day pulled.
 const SANDBOX_ACCOUNTS: readonly BankFeedAccount[] = [
-  { externalAccountId: 'SBX-001', displayName: 'Sandbox Bank 001' },
-  { externalAccountId: 'SBX-002', displayName: 'Sandbox Bank 002' },
+  { externalAccountId: 'SBX-001', displayName: 'Sandbox Bank 001', currency: 'VND' },
+  { externalAccountId: 'SBX-002', displayName: 'Sandbox Bank 002', currency: 'VND' },
 ];
 // Days a pull covers at most, and the days a first pull goes back.
 const SANDBOX_PAGE_DAYS = 31;
@@ -203,9 +305,9 @@ function sandboxDay(account: string, day: string): BankFeedTransaction[] {
   const seed = createHash('sha256').update(`${account}|${day}`).digest();
   const compact = day.replaceAll('-', '');
   const lines: BankFeedTransaction[] = [
-    { date: day, description: 'Khach hang chuyen khoan', amount: String(100_000 * (1 + (seed[0] as number))), balance: null, reference: `${account}-${compact}-1` },
+    { date: day, description: 'Khach hang chuyen khoan', amount: String(100_000 * (1 + (seed[0] as number))), balance: null, reference: `${account}-${compact}-1`, currency: 'VND' },
   ];
-  if ((seed[1] as number) % 2 === 0) lines.push({ date: day, description: 'Phi dich vu', amount: '-11000', balance: null, reference: `${account}-${compact}-2` });
+  if ((seed[1] as number) % 2 === 0) lines.push({ date: day, description: 'Phi dich vu', amount: '-11000', balance: null, reference: `${account}-${compact}-2`, currency: 'VND' });
   return lines;
 }
 

@@ -314,12 +314,14 @@ export async function appendConsentAndSyncSubscription(
 async function liveSuppressionForHash(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   hash: string,
-): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+): Promise<{ scope: 'all' | 'marketing' | 'followup'; reason: string } | null> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select(['scope', 'reason'])
     .where('org_id', '=', ctx.orgId)
     .where('to_hash', '=', hash)
+    // A follow-up email stop (scope `followup`, #12178) is no bar to opting in to marketing.
+    .where('scope', '<>', 'followup')
     .where('lifted_at', 'is', null)
     .execute();
   if (rows.length === 0) return null;
@@ -330,7 +332,7 @@ async function liveSuppressionForHash(
   return rows[0] ?? null;
 }
 
-function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing'; reason: string } | null): void {
+function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing' | 'followup'; reason: string } | null): void {
   if (!sup) return;
   if (sup.reason === 'erasure') {
     throw new DomainError(
@@ -597,13 +599,15 @@ async function hydrateContacts(
   const uniqueEmails = [...new Set(rows.filter((r) => r.kind === 'email' && r.value_norm).map((r) => r.value_norm!))];
   const hashByEmail = await mailAddressHashes(ctx, uniqueEmails);
   const hashes = [...new Set(hashByEmail.values())];
-  const supMap = new Map<string, { scope: 'all' | 'marketing'; reason: string }>();
+  const supMap = new Map<string, { scope: 'all' | 'marketing' | 'followup'; reason: string }>();
   if (hashes.length > 0) {
     const sups = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', hashes)
+      // A follow-up email stop (scope `followup`, #12178) does not mark a contact as suppressed for marketing (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) {
@@ -1290,6 +1294,7 @@ async function classifyImportRows(
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', uniqueHashes)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressedHashes.add(s.to_hash);
@@ -1700,6 +1705,8 @@ export const emailImportCommit = defineCommand({
           .select(['to_hash'])
           .where('org_id', '=', ctx.orgId)
           .where('to_hash', 'in', chunkUniqueHashes)
+          // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing import (#12195).
+          .where('scope', '<>', 'followup')
           .where('lifted_at', 'is', null)
           .execute();
         for (const s of liveSups) liveSuppressedHashes.add(s.to_hash);
@@ -1717,6 +1724,8 @@ export const emailImportCommit = defineCommand({
             ])
             .where('org_id', '=', ctx.orgId)
             .where('to_hash', 'in', chunkUniqueHashes)
+            // The blocks a follow-up email stop made (last_blocked_at) are not a global block for the attestation (#12195).
+            .where('scope', '<>', 'followup')
             .where((eb) =>
               eb.or([
                 eb('reason', 'in', ['unsubscribe_all', 'complaint', 'hard_bounce']),
@@ -2076,7 +2085,8 @@ export const emailOptInTokenIssue = defineCommand({
         !mailRow ||
         (mailRow.source !== 'email.import.commit' &&
           mailRow.source !== 'email.contact.invite' &&
-          mailRow.source !== 'email.api_v1.doi') ||
+          mailRow.source !== 'email.api_v1.doi' &&
+          mailRow.source !== 'email.landing_page.doi') ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
         normalizedMailTo !== normalizedCpEmail ||
@@ -2709,6 +2719,8 @@ export const emailContactInvite = defineCommand({
       .select(['scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', toHash)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing invitation (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
 

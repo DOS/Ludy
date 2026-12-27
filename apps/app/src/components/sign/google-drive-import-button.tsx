@@ -6,21 +6,24 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { getConfig } from '../../lib/auth.ts';
 import {
+  GOOGLE_PICKER_SIGN_ARCHIVE_MIME_TYPES,
   GOOGLE_PICKER_SIGN_DOCUMENT_MIME_TYPES,
   pickDriveFile,
+  pickDriveFiles,
+  type GooglePickedDriveFile,
 } from '../../lib/google-picker.ts';
 import {
   importSignFromGoogleDrive,
   type SignDriveImportCompletedResult,
 } from '../../lib/sign-api.ts';
 
-function isGoogleNotConnectedError(error: unknown): boolean {
+export function isGoogleNotConnectedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as { code?: unknown; data?: { code?: unknown } };
   return record.code === 'SIGN_GOOGLE_NOT_CONNECTED' || record.data?.code === 'SIGN_GOOGLE_NOT_CONNECTED';
 }
 
-function readGooglePickerConfig() {
+export function readGooglePickerConfig() {
   if (typeof getConfig !== 'function') return null;
   try {
     return getConfig().googlePicker ?? null;
@@ -88,6 +91,71 @@ export function GoogleDriveImportButton({
       data-testid={testId}
     >
       {busy ? t('driveImportImporting') : t('driveImportButton')}
+    </Button>
+  );
+}
+
+export function GoogleDriveMultiPickButton({
+  disabled = false,
+  onPicked,
+  onError,
+  onBusyChange,
+  testId = 'sign-google-drive-multi-pick-btn',
+}: {
+  disabled?: boolean;
+  onPicked: (files: GooglePickedDriveFile[]) => void;
+  onError: (message: string) => void;
+  onBusyChange?: ((busy: boolean) => void) | undefined;
+  testId?: string;
+}) {
+  const t = useTranslations('sign');
+  const [busy, setBusy] = useState(false);
+  const pickerConfig = readGooglePickerConfig();
+
+  if (!pickerConfig) return null;
+
+  const handleClick = async () => {
+    if (busy || disabled) return;
+    setBusy(true);
+    onBusyChange?.(true);
+    try {
+      const picked = await pickDriveFiles(pickerConfig, {
+        mimeTypes: GOOGLE_PICKER_SIGN_ARCHIVE_MIME_TYPES,
+      });
+      if (picked.status === 'cancelled') return;
+      if (picked.status === 'denied') {
+        onError(t('driveImportDenied'));
+        return;
+      }
+      if (picked.status === 'failed') {
+        onError(t('driveImportPickerFailed'));
+        return;
+      }
+      onPicked(picked.files);
+    } catch (error) {
+      if (isGoogleNotConnectedError(error)) {
+        onError(t('driveImportNotConnected'));
+      } else {
+        onError(error instanceof Error && error.message ? error.message : t('driveImportPickerFailed'));
+      }
+    } finally {
+      setBusy(false);
+      onBusyChange?.(false);
+    }
+  };
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      loading={busy}
+      disabled={disabled || busy}
+      onClick={() => void handleClick()}
+      className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
+      aria-label={t('driveMultiPickButtonAria')}
+      data-testid={testId}
+    >
+      {busy ? t('driveMultiPicking') : t('driveMultiPickButton')}
     </Button>
   );
 }

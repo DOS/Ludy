@@ -219,6 +219,7 @@ export interface SignVaultCandidateInput {
   sharedSummaryJson: unknown;
   obligation: {
     counterpartyName: string | null;
+    counterpartyTaxCode?: string | null | undefined;
     effectiveDate: string | null;
     expiryDate: string | null;
     renewalNoticeDays: number | null;
@@ -525,6 +526,21 @@ function buildSearchableSegments(cand: SignVaultCandidateInput): SearchableSegme
       }
     }
 
+    if (obl.counterpartyTaxCode) {
+      const mst = cleanExcerpt(obl.counterpartyTaxCode, 32);
+      if (mst) {
+        const hyphenated = mst.length === 13 ? `${mst.slice(0, 10)}-${mst.slice(10)}` : '';
+        segments.push({
+          kind: 'counterparty',
+          pageNumber: null,
+          excerpt: `MST ${mst}`,
+          searchText: hyphenated ? `MST ${mst} ${hyphenated}` : `MST ${mst}`,
+          weight: 3,
+          intentTag: 'general',
+        });
+      }
+    }
+
     const termParts: string[] = [];
     if (obl.effectiveDate) termParts.push(`effective ${obl.effectiveDate}`);
     if (obl.expiryDate) termParts.push(`expiry ${obl.expiryDate}`);
@@ -819,6 +835,7 @@ export function scoreSignVaultCandidates(
       completedAt: cand.completedAt,
       updatedAt: cand.updatedAt,
       counterpartyName: obl?.counterpartyName ? cleanExcerpt(obl.counterpartyName, 300) : null,
+      counterpartyTaxCode: obl?.counterpartyTaxCode ?? null,
       effectiveDate: obl?.effectiveDate ?? null,
       expiryDate: obl?.expiryDate ?? null,
       renewalNoticeDays: obl?.renewalNoticeDays ?? null,
@@ -1028,7 +1045,14 @@ export const vaultSearch = defineQuery({
               AND o.envelope_id = ludy_sign.envelope.id
               AND o.status = 'confirmed'
               AND (
-                ludy_kernel.search_vector(COALESCE(o.counterparty_name, '')) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
+                ludy_kernel.search_vector(
+                  COALESCE(o.counterparty_name, '') || ' ' ||
+                  COALESCE(o.counterparty_tax_code, '') || ' ' ||
+                  CASE WHEN o.counterparty_tax_code IS NOT NULL AND pg_catalog.length(o.counterparty_tax_code) = 13
+                    THEN pg_catalog.substring(o.counterparty_tax_code, 1, 10) || ' ' || pg_catalog.substring(o.counterparty_tax_code, 11, 3)
+                    ELSE ''
+                  END
+                ) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
                 OR ludy_kernel.search_vector(
                   COALESCE(o.contract_value::text, '') || ' ' ||
                   COALESCE(o.currency, '') || ' ' ||
@@ -1196,6 +1220,7 @@ export const vaultSearch = defineQuery({
         .select([
           'envelope_id',
           'counterparty_name',
+          'counterparty_tax_code',
           'effective_date',
           'expiry_date',
           'renewal_notice_days',
@@ -1375,6 +1400,7 @@ export const vaultSearch = defineQuery({
         obligation: obl
           ? {
               counterpartyName: obl.counterparty_name,
+              counterpartyTaxCode: obl.counterparty_tax_code,
               effectiveDate: dateOrNull(obl.effective_date),
               expiryDate: dateOrNull(obl.expiry_date),
               renewalNoticeDays: obl.renewal_notice_days,

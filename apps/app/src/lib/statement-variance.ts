@@ -3,6 +3,7 @@
 // Wave 7C-1B (#10959): comparative B01/B02/B03 statements, GL drilldown, and Ly commentary.
 // Uses zero JS floating-point arithmetic for monetary deltas or percentage strings.
 import type {
+  AccountingRegime,
   StatementLineVariance,
   StatementsVariance,
   VarianceDirection,
@@ -12,7 +13,37 @@ import { fromUnits, isZeroAmount, toUnits } from './decimal.ts';
 import { formatMoney } from './format.ts';
 
 const DECIMAL_PATTERN = /^-?\d+(\.\d+)?$/;
-const LINE_CODE_PATTERN = /^[0-9a-zA-Z]+$/;
+const LINE_CODE_PATTERN = /^[0-9a-zA-Z_]+$/;
+const DEFAULT_GLOBAL_MIN_AMOUNT = '50';
+const STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY: Readonly<Record<string, string>> = {
+  VND: '1000000',
+  JPY: '6000',
+  KRW: '50000',
+  USD: '50',
+  EUR: '50',
+  GBP: '40',
+  SGD: '60',
+  AUD: '75',
+  CAD: '65',
+  NZD: '75',
+  HKD: '400',
+  AED: '180',
+  CNY: '350',
+  THB: '1500',
+  INR: '4000',
+  KWD: '15',
+  BHD: '20',
+  CLF: '1',
+};
+
+/** Deterministic currency-aware financial statement materiality floor matching the backend variance engine. */
+export function statementVarianceMinAmount(bookCurrency?: string): string {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  if (code === '' || code === 'VND') return '1000000';
+  return Object.hasOwn(STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY, code)
+    ? STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY[code]!
+    : DEFAULT_GLOBAL_MIN_AMOUNT;
+}
 const pctFormats = new Map<Locale, Intl.NumberFormat>();
 
 function pctFormat(locale: Locale): Intl.NumberFormat {
@@ -64,6 +95,7 @@ export function formatDeltaPct(deltaPct: string | null, locale: Locale): string 
 export function computeFallbackLineVariance(
   currentAmount: string,
   priorAmount: string,
+  bookCurrency?: string,
 ): StatementLineVariance {
   const current = toUnits(currentAmount);
   const prior = toUnits(priorAmount);
@@ -85,8 +117,8 @@ export function computeFallbackLineVariance(
   }
 
   const direction: VarianceDirection = delta > 0n ? 'up' : delta < 0n ? 'down' : 'flat';
-  // Mirrors server default OPC/SME materiality threshold: >= 1,000,000 VND and >= 10% (or prior === 0).
-  const minAmountUnits = 1_000_000n * 10_000n;
+  // Mirrors server currency-aware OPC/SME materiality threshold: >= currency floor (1,000,000 VND) and >= 10% (or prior === 0).
+  const minAmountUnits = toUnits(statementVarianceMinAmount(bookCurrency));
   const crossesAmount = absDelta >= minAmountUnits;
   const crossesPct = absPrior === 0n ? absDelta > 0n : absDelta * 100n >= 10n * absPrior;
 
@@ -116,7 +148,8 @@ export function varianceAmountToneClass(direction: VarianceDirection): string {
 export interface StatementVarianceFingerprintInput {
   legalEntityId?: string | undefined;
   period: string;
-  regime: 'tt133' | 'tt99';
+  regime: AccountingRegime;
+  currency?: string | undefined;
   b01Balanced: boolean;
   b02Basis: 'previous' | 'lastYear' | null;
   compareB02Period: string | null;
@@ -127,8 +160,8 @@ export interface StatementVarianceFingerprintInput {
 
 /**
  * Deterministic scope + facts fingerprint for opt-in Ly variance commentary.
- * Any change in legalEntityId, period, server B02 comparison basis, locale, or top-mover numbers
- * produces a new fingerprint, preventing stale AI commentary from rendering across scopes.
+ * Any change in legalEntityId, period, regime, currency, server B02 comparison basis, locale,
+ * or top-mover numbers produces a new fingerprint, preventing stale AI commentary across scopes.
  */
 export function statementVarianceFingerprint(input: StatementVarianceFingerprintInput): string {
   const movers = (input.variance?.topMovers.combined ?? []).map((m) => [
@@ -142,6 +175,7 @@ export function statementVarianceFingerprint(input: StatementVarianceFingerprint
     entity: input.legalEntityId ?? 'default',
     period: input.period,
     regime: input.regime,
+    currency: (input.currency ?? 'VND').trim().toUpperCase(),
     b01Balanced: input.b01Balanced,
     b02Basis: input.b02Basis,
     compareB02Period: input.compareB02Period,

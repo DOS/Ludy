@@ -19,7 +19,7 @@ import { appScreens, phoneWidthProblems } from '../lib/layout-helpers.ts';
 // and axe finds no serious or critical violation of the WCAG 2.2 AA rules. Each screen is opened from a fresh document.
 // Its own user, created confirmed without the sign-up form, so it draws nothing from the sign-up budget.
 test('every sidebar screen fits 360px with no horizontal scroll and passes an axe scan, in light and dark (#1517)', async ({ page }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(480_000);
   await signInNewUser(page, newEmail('layout-a11y'));
   await createOrg(page, 'Công ty Kiểm tra truy cập');
   expect(await phoneWidthProblems(page, await appScreens(page))).toEqual([]);

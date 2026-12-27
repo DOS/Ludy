@@ -16,6 +16,9 @@ import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
+import { computePricingTableDepositBreakdown } from '../../lib/sign-pre-sign-summary.ts';
+
+export { computePricingTableDepositBreakdown } from '../../lib/sign-pre-sign-summary.ts';
 
 interface CeremonyPricingTableFieldProps {
   fieldId: string;
@@ -120,16 +123,10 @@ export function CeremonyPricingTableField({
     return res.ok ? res.result : null;
   }, [config, effectiveSelection]);
 
-  const estimatedDeposit = useMemo(() => {
-    if (!computed || !depositPercent || depositPercent <= 0) return null;
-    try {
-      const grand = new Decimal(computed.grandTotal);
-      if (!grand.isFinite() || grand.lte(0)) return null;
-      return grand.times(depositPercent).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
-    } catch {
-      return null;
-    }
-  }, [computed, depositPercent]);
+  const depositBreakdown = useMemo(
+    () => (computed ? computePricingTableDepositBreakdown(computed.grandTotal, depositPercent) : null),
+    [computed, depositPercent],
+  );
 
   const emitSelection = (next: SignPricingTableSelection) => {
     hasUserEditedRef.current = true;
@@ -462,12 +459,34 @@ export function CeremonyPricingTableField({
                 {formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}
               </span>
             </div>
-            {estimatedDeposit && depositPercent ? (
-              <div className="flex items-center justify-between gap-2 pt-1 text-xs font-medium text-primary">
-                <span>{t('estimatedDepositLabel', { percent: String(depositPercent) })}</span>
-                <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-deposit-preview-${fieldId}`}>
-                  {formatSignNumericValue(estimatedDeposit, { decimals: 0, currency: 'VND' })}
-                </span>
+            {depositBreakdown ? (
+              <div
+                className="mt-1.5 space-y-1 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs"
+                data-testid={`ceremony-pricing-deposit-breakdown-${fieldId}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-primary">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                    {t('estimatedDepositLabel', { percent: String(depositBreakdown.depositPercent) })}
+                  </span>
+                  <span
+                    className="font-sans font-semibold tabular-nums whitespace-nowrap"
+                    data-testid={`ceremony-pricing-deposit-preview-${fieldId}`}
+                  >
+                    {formatSignNumericValue(depositBreakdown.depositAmount, { decimals: 0, currency: 'VND' })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{t('remainingBalanceLabel')}</span>
+                  <span
+                    className="font-sans tabular-nums whitespace-nowrap"
+                    data-testid={`ceremony-pricing-remaining-balance-${fieldId}`}
+                  >
+                    {formatSignNumericValue(depositBreakdown.remainingBalance, { decimals: 0, currency: 'VND' })}
+                  </span>
+                </div>
+                <p className="text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+                  {t('depositServerVerifiedNote')}
+                </p>
               </div>
             ) : null}
           </>

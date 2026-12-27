@@ -297,7 +297,7 @@ describe('Audit R13-3 (#11233): AI query gating (ai.status === ready) & refetchO
   };
 
   it('gates citEvidenceSummary on ai.status === ready and disables refetchOnWindowFocus', async () => {
-    testState.cache.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner' });
     testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], MINIMAL_CIT_CHECKLIST);
 
     // 1. ai.status === 'unknown' -> enabled: false, refetchOnWindowFocus: false

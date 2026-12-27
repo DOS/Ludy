@@ -321,7 +321,8 @@ export const supplierBankAccountErase = defineCommand({
     // A payment waiting (approved, or a request not decided yet) names this supplier's account: it is cancelled or decided first, so no approver is left holding a request for an account that is gone.
     const waiting = await sql<{ n: number }>`
       SELECT (SELECT count(*) FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.party_id = ${partyId}::uuid AND p.status = 'approved')
-           + (SELECT count(*) FROM ludy_kernel.proposal q WHERE q.org_id = ${ctx.orgId}::uuid AND q.command = 'finance.supplier_payment.record' AND q.status = 'pending' AND pg_catalog.lower(q.payload->>'partyId') = ${partyId}) AS n`.execute(ctx.trx);
+           + (SELECT count(*) FROM ludy_kernel.proposal q WHERE q.org_id = ${ctx.orgId}::uuid AND q.command = 'finance.supplier_payment.record' AND q.status = 'pending' AND pg_catalog.lower(q.payload->>'partyId') = ${partyId})
+           + (SELECT count(*) FROM ludy_finance.disbursement_batch_item i JOIN ludy_finance.supplier_payment p ON p.org_id = i.org_id AND p.id = i.supplier_payment_id WHERE i.org_id = ${ctx.orgId}::uuid AND p.party_id = ${partyId}::uuid AND i.status IN ('queued', 'submitting', 'submitted', 'ambiguous')) AS n`.execute(ctx.trx);
     if (Number(waiting.rows[0]?.n ?? 0) > 0) throw new DomainError('SUPPLIER_PAYMENT_WAITING', 409, 'Nhà cung cấp này còn khoản chi đang chờ duyệt hoặc chờ chi; hãy hủy hoặc xử lý trước khi xóa dữ liệu ngân hàng');
     const active = accounts.filter((account) => account.status === 'active');
     for (const account of active) {

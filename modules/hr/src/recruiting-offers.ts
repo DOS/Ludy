@@ -36,6 +36,7 @@ import {
   type HrScorecardRecommendation,
   type HrScorecardView,
   type HrScorecardWritten,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -1141,18 +1142,20 @@ export const offerPdfQuery = defineQuery({
         : Promise.resolve(undefined),
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['address'])
+        .select(['address', 'localization_pack', 'base_currency'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirst(),
     ]);
 
+    const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
+    const baseCurrency = tenant?.base_currency ?? (localizationPack === 'global' ? 'USD' : 'VND');
     const offeredBaseWage = formatDecimalWage(offer.offered_base_wage);
     const allowancesWage = formatDecimalWage(offer.allowances_wage);
     const totalMonthlyCompensation = computeOfferTotalCompensation(offeredBaseWage, allowancesWage);
 
     const bytes = renderJobOfferPdf({
       offerNumber: offer.offer_number,
-      legalEntityName: entity?.name ?? 'Doanh nghiệp',
+      legalEntityName: entity?.name ?? (localizationPack === 'global' ? 'Employer' : 'Doanh nghiệp'),
       legalEntityTaxCode: entity?.tax_code ?? null,
       legalEntityAddress: tenant?.address ?? null,
       candidateName: candidate.display_name,
@@ -1170,6 +1173,8 @@ export const offerPdfQuery = defineQuery({
       expiresOn: isoDateNullable(offer.expires_on),
       notes: offer.notes,
       includeSignTags: input.includeSignTags === true,
+      localizationPack,
+      baseCurrency,
     });
 
     const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -1178,7 +1183,7 @@ export const offerPdfQuery = defineQuery({
       candidateId: offer.candidate_id,
       offerNumber: offer.offer_number,
       status: offer.status,
-      filename: jobOfferPdfFilename(candidate.display_name, offer.offer_number),
+      filename: jobOfferPdfFilename(candidate.display_name, offer.offer_number, localizationPack),
       contentType: 'application/pdf',
       sha256,
       totalMonthlyCompensation,

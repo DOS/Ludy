@@ -2730,7 +2730,7 @@ async function runGroundedAsk<TLine>(
   }
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow): Promise<AskAnswer> {
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow, live?: true): Promise<AskAnswer> {
   // Whether older meetings may have been left out of the window (#9189 a customer's meetings over the cap, #9236 the search's reach used up): the lines read says so, and the answer carries it as a note for the member, whatever the state.
   const note = { meetingsCut: false };
   const answer = await runGroundedAsk(
@@ -2739,7 +2739,11 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
     actor,
     'meetings-ask',
     async () => {
-      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}) }, { actor, orgId });
+      const read = await deps.runtime.query<AskLines>(
+        'meetings.ask.lines',
+        { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}), ...(live ? { live } : {}) },
+        { actor, orgId },
+      );
       note.meetingsCut = read.cut === true;
       return read.lines;
     },

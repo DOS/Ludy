@@ -57,12 +57,19 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    // Emit content-hashed Vite build outputs under /assets/h/ so Vercel and the self-hosted kernel can serve them
+    // with `Cache-Control: public, max-age=31536000, immutable` while fixed-name public/assets/* files stay
+    // revalidated (#12173).
+    assetsDir: 'assets/h',
     sourcemap: false,
     // Fonts always ship as files: the kernel's CSP (default-src 'self') would block a font inlined as a data: URI,
     // which Vite does by default for assets under 4 KB.
     assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
     rollupOptions: {
       output: {
+        entryFileNames: 'assets/h/[name]-[hash].js',
+        chunkFileNames: 'assets/h/[name]-[hash].js',
+        assetFileNames: 'assets/h/[name]-[hash][extname]',
         manualChunks,
       },
     },

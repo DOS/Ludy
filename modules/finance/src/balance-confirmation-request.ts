@@ -17,6 +17,7 @@ import {
   zBalanceConfirmationOpenInvoiceSnapshot,
   zBalanceConfirmationTriageDisputeInput,
   zBalanceConfirmationTriageResult,
+  type AccountingRegime,
   type BalanceConfirmationCreateResult,
   type BalanceConfirmationLinkRevokeResult,
   type BalanceConfirmationLinkRotateResult,
@@ -24,15 +25,19 @@ import {
   type BalanceConfirmationRow,
   type BalanceConfirmationTriageMatch,
   type BalanceConfirmationTriageResult,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
-import { minorUnitStep, orgBookCurrency } from './book-currency.ts';
+import { minorUnitStep, orgLocale } from './book-currency.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
+import { resolveDisplayAccountCode } from './domain/party-balance-confirmation.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 import { computePartyBalanceConfirmationSnapshot } from './party-balance-confirmation.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -192,7 +197,10 @@ function extractInvoiceTokens(note: string | null, openInvoices: readonly Balanc
 function normalizePartyTokens(partyName: string): string[] {
   return partyName
     .toLowerCase()
-    .replace(/công ty|cong ty|tnhh|cổ phần|co phan|cp|mtv|thương mại|thuong mai|dịch vụ|dich vu|sản xuất|san xuat/gi, ' ')
+    .replace(
+      /công ty|cong ty|tnhh|cổ phần|co phan|cp|mtv|thương mại|thuong mai|dịch vụ|dich vu|sản xuất|san xuat|\b(?:limited|corp|corporation|gmbh|company|incorporated)\b/gi,
+      ' ',
+    )
     .split(/[^a-z0-9\p{L}]+/u)
     .map((t) => t.trim())
     .filter((t) => t.length >= 4)
@@ -234,12 +242,40 @@ function extractNumericAmountsFromJson(value: unknown): string[] {
   return out;
 }
 
-function buildDeterministicTriageSummary(args: {
+export function buildDeterministicTriageSummary(args: {
   bookClosingBalance: string;
   claimedAmount: string | null;
   delta: string | null;
   matches: readonly BalanceConfirmationTriageMatch[];
+  localizationPack?: LocalizationPack | undefined;
+  regime?: AccountingRegime | undefined;
+  locale?: 'vi' | 'en' | undefined;
 }): string {
+  const isGlobal =
+    args.localizationPack === 'global' || (args.regime !== undefined && isInternationalRegime(args.regime));
+  const useEnglish = isGlobal || args.locale === 'en';
+
+  if (useEnglish) {
+    const deltaPart =
+      args.claimedAmount !== null && args.delta !== null
+        ? `Balance discrepancy: book balance ${args.bookClosingBalance}, counterparty reported ${args.claimedAmount} (delta ${args.delta}).`
+        : `Counterparty reported a balance discrepancy (book balance ${args.bookClosingBalance}, no specific claimed amount provided).`;
+
+    if (args.matches.length === 0) {
+      return `${deltaPart} Ly found no matching unbooked bank lines, pending intake documents, or pending proposals. Please review source documents and reconcile manually with the counterparty.`;
+    }
+
+    const bankCount = args.matches.filter((m) => m.source === 'bank_line').length;
+    const intakeCount = args.matches.filter((m) => m.source === 'intake_item').length;
+    const proposalCount = args.matches.filter((m) => m.source === 'proposal').length;
+    const parts: string[] = [];
+    if (bankCount > 0) parts.push(`${bankCount} unbooked bank ${bankCount === 1 ? 'line' : 'lines'}`);
+    if (intakeCount > 0) parts.push(`${intakeCount} pending intake ${intakeCount === 1 ? 'document' : 'documents'}`);
+    if (proposalCount > 0) parts.push(`${proposalCount} pending ${proposalCount === 1 ? 'proposal' : 'proposals'}`);
+
+    return `${deltaPart} Ly found ${parts.join(', ')} that may explain the discrepancy. No automatic booking was made; please review and handle manually.`;
+  }
+
   const deltaPart =
     args.claimedAmount !== null && args.delta !== null
       ? `Chênh lệch công nợ: sổ sách ${args.bookClosingBalance}, đối tác báo ${args.claimedAmount} (lệch ${args.delta}).`
@@ -276,6 +312,9 @@ export async function summarizeBalanceDisputeWithAi(
     disputeNote: string | null;
     deterministicSummary: string;
     matches: readonly BalanceConfirmationTriageMatch[];
+    localizationPack?: LocalizationPack | undefined;
+    regime?: AccountingRegime | undefined;
+    locale?: 'vi' | 'en' | undefined;
   },
   complete?: (prompt: string) => Promise<string | null>,
 ): Promise<string | null> {
@@ -284,22 +323,45 @@ export async function summarizeBalanceDisputeWithAi(
     parties: [input.entityName, input.partyName],
     taxCodes: [input.entityTaxCode, input.partyTaxCode],
   });
-  const maskedPrompt = shield.maskText(
-    [
-      `Loại công nợ: TK ${input.direction}`,
-      `Đơn vị: ${input.entityName}${input.entityTaxCode ? ` (MST: ${input.entityTaxCode})` : ''}`,
-      `Đối tác: ${input.partyName}${input.partyTaxCode ? ` (MST: ${input.partyTaxCode})` : ''}`,
-      `Số dư sổ sách: ${input.bookClosingBalance}`,
-      `Đối tác báo: ${input.claimedAmount ?? 'không nêu'} (lệch: ${input.delta ?? 'chưa xác định'})`,
-      `Ghi chú chênh lệch: ${(input.disputeNote ?? '').slice(0, 600)}`,
-      `Kết quả quét tự động: ${input.deterministicSummary}`,
-      `Ứng viên khớp (${input.matches.length}): ${input.matches
-        .slice(0, 5)
-        .map((m) => `[${m.source}/${m.matchReason}] ${m.label} (${m.amount ?? 'n/a'})`)
-        .join('; ')}`,
-      'Hãy viết 1 đoạn tóm tắt tiếng Việt ngắn gọn (tối đa 3 câu) cho kế toán về nguyên nhân khả dĩ và bước kiểm tra tiếp theo. Không tự ý hạch toán.',
-    ].join('\n'),
-  );
+  const isGlobal =
+    input.localizationPack === 'global' || (input.regime !== undefined && isInternationalRegime(input.regime));
+  const useEnglish = isGlobal || input.locale === 'en';
+  const displayAccount = resolveDisplayAccountCode(input.direction, {
+    localizationPack: input.localizationPack,
+    regime: input.regime,
+  });
+
+  const promptLines = useEnglish
+    ? [
+        `Account: Account ${displayAccount} (${input.direction === '131' ? 'Accounts Receivable' : 'Accounts Payable'})`,
+        `Issuing entity: ${input.entityName}${input.entityTaxCode ? ` (Tax ID: ${input.entityTaxCode})` : ''}`,
+        `Counterparty: ${input.partyName}${input.partyTaxCode ? ` (Tax ID: ${input.partyTaxCode})` : ''}`,
+        `Book closing balance: ${input.bookClosingBalance}`,
+        `Counterparty reported: ${input.claimedAmount ?? 'not provided'} (delta: ${input.delta ?? 'unknown'})`,
+        `Discrepancy note: ${(input.disputeNote ?? '').slice(0, 600)}`,
+        `Deterministic scan summary: ${input.deterministicSummary}`,
+        `Candidate matches (${input.matches.length}): ${input.matches
+          .slice(0, 5)
+          .map((m) => `[${m.source}/${m.matchReason}] ${m.label} (${m.amount ?? 'n/a'})`)
+          .join('; ')}`,
+        'Write a concise English summary (at most 3 sentences) for the accountant explaining likely causes and the next verification step. Do not auto-book or suggest automatic posting.',
+      ]
+    : [
+        `Loại công nợ: TK ${displayAccount}`,
+        `Đơn vị: ${input.entityName}${input.entityTaxCode ? ` (MST: ${input.entityTaxCode})` : ''}`,
+        `Đối tác: ${input.partyName}${input.partyTaxCode ? ` (MST: ${input.partyTaxCode})` : ''}`,
+        `Số dư sổ sách: ${input.bookClosingBalance}`,
+        `Đối tác báo: ${input.claimedAmount ?? 'không nêu'} (lệch: ${input.delta ?? 'chưa xác định'})`,
+        `Ghi chú chênh lệch: ${(input.disputeNote ?? '').slice(0, 600)}`,
+        `Kết quả quét tự động: ${input.deterministicSummary}`,
+        `Ứng viên khớp (${input.matches.length}): ${input.matches
+          .slice(0, 5)
+          .map((m) => `[${m.source}/${m.matchReason}] ${m.label} (${m.amount ?? 'n/a'})`)
+          .join('; ')}`,
+        'Hãy viết 1 đoạn tóm tắt tiếng Việt ngắn gọn (tối đa 3 câu) cho kế toán về nguyên nhân khả dĩ và bước kiểm tra tiếp theo. Không tự ý hạch toán.',
+      ];
+
+  const maskedPrompt = shield.maskText(promptLines.join('\n'));
   try {
     const raw = await complete(maskedPrompt);
     if (!raw || !raw.trim()) return null;
@@ -578,6 +640,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
         'party_id',
         'direction',
         'from_date',
+        'as_of_date',
         'currency',
         'party_name',
         'closing_balance',
@@ -601,8 +664,9 @@ export const balanceConfirmationTriageDispute = defineCommand({
       );
     }
 
-    const bookCurrency = await orgBookCurrency(ctx);
-    const deltaTolerance = new Decimal(minorUnitStep(bookCurrency));
+    const org = await orgLocale(ctx);
+    const { regime } = await effectiveBooksRegime(ctx, req.legal_entity_id, req.as_of_date);
+    const deltaTolerance = new Decimal(minorUnitStep(org.baseCurrency));
     const bookClosing = canonicalStr(req.closing_balance);
     const claimed = req.dispute_claimed_amount !== null ? canonicalStr(req.dispute_claimed_amount) : null;
     const deltaDec = claimed !== null ? new Decimal(claimed).minus(bookClosing) : null;
@@ -730,6 +794,8 @@ export const balanceConfirmationTriageDispute = defineCommand({
       claimedAmount: claimed,
       delta,
       matches,
+      localizationPack: org.localizationPack,
+      regime,
     });
     const aiSummary =
       ctx.actor.type === 'system' && input.aiSummary && input.aiSummary.trim().length > 0

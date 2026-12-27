@@ -558,7 +558,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
   it('renders KPI StatStrip, filters, persistent live region, deterministic AI-off fallback (even with cached AI data), zero Hoi Ly, zero raw UUIDs, and 44px touch targets', () => {
     const digest = computeCitEvidenceChecklistDigest(SAMPLE_CHECKLIST);
     testState.aiStatus = 'off';
-    testState.cache.setQueryData(['org', 'get'], { role: 'member' });
+    testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'member' });
     testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
     // Stale AI-used cache from earlier when AI was enabled MUST NOT be shown under Rule-based label when AI is off!
     testState.cache.setQueryData<CitEvidenceSummaryOut>(
@@ -641,7 +641,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
       reminderDraftVi: null,
       sourceTruncated: true,
     };
-    testState.cache.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner' });
     testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], truncatedEmpty);
 
     const htmlTruncated = renderToStaticMarkup(
@@ -702,7 +702,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
       const openedCitations: Array<{ key: string; id: string; asOfDate: string }> = [];
       const digest = computeCitEvidenceChecklistDigest(SAMPLE_CHECKLIST);
       testState.aiStatus = 'ready';
-      testState.cache.setQueryData(['org', 'get'], { role: 'member' });
+      testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'member' });
       testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
       testState.cache.setQueryData<BankLineVoucher>(['bank', 'lineVoucher'], REAL_BANK_LINE_VOUCHER);
       testState.cache.setQueryData<CitEvidenceSummaryOut>(
@@ -890,19 +890,20 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
       </QueryClientProvider>
     );
 
-    // 1. Org role not loaded yet -> fail-closed (no interactive request button)
+    // 1. Org not loaded yet -> fail-closed: even a cached checklist is not shown (#12881)
     await act(async () => {
+      root.render(mountTree());
+    });
+    expect(body.querySelector('[data-testid="cit-evidence-loading"]')).not.toBeNull();
+    expect(body.querySelector(`[data-testid="cit-evidence-toggle-${DOC_BANK_ID}"]`)).toBeNull();
+
+    // 2. Org loaded with role === 'viewer' -> fail-closed + read-only hint
+    await act(async () => {
+      testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'viewer' });
       root.render(mountTree());
     });
     await act(async () => {
       clickFakeNode(body.querySelector(`[data-testid="cit-evidence-toggle-${DOC_BANK_ID}"]`));
-    });
-    expect(body.querySelector(`[data-testid="cit-evidence-request-docs-${DOC_BANK_ID}"]`)).toBeNull();
-
-    // 2. Org loaded with role === 'viewer' -> fail-closed + read-only hint
-    await act(async () => {
-      testState.cache.setQueryData(['org', 'get'], { role: 'viewer' });
-      root.render(mountTree());
     });
     expect(body.querySelector(`[data-testid="cit-evidence-request-docs-${DOC_BANK_ID}"]`)).toBeNull();
     expect(body.querySelector(`[data-testid="cit-evidence-viewer-readonly-${DOC_BANK_ID}"]`)).not.toBeNull();
@@ -910,7 +911,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
 
   it('does not lock out retry while bankLineQuery is refetching after a transient error, and clears once idle error persists (#11233)', async () => {
     const body = domHarness.installScopedDom();
-    testState.cache.setQueryData(['org', 'get'], { role: 'member' });
+    testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'member' });
     testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
 
     // Seed an errored bank-line query currently refetching (isError=true, isFetching=true)
@@ -987,7 +988,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
   it('keeps citEvidenceSummary gated off when AI status is unknown (only ai.status === ready) (#11233)', () => {
     testState.aiStatus = 'unknown';
     const digest = computeCitEvidenceChecklistDigest(SAMPLE_CHECKLIST);
-    testState.cache.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.cache.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner' });
     testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
     testState.cache.setQueryData<CitEvidenceSummaryOut>(
       ['financeMonthEnd', 'citEvidenceSummary', digest],

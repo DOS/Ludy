@@ -155,3 +155,54 @@ describe('the send panel inside the quote editor (#2825)', () => {
     expect(mxOnlyHtml).toContain('Domain cannot receive mail');
   });
 });
+
+describe('a quote discounted above the org\'s threshold (#11936)', () => {
+  const show = (state: 'needed' | 'requested' | 'approved' | null, canManage: boolean, locale: 'vi' | 'en' = 'vi') => {
+    setActiveLocale(locale);
+    const discounted = { ...quote, discountApproval: state === null ? null : { percent: '12.5', thresholdPercent: '10', state } } as unknown as Quote;
+    return renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nProvider>
+          <QuoteSendPanel quote={discounted} dirty={false} canManage={canManage} onSent={() => undefined} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+  };
+  // The send button is the panel's last one.
+  const sendDisabled = (html: string) => /<button[^>]*\sdisabled=""[^>]*>(?:(?!<button).)*$/s.test(html);
+
+  it('shows nothing and sends as before while no approval is involved', () => {
+    const html = show(null, false);
+    expect(html).not.toContain('quote-discount-approval');
+    expect(sendDisabled(html)).toBe(false);
+  });
+
+  it('holds a member\'s send with a way to ask, says it is waiting once asked, and frees it once approved', () => {
+    const needed = show('needed', false);
+    expect(needed).toContain('Giảm giá 12,5% vượt ngưỡng 10%');
+    expect(needed).toContain('Xin duyệt');
+    expect(needed).not.toContain('Duyệt giảm giá');
+    expect(sendDisabled(needed)).toBe(true);
+    const requested = show('requested', false);
+    expect(requested).toContain('Đang chờ chủ sở hữu hoặc quản trị viên duyệt');
+    expect(sendDisabled(requested)).toBe(true);
+    expect(sendDisabled(show('approved', false))).toBe(false);
+  });
+
+  it('lets an owner or an admin send directly, approve, and decline a request only', () => {
+    const needed = show('needed', true, 'en');
+    expect(needed).toContain('Discount of 12.5% is above the 10% threshold');
+    expect(needed).toContain('Approve the discount');
+    expect(needed).not.toContain('Decline');
+    expect(sendDisabled(needed)).toBe(false);
+    expect(show('requested', true, 'en')).toContain('Decline');
+    expect(show('approved', true, 'en')).not.toContain('Approve the discount');
+  });
+
+  it('stays free of a nested form and of submit buttons', () => {
+    for (const html of [show('needed', false), show('requested', true)]) {
+      expect(html).not.toContain('<form');
+      expect(html).not.toContain('type="submit"');
+    }
+  });
+});

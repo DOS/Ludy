@@ -10,6 +10,15 @@ import { z } from 'zod';
 import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type Database, type UsageMetric } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import {
+  countActiveOrgStorageBytes,
+  emitQuotaSoftWarning,
+  reserveOrgStorageBytes,
+  resolveSoftHardQuota,
+  storageQuotaExceededError,
+  vietnamMonthBounds,
+  type ResourceQuotaSnapshotReader,
+} from './billing-quotas.ts';
 import { createMailMessage } from './mail.ts';
 
 export const USAGE_DEFERRED_TEMPLATE = 'kernel.usage.deferred';
@@ -325,7 +334,11 @@ export async function assertUploadCapNotReached(
   }
 }
 
-export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY) {
+export interface AdmitUploadOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
+export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY, options?: AdmitUploadOptions) {
   if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
   return defineCommand({
     name: 'kernel.file.upload.admit',
@@ -345,10 +358,28 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
       if (ctx.actor.type === 'user' && ctx.actor.extension && input.sha256 !== undefined) {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
       }
+      // Resolve commercial storage quota before acquiring any DB advisory lock (Section 3.5 / 4.4).
+      const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       if (input.sha256 !== undefined) {
-        const stored = await ctx.trx.selectFrom('ludy_kernel.file').select('id').where('org_id', '=', ctx.orgId).where('sha256', '=', input.sha256).limit(1).executeTakeFirst();
+        const stored = await ctx.trx
+          .selectFrom('ludy_kernel.file')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('sha256', '=', input.sha256)
+          .where('original_deleted_at', 'is', null)
+          .limit(1)
+          .executeTakeFirst();
         if (stored) return { counted: false };
+      }
+      let currentStorageBytes: bigint | null = null;
+      let projectedStorageBytes: bigint | null = null;
+      if (storageQuota) {
+        currentStorageBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId, ctx.now);
+        projectedStorageBytes = currentStorageBytes + BigInt(input.sizeBytes);
+        if (storageQuota.hard !== null && (currentStorageBytes >= BigInt(storageQuota.hard) || projectedStorageBytes > BigInt(storageQuota.hard))) {
+          throw storageQuotaExceededError(storageQuota.hard, Number(currentStorageBytes), input.sizeBytes);
+        }
       }
       const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
         WITH w AS (
@@ -378,6 +409,18 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
         );
       }
       await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: UPLOAD_USAGE_METRIC, amount: String(input.sizeBytes) }).execute();
+      if (storageQuota) {
+        await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
+      }
+      if (storageQuota && storageQuota.soft !== null && projectedStorageBytes !== null && currentStorageBytes !== null && projectedStorageBytes >= BigInt(storageQuota.soft)) {
+        await emitQuotaSoftWarning(ctx, {
+          resource: 'storage_bytes',
+          period: vietnamMonthBounds(ctx.now).period,
+          limit: storageQuota.soft,
+          current: Number(projectedStorageBytes),
+          before: Number(currentStorageBytes),
+        });
+      }
       return { counted: true };
     },
   });

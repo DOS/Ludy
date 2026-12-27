@@ -6,7 +6,7 @@ import { SalesNumberGaps, VatBreakdown } from '../landing/finance-fragments';
 import { Chip } from '../landing/ui';
 import { DonutChart, DualBarTrendChart, KpiStrip, WindowChrome } from './product-charts';
 
-// The pieces of Ludy Tài chính the page draws, in HTML with the example data of the home page's sample company (DESIGN.md
+// The pieces of Ludy Finance the page draws, in HTML with the example data of the home page's sample company (DESIGN.md
 // 2 and 6.2): each is something the product shows today. Panel titles are not headings, so the page's outline stays
 // the section titles and the feature groups.
 type Props = { dict: Dictionary; copy: AccountingCopy };
@@ -51,7 +51,7 @@ export function AccountingHero({ dict, copy }: Props) {
         />
         <DualBarTrendChart
           title={isVi ? 'Doanh thu vs Chi phí & Dòng tiền theo tháng (triệu ₫)' : 'Monthly Revenue vs Expense & Cashflow (₫M)'}
-          ariaLabel={isVi ? 'Biểu đồ doanh thu, chi phí và dòng tiền hàng tháng trong Ludy Tài chính' : 'Monthly revenue, expense and cashflow chart in Ludy Finance'}
+          ariaLabel={isVi ? 'Biểu đồ doanh thu, chi phí và dòng tiền hàng tháng trong Ludy Finance' : 'Monthly revenue, expense and cashflow chart in Ludy Finance'}
           primaryLabel={isVi ? 'Doanh thu' : 'Revenue'}
           secondaryLabel={isVi ? 'Chi phí' : 'Expense'}
           trendLabel={isVi ? 'Dòng tiền' : 'Cashflow'}

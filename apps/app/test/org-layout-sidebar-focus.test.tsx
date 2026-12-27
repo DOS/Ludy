@@ -11,6 +11,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   pathname: '/acme/journal',
+  resolvedPathname: null as string | null,
   slug: 'acme',
   outletMounts: 0,
   outletUnmounts: 0,
@@ -19,7 +20,7 @@ const testState = vi.hoisted(() => ({
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({
-    modules: ['kernel', 'finance'],
+    modules: ['kernel', 'finance', 'messenger'],
     stream: false,
     mcpEnabled: false,
     supportUrl: 'mailto:support@example.com',
@@ -66,7 +67,10 @@ vi.mock('@tanstack/react-router', async () => {
       }) => unknown;
     }) =>
       select({
-        resolvedLocation: { pathname: testState.pathname, href: testState.pathname },
+        resolvedLocation: {
+          pathname: testState.resolvedPathname ?? testState.pathname,
+          href: testState.resolvedPathname ?? testState.pathname,
+        },
         location: { pathname: testState.pathname, href: testState.pathname },
       }),
     useParams: () => ({ slug: testState.slug }),
@@ -82,7 +86,7 @@ vi.mock('../src/lib/api.ts', async () => {
   });
 
   const resolveRoute = (route: string) => {
-    if (route === 'org.apps') return { apps: ['finance'] };
+    if (route === 'org.apps') return { apps: ['finance', 'messenger'] };
     if (route === 'me.get') {
       return {
         userId: 'u-1',
@@ -245,6 +249,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
     setSidebarCollapsed(false);
     testState.slug = 'acme';
     testState.pathname = '/acme/journal';
+    testState.resolvedPathname = null;
     testState.outletMounts = 0;
     testState.outletUnmounts = 0;
     testState.queryClient.clear();
@@ -366,6 +371,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
   it('remounts <Outlet key={slug} /> cleanly on direct org switch without remounting within the same org (#9364)', async () => {
     testState.slug = 'acme';
     testState.pathname = '/acme/journal';
+    testState.resolvedPathname = null;
     testState.outletMounts = 0;
     testState.outletUnmounts = 0;
     const body = domHarness.installScopedDom();
@@ -407,5 +413,45 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
     expect(testState.outletMounts).toBe(2);
     expect(testState.outletUnmounts).toBe(1);
     expect(container.querySelector('[data-testid="outlet-stub"]')?.getAttribute('data-slug')).toBe('beta');
+  });
+
+  it('immediately unmounts desktop-sidebar when navigating to rail-only messenger or vy during a pending transition (#13119)', async () => {
+    testState.pathname = '/acme/journal';
+    testState.resolvedPathname = '/acme/journal';
+    const body = domHarness.installScopedDom();
+    restoreWindow = installWindowGlobals(body);
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderOrgLayout = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <OrgLayout />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await Promise.resolve();
+      });
+    };
+
+    await renderOrgLayout();
+    expect(container.querySelector('[data-testid="desktop-sidebar"]')).not.toBeNull();
+
+    // Pending transition: target pathname is /acme/messenger while resolvedLocation is still /acme/journal.
+    testState.pathname = '/acme/messenger';
+    testState.resolvedPathname = '/acme/journal';
+    await renderOrgLayout();
+    expect(container.querySelector('[data-testid="desktop-sidebar"]')).toBeNull();
+
+    // Pending transition to /acme/vy also keeps desktop-sidebar unmounted immediately.
+    testState.pathname = '/acme/vy';
+    testState.resolvedPathname = '/acme/journal';
+    await renderOrgLayout();
+    expect(container.querySelector('[data-testid="desktop-sidebar"]')).toBeNull();
   });
 });

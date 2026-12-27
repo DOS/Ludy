@@ -239,6 +239,50 @@ export function buildSignZaloPreviewDraft(input: SignZaloPreviewDraftInput): Sig
   };
 }
 
+function trimNoteToBudget(note: string, remainingChars: number): string | null {
+  if (remainingChars < 20) return null;
+  const cleaned = sanitizeMultiline(note);
+  if (!cleaned) return null;
+  if (cleaned.length <= remainingChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, remainingChars - 3)).trimEnd()}...`;
+}
+
+/**
+ * Builds a Zalo invite draft while trimming an over-long envelope message to the remaining character budget
+ * so a saved 5000-char envelope message never disables Zalo OA handoff.
+ */
+export function fitSignZaloDraft(input: SignZaloDraftInput): SignZaloDraftResult {
+  const first = buildSignZaloDraft(input);
+  if (first.fits || !input.customNote?.trim()) return first;
+
+  const baseline = buildSignZaloDraft({ ...input, customNote: null });
+  if (!baseline.fits) return baseline;
+
+  // Joining an extra block adds "\n\n" (2 chars).
+  const remaining = baseline.max - baseline.length - 2;
+  const trimmedNote = trimNoteToBudget(input.customNote, remaining);
+  if (!trimmedNote) return baseline;
+
+  const fitted = buildSignZaloDraft({ ...input, customNote: trimmedNote });
+  return fitted.fits ? fitted : baseline;
+}
+
+/** Preview counterpart to fitSignZaloDraft, enforcing the worst-case minted URL budget. */
+export function fitSignZaloPreviewDraft(input: SignZaloPreviewDraftInput): SignZaloDraftResult {
+  const first = buildSignZaloPreviewDraft(input);
+  if (first.fits || !input.customNote?.trim()) return first;
+
+  const baseline = buildSignZaloPreviewDraft({ ...input, customNote: null });
+  if (!baseline.fits) return baseline;
+
+  const remaining = baseline.max - baseline.length - 2;
+  const trimmedNote = trimNoteToBudget(input.customNote, remaining);
+  if (!trimmedNote) return baseline;
+
+  const fitted = buildSignZaloPreviewDraft({ ...input, customNote: trimmedNote });
+  return fitted.fits ? fitted : baseline;
+}
+
 export interface SignZaloRemindDraftInput extends SignZaloDraftInput {
   autoReminderCount?: number | undefined;
   reminderMaxCount?: number | undefined;

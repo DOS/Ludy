@@ -5,7 +5,7 @@
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
@@ -17,8 +17,9 @@ import {
   type MeetingResults,
   type SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -27,12 +28,19 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { formatMoney } from '../lib/format.ts';
+import {
+  buildPaymentPromiseInvoiceSearch,
+  getDealFinanceBridgeCopy,
+  resolveBridgeLocale,
+} from '../lib/meeting-deal-finance-bridge.ts';
 import {
   DEAL_TITLE_MAX_CHARS,
   PROJECT_TASK_LOOKUP_MAX,
   PROJECT_TASK_TITLE_MAX_CHARS,
   buildContractCrmContacts,
   buildMeetingEcosystemHubModel,
+  extractLinkedTargets,
   normalizeDealAmountInput,
   normalizeIsoDay,
   normalizeIsoTimestamp,
@@ -81,7 +89,7 @@ function subscribeSafeOrgModules(listener: () => void): () => void {
 
 function readSafeModulesKey(): string {
   const flags = safeReadInstalledModules(() => orgModules.installedModules());
-  return `${flags.crm ? '1' : '0'}${flags.sign ? '1' : '0'}${flags.projects ? '1' : '0'}`;
+  return `${flags.crm ? '1' : '0'}${flags.sign ? '1' : '0'}${flags.projects ? '1' : '0'}${flags.finance ? '1' : '0'}`;
 }
 
 function useSafeEcosystemModules(): EcosystemHubModules {
@@ -91,6 +99,7 @@ function useSafeEcosystemModules(): EcosystemHubModules {
       crm: key[0] === '1',
       sign: key[1] === '1',
       projects: key[2] === '1',
+      ...(key[3] === '1' ? { finance: true } : {}),
     }),
     [key],
   );
@@ -120,6 +129,8 @@ export function MeetingEcosystemHub({
   onOpenActionItems,
 }: MeetingEcosystemHubProps) {
   const t = useTranslations('meetings.ecosystemHub');
+  const bridgeLocale = resolveBridgeLocale(useLocale());
+  const bridgeCopy = getDealFinanceBridgeCopy(bridgeLocale);
   const navigate = useNavigate();
   const idPrefix = useId();
   const modules = useSafeEcosystemModules();
@@ -130,6 +141,40 @@ export function MeetingEcosystemHub({
     enabled: false,
   });
   const links = linksQuery.data ?? EMPTY_LINKS;
+  const linkedTargets = useMemo(() => extractLinkedTargets(links), [links]);
+
+  const [drafterOpen, setDrafterOpen] = useState(false);
+  const [careExpanded, setCareExpanded] = useState(false);
+
+  // Lazy lookup of the linked deal whenever CRM Care is expanded or Contract Drafter is opened;
+  // on initial mount `enabled` is false so zero extra RPCs fire, while any already-cached deal snapshot powers the Deal-Stalled alert strip.
+  const needsDealPartyLookup = (careExpanded || drafterOpen) && modules.crm && linkedTargets.deal !== null;
+  const linkedDealQuery = useQuery({
+    ...orpc.crm.deals.get.queryOptions({
+      input: { dealId: linkedTargets.deal?.targetId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: needsDealPartyLookup,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // Cache-only read of `org.get` so global-pack orgs with non-VND baseCurrency never prefill VND amounts into invoices (zero extra RPCs).
+  const cachedOrgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: false,
+  });
+  const orgInvoiceCurrency =
+    cachedOrgQuery.data?.slug === slug && cachedOrgQuery.data?.localizationPack === 'global'
+      ? (cachedOrgQuery.data?.baseCurrency?.trim().toUpperCase() || 'VND')
+      : 'VND';
+
+  // Cache-only read of `meetings.links.byTarget` when cached from the Deal sheet so latest-meeting and openItems stay in exact parity with the Deal banner (zero extra RPCs).
+  const cachedDealMeetingsQuery = useQuery({
+    ...orpc.meetings.links.byTarget.queryOptions({
+      input: { kind: 'deal', targetId: linkedTargets.deal?.targetId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: false,
+  });
 
   const model = useMemo(
     () =>
@@ -140,8 +185,22 @@ export function MeetingEcosystemHub({
         isRecorder,
         role: orgRole,
         modules,
+        meetingOccurredAt,
+        linkedDealMeetings: cachedDealMeetingsQuery.data,
+        linkedDeal: linkedDealQuery.data
+          ? {
+              id: linkedDealQuery.data.id,
+              partyId: linkedDealQuery.data.partyId,
+              partyName: linkedDealQuery.data.partyName,
+              title: linkedDealQuery.data.title,
+              stageKind: linkedDealQuery.data.stageKind,
+              expectedClose: linkedDealQuery.data.expectedClose,
+              updatedAt: linkedDealQuery.data.updatedAt,
+              closedAt: linkedDealQuery.data.closedAt,
+            }
+          : null,
       }),
-    [meetingTitle, results, links, isRecorder, orgRole, modules],
+    [meetingTitle, results, links, isRecorder, orgRole, modules, meetingOccurredAt, cachedDealMeetingsQuery.data, linkedDealQuery.data],
   );
 
   const mountedRef = useRef(true);
@@ -352,7 +411,6 @@ export function MeetingEcosystemHub({
   });
 
   // --- Card 2: Sign Starter Contract state ---
-  const [drafterOpen, setDrafterOpen] = useState(false);
   const [selectedContractKind, setSelectedContractKind] = useState<SignStarterTemplateKind | null>(null);
   const effectiveContractKind = selectedContractKind ?? model.matchedContractKind;
   const contractTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -500,7 +558,6 @@ export function MeetingEcosystemHub({
   });
 
   // --- Card 4: CRM Care Activity state ---
-  const [careExpanded, setCareExpanded] = useState(false);
   const [carePartyId, setCarePartyId] = useState('');
   const [careTitle, setCareTitle] = useState(() => model.crmCarePrefill.title);
   const [careSummary, setCareSummary] = useState(() => model.crmCarePrefill.summary);
@@ -532,18 +589,6 @@ export function MeetingEcosystemHub({
       careToggleRef.current?.focus();
     }
   }, [careExpanded]);
-
-  // Lazy lookup of the linked deal whenever CRM Care is expanded or Contract Drafter is opened.
-  // Always resolves the deal's true customer partyId so CRM Care defaults to it and never sends a mismatched (partyId, dealId) pair.
-  const needsDealPartyLookup = (careExpanded || drafterOpen) && modules.crm && model.targets.deal !== null;
-  const linkedDealQuery = useQuery({
-    ...orpc.crm.deals.get.queryOptions({
-      input: { dealId: model.targets.deal?.targetId ?? '00000000-0000-0000-0000-000000000000' },
-    }),
-    enabled: needsDealPartyLookup,
-    staleTime: 60_000,
-    retry: false,
-  });
 
   // Lazy lookup of every distinct linked contact's taxCode/kind ONLY when ContractDrafterDialog is opened.
   const contactSearchTerms = useMemo(() => {
@@ -1411,6 +1456,213 @@ export function MeetingEcosystemHub({
           </div>
         );
       }
+      case 'finance_payment_promise': {
+        const ppCopy = bridgeCopy.paymentPromise;
+        const promises = model.paymentPromises.promises;
+        const draftOnly = promises.length === 0 && model.paymentPromises.hasUnpublishedDraftPromises;
+        // When a deal is linked, never fall back to an unrelated `parties[0]`; use the deal's cached buyer or resolve it lazily on click.
+        const linkedDealIdForBuyer = model.targets.deal?.targetId ?? null;
+        const resolvedPartyId = linkedDealIdForBuyer
+          ? (linkedDealQuery.data?.partyId ?? null)
+          : (model.targets.parties[0]?.targetId ?? null);
+        const resolvedBuyerName = linkedDealIdForBuyer
+          ? (linkedDealQuery.data?.partyName ?? null)
+          : (model.targets.parties[0]?.label ?? null);
+        const needsLazyDealBuyer = linkedDealIdForBuyer !== null && linkedDealQuery.data === undefined && modules.crm;
+
+        return (
+          <div
+            key="finance_payment_promise"
+            className="space-y-3 rounded-lg border border-border bg-card p-3.5"
+            data-testid="ecosystem-card-finance-payment-promise"
+            data-recommended={card.recommended ? 'true' : 'false'}
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-foreground">{ppCopy.title}</h3>
+                {card.recommended && <Badge variant="secondary">{ppCopy.recommendedBadge}</Badge>}
+                <Badge variant="outline">{ppCopy.draftOnlyBadge}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">{ppCopy.desc}</p>
+            </div>
+
+            {draftOnly ? (
+              <div className="space-y-2.5">
+                <Alert
+                  role="status"
+                  className="border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground"
+                  data-testid="ecosystem-finance-publish-first"
+                >
+                  <AlertDescription className="text-xs text-foreground">{ppCopy.publishFirstNote}</AlertDescription>
+                </Alert>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled
+                    className="max-md:min-h-11"
+                    data-testid="ecosystem-finance-invoice-disabled"
+                  >
+                    {ppCopy.createInvoiceDraftButton}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled
+                    className="max-md:min-h-11"
+                    data-testid="ecosystem-finance-ar-disabled"
+                  >
+                    {ppCopy.openPaymentRemindersButton}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <ul className="space-y-3" data-testid="ecosystem-finance-promise-list">
+                {promises.map((promise) => {
+                  const handoffSearch = buildPaymentPromiseInvoiceSearch({
+                    promise,
+                    meetingId,
+                    meetingTitle,
+                    partyId: resolvedPartyId,
+                    buyerName: resolvedBuyerName,
+                    invoiceCurrency: orgInvoiceCurrency,
+                    locale: bridgeLocale,
+                  });
+                  const willPrefillUnitPrice =
+                    promise.amount !== null && !promise.isNonVnd && orgInvoiceCurrency === 'VND';
+                  const showNonVndOrgGuard =
+                    promise.amount !== null && !promise.isNonVnd && orgInvoiceCurrency !== 'VND';
+                  const formattedAmount = promise.amount
+                    ? formatMoney(promise.amount, bridgeLocale, promise.currency)
+                    : null;
+                  const formattedDue = promise.dueDate
+                    ? promise.dueDate.split('-').reverse().join('/')
+                    : null;
+                  return (
+                    <li
+                      key={promise.id}
+                      className="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5"
+                      data-testid="ecosystem-finance-promise-item"
+                    >
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium text-muted-foreground">{ppCopy.citedLabel}</p>
+                        <p className="text-xs text-foreground break-words" data-testid="ecosystem-finance-promise-cited">
+                          {promise.citedText}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {formattedAmount && (
+                          <Badge variant="secondary" className="tabular-nums" data-testid="ecosystem-finance-promise-amount">
+                            {`${ppCopy.amountLabel}: ${formattedAmount}`}
+                          </Badge>
+                        )}
+                        {formattedDue && (
+                          <Badge variant="outline" data-testid="ecosystem-finance-promise-due">
+                            {`${ppCopy.dueDateLabel}: ${formattedDue}`}
+                          </Badge>
+                        )}
+                      </div>
+
+                      {promise.isNonVnd && (
+                        <Alert
+                          role="status"
+                          className="border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+                          data-testid="ecosystem-finance-currency-warning"
+                        >
+                          <AlertDescription className="text-xs text-foreground">
+                            {ppCopy.nonVndWarning(promise.currency)}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      {showNonVndOrgGuard && (
+                        <Alert
+                          role="status"
+                          className="border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+                          data-testid="ecosystem-finance-org-currency-warning"
+                        >
+                          <AlertDescription className="text-xs text-foreground">
+                            {ppCopy.nonVndOrgWarning(orgInvoiceCurrency)}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      {willPrefillUnitPrice && (
+                        <p className="text-xs text-muted-foreground" data-testid="ecosystem-finance-vat-note">
+                          {ppCopy.vatExcludeNote}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to="/$slug/sales-invoices"
+                          params={{ slug }}
+                          search={handoffSearch}
+                          onClick={(event) => {
+                            if (
+                              !needsLazyDealBuyer ||
+                              !linkedDealIdForBuyer ||
+                              event.defaultPrevented ||
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.shiftKey ||
+                              event.altKey
+                            ) {
+                              return;
+                            }
+                            event.preventDefault();
+                            const origin = { slug, meetingId, cacheEpoch: getCacheEpoch(queryClient) };
+                            void (async () => {
+                              let nextSearch = handoffSearch;
+                              try {
+                                const deal = await queryClient.fetchQuery(
+                                  orpc.crm.deals.get.queryOptions({ input: { dealId: linkedDealIdForBuyer } }),
+                                );
+                                if (!isSameScope(origin)) return;
+                                nextSearch = buildPaymentPromiseInvoiceSearch({
+                                  promise,
+                                  meetingId,
+                                  meetingTitle,
+                                  partyId: deal?.partyId ?? null,
+                                  buyerName: deal?.partyName ?? null,
+                                  invoiceCurrency: orgInvoiceCurrency,
+                                  locale: bridgeLocale,
+                                });
+                              } catch {
+                                if (!isSameScope(origin)) return;
+                              }
+                              void navigate({
+                                to: '/$slug/sales-invoices',
+                                params: { slug },
+                                search: nextSearch,
+                              });
+                            })();
+                          }}
+                          className={buttonVariants({ variant: 'default', size: 'sm', className: 'max-md:min-h-11' })}
+                          data-testid="ecosystem-finance-invoice-link"
+                        >
+                          {ppCopy.createInvoiceDraftButton}
+                        </Link>
+                        <Link
+                          to="/$slug/payment-reminders"
+                          params={{ slug }}
+                          className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11' })}
+                          data-testid="ecosystem-finance-ar-link"
+                        >
+                          {ppCopy.openPaymentRemindersButton}
+                        </Link>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        );
+      }
     }
   };
 
@@ -1430,6 +1682,44 @@ export function MeetingEcosystemHub({
           <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-foreground" data-testid="ecosystem-hub-status-banner">
             {statusMessage}
           </p>
+        )}
+        {model.dealRisk && model.targets.deal && (
+          <Alert
+            variant={model.dealRisk.risk === 'high' ? 'destructive' : 'default'}
+            role={model.dealRisk.risk === 'high' ? 'alert' : 'status'}
+            className={
+              model.dealRisk.risk === 'high'
+                ? 'border-destructive/40 bg-destructive/10 p-3 text-xs text-foreground'
+                : 'border-warning/40 bg-warning/10 p-3 text-xs text-foreground'
+            }
+            data-testid="ecosystem-deal-stalled-strip"
+            data-risk-level={model.dealRisk.risk}
+          >
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant={model.dealRisk.risk === 'high' ? 'destructive' : 'warning'}>
+                  {model.dealRisk.risk === 'high'
+                    ? bridgeCopy.stalled.highBadge
+                    : bridgeCopy.stalled.warningBadge}
+                </Badge>
+                <span className="font-medium text-foreground">{bridgeCopy.stalled.hubStripHeading}</span>
+                {model.dealRisk.reasons.map((code) => (
+                  <Badge key={code} variant="outline" data-testid={`ecosystem-deal-stalled-reason-${code}`}>
+                    {bridgeCopy.stalled.reasons[code]}
+                  </Badge>
+                ))}
+              </div>
+              <Link
+                to="/$slug/deals"
+                params={{ slug }}
+                search={{ deal: model.targets.deal.targetId }}
+                className="inline-flex min-h-6 items-center text-xs font-medium text-link underline max-md:min-h-11"
+                data-testid="ecosystem-deal-stalled-open-deal"
+              >
+                {bridgeCopy.stalled.openDealLink}
+              </Link>
+            </AlertDescription>
+          </Alert>
         )}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {model.cards.map((card) => renderCard(card))}

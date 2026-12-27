@@ -27,6 +27,7 @@ import { buildSingleMilestoneTaskInput } from '../../lib/sign-obligation-tasks.t
 import { toast } from '../../lib/toast.ts';
 import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
 import { SignObligationRowTaskButton } from './sign-obligation-task-button.tsx';
 
 export interface EnvelopeObligationsCardProps {
@@ -72,6 +73,7 @@ export function hasVisibleObligationProposalFields(
   return Boolean(
     proposal &&
       (proposal.counterpartyName !== null ||
+        (proposal.counterpartyTaxCode ?? null) !== null ||
         proposal.effectiveDate !== null ||
         proposal.expiryDate !== null ||
         proposal.renewalNoticeDays !== null ||
@@ -127,6 +129,8 @@ export function EnvelopeObligationsCard({
   const f = useFormat();
 
   const [counterpartyName, setCounterpartyName] = useState('');
+  const [counterpartyTaxCode, setCounterpartyTaxCode] = useState('');
+  const [taxCodeEdited, setTaxCodeEdited] = useState(false);
   const [effectiveDate, setEffectiveDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [renewalNoticeDays, setRenewalNoticeDays] = useState('');
@@ -170,6 +174,7 @@ export function EnvelopeObligationsCard({
 
   useEffect(() => {
     setDirty(false);
+    setTaxCodeEdited(false);
     setFormError(null);
     setAiNoticeKey(null);
   }, [envelopeId]);
@@ -179,6 +184,8 @@ export function EnvelopeObligationsCard({
     const obl = obligationQuery.data.obligation;
     if (!obl) {
       setCounterpartyName('');
+      setCounterpartyTaxCode('');
+      setTaxCodeEdited(false);
       setEffectiveDate('');
       setExpiryDate('');
       setRenewalNoticeDays('');
@@ -189,6 +196,8 @@ export function EnvelopeObligationsCard({
       return;
     }
     setCounterpartyName(obl.counterpartyName ?? '');
+    setCounterpartyTaxCode(obl.counterpartyTaxCode ?? '');
+    setTaxCodeEdited(false);
     setEffectiveDate(obl.effectiveDate ?? '');
     setExpiryDate(obl.expiryDate ?? '');
     setRenewalNoticeDays(obl.renewalNoticeDays !== null ? String(obl.renewalNoticeDays) : '');
@@ -266,9 +275,18 @@ export function EnvelopeObligationsCard({
         }))
         .filter((r) => r.title.length > 0);
 
+      const trimmedCounterparty = counterpartyName.trim() || null;
+      const savedCounterparty = record?.counterpartyName?.trim() || null;
+      const counterpartyRenamed =
+        savedCounterparty !== null &&
+        (trimmedCounterparty?.toLowerCase() ?? '') !== savedCounterparty.toLowerCase();
+
       return signApi.upsertObligation({
         envelopeId,
-        counterpartyName: counterpartyName.trim() || null,
+        counterpartyName: trimmedCounterparty,
+        ...(counterpartyRenamed && !taxCodeEdited
+          ? {}
+          : { counterpartyTaxCode: counterpartyTaxCode.trim() || null }),
         effectiveDate: effectiveDate.trim() || null,
         expiryDate: expiryDate.trim() || null,
         renewalNoticeDays: parsedNotice,
@@ -280,6 +298,7 @@ export function EnvelopeObligationsCard({
     },
     onSuccess: async () => {
       setDirty(false);
+      setTaxCodeEdited(false);
       setFormError(null);
       toast(t('savedToast'));
       await invalidateObligationQueries();
@@ -323,7 +342,17 @@ export function EnvelopeObligationsCard({
   });
 
   const handleLoadProposalIntoForm = (prop: SignObligationProposalContract) => {
+    const counterpartyChanged =
+      prop.counterpartyName !== null &&
+      prop.counterpartyName.trim().toLowerCase() !== counterpartyName.trim().toLowerCase();
     if (prop.counterpartyName !== null) setCounterpartyName(prop.counterpartyName);
+    if (prop.counterpartyTaxCode) {
+      setCounterpartyTaxCode(prop.counterpartyTaxCode);
+      setTaxCodeEdited(true);
+    } else if (counterpartyChanged) {
+      setCounterpartyTaxCode('');
+      setTaxCodeEdited(true);
+    }
     if (prop.effectiveDate !== null) setEffectiveDate(prop.effectiveDate);
     if (prop.expiryDate !== null) setExpiryDate(prop.expiryDate);
     if (prop.renewalNoticeDays !== null) setRenewalNoticeDays(String(prop.renewalNoticeDays));
@@ -551,9 +580,16 @@ export function EnvelopeObligationsCard({
                     {t('depositProposalLabel', {
                       amount: f.money(proposal.depositProposal.amount, 'VND'),
                     })}
-                    {proposal.depositProposal.dueDays !== null
-                      ? ` (${t('depositProposalDueDays', { days: String(proposal.depositProposal.dueDays) })})`
-                      : ''}
+                    {(() => {
+                      const details: string[] = [];
+                      if (typeof proposal.depositProposal.depositPercent === 'number') {
+                        details.push(`${proposal.depositProposal.depositPercent}%`);
+                      }
+                      if (proposal.depositProposal.dueDays !== null) {
+                        details.push(t('depositProposalDueDays', { days: String(proposal.depositProposal.dueDays) }));
+                      }
+                      return details.length > 0 ? ` (${details.join(', ')})` : '';
+                    })()}
                   </span>
                   <Button
                     type="button"
@@ -597,20 +633,52 @@ export function EnvelopeObligationsCard({
 
         {canEdit ? (
           <form onSubmit={handleSubmit} className="space-y-3" data-testid="sign-obligation-form">
-            <div className="space-y-1">
-              <Label htmlFor="sign-obl-counterparty" className="text-xs">
-                {t('counterpartyLabel')}
-              </Label>
-              <Input
-                id="sign-obl-counterparty"
-                className="max-md:min-h-11"
-                value={counterpartyName}
-                placeholder={t('counterpartyPlaceholder')}
-                onChange={(e) => {
-                  setCounterpartyName(e.target.value);
-                  setDirty(true);
-                }}
-              />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="sign-obl-counterparty" className="text-xs">
+                  {t('counterpartyLabel')}
+                </Label>
+                <Input
+                  id="sign-obl-counterparty"
+                  className="max-md:min-h-11"
+                  value={counterpartyName}
+                  placeholder={t('counterpartyPlaceholder')}
+                  onChange={(e) => {
+                    setCounterpartyName(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="sign-obl-counterparty-mst" className="text-xs">
+                  {t('counterpartyTaxCodeLabel')}
+                </Label>
+                <Input
+                  id="sign-obl-counterparty-mst"
+                  className="max-md:min-h-11"
+                  value={counterpartyTaxCode}
+                  placeholder={t('counterpartyTaxCodePlaceholder')}
+                  onChange={(e) => {
+                    setCounterpartyTaxCode(e.target.value);
+                    setTaxCodeEdited(true);
+                    setDirty(true);
+                  }}
+                />
+                <MstLookupChip
+                  taxCode={counterpartyTaxCode}
+                  currentName={counterpartyName}
+                  testIdPrefix="obligation-mst"
+                  onApply={(fields) => {
+                    setCounterpartyTaxCode(fields.normalizedTaxCode);
+                    if (fields.legalName !== undefined) {
+                      setCounterpartyName(fields.legalName);
+                    }
+                    setTaxCodeEdited(true);
+                    setDirty(true);
+                  }}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -877,6 +945,11 @@ export function EnvelopeObligationsCard({
                 {record.counterpartyName ? (
                   <p className="font-medium text-foreground">
                     {t('counterpartyChip', { name: record.counterpartyName })}
+                  </p>
+                ) : null}
+                {record.counterpartyTaxCode ? (
+                  <p className="text-xs font-mono text-muted-foreground">
+                    {t('counterpartyTaxCodeLabel')}: {record.counterpartyTaxCode}
                   </p>
                 ) : null}
                 <div className="flex flex-wrap gap-2 text-muted-foreground">

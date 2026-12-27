@@ -413,9 +413,28 @@ export function StepUpPrompt({
   const t = useTranslations('twoFactor.stepUp');
   const oauth = oauthSignInConfig();
   const factors = useFactors();
+  // Cancelling or unmounting ends the attempt: a code or enrollment that finishes afterwards must not repeat the refused request.
+  // Track mount state separately from the cancel counter so React <StrictMode> double-invocation stays idempotent.
+  const attempt = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const mine = attempt.current;
+  const verified = () => (mounted.current && attempt.current === mine ? onVerified() : undefined);
   const pending = <p className="text-sm text-muted-foreground">{t('pending', { action })}</p>;
   const cancel = onCancel && (
-    <Button type="button" variant="ghost" onClick={onCancel}>
+    <Button
+      type="button"
+      variant="ghost"
+      onClick={() => {
+        attempt.current += 1;
+        onCancel();
+      }}
+    >
       {t('cancel')}
     </Button>
   );
@@ -439,7 +458,7 @@ export function StepUpPrompt({
         <p className="text-sm font-medium text-foreground">{t('title')}</p>
         <p className="text-sm text-muted-foreground">{t('recent')}</p>
         {pending}
-        <MfaChallengeForm onVerified={onVerified} />
+        <MfaChallengeForm onVerified={verified} />
         {cancel}
       </Card>
     );
@@ -448,7 +467,7 @@ export function StepUpPrompt({
     <div className="max-w-md space-y-3">
       <p className="text-sm text-muted-foreground">{enroll ? t('enrollHere') : t('enrollBeside')}</p>
       {pending}
-      {enroll && <TwoFactorCard onEnabled={onVerified} />}
+      {enroll && <TwoFactorCard onEnabled={verified} />}
       {cancel}
     </div>
   );

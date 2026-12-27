@@ -155,7 +155,7 @@ describe('meeting-record-workbench hardening (#10799)', () => {
       expect(formatQuickTagToken(Number.POSITIVE_INFINITY, 'action', 'en')).toBe('[00:00] [Action]');
       expect(formatQuickTagToken(Number.NEGATIVE_INFINITY, null, 'vi')).toBe('[00:00]');
       expect(formatQuickTagToken(1e18, null, 'vi')).toBe('[99:59:59]');
-      expect(formatQuickTagToken(Number.MAX_VALUE, 'question', 'en')).toBe('[99:59:59] [Question]');
+      expect(formatQuickTagToken(Number.MAX_VALUE, 'pricing', 'en')).toBe('[99:59:59] [Pricing/Deal]');
 
       // Live transcript plain-text clock also clamps huge and non-finite seconds.
       expect(formatLiveTranscriptPlainText([{ startSeconds: 1e18, text: 'Test' }])).toBe('[99:59:59] Test');

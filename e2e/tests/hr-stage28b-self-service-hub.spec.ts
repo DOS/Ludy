@@ -800,6 +800,8 @@ test('Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03
       await expect(hub.getByTestId('hr-self-hub-variance-breakdown')).toBeVisible();
       await hub.getByTestId('hr-self-hub-ly-explain').click();
       await expect(hub.getByTestId('hr-self-hub-ly-result')).toBeVisible();
+      // Reset scroll so no action row sits half-clipped beneath the sticky GlobalTopBar during axe target-size audit.
+      await staffAPage.evaluate(() => window.scrollTo(0, 0));
 
       expect(
         await scanContainerA11y(staffAPage, 'hr-self-service-hub-panel', 'desktop 1440px Self-Service Hub'),

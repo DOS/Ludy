@@ -39,13 +39,17 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { VOUCHER_LABELS, voucherProblems, type VoucherProblem } from './domain/cash-voucher.ts';
+import { expenseVarianceClosingAccount, monthBounds } from './domain/expense-variance.ts';
 import {
   RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
   buildRecurringVoucherDescription,
   clampDayToMonth,
+  evaluateRecurringExpenseVariance,
   mapProposalStatusToGenerationStatus,
+  type RecurringExpensePostedLine,
 } from './domain/recurring-expenses.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -202,27 +206,87 @@ export const financeRecurringExpenseTemplatesListQuery = defineQuery({
       ORDER BY t.active DESC, t.day_of_month ASC, t.id ASC
       LIMIT ${RECURRING_EXPENSE_TEMPLATES_MAX}`.execute(ctx.trx);
 
+    const templates = rows.map((row) => ({
+      id: row.id,
+      legalEntityId: row.legal_entity_id,
+      label: row.label,
+      category: row.category,
+      voucherType: row.voucher_type,
+      amount: canonicalMoney(row.amount),
+      partyId: row.party_id,
+      partyName: row.party_name,
+      expenseAccount: row.expense_account,
+      cashAccount: row.cash_account,
+      dayOfMonth: Number(row.day_of_month),
+      active: row.active,
+      generationStatus: mapProposalStatusToGenerationStatus(row.proposal_status),
+      proposalId: row.proposal_id,
+      voucherDate: clampDayToMonth(input.month, Number(row.day_of_month)),
+    }));
+
+    // Read-only posted-bill comparison scoped strictly by (org_id, legal_entity_id) in ONE bounded query.
+    let postedLines: RecurringExpensePostedLine[] = [];
+    const activeAccountCodes = [...new Set(templates.filter((t) => t.active).map((t) => t.expenseAccount))];
+    if (activeAccountCodes.length > 0) {
+      const { from: monthFrom, to: monthTo } = monthBounds(input.month);
+      const regime = regimeOf(await booksOn(ctx, entity, monthTo));
+      const closingAccount = expenseVarianceClosingAccount(regime);
+      const { rows: ledgerRows } = await sql<{
+        account_code: string;
+        effective_party_id: string | null;
+        net_amount: string;
+      }>`
+        SELECT
+          l.account_code,
+          COALESCE(
+            l.party_id,
+            (SELECT pl.party_id
+             FROM ludy_finance.journal_line pl
+             WHERE pl.org_id = j.org_id
+               AND pl.legal_entity_id = j.legal_entity_id
+               AND pl.entry_id = j.id
+               AND pl.party_id IS NOT NULL
+             ORDER BY pl.line_no ASC
+             LIMIT 1)
+          ) AS effective_party_id,
+          pg_catalog.sum(l.debit - l.credit)::text AS net_amount
+        FROM ludy_finance.journal_line l
+        INNER JOIN ludy_finance.journal_entry j
+          ON j.org_id = l.org_id AND j.id = l.entry_id
+        WHERE l.org_id = ${ctx.orgId}
+          AND l.legal_entity_id = ${entity}
+          AND j.entry_date >= ${monthFrom}::date
+          AND j.entry_date <= ${monthTo}::date
+          AND l.account_code = ANY(${activeAccountCodes}::text[])
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.journal_line c
+            WHERE c.org_id = j.org_id
+              AND c.legal_entity_id = j.legal_entity_id
+              AND c.entry_id = j.id
+              AND ${prefixConditionSql(sql.ref('c.account_code'), closingAccount)}
+          )
+        GROUP BY 1, 2`.execute(ctx.trx);
+
+      postedLines = ledgerRows.map((r) => ({
+        accountCode: r.account_code,
+        partyId: r.effective_party_id,
+        netAmount: canonicalMoney(r.net_amount),
+      }));
+    }
+
+    const varianceSummary = evaluateRecurringExpenseVariance({
+      month: input.month,
+      templates,
+      postedLines,
+    });
+
     return zFinanceRecurringExpenseTemplatesList.parse({
       legalEntityId: entity,
       month: input.month,
       limit: RECURRING_EXPENSE_TEMPLATES_MAX,
-      templates: rows.map((row) => ({
-        id: row.id,
-        legalEntityId: row.legal_entity_id,
-        label: row.label,
-        category: row.category,
-        voucherType: row.voucher_type,
-        amount: canonicalMoney(row.amount),
-        partyId: row.party_id,
-        partyName: row.party_name,
-        expenseAccount: row.expense_account,
-        cashAccount: row.cash_account,
-        dayOfMonth: Number(row.day_of_month),
-        active: row.active,
-        generationStatus: mapProposalStatusToGenerationStatus(row.proposal_status),
-        proposalId: row.proposal_id,
-        voucherDate: clampDayToMonth(input.month, Number(row.day_of_month)),
-      })),
+      templates,
+      varianceSummary,
     });
   },
 });

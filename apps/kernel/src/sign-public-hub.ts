@@ -5,6 +5,7 @@
 // unknown/inactive/disabled/unentitled orgs and orgs with zero public hub forms), never exposes raw or hashed
 // direct-link capability tokens outside PostgreSQL, and enforces per-IP + per-template/email rate limits without CAPTCHA (#203).
 import { sql } from 'kysely';
+import { mapBillingQuotaPgError, resolveSoftHardQuota } from '@ludy/kernel';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
   zId,
@@ -485,8 +486,52 @@ export async function runSignPublicHubAction(
         }
       | null;
 
+    // Commercial monthly eSign envelope hard/soft ceiling (Issue #12738 Slice 1E, Section 4.4):
+    // enforced atomically under ludy.esign_quota:<orgId> inside ludy_sign.enforce_billing_esign_quota_trg on ludy_app.
+    const hubQuota = await resolveSoftHardQuota(billing.snapshot, baseResolved.orgId, 'esignEnvelopesPerMonth');
+    const hubHardCfg = hubQuota && hubQuota.hard !== null ? String(hubQuota.hard) : '';
+    const hubSoftCfg = hubQuota && hubQuota.soft !== null ? String(hubQuota.soft) : '';
     const res = await runtime.orgless(async (db) => {
-      if (mergeValuesJson !== null) {
+      try {
+        if (hubHardCfg !== '' || hubSoftCfg !== '') {
+          const { rows } = await sql<{ result: SqlHubStartRow }>`
+            WITH _cfg AS MATERIALIZED (
+              SELECT
+                pg_catalog.set_config('ludy_billing.esign_quota_hard', ${hubHardCfg}, true) AS _h,
+                pg_catalog.set_config('ludy_billing.esign_quota_soft', ${hubSoftCfg}, true) AS _s,
+                pg_catalog.set_config('ludy_billing.esign_quota_public', '1', true) AS _p
+            )
+            SELECT ludy_sign.public_hub_start(
+              ${orgSlug},
+              ${templateId}::uuid,
+              ${name},
+              ${rawEmail ?? null},
+              ${claimHash},
+              ${signingTokenSha256},
+              ${mergeValuesJson}::jsonb,
+              ${signIpHash(meta.ip)},
+              ${sanitizeSignUserAgent(meta.userAgent)}
+            ) AS result
+            FROM _cfg
+          `.execute(db);
+          return rows[0]?.result ?? { status: 'not_found' as const };
+        }
+        if (mergeValuesJson !== null) {
+          const { rows } = await sql<{ result: SqlHubStartRow }>`
+            SELECT ludy_sign.public_hub_start(
+              ${orgSlug},
+              ${templateId}::uuid,
+              ${name},
+              ${rawEmail ?? null},
+              ${claimHash},
+              ${signingTokenSha256},
+              ${mergeValuesJson}::jsonb,
+              ${signIpHash(meta.ip)},
+              ${sanitizeSignUserAgent(meta.userAgent)}
+            ) AS result
+          `.execute(db);
+          return rows[0]?.result ?? { status: 'not_found' as const };
+        }
         const { rows } = await sql<{ result: SqlHubStartRow }>`
           SELECT ludy_sign.public_hub_start(
             ${orgSlug},
@@ -495,26 +540,16 @@ export async function runSignPublicHubAction(
             ${rawEmail ?? null},
             ${claimHash},
             ${signingTokenSha256},
-            ${mergeValuesJson}::jsonb,
             ${signIpHash(meta.ip)},
             ${sanitizeSignUserAgent(meta.userAgent)}
           ) AS result
         `.execute(db);
         return rows[0]?.result ?? { status: 'not_found' as const };
+      } catch (err) {
+        const mapped = mapBillingQuotaPgError(err);
+        if (mapped) throw mapped;
+        throw err;
       }
-      const { rows } = await sql<{ result: SqlHubStartRow }>`
-        SELECT ludy_sign.public_hub_start(
-          ${orgSlug},
-          ${templateId}::uuid,
-          ${name},
-          ${rawEmail ?? null},
-          ${claimHash},
-          ${signingTokenSha256},
-          ${signIpHash(meta.ip)},
-          ${sanitizeSignUserAgent(meta.userAgent)}
-        ) AS result
-      `.execute(db);
-      return rows[0]?.result ?? { status: 'not_found' as const };
     });
 
     if (res.status === 'not_found') return { status: 'not_found' };

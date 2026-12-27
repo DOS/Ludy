@@ -5,9 +5,12 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, type FxRevaluation } from '@ludy/kernel-contract';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { fxRevaluationVoucher, fxVoucherToJournalCopy } from '../src/lib/fx-revaluation-voucher.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -76,7 +79,6 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { FxRevaluationCard } = await import('../src/components/fx-revaluation-card.tsx');
 const { JournalVoucherFormPanel } = await import('../src/routes/journal-voucher.tsx');
-const { catalog } = await import('../src/i18n/runtime.ts');
 
 const DOC = '0190a000-0000-7000-8000-0000000000a1';
 const PARTY = '0190a000-0000-7000-8000-0000000000b1';
@@ -113,8 +115,11 @@ const READY_DATA: FxRevaluation = {
 };
 
 interface RenderOptions {
+  slug?: string;
+  orgSlug?: string;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   baseCurrency?: string;
+  orgCurrency?: string;
   entries?: Array<{
     id: string;
     entryDate: string;
@@ -129,21 +134,36 @@ interface RenderOptions {
 
 function render(data: FxRevaluation | null, locale: 'vi' | 'en', options: RenderOptions = {}): string {
   cache.current.clear();
+  setActiveLocale(locale);
+  const slug = options.slug ?? 'acme';
   if (data) cache.current.setQueryData(['financeFxRevaluation', 'get'], data, { updatedAt: 1000 });
-  if (options.role || options.baseCurrency) {
-    cache.current.setQueryData(['org', 'get'], { role: options.role ?? 'owner', ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}) }, { updatedAt: 1000 });
+  if (options.role || options.baseCurrency || options.orgSlug) {
+    cache.current.setQueryData(
+      ['org', 'get'],
+      {
+        slug: options.orgSlug ?? slug,
+        role: options.role ?? 'owner',
+        ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}),
+      },
+      { updatedAt: 1000 },
+    );
   }
   if (options.entries) cache.current.setQueryData(['journal', 'list'], options.entries, { updatedAt: 1000 });
   return renderToString(
     <QueryClientProvider client={cache.current}>
-      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-        <FxRevaluationCard slug="acme" ready today={new Date('2026-12-06T05:00:00Z')} />
-      </IntlProvider>
+      <I18nProvider>
+        <OrgCurrencyProvider currency={options.orgCurrency ?? 'VND'}>
+          <FxRevaluationCard slug={slug} ready today={new Date('2026-12-06T05:00:00Z')} />
+        </OrgCurrencyProvider>
+      </I18nProvider>
     </QueryClientProvider>,
   );
 }
 
-beforeEach(() => cache.current?.clear());
+beforeEach(() => {
+  cache.current?.clear();
+  setActiveLocale('vi');
+});
 
 describe('the year-end revaluation card (#6896, #6934)', () => {
   it('says on its face that it is a worksheet, nothing is posted and the figures are provisional, before any answer', () => {
@@ -299,11 +319,12 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
       { code: '515', name: 'Doanh thu tài chính', active: true },
     ]);
     cache.current.setQueryData(['parties', 'list'], [{ id: PARTY, name: 'Acme Inc', taxCode: null }]);
+    setActiveLocale('vi');
     const html = renderToString(
       <QueryClientProvider client={cache.current}>
-        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <I18nProvider>
           <JournalVoucherFormPanel slug="acme" copyFrom={copy} onClose={() => undefined} />
-        </IntlProvider>
+        </I18nProvider>
       </QueryClientProvider>,
     );
     expect(html).toContain('value="2026-12-31"');
@@ -351,5 +372,132 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
     expect(enIntl).toContain('Book value (USD)');
     expect(enIntl).toContain('1100 and 2000 come from the invoices');
     expect(enIntl).toContain('7050 (Foreign Exchange Gain)');
+    expect(enIntl).toContain('pointer-coarse:min-h-11');
+  });
+
+  it('enables decimal USD/KWD voucher creation, formats money in bookCurrency, explains out-of-scale precision blocks, and hands off decimal lines to JournalVoucherFormPanel (#12514)', () => {
+    const usdDecimalData: FxRevaluation = {
+      ...READY_DATA,
+      regime: 'us_gaap',
+      destination: 'intl_direct',
+      currencies: [{ currency: 'EUR', rate: '1.0842' }],
+      rows: [
+        {
+          source: 'invoice',
+          side: 'asset',
+          account: '1100',
+          documentId: DOC,
+          partyId: PARTY,
+          label: 'EU Customer · INV US-002',
+          currency: 'EUR',
+          foreignBalance: '100',
+          bookVnd: '94.05',
+          bookSource: 'invoice',
+          rate: '1.0842',
+          revaluedVnd: '108.42',
+          difference: '14.37',
+          outcome: 'gain',
+          excluded: false,
+        },
+      ],
+      byCurrency: [{ currency: 'EUR', gain: '14.37', loss: '0', net: '14.37' }],
+      totals: { gain: '14.37', loss: '0', net: '14.37' },
+    };
+    const usdHtml = render(usdDecimalData, 'en', { role: 'owner', baseCurrency: 'USD', orgCurrency: 'USD', entries: [] });
+    expect(usdHtml).toContain('data-testid="fx-propose-button"');
+    expect(usdHtml).not.toContain('data-testid="fx-voucher-block"');
+    expect(usdHtml).toContain('14.37');
+    expect(usdHtml).not.toContain('₫');
+
+    // Out-of-scale USD (>2 decimals) shows currency-specific precision block message (EN & VI).
+    const outOfScaleUsd: FxRevaluation = {
+      ...usdDecimalData,
+      rows: [{ ...(usdDecimalData.rows[0] as FxRevaluation['rows'][number]), difference: '14.375' }],
+    };
+    const blockedUsdEn = render(outOfScaleUsd, 'en', { role: 'owner', baseCurrency: 'USD', orgCurrency: 'USD', entries: [] });
+    expect(blockedUsdEn).toContain('data-block="not_whole"');
+    expect(blockedUsdEn).toContain('exceeds 2 decimals for USD');
+    const blockedUsdVi = render(outOfScaleUsd, 'vi', { role: 'owner', baseCurrency: 'USD', orgCurrency: 'USD', entries: [] });
+    expect(blockedUsdVi).toContain('data-block="not_whole"');
+    expect(blockedUsdVi).toContain('vượt quá 2 chữ số thập phân của USD');
+
+    // 3-decimal KWD succeeds without block.
+    const kwdData: FxRevaluation = {
+      ...usdDecimalData,
+      regime: 'ifrs_sme',
+      rows: [{ ...(usdDecimalData.rows[0] as FxRevaluation['rows'][number]), difference: '1.235' }],
+      byCurrency: [{ currency: 'EUR', gain: '1.235', loss: '0', net: '1.235' }],
+      totals: { gain: '1.235', loss: '0', net: '1.235' },
+    };
+    const kwdHtml = render(kwdData, 'en', { role: 'owner', baseCurrency: 'KWD', orgCurrency: 'KWD', entries: [] });
+    expect(kwdHtml).toContain('data-testid="fx-propose-button"');
+    expect(kwdHtml).not.toContain('data-testid="fx-voucher-block"');
+
+    // Fractional VND retains exact whole-dong wording.
+    const fractionalVnd: FxRevaluation = {
+      ...READY_DATA,
+      rows: [{ ...(READY_DATA.rows[0] as FxRevaluation['rows'][number]), difference: '100.5' }],
+    };
+    const blockedVndVi = render(fractionalVnd, 'vi', { role: 'owner', baseCurrency: 'VND', entries: [] });
+    expect(blockedVndVi).toContain('data-block="not_whole"');
+    expect(blockedVndVi).toContain('không phải số nguyên đồng');
+
+    // Decimal USD voucher hands off cleanly into JournalVoucherFormPanel.
+    const built = fxRevaluationVoucher(usdDecimalData, { body: 'Year-end FX revaluation', bookCurrency: 'USD' });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      const copy = fxVoucherToJournalCopy(built.voucher, 'Pre-filled from FX worksheet.');
+      cache.current.clear();
+      setActiveLocale('en');
+      cache.current.setQueryData(['org', 'get'], { slug: 'acme', role: 'owner', baseCurrency: 'USD' }, { updatedAt: 1000 });
+      cache.current.setQueryData(['accounts', 'list'], [
+        { code: '1100', name: 'Accounts Receivable', active: true },
+        { code: '7050', name: 'Foreign Exchange Gain', active: true },
+      ]);
+      cache.current.setQueryData(['parties', 'list'], [{ id: PARTY, name: 'EU Customer', taxCode: null }]);
+      const panelHtml = renderToString(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <OrgCurrencyProvider currency="USD">
+              <JournalVoucherFormPanel slug="acme" copyFrom={copy} onClose={() => undefined} />
+            </OrgCurrencyProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      expect(panelHtml).toContain('value="14.37"');
+      expect(panelHtml).toContain('[fx-reval:2026-12-31]');
+    }
+  });
+
+  it('fails closed on org slug mismatch during tenant switch so stale currency, worksheet, or voucher actions never leak (#12514)', () => {
+    const mismatched = render(READY_DATA, 'en', {
+      slug: 'viet-co',
+      orgSlug: 'acme-us',
+      role: 'owner',
+      baseCurrency: 'USD',
+      orgCurrency: 'VND',
+      entries: [],
+    });
+    expect(mismatched).not.toContain('data-testid="fx-table"');
+    expect(mismatched).not.toContain('data-testid="fx-propose-button"');
+    expect(mismatched).not.toContain('Rate for USD (USD)');
+    expect(mismatched).toContain('(VND per unit)');
+  });
+
+  it('maintains 1:1 EN/VI i18n key parity in financeOverview.fx and contains zero em dashes (#12514)', () => {
+    const collectKeys = (obj: Record<string, unknown>, prefix = ''): string[] =>
+      Object.entries(obj)
+        .flatMap(([k, v]) => {
+          const path = prefix ? `${prefix}.${k}` : k;
+          if (v && typeof v === 'object' && !Array.isArray(v)) return collectKeys(v as Record<string, unknown>, path);
+          return [path];
+        })
+        .sort();
+
+    const enFx = enMessages.financeOverview.fx as unknown as Record<string, unknown>;
+    const viFx = viMessages.financeOverview.fx as unknown as Record<string, unknown>;
+    expect(collectKeys(enFx)).toEqual(collectKeys(viFx));
+    expect(JSON.stringify(enFx)).not.toContain('\u2014');
+    expect(JSON.stringify(viFx)).not.toContain('\u2014');
   });
 });

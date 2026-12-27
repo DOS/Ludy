@@ -24,6 +24,14 @@ export const STATEMENT_VARIANCE_HEADLINE_MAX = 260;
 export const STATEMENT_VARIANCE_HIGHLIGHT_MAX = 180;
 export const STATEMENT_VARIANCE_MAX_MOVERS = 5;
 
+export type StatementVarianceRegime = 'tt133' | 'tt99' | 'us_gaap' | 'uk_gaap' | 'ifrs_sme';
+
+function isInternationalStatementRegime(
+  regime: StatementVarianceRegime,
+): regime is 'us_gaap' | 'uk_gaap' | 'ifrs_sme' {
+  return regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
+}
+
 export interface StatementVarianceMoverFact {
   statement: 'b01' | 'b02' | 'b03';
   lineCode: string;
@@ -36,7 +44,7 @@ export interface StatementVarianceCommentaryFacts {
   period: string;
   compareB02Period: string | null;
   compareB01AsOf: string | null;
-  regime: 'tt133' | 'tt99';
+  regime: StatementVarianceRegime;
   b01Balanced: boolean;
   movers: readonly StatementVarianceMoverFact[];
   currency?: string | undefined;
@@ -89,7 +97,9 @@ const EN_HEDGE =
 
 const PERCENT_NUMBER_RE = /(?<![A-Za-z0-9])(-)?(\d+(?:[.,]\d+)?)\s*%/gu;
 const SIGNED_NUMBER_RE = new RegExp(`(?<![A-Za-z0-9])(-)?(${AGENT_NUMBER_TOKEN_SOURCE})`, 'g');
-const MOVER_CITATION_RE = /\b(b0[123])\s+(?:mã|code)\s+([0-9a-zA-Z]+)\b/giu;
+const MOVER_CITATION_VN_RE = /\b(b0[123])\s+(?:mã|code)\s+([0-9a-zA-Z_]+)\b/giu;
+const MOVER_CITATION_INTL_RE = /\b(BS|IS|CF)\s+(?:mã|chỉ\s+tiêu|code|line)\s+([0-9a-zA-Z_]+)\b/gu;
+const VN_FORM_CODE_LEAK_RE = /\bB0[123]\b/i;
 const SAYS_UP_RE = /(?<![\p{L}])(?:tăng|up|rose|rise|increased?|higher|grew)(?![\p{L}])/iu;
 const SAYS_DOWN_RE = /(?<![\p{L}])(?:giảm|down|fell|fall|decreased?|lower|declined?|dropped?)(?![\p{L}])(?!\s+giá|\s+trừ)/iu;
 
@@ -220,6 +230,206 @@ const LINE_LABEL_TT99_EN: Record<string, string> = {
   'b01:420a': 'Prior-period retained earnings',
   'b01:420b': 'Current-period retained earnings',
 };
+
+const LINE_LABEL_INTL_BASE_EN: Record<string, string> = {
+  'b01:cash_and_equivalents': 'Cash and Cash Equivalents',
+  'b01:short_term_investments': 'Short-Term Investments',
+  'b01:accounts_receivable': 'Accounts Receivable',
+  'b01:allowance_doubtful_accounts': 'Allowance for Credit Losses',
+  'b01:other_receivables': 'Other Receivables and Advances',
+  'b01:vat_input': 'Input Tax / VAT Receivable',
+  'b01:inventory': 'Inventory',
+  'b01:inventory_provision': 'Inventory Valuation Allowance',
+  'b01:prepaid_and_deposits': 'Prepaid Expenses and Deposits',
+  'b01:other_current_assets': 'Other Current Assets',
+  'b01:fixed_assets': 'Property, Plant and Equipment',
+  'b01:accumulated_depreciation': 'Accumulated Depreciation',
+  'b01:intangible_assets': 'Intangible Assets',
+  'b01:accumulated_amortization': 'Accumulated Amortization',
+  'b01:construction_in_progress': 'Construction in Progress',
+  'b01:other_non_current_assets': 'Other Non-Current Assets',
+  'b01:accounts_payable': 'Accounts Payable',
+  'b01:accrued_expenses': 'Accrued Expenses',
+  'b01:payroll_and_benefits_payable': 'Payroll and Benefits Payable',
+  'b01:tax_payable': 'Taxes Payable',
+  'b01:unearned_revenue': 'Deferred Revenue',
+  'b01:customer_deposits': 'Customer Deposits Held',
+  'b01:other_current_liabilities': 'Other Current Liabilities',
+  'b01:short_term_loans': 'Short-Term Borrowings',
+  'b01:long_term_loans': 'Long-Term Debt',
+  'b01:other_non_current_liabilities': 'Other Non-Current Liabilities',
+  'b01:share_capital': 'Common Stock',
+  'b01:additional_paid_in_capital': 'Additional Paid-In Capital',
+  'b01:retained_earnings': 'Retained Earnings',
+  'b01:current_period_net_income': 'Current Period Net Income',
+  'b01:reserves_and_drawings': 'Reserves and Drawings',
+  'b02:revenue': 'Operating Revenue',
+  'b02:sales_deductions': 'Sales Returns and Allowances',
+  'b02:net_revenue': 'Net Revenue',
+  'b02:cost_of_goods_sold': 'Cost of Goods Sold',
+  'b02:gross_profit': 'Gross Profit',
+  'b02:selling_expense': 'Selling and Marketing Expenses',
+  'b02:admin_expense': 'General and Administrative Expenses',
+  'b02:other_operating_expense': 'Other Operating Expenses',
+  'b02:operating_income': 'Operating Income',
+  'b02:finance_income': 'Interest and Finance Income',
+  'b02:fx_gain': 'Foreign Exchange Gain',
+  'b02:finance_expense': 'Interest and Finance Expense',
+  'b02:fx_loss': 'Foreign Exchange Loss',
+  'b02:other_income': 'Other Income',
+  'b02:other_expense': 'Other Expenses',
+  'b02:profit_before_tax': 'Income Before Income Taxes',
+  'b02:income_tax_expense': 'Income Tax Expense',
+  'b02:net_income': 'Net Income',
+  'b03:op_receipts_customers': 'Cash Received from Customers',
+  'b03:op_payments_suppliers': 'Cash Paid to Suppliers',
+  'b03:op_payments_employees': 'Cash Paid to Employees',
+  'b03:op_interest_paid': 'Interest Paid',
+  'b03:op_interest_dividends_received': 'Interest and Dividends Received',
+  'b03:op_income_tax_paid': 'Income Taxes Paid',
+  'b03:op_other_receipts': 'Other Operating Cash Receipts',
+  'b03:op_other_payments': 'Other Operating Cash Payments',
+  'b03:inv_purchase_ppe_intangibles': 'Purchases of Fixed and Intangible Assets',
+  'b03:inv_proceeds_ppe_intangibles': 'Proceeds from Sale of Fixed Assets',
+  'b03:inv_purchase_investments': 'Purchases of Investments',
+  'b03:inv_proceeds_investments': 'Proceeds from Investments',
+  'b03:inv_interest_dividends_received': 'Interest and Dividends Received',
+  'b03:fin_proceeds_equity': 'Proceeds from Equity Issuance',
+  'b03:fin_repayment_equity': 'Equity Repurchase or Drawings',
+  'b03:fin_proceeds_borrowings': 'Proceeds from Borrowings',
+  'b03:fin_repayment_borrowings': 'Repayments of Borrowings',
+  'b03:fin_dividends_paid': 'Dividends Paid',
+  'b03:fx_effect_on_cash': 'FX Effect on Cash',
+  'b03:net_change_in_cash': 'Net Change in Cash',
+};
+
+const LINE_LABEL_UK_GAAP_EN: Record<string, string> = {
+  ...LINE_LABEL_INTL_BASE_EN,
+  'b01:cash_and_equivalents': 'Cash at Bank and in Hand',
+  'b01:accounts_receivable': 'Trade Debtors',
+  'b01:inventory': 'Stocks',
+  'b01:fixed_assets': 'Tangible Fixed Assets',
+  'b01:accounts_payable': 'Trade Creditors',
+  'b01:accrued_expenses': 'Accruals',
+  'b01:unearned_revenue': 'Deferred Income',
+  'b01:share_capital': 'Called Up Share Capital',
+  'b01:retained_earnings': 'Profit and Loss Reserve',
+  'b02:revenue': 'Turnover',
+  'b02:net_revenue': 'Net Turnover',
+  'b02:cost_of_goods_sold': 'Cost of Sales',
+  'b02:selling_expense': 'Distribution Costs',
+  'b02:admin_expense': 'Administrative Expenses',
+  'b02:operating_income': 'Operating Profit',
+  'b02:profit_before_tax': 'Profit Before Taxation',
+  'b02:income_tax_expense': 'Tax on Profit',
+  'b02:net_income': 'Profit for the Financial Year',
+};
+
+const LINE_LABEL_IFRS_SME_EN: Record<string, string> = {
+  ...LINE_LABEL_INTL_BASE_EN,
+  'b01:accounts_receivable': 'Trade Receivables',
+  'b01:inventory': 'Inventories',
+  'b01:accounts_payable': 'Trade Payables',
+  'b01:accrued_expenses': 'Accrued Liabilities',
+  'b01:unearned_revenue': 'Contract Liabilities',
+  'b01:short_term_loans': 'Current Borrowings',
+  'b01:long_term_loans': 'Non-Current Borrowings',
+  'b01:share_capital': 'Issued Capital',
+  'b02:revenue': 'Revenue',
+  'b02:cost_of_goods_sold': 'Cost of Sales',
+  'b02:selling_expense': 'Distribution and Selling Expenses',
+  'b02:admin_expense': 'Administrative Expenses',
+  'b02:operating_income': 'Operating Profit',
+  'b02:finance_income': 'Finance Income',
+  'b02:finance_expense': 'Finance Costs',
+  'b02:profit_before_tax': 'Profit Before Tax',
+  'b02:net_income': 'Profit for the Period',
+};
+
+const LINE_LABEL_INTL_VI: Record<string, string> = {
+  'b01:cash_and_equivalents': 'Tiền và tương đương tiền',
+  'b01:short_term_investments': 'Đầu tư tài chính ngắn hạn',
+  'b01:accounts_receivable': 'Phải thu khách hàng',
+  'b01:allowance_doubtful_accounts': 'Dự phòng phải thu khó đòi',
+  'b01:other_receivables': 'Phải thu khác và tạm ứng',
+  'b01:vat_input': 'Thuế đầu vào được khấu trừ',
+  'b01:inventory': 'Hàng tồn kho',
+  'b01:inventory_provision': 'Dự phòng giảm giá hàng tồn kho',
+  'b01:prepaid_and_deposits': 'Chi phí trả trước và đặt cọc',
+  'b01:other_current_assets': 'Tài sản ngắn hạn khác',
+  'b01:fixed_assets': 'Tài sản cố định hữu hình',
+  'b01:accumulated_depreciation': 'Khấu hao lũy kế',
+  'b01:intangible_assets': 'Tài sản cố định vô hình',
+  'b01:accumulated_amortization': 'Hao mòn lũy kế tài sản vô hình',
+  'b01:construction_in_progress': 'Xây dựng cơ bản dở dang',
+  'b01:other_non_current_assets': 'Tài sản dài hạn khác',
+  'b01:accounts_payable': 'Phải trả người bán',
+  'b01:accrued_expenses': 'Chi phí phải trả',
+  'b01:payroll_and_benefits_payable': 'Phải trả người lao động và bảo hiểm',
+  'b01:tax_payable': 'Thuế phải nộp',
+  'b01:unearned_revenue': 'Doanh thu chưa thực hiện',
+  'b01:customer_deposits': 'Tiền đặt cọc của khách hàng',
+  'b01:other_current_liabilities': 'Nợ ngắn hạn khác',
+  'b01:short_term_loans': 'Vay ngắn hạn',
+  'b01:long_term_loans': 'Vay dài hạn',
+  'b01:other_non_current_liabilities': 'Nợ dài hạn khác',
+  'b01:share_capital': 'Vốn góp chủ sở hữu',
+  'b01:additional_paid_in_capital': 'Thặng dư vốn cổ phần',
+  'b01:retained_earnings': 'Lợi nhuận giữ lại',
+  'b01:current_period_net_income': 'Lợi nhuận sau thuế kỳ hiện tại',
+  'b01:reserves_and_drawings': 'Quỹ dự trữ và rút vốn',
+  'b02:revenue': 'Doanh thu',
+  'b02:sales_deductions': 'Các khoản giảm trừ doanh thu',
+  'b02:net_revenue': 'Doanh thu thuần',
+  'b02:cost_of_goods_sold': 'Giá vốn hàng bán',
+  'b02:gross_profit': 'Lợi nhuận gộp',
+  'b02:selling_expense': 'Chi phí bán hàng',
+  'b02:admin_expense': 'Chi phí quản lý doanh nghiệp',
+  'b02:other_operating_expense': 'Chi phí hoạt động khác',
+  'b02:operating_income': 'Lợi nhuận từ hoạt động kinh doanh',
+  'b02:finance_income': 'Thu nhập tài chính',
+  'b02:fx_gain': 'Lãi chênh lệch tỷ giá',
+  'b02:finance_expense': 'Chi phí tài chính',
+  'b02:fx_loss': 'Lỗ chênh lệch tỷ giá',
+  'b02:other_income': 'Thu nhập khác',
+  'b02:other_expense': 'Chi phí khác',
+  'b02:profit_before_tax': 'Lợi nhuận trước thuế',
+  'b02:income_tax_expense': 'Chi phí thuế thu nhập doanh nghiệp',
+  'b02:net_income': 'Lợi nhuận sau thuế',
+  'b03:op_receipts_customers': 'Tiền thu từ khách hàng',
+  'b03:op_payments_suppliers': 'Tiền chi trả nhà cung cấp',
+  'b03:op_payments_employees': 'Tiền chi trả người lao động',
+  'b03:op_interest_paid': 'Tiền lãi vay đã trả',
+  'b03:op_interest_dividends_received': 'Tiền thu lãi và cổ tức',
+  'b03:op_income_tax_paid': 'Thuế thu nhập doanh nghiệp đã nộp',
+  'b03:op_other_receipts': 'Tiền thu khác từ hoạt động kinh doanh',
+  'b03:op_other_payments': 'Tiền chi khác cho hoạt động kinh doanh',
+  'b03:inv_purchase_ppe_intangibles': 'Chi mua sắm tài sản cố định',
+  'b03:inv_proceeds_ppe_intangibles': 'Thu từ thanh lý tài sản cố định',
+  'b03:inv_purchase_investments': 'Chi đầu tư tài chính',
+  'b03:inv_proceeds_investments': 'Thu hồi đầu tư tài chính',
+  'b03:inv_interest_dividends_received': 'Tiền thu lãi và cổ tức',
+  'b03:fin_proceeds_equity': 'Tiền thu từ phát hành cổ phần',
+  'b03:fin_repayment_equity': 'Tiền trả lại vốn góp, rút vốn',
+  'b03:fin_proceeds_borrowings': 'Tiền thu từ đi vay',
+  'b03:fin_repayment_borrowings': 'Tiền trả nợ gốc vay',
+  'b03:fin_dividends_paid': 'Cổ tức đã chi trả',
+  'b03:fx_effect_on_cash': 'Ảnh hưởng tỷ giá lên tiền',
+  'b03:net_change_in_cash': 'Lưu chuyển tiền thuần trong kỳ',
+};
+
+function intlStatementBadge(statement: 'b01' | 'b02' | 'b03'): 'BS' | 'IS' | 'CF' {
+  if (statement === 'b01') return 'BS';
+  if (statement === 'b02') return 'IS';
+  return 'CF';
+}
+
+function normalizeCitationStatement(token: string): 'b01' | 'b02' | 'b03' {
+  const lower = token.toLowerCase();
+  if (lower === 'b01' || lower === 'bs') return 'b01';
+  if (lower === 'b02' || lower === 'is') return 'b02';
+  return 'b03';
+}
 
 function hasMarkdownFormat(text: string): boolean {
   return (
@@ -395,13 +605,13 @@ function checkHighlightMoverAlignment(
   currency: string,
   language: 'vi' | 'en',
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
-  const citations = [...text.matchAll(MOVER_CITATION_RE)];
+  const citations = [...text.matchAll(MOVER_CITATION_VN_RE), ...text.matchAll(MOVER_CITATION_INTL_RE)];
   if (citations.length === 0) return null;
 
   // Every cited (statement, code) must exist in facts.movers.
   const profiles: MoverGroundedProfile[] = [];
   for (const c of citations) {
-    const stmt = (c[1] ?? '').toLowerCase();
+    const stmt = normalizeCitationStatement(c[1] ?? '');
     const code = (c[2] ?? '').toLowerCase();
     const profile = grounded.byMoverKey.get(`${stmt}:${code}`);
     if (!profile) return 'UNGROUNDED_NUMBER';
@@ -441,10 +651,22 @@ function checkHighlightMoverAlignment(
 function lineLabel(
   statement: 'b01' | 'b02' | 'b03',
   code: string,
-  regime: 'tt133' | 'tt99',
+  regime: StatementVarianceRegime,
   language: 'vi' | 'en',
 ): string {
   const key = `${statement}:${code}`;
+  if (isInternationalStatementRegime(regime)) {
+    if (language === 'en') {
+      const map =
+        regime === 'uk_gaap'
+          ? LINE_LABEL_UK_GAAP_EN
+          : regime === 'ifrs_sme'
+            ? LINE_LABEL_IFRS_SME_EN
+            : LINE_LABEL_INTL_BASE_EN;
+      return Object.hasOwn(map, key) ? map[key]! : code.replace(/_/g, ' ');
+    }
+    return Object.hasOwn(LINE_LABEL_INTL_VI, key) ? LINE_LABEL_INTL_VI[key]! : code.replace(/_/g, ' ');
+  }
   if (language === 'en') {
     const map = regime === 'tt99' ? LINE_LABEL_TT99_EN : LINE_LABEL_TT133_EN;
     return map[key] ?? `${statement.toUpperCase()} code ${code}`;
@@ -462,14 +684,20 @@ export function deterministicStatementVarianceFallback(
 ): StatementVarianceCommentaryDraft {
   const currency = normalizeAgentCurrency(facts.currency);
   const movers = facts.movers.slice(0, STATEMENT_VARIANCE_MAX_MOVERS);
+  const isIntl = isInternationalStatementRegime(facts.regime);
+  const bsNameEn = facts.regime === 'ifrs_sme' ? 'Statement of Financial Position' : 'Balance Sheet';
+  const bsNameVi = facts.regime === 'ifrs_sme' ? 'Báo cáo tình hình tài chính' : 'Bảng cân đối kế toán';
 
   if (facts.language === 'en') {
     if (movers.length === 0) {
       const imbalance = facts.b01Balanced
         ? ''
-        : ' Note: B01 total assets and total sources do not balance; please review unmapped accounts.';
+        : isIntl
+          ? ` Note: ${bsNameEn} total assets and total liabilities & equity do not balance; please review unmapped accounts.`
+          : ' Note: B01 total assets and total sources do not balance; please review unmapped accounts.';
+      const stmtScope = isIntl ? 'financial statement' : 'B01/B02/B03';
       return {
-        headline: `Key variances for ${facts.period}: no material B01/B02/B03 line-item variances were detected; consider continuing regular period checks.${imbalance}`.slice(
+        headline: `Key variances for ${facts.period}: no material ${stmtScope} line-item variances were detected; consider continuing regular period checks.${imbalance}`.slice(
           0,
           STATEMENT_VARIANCE_HEADLINE_MAX,
         ),
@@ -477,7 +705,11 @@ export function deterministicStatementVarianceFallback(
       };
     }
 
-    const imbalance = facts.b01Balanced ? '' : ' Please verify B01 balance first.';
+    const imbalance = facts.b01Balanced
+      ? ''
+      : isIntl
+        ? ` Please verify ${bsNameEn} balance first.`
+        : ' Please verify B01 balance first.';
     const headline =
       `Key variances for ${facts.period}: review ${movers.length} material financial statement mover(s) against underlying ledger accounts.${imbalance}`.slice(
         0,
@@ -488,6 +720,12 @@ export function deterministicStatementVarianceFallback(
       const amt = currency === 'VND' ? formatAbsVndString(m.deltaVnd, ',') : formatNonVndAgentAmount(m.deltaVnd, currency, 'en');
       const pctText = m.deltaPct !== null ? ` (${m.deltaPct}%)` : ' (new vs zero prior)';
       const name = lineLabel(m.statement, m.lineCode, facts.regime, 'en');
+      if (isIntl) {
+        return `Consider reviewing ${intlStatementBadge(m.statement)} line ${m.lineCode} (${name}): ${dir} ${amt} ${currency}${pctText}.`.slice(
+          0,
+          STATEMENT_VARIANCE_HIGHLIGHT_MAX,
+        );
+      }
       return `Consider reviewing ${m.statement.toUpperCase()} code ${m.lineCode} (${name}): ${dir} ${amt} ${currency}${pctText}.`.slice(
         0,
         STATEMENT_VARIANCE_HIGHLIGHT_MAX,
@@ -499,9 +737,12 @@ export function deterministicStatementVarianceFallback(
   if (movers.length === 0) {
     const imbalance = facts.b01Balanced
       ? ''
-      : ' Lưu ý: B01 chưa cân đối giữa tổng tài sản và tổng nguồn vốn, cần rà soát tài khoản chưa ánh xạ.';
+      : isIntl
+        ? ` Lưu ý: ${bsNameVi} chưa cân đối giữa tổng tài sản và tổng nguồn vốn, cần rà soát tài khoản chưa ánh xạ.`
+        : ' Lưu ý: B01 chưa cân đối giữa tổng tài sản và tổng nguồn vốn, cần rà soát tài khoản chưa ánh xạ.';
+    const stmtScope = isIntl ? 'báo cáo tài chính' : 'B01/B02/B03';
     return {
-      headline: `Điểm biến động chính kỳ ${facts.period}: chưa ghi nhận chỉ tiêu biến động trọng yếu trên B01/B02/B03; gợi ý tiếp tục đối chiếu sổ cái định kỳ.${imbalance}`.slice(
+      headline: `Điểm biến động chính kỳ ${facts.period}: chưa ghi nhận chỉ tiêu biến động trọng yếu trên ${stmtScope}; gợi ý tiếp tục đối chiếu sổ cái định kỳ.${imbalance}`.slice(
         0,
         STATEMENT_VARIANCE_HEADLINE_MAX,
       ),
@@ -509,7 +750,11 @@ export function deterministicStatementVarianceFallback(
     };
   }
 
-  const imbalance = facts.b01Balanced ? '' : ' Lưu ý B01 chưa cân đối, cần kiểm tra trước.';
+  const imbalance = facts.b01Balanced
+    ? ''
+    : isIntl
+      ? ` Lưu ý ${bsNameVi} chưa cân đối, cần kiểm tra trước.`
+      : ' Lưu ý B01 chưa cân đối, cần kiểm tra trước.';
   const headline =
     `Điểm biến động chính kỳ ${facts.period}: cần rà soát ${movers.length} chỉ tiêu biến động trọng yếu trên báo cáo tài chính để đối chiếu sổ cái.${imbalance}`.slice(
       0,
@@ -520,6 +765,12 @@ export function deterministicStatementVarianceFallback(
     const amt = currency === 'VND' ? formatAbsVndString(m.deltaVnd, '.') : formatNonVndAgentAmount(m.deltaVnd, currency, 'vi');
     const pctText = m.deltaPct !== null ? ` (${m.deltaPct}%)` : ' (mới phát sinh)';
     const name = lineLabel(m.statement, m.lineCode, facts.regime, 'vi');
+    if (isIntl) {
+      return `Cần kiểm tra ${intlStatementBadge(m.statement)} chỉ tiêu ${m.lineCode} (${name}): ${dir} ${amt} ${currency}${pctText}.`.slice(
+        0,
+        STATEMENT_VARIANCE_HIGHLIGHT_MAX,
+      );
+    }
     return `Cần kiểm tra ${m.statement.toUpperCase()} mã ${m.lineCode} (${name}): ${dir} ${amt} ${currency}${pctText}.`.slice(
       0,
       STATEMENT_VARIANCE_HIGHLIGHT_MAX,
@@ -531,11 +782,16 @@ export function deterministicStatementVarianceFallback(
 export function statementVarianceCommentaryInstructions(
   language: 'vi' | 'en',
   currency: string = 'VND',
+  regime: StatementVarianceRegime = 'tt133',
 ): string {
   const langName = language === 'en' ? 'English' : 'Vietnamese';
   const code = normalizeAgentCurrency(currency);
+  const isIntl = isInternationalStatementRegime(regime);
+  const statementsIntro = isIntl
+    ? 'You are Ly, the accounting coworker for an SME. Summarize the top material international financial statement variances (BS Balance Sheet / Statement of Financial Position, IS Income Statement / Profit and Loss, CF Cash Flow) strictly from the aggregated semantic line keys, labels, and numeric deltas provided. Never use Vietnam B01, B02, or B03 form codes.'
+    : 'You are Ly, the accounting coworker for an SME. Summarize the top material financial statement variances (B01 Balance Sheet, B02 Income Statement, B03 Cash Flow) strictly from the aggregated line codes and numeric deltas provided.';
   return [
-    'You are Ly, the accounting coworker for an SME. Summarize the top material financial statement variances (B01 Balance Sheet, B02 Income Statement, B03 Cash Flow) strictly from the aggregated line codes and numeric deltas provided.',
+    statementsIntro,
     `Write strictly in plain ${langName}. Return a short headline (<= ${STATEMENT_VARIANCE_HEADLINE_MAX} chars) and up to ${STATEMENT_VARIANCE_MAX_MOVERS} concise highlight sentences (each <= ${STATEMENT_VARIANCE_HIGHLIGHT_MAX} chars, combined <= ${STATEMENT_VARIANCE_COMMENTARY_MAX} chars), with zero markdown, bullets, HTML, links, or em dashes.`,
     'Use advisory, hedged wording (e.g. "Cần kiểm tra...", "Nên đối chiếu...", "Gợi ý..." or "Review...", "Consider...", "Verify...").',
     `Use ONLY the exact line codes, period labels, and numeric ${code} deltaVnd / deltaPct values given in the input facts, keeping each mover paired strictly with its own deltaVnd, deltaPct, and direction. Never invent counterparty names, tax codes, voucher memos, other currencies, scaled money words (like "500 trieu"), or ungrounded numbers.`,
@@ -547,20 +803,39 @@ export function statementVarianceCommentaryInstructions(
 export function statementVarianceCommentaryPrompt(facts: StatementVarianceCommentaryFacts): string {
   const currency = normalizeAgentCurrency(facts.currency);
   const movers = facts.movers.slice(0, STATEMENT_VARIANCE_MAX_MOVERS);
-  const lines = [
-    'Aggregate PII-free comparative financial statement variances:',
-    ...(currency !== 'VND' ? [`currency=${currency}`] : []),
-    `period=${facts.period}`,
-    `regime=${facts.regime}`,
-    `b01Balanced=${facts.b01Balanced ? 'yes' : 'no'}`,
-    `compareB02Period=${facts.compareB02Period ?? 'none'}`,
-    `compareB01AsOf=${facts.compareB01AsOf ?? 'none'}`,
-    `moverCount=${movers.length}`,
-  ];
+  const isIntl = isInternationalStatementRegime(facts.regime);
+  const lines = isIntl
+    ? [
+        'Aggregate PII-free comparative financial statement variances:',
+        ...(currency !== 'VND' ? [`currency=${currency}`] : []),
+        `period=${facts.period}`,
+        `regime=${facts.regime}`,
+        `bsBalanced=${facts.b01Balanced ? 'yes' : 'no'}`,
+        `compareIsPeriod=${facts.compareB02Period ?? 'none'}`,
+        `compareBsAsOf=${facts.compareB01AsOf ?? 'none'}`,
+        `moverCount=${movers.length}`,
+      ]
+    : [
+        'Aggregate PII-free comparative financial statement variances:',
+        ...(currency !== 'VND' ? [`currency=${currency}`] : []),
+        `period=${facts.period}`,
+        `regime=${facts.regime}`,
+        `b01Balanced=${facts.b01Balanced ? 'yes' : 'no'}`,
+        `compareB02Period=${facts.compareB02Period ?? 'none'}`,
+        `compareB01AsOf=${facts.compareB01AsOf ?? 'none'}`,
+        `moverCount=${movers.length}`,
+      ];
   for (const m of movers) {
-    lines.push(
-      `mover=${m.statement.toUpperCase()}|code=${m.lineCode}|dir=${m.direction}|deltaVnd=${m.deltaVnd}|deltaPct=${m.deltaPct ?? 'null'}`,
-    );
+    if (isIntl) {
+      const label = lineLabel(m.statement, m.lineCode, facts.regime, facts.language);
+      lines.push(
+        `mover=${intlStatementBadge(m.statement)}|code=${m.lineCode}|label=${label}|dir=${m.direction}|delta=${m.deltaVnd}|deltaPct=${m.deltaPct ?? 'null'}`,
+      );
+    } else {
+      lines.push(
+        `mover=${m.statement.toUpperCase()}|code=${m.lineCode}|dir=${m.direction}|deltaVnd=${m.deltaVnd}|deltaPct=${m.deltaPct ?? 'null'}`,
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -586,6 +861,7 @@ function checkSegment(
   checkMoverBinding: boolean,
   currency: string,
   language: 'vi' | 'en',
+  forbidVnFormCodes: boolean,
 ):
   | { ok: true; text: string }
   | {
@@ -611,6 +887,7 @@ function checkSegment(
   if (trimmed.length > maxLen) return { ok: false, code: 'TOO_LONG' };
   const normalized = trimmed.normalize('NFKC');
   if (HIDDEN.test(normalized) || FOREIGN_SCRIPT.test(trimmed)) return { ok: false, code: 'FORMAT' };
+  if (forbidVnFormCodes && VN_FORM_CODE_LEAK_RE.test(normalized)) return { ok: false, code: 'FORMAT' };
   if (HTML_TAG.test(trimmed)) return { ok: false, code: 'HTML' };
   if (OBFUSCATED_CONTACT.test(normalized) || draftLinksOutside(trimmed, []).length > 0) {
     return { ok: false, code: 'LINK' };
@@ -637,6 +914,7 @@ export function checkStatementVarianceCommentaryOutput(
   }
   const currency = normalizeAgentCurrency(facts.currency);
   const grounded = collectGroundedNumbers(facts);
+  const forbidVnFormCodes = isInternationalStatementRegime(facts.regime);
   const headlineCheck = checkSegment(
     output.headline,
     STATEMENT_VARIANCE_HEADLINE_MAX,
@@ -644,6 +922,7 @@ export function checkStatementVarianceCommentaryOutput(
     false,
     currency,
     facts.language,
+    forbidVnFormCodes,
   );
   if (!headlineCheck.ok) return { kind: 'none', code: headlineCheck.code };
 
@@ -668,6 +947,7 @@ export function checkStatementVarianceCommentaryOutput(
       true,
       currency,
       facts.language,
+      forbidVnFormCodes,
     );
     if (!checked.ok) return { kind: 'none', code: checked.code };
     totalLen += checked.text.length;
@@ -715,7 +995,7 @@ export class StatementVarianceCommentaryCoworker {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<StatementVarianceCommentaryResult> {
     const { output, usage } = await this.generate({
-      system: statementVarianceCommentaryInstructions(facts.language, facts.currency),
+      system: statementVarianceCommentaryInstructions(facts.language, facts.currency, facts.regime),
       prompt: statementVarianceCommentaryPrompt(facts),
     });
     if (usage) onUsage?.(usage);

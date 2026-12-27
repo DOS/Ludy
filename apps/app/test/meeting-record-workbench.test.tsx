@@ -11,11 +11,14 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
+  LIVE_ASK_SLASH_COMMANDS,
+  LIVE_ASK_SLASH_PROMPTS,
   RECORD_COUNTDOWN_MAX_WINDOW_MS,
   RECORD_STARTING_SOON_WINDOW_MS,
   SCRATCHPAD_QUICK_TAGS,
   countCodePoints,
   extractRunningVyNotes,
+  extractScratchpadBookmarks,
   filterLiveTranscriptLines,
   formatLiveTranscriptPlainText,
   formatQuickTagToken,
@@ -24,6 +27,7 @@ import {
   getRecordingStartBlocker,
   insertScratchpadQuickTag,
   matchesLiveLineQuery,
+  resolveLiveAskSlashPrompt,
   sanitizeScratchpadForCopy,
 } from '../src/lib/meeting-record-workbench.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -346,13 +350,43 @@ describe('meeting-record-workbench pure helpers (#9719)', () => {
     expect('Chốt giá 🎯'.length).toBe(11);
 
     expect(formatQuickTagToken(65_000, null, 'vi')).toBe('[01:05]');
-    expect(formatQuickTagToken(65_000, 'decision', 'vi')).toBe('[01:05] [Quyết định]');
+    expect(formatQuickTagToken(65_000, 'important', 'vi')).toBe('[01:05] [Quan trọng]');
     expect(formatQuickTagToken(65_000, 'action', 'vi')).toBe('[01:05] [Việc cần làm]');
-    expect(formatQuickTagToken(65_000, 'question', 'vi')).toBe('[01:05] [Câu hỏi]');
+    expect(formatQuickTagToken(65_000, 'decision', 'vi')).toBe('[01:05] [Quyết định]');
+    expect(formatQuickTagToken(65_000, 'pricing', 'vi')).toBe('[01:05] [Giá/Chốt]');
 
-    expect(formatQuickTagToken(3_725_000, 'decision', 'en')).toBe('[1:02:05] [Decision]');
+    expect(formatQuickTagToken(3_725_000, 'important', 'en')).toBe('[1:02:05] [Important]');
     expect(formatQuickTagToken(3_725_000, 'action', 'en')).toBe('[1:02:05] [Action]');
-    expect(formatQuickTagToken(-100, 'question', 'en')).toBe('[00:00] [Question]');
+    expect(formatQuickTagToken(3_725_000, 'decision', 'en')).toBe('[1:02:05] [Decision]');
+    expect(formatQuickTagToken(-100, 'pricing', 'en')).toBe('[00:00] [Pricing/Deal]');
+  });
+
+  it('extracts Moment Bookmarks including legacy [Câu hỏi]/[Question] tags and expands Live Ask slash commands (#12364)', () => {
+    const notes = [
+      '[00:15] [Quan trọng] Khách cần go-live tuần tới',
+      '[01:05] [Giá/Chốt] Chiết khấu 8%',
+      '[1:02:05] [Action] Send revised proposal',
+      '[03:10] [Câu hỏi] Có cần ký phụ lục không?',
+      '[03:20] [Question] Need NDA?',
+      'Dòng ghi chú thường không có thẻ',
+      '[01:99] [Quan trọng] Mốc giây không hợp lệ',
+    ].join('\n');
+
+    const bookmarks = extractScratchpadBookmarks(notes);
+    expect(bookmarks).toEqual([
+      { time: '00:15', seconds: 15, tag: 'important', tagLabel: 'Quan trọng', text: 'Khách cần go-live tuần tới' },
+      { time: '01:05', seconds: 65, tag: 'pricing', tagLabel: 'Giá/Chốt', text: 'Chiết khấu 8%' },
+      { time: '1:02:05', seconds: 3725, tag: 'action', tagLabel: 'Action', text: 'Send revised proposal' },
+      { time: '03:10', seconds: 190, tag: 'legacy', tagLabel: 'Câu hỏi', text: 'Có cần ký phụ lục không?' },
+      { time: '03:20', seconds: 200, tag: 'legacy', tagLabel: 'Question', text: 'Need NDA?' },
+    ]);
+
+    expect(LIVE_ASK_SLASH_COMMANDS).toEqual(['/nhacviec', '/camket', '/phanhoi', '/tomtat']);
+    expect(LIVE_ASK_SLASH_PROMPTS).toHaveLength(4);
+    expect(resolveLiveAskSlashPrompt('/tomtat', 'vi')).toBe(LIVE_ASK_SLASH_PROMPTS[3]!.question.vi);
+    expect(resolveLiveAskSlashPrompt('/CAMKET gói năm', 'en')).toBe(`${LIVE_ASK_SLASH_PROMPTS[1]!.question.en} gói năm`);
+    expect(resolveLiveAskSlashPrompt('/unknown test', 'vi')).toBe('/unknown test');
+    expect(resolveLiveAskSlashPrompt('Câu hỏi thường', 'vi')).toBe('Câu hỏi thường');
   });
 
   it('inserts quick-tag timestamps cleanly and strictly enforces NOTES_BODY_MAX without truncation', () => {
@@ -383,15 +417,15 @@ describe('meeting-record-workbench pure helpers (#9719)', () => {
     expect(
       insertScratchpadQuickTag('Dòng 1\n', {
         elapsedMs: 120_000,
-        tag: 'question',
+        tag: 'pricing',
         locale: 'en',
         selectionStart: 7,
         selectionEnd: 7,
       }),
     ).toEqual({
       ok: true,
-      value: 'Dòng 1\n[02:00] [Question] ',
-      cursor: 26,
+      value: 'Dòng 1\n[02:00] [Pricing/Deal] ',
+      cursor: 30,
     });
 
     // Plain timestamp (tag: null) keeps inline space behavior.
@@ -663,11 +697,13 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
     expect(copyBtn.disabled).toBe(true);
     expect(copyBtn.className).toContain('min-h-11');
 
-    // Quick-tag button inserts timestamped tag cleanly and updates capacity meter.
+    // Quick-tag button inserts timestamped tag cleanly and updates capacity meter and bookmark count badge.
+    expect(container.querySelector('[data-testid="scratchpad-bookmark-count"]')).toBeNull();
     await act(async () => {
       clickNode(container.querySelector('[data-testid="scratchpad-tag-decision"]'));
     });
     expect(area.value).toBe('[01:05] [Quyết định] ');
+    expect(container.querySelector('[data-testid="scratchpad-bookmark-count"]')?.textContent).toBe('1 mốc đánh dấu');
     expect(capacity.textContent).toBe(`${countCodePoints('[01:05] [Quyết định] ')} / ${NOTES_BODY_MAX} ký tự`);
     expect(copyBtn.disabled).toBe(false);
 
@@ -1008,6 +1044,7 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
       ['countdown', viMessages.meetings.record.countdown, en.meetings.record.countdown],
       ['readiness', viMessages.meetings.record.readiness, en.meetings.record.readiness],
       ['scratchpad', viMessages.meetings.record.scratchpad, en.meetings.record.scratchpad],
+      ['liveAsk', viMessages.meetings.liveAsk, en.meetings.liveAsk],
       ['live.search', viMessages.meetings.live.search, en.meetings.live.search],
       ['live.copy', viMessages.meetings.live.copy, en.meetings.live.copy],
     ] as const;

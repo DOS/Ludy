@@ -7,6 +7,7 @@ import { CredentialVault, parseVaultKey } from '@ludy/kernel-runtime';
 import {
   OAUTH_PENDING_SELECTION_MAX_ENTRIES,
   OAUTH_PENDING_SELECTION_TTL_MS,
+  OAUTH_SELECTION_AVATAR_CONCURRENCY,
   OAuthPendingSelectionStore,
   type SealedPendingAccount,
 } from '../src/oauth-pending-selection.ts';
@@ -137,5 +138,67 @@ describe('OAuthPendingSelectionStore (#9012)', () => {
     expect(() =>
       store.consume({ selectionId: s3.selectionId, orgId: org1, userId: user1, provider: 'linkedin_page', externalAccountIds: ['3'] }),
     ).toThrowError(expect.objectContaining({ code: 'OAUTH_SELECTION_INVALID', status: 400 }));
+  });
+
+  describe('pictures of the accounts (#12694)', () => {
+    const pictured = (id: string): SealedPendingAccount => ({ ...sealedAccount(vault, org1, 'facebook_page', id, `t${id}`), avatarUrl: `https://cdn.example.test/${id}` });
+    const make = (store: OAuthPendingSelectionStore, ids: string[]) =>
+      store.create({ orgId: org1, userId: user1, provider: 'facebook_page', accounts: ids.map(pictured) }).selectionId;
+    const mine = { orgId: org1, userId: user1 };
+
+    it('downloads a picture once for requests at the same time and after, and hands it over with the chosen account', async () => {
+      const store = new OAuthPendingSelectionStore();
+      const asked: string[] = [];
+      const download = async (url: string) => {
+        asked.push(url);
+        return url.endsWith('/1') ? 'data:one' : null;
+      };
+      const selectionId = make(store, ['1', '2', '3']);
+      const read = (externalAccountId: string) => store.avatar({ ...mine, selectionId, externalAccountId }, download);
+      await expect(Promise.all([read('1'), read('1'), read('2')])).resolves.toEqual(['data:one', 'data:one', null]);
+      await expect(read('1')).resolves.toBe('data:one');
+      // One that could not be loaded is not asked for again.
+      await expect(read('2')).resolves.toBeNull();
+      expect(asked).toEqual(['https://cdn.example.test/1', 'https://cdn.example.test/2']);
+
+      const chosen = store.consume({ ...mine, selectionId, provider: 'facebook_page', externalAccountIds: ['1', '2', '3'] });
+      expect(chosen.map((a) => a.avatarDataUrl)).toEqual(['data:one', undefined, undefined]);
+      await expect(read('1')).resolves.toBeNull();
+    });
+
+    it('answers null when a download throws, and runs few downloads at once', async () => {
+      const store = new OAuthPendingSelectionStore();
+      const ids = Array.from({ length: 12 }, (_, i) => String(i));
+      const selectionId = make(store, ids);
+      let running = 0;
+      let most = 0;
+      const answers = await Promise.all(
+        ids.map((externalAccountId) =>
+          store.avatar({ ...mine, selectionId, externalAccountId }, async (url) => {
+            running += 1;
+            most = Math.max(most, running);
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            running -= 1;
+            if (url.endsWith('/5')) throw new Error('CDN timeout');
+            return url;
+          }),
+        ),
+      );
+      expect(most).toBe(OAUTH_SELECTION_AVATAR_CONCURRENCY);
+      expect(answers).toEqual(ids.map((id) => (id === '5' ? null : `https://cdn.example.test/${id}`)));
+    });
+
+    it('keeps at most maxCachedAvatars pictures, dropping the oldest', async () => {
+      const store = new OAuthPendingSelectionStore({ maxCachedAvatars: 2 });
+      const selectionId = make(store, ['1', '2', '3']);
+      const asked: string[] = [];
+      const read = (externalAccountId: string) =>
+        store.avatar({ ...mine, selectionId, externalAccountId }, async (url) => {
+          asked.push(url.slice(-1));
+          return url;
+        });
+      for (const id of ['1', '2', '3', '3', '2', '1']) await read(id);
+      expect(asked).toEqual(['1', '2', '3', '1']);
+    });
   });
 });

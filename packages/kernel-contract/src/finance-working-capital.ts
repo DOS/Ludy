@@ -92,6 +92,7 @@ export const zWorkingCapitalRatios = z.object({
   periodDays: z.number().int().positive(),
   closingAr: zMoney,
   closingAp: zMoney,
+  closingInventory: zMoney,
   netArMinusAp: zMoney,
   periodRevenue: zMoney,
   periodCogs: zMoney,
@@ -100,9 +101,38 @@ export const zWorkingCapitalRatios = z.object({
   dpoDenominatorSource: zWorkingCapitalDpoDenominatorSource,
   dsoDays: z.string().nullable(),
   dpoDays: z.string().nullable(),
+  dioDays: z.string().nullable(),
   netWorkingCapitalGapDays: z.string().nullable(),
+  cashConversionCycleDays: z.string().nullable(),
+  cccIncludesInventory: z.boolean(),
 });
 export type WorkingCapitalRatiosOut = z.infer<typeof zWorkingCapitalRatios>;
+
+export const zWorkingCapitalSlowPayerRow = z.object({
+  partyId: zId,
+  partyName: z.string().max(300).nullable(),
+  totalOpenAr: zMoney,
+  overdueTotal: zMoney,
+  overdueSharePct: z.string(),
+  maxDaysOverdue: z.number().int().nonnegative(),
+  overdueInvoiceCount: z.number().int().nonnegative(),
+});
+export type WorkingCapitalSlowPayerRowOut = z.infer<typeof zWorkingCapitalSlowPayerRow>;
+
+export const zWorkingCapitalUpcomingPayableRow = z.object({
+  partyId: zId,
+  partyName: z.string().max(300).nullable(),
+  totalOpenAp: zMoney,
+  dueSoonAmount: zMoney,
+  overdueAmount: zMoney,
+  earliestDueDate: zLocalDate.nullable(),
+  daysUntilDue: z.number().int().nullable(),
+  openInvoiceCount: z.number().int().nonnegative(),
+  dueDateEstimated: z.boolean(),
+});
+export type WorkingCapitalUpcomingPayableRowOut = z.infer<
+  typeof zWorkingCapitalUpcomingPayableRow
+>;
 
 export const zWorkingCapitalConcentrationParty = z.object({
   partyId: zId,
@@ -179,6 +209,8 @@ export const zFinanceWorkingCapitalOut = z.object({
   concentration: zWorkingCapitalConcentration,
   watchlist: z.array(zCreditRiskWatchlistRow).max(25),
   watchlistSummary: zCreditRiskWatchlistSummary,
+  topSlowPayingCustomers: z.array(zWorkingCapitalSlowPayerRow).max(5),
+  topUpcomingSupplierPayables: z.array(zWorkingCapitalUpcomingPayableRow).max(5),
   truncated: z.boolean(),
 });
 export type FinanceWorkingCapitalOut = z.infer<typeof zFinanceWorkingCapitalOut>;

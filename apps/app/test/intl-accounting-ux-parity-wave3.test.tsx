@@ -17,6 +17,7 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { localCalendarIsoDate } from '../src/lib/accounts.ts';
 import {
   buildPaymentRemindersCsv,
   resolveCustomerDefaultChannel,
@@ -229,6 +230,7 @@ describe('Chart of Accounts by localization pack (#12108)', () => {
     // The sub-account list always reads the TT133 chart; the browser reads the chart of the books.
     state.qc.setQueryData(['accounts', 'list'], vnChart);
     state.qc.setQueryData(['accounts', 'list', { date: vietnamToday() }], browser);
+    state.qc.setQueryData(['accounts', 'list', { date: localCalendarIsoDate() }], browser);
   };
 
   it.each(['en', 'vi'] as const)('offers no Vietnam sub-account to an org on an international chart (%s)', (locale) => {
@@ -342,6 +344,7 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       periodDays: 25,
       closingAr: '20500',
       closingAp: '10000',
+      closingInventory: '3800',
       netArMinusAp: '10500',
       periodRevenue: '15000',
       periodCogs: '9500',
@@ -350,7 +353,10 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       dpoDenominatorSource: 'cogs',
       dsoDays: '34.2',
       dpoDays: '26.3',
+      dioDays: '10.0',
       netWorkingCapitalGapDays: '7.9',
+      cashConversionCycleDays: '17.9',
+      cccIncludesInventory: true,
     },
     concentration: {
       customerAr: {
@@ -431,6 +437,30 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       marginPressureCount: 1,
       criticalCount: 1,
     },
+    topSlowPayingCustomers: [
+      {
+        partyId: '0190a000-0000-7000-8000-000000000101',
+        partyName: 'Northwind Trading LLC',
+        totalOpenAr: '11275',
+        overdueTotal: '6000',
+        overdueSharePct: '53.22',
+        maxDaysOverdue: 45,
+        overdueInvoiceCount: 1,
+      },
+    ],
+    topUpcomingSupplierPayables: [
+      {
+        partyId: '0190a000-0000-7000-8000-000000000201',
+        partyName: 'Contoso Logistics',
+        totalOpenAp: '3500',
+        dueSoonAmount: '3500',
+        overdueAmount: '0',
+        earliestDueDate: '2026-12-05',
+        daysUntilDue: 10,
+        openInvoiceCount: 1,
+        dueDateEstimated: false,
+      },
+    ],
     truncated: false,
   };
 }
@@ -474,10 +504,12 @@ describe('Working Capital Workbench by localization pack & regime (#12108)', () 
     expect(html).not.toContain('data-testid="working-capital-regime-badge"');
     expect(html).not.toMatch(VN_ONLY_WC);
 
+    const baseUs = makeWorkingCapitalFixture('us_gaap');
     const emptyData: FinanceWorkingCapitalOut = {
-      ...makeWorkingCapitalFixture('us_gaap'),
-      arAging: { ...makeWorkingCapitalFixture('us_gaap').arAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
-      apAging: { ...makeWorkingCapitalFixture('us_gaap').apAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      ...baseUs,
+      arAging: { ...baseUs.arAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      apAging: { ...baseUs.apAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      ratios: { ...baseUs.ratios, closingInventory: '0', dioDays: null, cashConversionCycleDays: null, cccIncludesInventory: false },
     };
     state.qc.setQueryData(['financeWorkingCapital', 'workbench', {}], emptyData);
     const emptyHtml = render(<WorkingCapitalWorkbench slug="acme" ready isGlobalPack activeRegime="us_gaap" />, 'en', 'USD');

@@ -403,6 +403,8 @@ describe('HR Stage 6C UI components (#4528)', () => {
   it('renders career timeline, manager assets checklist, self-service /hr/my assets, and unreturned termination warning', () => {
     const timeline: HrTimelineResult = {
       employeeId: EMP_ID,
+      currency: 'VND',
+      salaryVisible: true,
       events: [
         {
           id: 'employment:1',

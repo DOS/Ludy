@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Env-configured RFC 7523 ES256 HTTP+SSE client implementing the external agent chat contract (#5681, #5673).
 // Off by default when AGENT_GATEWAY_URL is unset; zero hardcoded external URLs or secrets.
-import { createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createHash, createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { readFileSync as defaultReadFileSync } from 'node:fs';
 import {
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   EXTERNAL_AGENT_SSE_MAX_BYTES,
+  EXTERNAL_AGENT_VISION_MAX_IMAGES,
+  EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES,
+  EXTERNAL_AGENT_VISION_MIME_TYPES,
+  EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE,
   ExternalAgentHttpError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
+  gatewayRoleForCoworkerKey,
   type AgentProvisioningPort,
   type CreateExternalAgentSessionInput,
   type ExternalAgentChatPort,
   type ExternalAgentEventPage,
+  type ExternalAgentImageAttachment,
   type ExternalAgentInterruptResult,
   type ExternalAgentScope,
   type ExternalAgentSession,
   type ExternalAgentStreamEvent,
   type ExternalAgentUsage,
+  type GatewayProvisionRole,
   type InterruptExternalAgentRunInput,
   type ListExternalAgentEventsInput,
   type ProvisionOrgDefaultInput,
@@ -41,6 +48,8 @@ const ES256_RAW_SIGNATURE_BYTES = 64;
 const JWT_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const VALID_ROLES = new Set(['assistant', 'user', 'system']);
+// How a gateway that does not take image parts refuses the message before running it: the turn is then sent once more as text.
+const IMAGE_PART_REFUSALS = new Set([400, 413, 415, 422]);
 const P256_CURVES = new Set(['prime256v1', 'secp256r1', 'P-256']);
 
 export interface ExternalAgentHttpConfig {
@@ -51,6 +60,8 @@ export interface ExternalAgentHttpConfig {
   requestTimeoutMs?: number | undefined;
   streamTimeoutMs?: number | undefined;
   maxOutputBytes?: number | undefined;
+  /** Forward images to the gateway (#13114 Phase 2). Off unless the operator turns it on. */
+  visionEnabled?: boolean | undefined;
 }
 
 export interface ExternalAgentHttpDeps {
@@ -192,8 +203,12 @@ export function parseExternalAgentEnv(
   const keyIdRaw = env.AGENT_GATEWAY_KEY_ID?.trim() ?? '';
   const pemRaw = env.AGENT_GATEWAY_PRIVATE_KEY_PEM?.trim() ?? '';
   const keyFileRaw = env.AGENT_GATEWAY_PRIVATE_KEY_FILE?.trim() ?? '';
+  const visionRaw = env.AGENT_GATEWAY_VISION_ENABLED?.trim() ?? '';
+  if (visionRaw !== '' && visionRaw !== 'true' && visionRaw !== 'false') {
+    throw new ExternalAgentValidationError('AGENT_GATEWAY_VISION_ENABLED must be true or false', 'AGENT_GATEWAY_VISION_ENABLED');
+  }
 
-  const hasAny = urlRaw !== '' || clientIdRaw !== '' || keyIdRaw !== '' || pemRaw !== '' || keyFileRaw !== '';
+  const hasAny = urlRaw !== '' || clientIdRaw !== '' || keyIdRaw !== '' || pemRaw !== '' || keyFileRaw !== '' || visionRaw === 'true';
   if (!hasAny) return null;
 
   if (urlRaw === '') {
@@ -236,6 +251,7 @@ export function parseExternalAgentEnv(
     clientId: clientIdRaw,
     keyId: keyIdRaw,
     privateKeyPem,
+    ...(visionRaw === 'true' ? { visionEnabled: true } : {}),
   };
 }
 
@@ -305,10 +321,29 @@ function readUsage(value: unknown): ExternalAgentUsage | undefined {
   };
 }
 
+function extractMessageText(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.text === 'string') return raw.text;
+  if (typeof raw.content === 'string') return raw.content;
+  if (Array.isArray(raw.content)) {
+    let foundTextPart = false;
+    const parts: string[] = [];
+    for (const item of raw.content) {
+      if (isRecord(item) && item.type === 'text' && typeof item.text === 'string') {
+        foundTextPart = true;
+        if (item.text !== '') parts.push(item.text);
+      }
+    }
+    if (foundTextPart) return parts.join('\n\n');
+  }
+  return undefined;
+}
+
 export function parseExternalAgentStreamEvent(
   raw: unknown,
   fallbackEventName?: string,
   fallbackEventId?: string,
+  fallbackSessionId?: string,
+  fallbackMessageId?: string,
 ): ExternalAgentStreamEvent {
   if (!isRecord(raw)) {
     throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent event data must be a JSON object');
@@ -321,7 +356,12 @@ export function parseExternalAgentStreamEvent(
   if (eventType === undefined || eventType === '') {
     throw new ExternalAgentStreamError('INVALID_EVENT', 'External agent event missing event type');
   }
-  const sessionId = readRequiredString(raw, ['session_id', 'sessionId'], 'session_id');
+  const sessionId =
+    readOptionalString(raw, 'session_id', 'sessionId') ??
+    (fallbackSessionId !== undefined && fallbackSessionId !== '' ? fallbackSessionId : undefined);
+  if (sessionId === undefined) {
+    throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field session_id');
+  }
   const runId = readOptionalString(raw, 'run_id', 'runId');
   const eventId = readOptionalString(raw, 'event_id', 'eventId') ?? fallbackEventId;
 
@@ -364,13 +404,19 @@ export function parseExternalAgentStreamEvent(
       };
     }
     case 'agent.message': {
-      const messageId = readRequiredString(raw, ['message_id', 'messageId', 'id'], 'message_id');
+      const messageId =
+        readOptionalString(raw, 'message_id', 'messageId', 'id') ??
+        (fallbackEventId !== undefined && fallbackEventId !== '' ? fallbackEventId : undefined) ??
+        (fallbackMessageId !== undefined && fallbackMessageId !== '' ? fallbackMessageId : undefined);
+      if (messageId === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field message_id');
+      }
       const roleRaw = readOptionalString(raw, 'role') ?? 'assistant';
       if (!VALID_ROLES.has(roleRaw)) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', `agent.message has invalid role: ${roleRaw}`);
       }
       const role = roleRaw as 'assistant' | 'user' | 'system';
-      const textRaw = typeof raw.text === 'string' ? raw.text : typeof raw.content === 'string' ? raw.content : undefined;
+      const textRaw = extractMessageText(raw);
       if (textRaw === undefined) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'agent.message missing text');
       }
@@ -388,6 +434,30 @@ export function parseExternalAgentStreamEvent(
         ...(usage !== undefined ? { usage } : {}),
       };
     }
+    case 'user.message': {
+      const messageId =
+        readOptionalString(raw, 'message_id', 'messageId', 'id') ??
+        (fallbackEventId !== undefined && fallbackEventId !== '' ? fallbackEventId : undefined) ??
+        (fallbackMessageId !== undefined && fallbackMessageId !== '' ? fallbackMessageId : undefined);
+      if (messageId === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field message_id');
+      }
+      const textRaw = extractMessageText(raw);
+      if (textRaw === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'user.message missing text');
+      }
+      const createdAt = readOptionalString(raw, 'created_at', 'createdAt');
+      return {
+        type: 'agent.message',
+        sessionId,
+        messageId,
+        role: 'user',
+        text: stripStealthControls(textRaw),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(eventId !== undefined ? { eventId } : {}),
+      };
+    }
     case 'session.status_idle': {
       const usage = readUsage(raw.usage);
       return {
@@ -399,9 +469,23 @@ export function parseExternalAgentStreamEvent(
       };
     }
     case 'session.error': {
-      const code = stripStealthControls(readOptionalString(raw, 'code', 'error_code') ?? 'EXTERNAL_AGENT_ERROR').slice(0, 128);
-      const message = stripStealthControls(readOptionalString(raw, 'message', 'error') ?? 'External agent session failed').slice(0, 500);
-      const retryable = typeof raw.retryable === 'boolean' ? raw.retryable : undefined;
+      const nestedError = isRecord(raw.error) ? raw.error : null;
+      const rawCode =
+        (nestedError !== null ? readOptionalString(nestedError, 'code', 'type') : undefined) ??
+        readOptionalString(raw, 'code', 'error_code') ??
+        'EXTERNAL_AGENT_ERROR';
+      const rawMessage =
+        (nestedError !== null ? readOptionalString(nestedError, 'message', 'type') : undefined) ??
+        readOptionalString(raw, 'message', 'error') ??
+        'External agent session failed';
+      const code = stripStealthControls(rawCode).slice(0, 128);
+      const message = stripStealthControls(rawMessage).slice(0, 500);
+      const retryable =
+        typeof raw.retryable === 'boolean'
+          ? raw.retryable
+          : nestedError !== null && typeof nestedError.retryable === 'boolean'
+            ? nestedError.retryable
+            : undefined;
       return {
         type: 'session.error',
         sessionId,
@@ -476,7 +560,7 @@ async function readHttpError(response: Response): Promise<ExternalAgentHttpError
       const parsed: unknown = JSON.parse(text);
       if (isRecord(parsed)) {
         const nested = isRecord(parsed.error) ? parsed.error : parsed;
-        const rawCode = readOptionalString(nested, 'code', 'error_code', 'error');
+        const rawCode = readOptionalString(nested, 'code', 'error_code', 'error', 'type');
         if (rawCode !== undefined) {
           const cleanCode = stripStealthControls(rawCode).trim().slice(0, 128);
           errorCode = cleanCode === '' ? null : cleanCode;
@@ -542,8 +626,11 @@ async function streamExternalAgentTurn(
   maxOutputBytes: number,
   signal: AbortSignal,
   onEvent: (event: ExternalAgentStreamEvent) => void,
+  fallbackSessionId?: string,
+  onSend?: () => void,
 ): Promise<{ usage: { inputTokens: number; outputTokens: number } }> {
   const token = await getToken();
+  if (!signal.aborted) onSend?.();
   const response = await fetchImpl(url, buildInit(token));
   if (!response.ok) {
     throw await readHttpError(response);
@@ -553,7 +640,7 @@ async function streamExternalAgentTurn(
   }
   let inputTokens = 0;
   let outputTokens = 0;
-  for await (const event of parseSseStream(response.body, maxOutputBytes, signal)) {
+  for await (const event of parseSseStream(response.body, maxOutputBytes, signal, fallbackSessionId)) {
     if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
       if (event.usage.inputTokens !== undefined) inputTokens = event.usage.inputTokens;
       if (event.usage.outputTokens !== undefined) outputTokens = event.usage.outputTokens;
@@ -567,11 +654,13 @@ async function* parseSseStream(
   body: ReadableStream<Uint8Array>,
   maxOutputBytes: number,
   signal?: AbortSignal,
+  fallbackSessionId?: string,
 ): AsyncIterable<ExternalAgentStreamEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let totalBytes = 0;
+  let frameSeq = 0;
   let eventName = '';
   let eventId = '';
   let dataLines: string[] = [];
@@ -604,7 +693,16 @@ async function* parseSseStream(
     } catch {
       throw new ExternalAgentStreamError('INVALID_JSON', 'External agent SSE frame contained invalid JSON');
     }
-    return parseStreamEventObject(parsed, currentEvent || undefined, currentId || undefined);
+    frameSeq += 1;
+    const frameRunId = isRecord(parsed) ? readOptionalString(parsed, 'run_id', 'runId') : undefined;
+    const frameSessionId = (isRecord(parsed) ? readOptionalString(parsed, 'session_id', 'sessionId') : undefined) ?? fallbackSessionId;
+    const fallbackMessageId =
+      frameRunId !== undefined
+        ? `msg_${frameRunId}_${frameSeq}`
+        : frameSessionId !== undefined
+          ? `msg_${frameSessionId}_${frameSeq}`
+          : `msg_${frameSeq}`;
+    return parseStreamEventObject(parsed, currentEvent || undefined, currentId || undefined, fallbackSessionId, fallbackMessageId);
   };
 
   const processLine = (rawLine: string): ExternalAgentStreamEvent | null => {
@@ -664,6 +762,28 @@ async function* parseSseStream(
     }
     reader.releaseLock();
   }
+}
+
+// The images of a turn, checked again at the door: only an inline image of an allowed type whose bytes are the ones the caller names, so no address of any kind is ever handed to the gateway to fetch.
+function requireImages(images: readonly ExternalAgentImageAttachment[]): readonly ExternalAgentImageAttachment[] {
+  if (images.length > EXTERNAL_AGENT_VISION_MAX_IMAGES) {
+    throw new ExternalAgentValidationError(`At most ${EXTERNAL_AGENT_VISION_MAX_IMAGES} images per message`, 'attachments');
+  }
+  for (const image of images) {
+    const prefix = `data:${image.mimeType};base64,`;
+    if (!EXTERNAL_AGENT_VISION_MIME_TYPES.includes(image.mimeType) || !image.mediaUrl.startsWith(prefix)) {
+      throw new ExternalAgentValidationError('An image must be an inline PNG, JPEG or WebP', 'attachments');
+    }
+    const encoded = image.mediaUrl.slice(prefix.length);
+    if (encoded.length > Math.ceil(EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES / 3) * 4) {
+      throw new ExternalAgentValidationError(`An image must be at most ${EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES} bytes`, 'attachments');
+    }
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.byteLength === 0 || bytes.byteLength !== image.sizeBytes || createHash('sha256').update(bytes).digest('hex') !== image.sha256) {
+      throw new ExternalAgentValidationError('An image does not match its size or sha256', 'attachments');
+    }
+  }
+  return images;
 }
 
 export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, deps: ExternalAgentHttpDeps = {}): ExternalAgentChatPort {
@@ -827,15 +947,16 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
     return readJsonObject(response, 'External agent endpoint');
   }
 
+  const visionEnabled = config.visionEnabled === true;
+
   return {
+    visionEnabled,
+
     async createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
       const scope = validateScope(input.scope);
-      const body = {
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
-      };
-      const raw = await requestJson('POST', `/v1/apps/agents/${agentSegment}/sessions`, scope, body, input.signal);
+      // DOS.AI App Chat API rejects non-empty createSession bodies (title is persisted locally in Ludy).
+      const raw = await requestJson('POST', `/v1/apps/agents/${agentSegment}/sessions`, scope, {}, input.signal);
       const sessionId = readRequiredString(raw, ['session_id', 'sessionId', 'id'], 'session_id');
       const agentId = readOptionalString(raw, 'agent_id', 'agentId') ?? input.agentId;
       const status = readOptionalString(raw, 'status') ?? 'active';
@@ -850,7 +971,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
     sendMessage(input: SendExternalAgentMessageInput): AsyncIterable<ExternalAgentStreamEvent> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
-      const sessionSegment = encodePathSegment(input.sessionId, 'sessionId');
+      const cleanSessionId = requireNonEmptyString(input.sessionId, 'sessionId');
+      const sessionSegment = encodePathSegment(cleanSessionId, 'sessionId');
       const scope = validateScope(input.scope);
       if (!EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE.test(input.idempotencyKey)) {
         throw new ExternalAgentValidationError(
@@ -858,13 +980,17 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
           'idempotencyKey',
         );
       }
-      const textBytes = Buffer.byteLength(input.text, 'utf8');
-      if (textBytes < 1 || textBytes > EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES) {
-        throw new ExternalAgentValidationError(
-          `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`,
-          'text',
-        );
+      const plainText = input.textWithoutImages ?? input.text;
+      for (const text of [input.text, plainText]) {
+        const textBytes = Buffer.byteLength(text, 'utf8');
+        if (textBytes < 1 || textBytes > EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES) {
+          throw new ExternalAgentValidationError(
+            `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`,
+            'text',
+          );
+        }
       }
+      const images = visionEnabled ? requireImages(input.attachments ?? []) : [];
 
       const url = `${gatewayUrl}/v1/apps/agents/${agentSegment}/sessions/${sessionSegment}/messages`;
       return (async function* () {
@@ -887,9 +1013,16 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
           fn?.();
         };
 
-        const runTurn = async () => {
-          const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
-          await metered('kernel.coworker_chat', () =>
+        const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
+        let imagesSent = false;
+        const attempt = async (withImages: boolean, idempotencyKey: string) => {
+          const content: unknown[] = [{ type: 'text', text: withImages ? input.text : plainText }];
+          if (withImages) {
+            for (const image of images) content.push({ type: 'image_url', image_url: { url: image.mediaUrl, detail: image.detail ?? 'auto' } });
+          }
+          // The images are what this turn is known to cost before it runs, so they are reserved, and settled when the turn is cut off.
+          const expected = withImages ? { inputTokens: images.length * EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE, outputTokens: 0 } : undefined;
+          await metered('kernel.coworker_chat', (sent) =>
             streamExternalAgentTurn(
               url,
               () => getAccessToken(scope, turnSignal),
@@ -899,9 +1032,9 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                   authorization: `Bearer ${token}`,
                   'content-type': 'application/json',
                   accept: 'text/event-stream',
-                  'idempotency-key': input.idempotencyKey,
+                  'idempotency-key': idempotencyKey,
                 },
-                body: JSON.stringify({ text: input.text }),
+                body: JSON.stringify({ type: 'user.message', content }),
                 redirect: 'error',
                 signal: turnSignal,
               }),
@@ -912,8 +1045,31 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                 queue.push(event);
                 wake();
               },
+              cleanSessionId,
+              withImages
+                ? () => {
+                    imagesSent = true;
+                    sent();
+                  }
+                : undefined,
             ),
+            undefined,
+            expected,
           );
+        };
+
+        const runTurn = async () => {
+          if (images.length === 0) return attempt(false, input.idempotencyKey);
+          try {
+            await attempt(true, input.idempotencyKey);
+          } catch (error: unknown) {
+            // Only a refusal of the message itself: a sign-in that failed before it went out says nothing about the images.
+            const refused = imagesSent && error instanceof ExternalAgentHttpError && IMAGE_PART_REFUSALS.has(error.status);
+            if (!refused || turnSignal.aborted) throw error;
+            console.warn(`[external-agent] the gateway refused a message with images (HTTP ${error.status}); sending it as text`);
+            // Another body needs another key. It is derived from the caller's, so a retried turn is still sent once.
+            await attempt(false, `${createHash('sha256').update(input.idempotencyKey).digest('hex')}.text`);
+          }
         };
 
         const turnPromise = runTurn()
@@ -959,7 +1115,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
     async listEvents(input: ListExternalAgentEventsInput): Promise<ExternalAgentEventPage> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
-      const sessionSegment = encodePathSegment(input.sessionId, 'sessionId');
+      const cleanSessionId = requireNonEmptyString(input.sessionId, 'sessionId');
+      const sessionSegment = encodePathSegment(cleanSessionId, 'sessionId');
       const scope = validateScope(input.scope);
       const query = new URLSearchParams();
       if (input.cursor !== undefined && input.cursor !== '') query.set('cursor', input.cursor);
@@ -972,8 +1129,10 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
       const qs = query.toString();
       const path = `/v1/apps/agents/${agentSegment}/sessions/${sessionSegment}/events${qs === '' ? '' : `?${qs}`}`;
       const raw = await requestJson('GET', path, scope, undefined, input.signal);
-      const rawEvents = Array.isArray(raw.events) ? raw.events : [];
-      const events = rawEvents.map((item) => parseStreamEventObject(item));
+      const rawEvents = Array.isArray(raw.events) ? raw.events : Array.isArray(raw.data) ? raw.data : [];
+      const events = rawEvents.map((item, idx) =>
+        parseStreamEventObject(item, undefined, undefined, cleanSessionId, `hist_${idx}`),
+      );
       const nextCursor = readOptionalString(raw, 'next_cursor', 'nextCursor') ?? null;
       return { events, nextCursor };
     },
@@ -1002,14 +1161,12 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
   };
 }
 
-// --- Org provisioning (#7278, #5673) ---
-// The provisioning side of the same gateway: a registered app creates and ends the default assistant ("vy", Ludy's `gm` coworker) of one of its orgs, server to server.
+// --- Org provisioning (#7278, #7289, #5673) ---
+// The provisioning side of the same gateway: a registered app creates and ends the coworkers of one of its orgs (`gm` -> `vy`, `finance` -> `ly`, `sales` -> `dy`, `marketing` -> `uy`), server to server.
 // It uses the same client assertion as chat, with `scope=agents:provision` and no grant, which the gateway answers with a short-lived provisioning token that chat routes refuse
 // (and the reverse). The routes are `POST/GET /v1/apps/orgs/{org_ref}/agents` and `DELETE /v1/apps/orgs/{org_ref}/agents/{agent_id}`; a create is idempotent on the gateway's side
-// (one live record per app, org and role), so a retry never makes a second agent. v1 provisions one role, so only the `gm` coworker is sent; any other key is refused here, with no call.
+// (one live record per app, org and role), so a retry never makes a second agent. Any unmapped coworker key (for example `system`) is refused here, with no call.
 const PROVISION_SCOPE = 'agents:provision';
-const PROVISION_ROLE = 'vy';
-const PROVISIONABLE_COWORKER_KEY = 'gm';
 const PROVISION_NAME_MAX_CHARS = 64;
 const PROVISION_EXTERNAL_ID_MAX_CHARS = 128;
 
@@ -1034,11 +1191,14 @@ function readOptionalProvisionId(record: Record<string, unknown>, keys: readonly
 }
 
 function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
+  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   const agentId = readOptionalProvisionId(raw, ['agent_id', 'agentId'], 'agent_id');
   if (agentId === undefined) {
+    if (status === 'pending') {
+      throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+    }
     throw new ExternalAgentHttpError(502, 'Provisioning endpoint response missing agent_id', { retryable: false });
   }
-  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   // A pending or gone agent has no active grant to wire; omit any grant_id in those states.
   const grantId = status === 'pending' || status === 'gone' ? undefined : readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id');
   return { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
@@ -1135,19 +1295,21 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return readJsonObject(response, 'Provisioning endpoint');
   }
 
-  function requireGm(coworkerKey: string): void {
-    if (coworkerKey !== PROVISIONABLE_COWORKER_KEY) {
-      throw new ExternalAgentValidationError(`The gateway provisions only the ${PROVISIONABLE_COWORKER_KEY} coworker, not ${coworkerKey}`, 'coworkerKey');
+  function resolveProvisionRole(coworkerKey: string): GatewayProvisionRole {
+    const role = gatewayRoleForCoworkerKey(coworkerKey);
+    if (role === null) {
+      throw new ExternalAgentValidationError(`The gateway does not provision coworker ${coworkerKey}`, 'coworkerKey');
     }
+    return role;
   }
 
-  async function ensureAgent(orgId: string, displayName: string | undefined, signal?: AbortSignal): Promise<ProvisionedAgent> {
+  async function ensureAgent(orgId: string, role: GatewayProvisionRole, displayName: string | undefined, signal?: AbortSignal): Promise<ProvisionedAgent> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const name = displayName?.trim();
     if (name !== undefined && (name === '' || [...name].length > PROVISION_NAME_MAX_CHARS || hasAsciiControlChars(name))) {
       throw new ExternalAgentValidationError(`displayName must be 1 to ${PROVISION_NAME_MAX_CHARS} characters without control characters`, 'displayName');
     }
-    const raw = await request('POST', `/v1/apps/orgs/${orgSegment}/agents`, { role: PROVISION_ROLE, ...(name !== undefined ? { name } : {}) }, signal);
+    const raw = await request('POST', `/v1/apps/orgs/${orgSegment}/agents`, { role, ...(name !== undefined ? { name } : {}) }, signal);
     return readProvisionedAgent(raw ?? {});
   }
 
@@ -1158,7 +1320,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
   //   - `provisioning`: agent exists with an `agent_id` and container is booting; treated as live so DELETE can target it (gateway answers 409 operation_in_progress if busy);
   //   - `running` (and other live states): live agent with an `agent_id`;
   //   - `gone`: destroyed outside this API.
-  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
+  async function findAgent(orgId: string, role: GatewayProvisionRole, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
     const data = Array.isArray(raw?.data) ? raw.data : [];
@@ -1166,7 +1328,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     let pending = false;
     const gone = new Set<string>();
     for (const item of data) {
-      if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
+      if (!isRecord(item) || readOptionalString(item, 'role') !== role) continue;
       const status = readOptionalString(item, 'status') ?? 'provisioning';
       if (status === 'pending') {
         pending = true;
@@ -1184,50 +1346,58 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return { live, pending, gone, partial };
   }
 
+  async function removeAgent(orgId: string, role: GatewayProvisionRole, storedAgentId: string | undefined, signal?: AbortSignal): Promise<string | null> {
+    // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org and role is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
+    const found = await findAgent(orgId, role, signal);
+    // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
+    if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+    const agentId = found.live?.agentId ?? null;
+    if (agentId !== null) {
+      const orgSegment = encodePathSegment(orgId, 'orgId');
+      await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, signal, 404);
+      // When the org has both a live agent and a pending agent (L2, #7295), end the live one now and keep the removal open so the pending agent is not orphaned once it finishes creating.
+      if (found.pending) {
+        throw new ExternalAgentHttpError(409, 'The org still has a pending agent being provisioned', { errorCode: 'agent_pending', retryable: true });
+      }
+      // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
+      // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
+      if (storedAgentId && storedAgentId !== agentId && (found.partial || !found.gone.has(storedAgentId))) {
+        throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
+      }
+      return agentId;
+    }
+    // No live agent in the list. A partial page proves nothing (even without a stored agent id), and when the caller holds an agent id for the org (used here only to compare, never sent),
+    // absence is not proof that the agent is gone: the row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
+    if (found.partial) {
+      throw new ExternalAgentHttpError(409, 'The gateway lists only part of the org agents', { errorCode: 'agent_list_incomplete', retryable: true });
+    }
+    if (storedAgentId && !found.gone.has(storedAgentId)) {
+      throw new ExternalAgentHttpError(409, 'The gateway does not list the org agent as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    }
+    return null;
+  }
+
   return {
     async provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult> {
-      requireGm(input.coworkerKey);
-      const agent = await ensureAgent(input.orgId, input.displayName, input.signal);
+      const role = resolveProvisionRole(input.coworkerKey);
+      const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
       // Prefer the active grant_id returned by the gateway (#7289); fall back to any caller-supplied grantId or null when omitted.
       return { externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.grantId ?? null, status: 'active' };
     },
 
     async setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult> {
-      requireGm(input.coworkerKey);
+      const role = resolveProvisionRole(input.coworkerKey);
       const base = { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status };
       if (input.status === 'active') {
-        const agent = await ensureAgent(input.orgId, undefined, input.signal);
+        const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
         return { ...base, externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.externalGrantId ?? null };
       }
       if (input.status === 'suspended') {
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
         return { ...base, externalAgentId: input.externalAgentId ?? null, externalGrantId: input.externalGrantId ?? null };
       }
-      // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
-      const found = await findAgent(input.orgId, input.signal);
-      // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
-      if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
-      const agentId = found.live?.agentId ?? null;
-      if (agentId !== null) {
-        const orgSegment = encodePathSegment(input.orgId, 'orgId');
-        await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
-        // When the org has both a live agent and a pending agent (L2, #7295), end the live one now and keep the removal open so the pending agent is not orphaned once it finishes creating.
-        if (found.pending) {
-          throw new ExternalAgentHttpError(409, 'The org still has a pending agent being provisioned', { errorCode: 'agent_pending', retryable: true });
-        }
-        // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
-        // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
-        if (input.externalAgentId && input.externalAgentId !== agentId && (found.partial || !found.gone.has(input.externalAgentId))) {
-          throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
-        }
-        return { ...base, externalAgentId: null, externalGrantId: null };
-      }
-      // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of
-      // the org's agents or filtered, and clearing the only reference to a running, billed agent would forget it. The row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
-      if (input.externalAgentId && (found.partial || !found.gone.has(input.externalAgentId))) {
-        throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
-      }
-      return { ...base, externalAgentId: null, externalGrantId: null };
+      const removedAgentId = await removeAgent(input.orgId, role, input.externalAgentId, input.signal);
+      return { ...base, externalAgentId: null, externalGrantId: null, ...(removedAgentId !== null ? { removedAgentId } : {}) };
     },
 
     close(): void {

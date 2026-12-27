@@ -43,6 +43,7 @@ import {
   type HrSelfHubAiPorts,
 } from '../src/hr-self-hub-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 // Every shipped payroll rule starts as `commentary` until accountant #61 confirms it (#2535);
@@ -95,9 +96,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
   });
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -128,9 +127,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   async function setupOrg() {

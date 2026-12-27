@@ -34,6 +34,11 @@ describe('the number of a feed account', () => {
     expect(feedAccountNumber('', 'sepay-acct-5550006666', 'bank_sepay')).toBeNull();
     // A row from before the column existed, on a provider with an opaque id: no number, the digits of the id are never read.
     expect(feedAccountNumber(null, '5d3c8a1e-0000-4000-8000-1234567890ab', 'bank_sepay')).toBeNull();
+    // Wise's profile and balance ids are digits that would pass for a number; they never are one.
+    for (const stored of [null, '']) {
+      expect(feedAccountNumber(stored, '12345678:87654321:USD', 'bank_wise')).toBeNull();
+      expect(feedAccountNumber(stored, 'balance:USD', 'bank_stripe')).toBeNull();
+    }
   });
 });
 

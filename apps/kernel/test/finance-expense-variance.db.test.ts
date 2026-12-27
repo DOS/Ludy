@@ -14,6 +14,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { FinanceExpenseVariance, FinanceOverview } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
 
@@ -153,7 +154,7 @@ suite('expense variance of the Kế toán Tổng quan (#4392)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
-    appPool = new pg.Pool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     kyselyPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     const db = createDb(kyselyPool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
@@ -218,10 +219,7 @@ suite('expense variance of the Kế toán Tổng quan (#4392)', () => {
     await appPool?.end();
     await kyselyPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('flags the lines that moved on a TT133 entity, largest change first, and leaves out revenue and the closing entry', async () => {

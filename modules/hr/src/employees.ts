@@ -182,10 +182,20 @@ type EmploymentTermsInput = Omit<HrEmploymentTerms, 'payFunction' | 'payBasis' |
   taxResident?: boolean | undefined;
 };
 
+const VN_ONLY_CONTRACT_ERROR_CODES = new Set<string>([
+  'probation_exceeds_cap',
+  'probation_wage_below_85_percent',
+  'unknown_probation_role_tier',
+  'fixed_term_exceeds_36_months',
+  'must_convert_to_indefinite',
+  'oral_contract_not_allowed',
+  'probation_not_allowed_under_one_month',
+]);
+
 export function prepareEmploymentTerms(
   terms: EmploymentTermsInput,
   defaultPayFunction: HrPayFunction = 'admin',
-  options?: { contractAnchorStart?: string },
+  options?: { contractAnchorStart?: string; isGlobalPack?: boolean },
 ): PreparedEmploymentRow {
   const payBasis = terms.payBasis ?? 'monthly';
   const hourlyRate = terms.hourlyRate ?? null;
@@ -239,7 +249,9 @@ export function prepareEmploymentTerms(
           }
         : null,
     });
-    const errorFindings = check.findings.filter((f) => f.severity === 'error');
+    const errorFindings = check.findings.filter(
+      (f) => f.severity === 'error' && (!options?.isGlobalPack || !VN_ONLY_CONTRACT_ERROR_CODES.has(f.code)),
+    );
     if (
       options?.contractAnchorStart !== undefined &&
       contractEndOn !== null &&
@@ -1053,7 +1065,7 @@ export const employeeErase = defineCommand({
   access: OWNERS,
   target: targetOf,
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'home_location_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'home_location_id', 'manager_employee_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
@@ -1103,6 +1115,16 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_lifecycle_change', [
+      'status',
+      'previous_job_title',
+      'new_job_title',
+      'note',
+      'decision_note',
+      'cancelled_by',
+      'cancelled_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_document', ['erased_at', 'status', 'title', 'file_id', 'issuer', 'notes', 'updated_at']),
@@ -1376,11 +1398,52 @@ export const employeeErase = defineCommand({
       .where('status', '=', 'preview')
       .returning('id')
       .execute();
+    const cancelledLifecycleChanges = await ctx.trx
+      .updateTable('ludy_hr.employee_lifecycle_change')
+      .set({
+        status: 'cancelled',
+        cancelled_by: actorUserId,
+        cancelled_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', 'in', ['pending_approval', 'scheduled'])
+      .returning('id')
+      .execute();
+    const clearedDirectReportManagers = await ctx.trx
+      .updateTable('ludy_hr.payroll_employee')
+      .set({ manager_employee_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('manager_employee_id', '=', input.employeeId)
+      .returning('id')
+      .execute();
     await ctx.trx
       .updateTable('ludy_hr.payroll_employee')
-      .set({ display_name: HR_ERASED_NAME, address: null, phone: null, emergency_contact: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, home_location_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
+      .set({ display_name: HR_ERASED_NAME, address: null, phone: null, emergency_contact: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, home_location_id: null, manager_employee_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.employeeId)
+      .execute();
+    const erasedLifecycleChanges = await ctx.trx
+      .updateTable('ludy_hr.employee_lifecycle_change')
+      .set({
+        previous_job_title: null,
+        new_job_title: null,
+        note: sql<string | null>`CASE WHEN note IS NOT NULL THEN '[erased]' ELSE NULL END`,
+        decision_note: sql<string | null>`CASE WHEN decision_note IS NOT NULL THEN '[erased]' ELSE NULL END`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('previous_job_title', 'is not', null),
+          eb('new_job_title', 'is not', null),
+          eb.and([eb('note', 'is not', null), eb('note', '!=', '[erased]')]),
+          eb.and([eb('decision_note', 'is not', null), eb('decision_note', '!=', '[erased]')]),
+        ]),
+      )
+      .returning('id')
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.leave_request')
@@ -2064,6 +2127,9 @@ export const employeeErase = defineCommand({
       cancelledAttendanceCorrections: cancelledAttendanceCorrections.length,
       cancelledProfileChanges: cancelledProfileChanges.length,
       cancelledEmploymentLetters: cancelledEmploymentLetters.length,
+      cancelledLifecycleChanges: cancelledLifecycleChanges.length,
+      clearedDirectReportManagers: clearedDirectReportManagers.length,
+      erasedLifecycleChanges: erasedLifecycleChanges.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
       erasedAttendanceCorrections: erasedAttendanceCorrections.length,
       erasedCompOffEntries: erasedCompOffEntries.length,
@@ -2138,6 +2204,7 @@ export const employeeErase = defineCommand({
         'attached meeting minutes copies',
         'profile change requests',
         'employment letter notes',
+        'job and pay change notes and titles',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

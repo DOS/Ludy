@@ -286,20 +286,23 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('motion-reduce:transition-none');
     expect(viHtml).toContain('@container/tingee-settings');
-    expect(viHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
-    expect(viHtml).toContain(viMessages.tingeeCollection.copy);
+    expect(viHtml).not.toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
     expect(viHtml).not.toContain('Hỏi Ly');
 
-    // Even when live Tingee is not offered (defaulting mode to sandbox), the live Tingee webhook
-    // section must still point to /tingee/webhook/ and never /sandbox/webhook/.
-    const sandboxDefaultHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered={false} />, 'vi');
-    expect(sandboxDefaultHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
-    expect(sandboxDefaultHtml).not.toContain(`/api/payment-collection/sandbox/webhook/${ORG_ID}`);
+    // When a live bank_tingee connection is active, the owner sees the per-connection hookKey webhook section
+    // (never leaking orgId or /sandbox/webhook/).
+    state.qc.setQueryData(['bankFeeds', 'connections', null], [
+      { id: '0195a1b2-c3d4-7000-8000-000000000099', provider: 'bank_tingee', displayName: 'Tingee Live', status: 'active' },
+    ]);
+    const connectedHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'vi');
+    expect(connectedHtml).toContain('data-testid="tingee-webhook-section"');
+    expect(connectedHtml).not.toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
+    expect(connectedHtml).not.toContain(`/api/payment-collection/sandbox/webhook/${ORG_ID}`);
 
     const enHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'en');
     expect(enHtml).toContain(en.tingeeCollection.settings.title.replaceAll('&', '&amp;'));
     expect(enHtml).toContain(en.tingeeCollection.settings.probeButton);
-    expect(enHtml).toContain(en.tingeeCollection.copy);
+    expect(enHtml).toContain('data-testid="tingee-webhook-section"');
     expect(enHtml).not.toContain('Ask Ly');
 
     const viewerHtml = renderStatic(<TingeeCollectionCard role="viewer" tingeeOffered />, 'vi');

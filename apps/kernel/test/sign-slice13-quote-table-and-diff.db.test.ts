@@ -577,6 +577,18 @@ suite('eSign Slice 13a: quote table instantiate, CRM prefill, and redline diff (
       input: { templateId: tplA.templateId, crmQuoteId: usdSent.quote.id },
       meter: noMeter,
     });
+    // A draft discounted above the org's threshold (#11936) fills no template for a member until it is approved; an owner fills one.
+    await rt.execute('crm.quote_setting.set', { validDays: 14, defaultVat: '10%', defaultTerms: null, discountApprovalThresholdPct: '10' }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const held = await rt.execute<Quote>(
+      'crm.quote.save',
+      { dealId: deal.id, lines: [{ kind: 'item', description: 'Gói năm', unit: 'gói', quantity: '1', unitPrice: '1000000', discountPercent: '40', vatRate: '8%' }] },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    const prefillHeld = (userId: string) =>
+      prefillSignTemplateVariables({ ai: aiOffPort, runtime: rt, orgId: orgA.orgId, actor: asUser(userId), input: { templateId: tplA.templateId, crmQuoteId: held.id }, meter: noMeter });
+    await expect(prefillHeld(orgA.member)).rejects.toMatchObject({ code: 'QUOTE_DISCOUNT_APPROVAL_REQUIRED' });
+    expect((await prefillHeld(orgA.owner)).quoteItems).toHaveLength(1);
+
     expect(usdQuotePrefill.quoteTotals).toEqual({
       subtotal: '31.50',
       vatAmount: '0.00',

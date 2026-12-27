@@ -40,6 +40,7 @@ import {
   rejectInboxProposal,
 } from './actions.ts';
 import type { CachedApprovalSummary, CachedCoworkerDirectory } from './cache.ts';
+import { buildEngageProposalCardView } from './engage-format.ts';
 import {
   bookedInvoiceCurrency,
   buildWebUrl,
@@ -309,7 +310,10 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const journalVoucherPayload = inboxDetail?.journalVoucher ?? null;
   const reversalPayload = inboxDetail?.reversal ?? null;
   const supplierPaymentPayload = inboxDetail?.supplierPayment ?? null;
-  const engagePayload = inboxDetail?.engage ?? null;
+  const engageCard = useMemo(
+    () => buildEngageProposalCardView(inboxDetail, { locale, t }),
+    [inboxDetail, locale],
+  );
   const einvoiceDetail = einvoiceRefused ? null : (einvoiceQuery.data ?? null);
   const einvoiceCard = einvoiceDetail
     ? buildEinvoiceIssueCardView(einvoiceDetail, {
@@ -382,6 +386,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
 
   async function onApproveInbox() {
     if (!inboxDetail) return;
+    if (inboxGuards.hasEngageBlockingFlag) return;
     if (inboxGuards.needsFailedAck && !acceptFailedChecks) {
       setFeedback({ tone: 'warn', text: t('approvals.outcome.checksAckRequired') });
       return;
@@ -1149,22 +1154,80 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
           </Banner>
         ))}
 
-        {engagePayload ? (
-          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+        {engageCard ? (
+          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 }]}>
             <Text style={[styles.meta, { color: palette.muted }]}>
-              {`${t('approvals.detail.engageCommand')}: ${engagePayload.command}`}
+              {t('approvals.engage.sectionTitle')}
             </Text>
-            {engagePayload.about.map((item, idx) => (
-              <Text key={`${item.label}-${idx}`} style={[styles.meta, { color: palette.text }]}>
-                {`${item.label}: ${item.value}`}
-              </Text>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>{engageCard.kindLabel}</Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>{engageCard.noticeText}</Text>
+
+            {engageCard.warnings.map((warn) => (
+              <Banner
+                key={warn.id}
+                tone={warn.severity === 'danger' ? 'danger' : 'warn'}
+                accessibilityRole={warn.severity === 'danger' ? 'alert' : 'summary'}
+              >
+                <Body tone={warn.severity === 'danger' ? 'danger' : 'warning'}>{warn.text}</Body>
+              </Banner>
             ))}
-            {engagePayload.fields.map((field) => (
-              <View key={field.key} style={{ marginTop: 4 }}>
-                <Text style={[styles.meta, { color: palette.muted }]}>{field.key}</Text>
-                <Body>{field.value}</Body>
+
+            {engageCard.aboutRows.length > 0 ? (
+              <View
+                style={{
+                  gap: 6,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                  borderRadius: 10,
+                  padding: 10,
+                  backgroundColor: palette.background,
+                }}
+              >
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {t('approvals.engage.aboutHeading')}
+                </Text>
+                {engageCard.aboutRows.map((row, idx) => (
+                  <View key={`${row.key}-${idx}`} style={{ gap: 2 }}>
+                    <Text style={[styles.meta, { color: palette.muted }]}>{row.label}</Text>
+                    <Text style={[styles.body, { color: palette.text }]}>{row.value}</Text>
+                  </View>
+                ))}
               </View>
-            ))}
+            ) : null}
+
+            {engageCard.fieldRows.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {t('approvals.engage.fieldsHeading')}
+                </Text>
+                {engageCard.fieldRows.map((field) => (
+                  <View key={field.key} style={{ gap: 4 }}>
+                    <Text style={[styles.meta, { color: palette.muted }]}>{field.label}</Text>
+                    {field.long ? (
+                      <View
+                        style={{
+                          borderWidth: 1,
+                          borderColor: palette.border,
+                          borderRadius: 10,
+                          padding: 10,
+                          backgroundColor: palette.background,
+                        }}
+                      >
+                        <Body>{field.value}</Body>
+                      </View>
+                    ) : (
+                      <Body>{field.value}</Body>
+                    )}
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            <Banner tone={inboxDetail?.status === 'pending' ? 'warn' : 'info'}>
+              <Body tone={inboxDetail?.status === 'pending' ? 'warning' : 'muted'}>
+                {engageCard.statusNotice}
+              </Body>
+            </Banner>
           </View>
         ) : null}
 
@@ -1423,6 +1486,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
             {inboxDetail.canApprove &&
             inboxGuards.payloadReady &&
             !inboxGuards.hasBlockingChecks &&
+            !inboxGuards.hasEngageBlockingFlag &&
             !inboxGuards.hasUnclassifiedLines &&
             !inboxGuards.missingForeignRate ? (
               <PrimaryButton

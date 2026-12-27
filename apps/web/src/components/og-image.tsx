@@ -36,11 +36,11 @@ const COPY = {
     aiLive: 'AI: Đang bật',
     vyRole: 'Tổng quản AI · Điều phối cả đội',
     coworkers: [
-      { code: 'Ly', color: '#5D2BFF', role: 'Tài chính & Nhân sự' },
+      { code: 'Ly', color: '#5D2BFF', role: 'Finance & HRM' },
       { code: 'Dy', color: '#0B7A56', role: 'CRM · CSKH & Bán hàng' },
       { code: 'Uy', color: '#5D2BFF', role: 'Marketing · MXH & Ads' },
     ],
-    trustBar: '5 quy tắc cố định · Duyệt 2 lớp (2FA)',
+    trustBar: 'Kiểm chứng từ 5 bước · Bạn duyệt mới ghi sổ',
   },
   en: {
     defaultBadge: 'AI-first Business OS',

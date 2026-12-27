@@ -70,6 +70,24 @@ import {
   type OpenActionsGroupMode,
   type OpenActionsListEntry,
 } from './open-actions-filters.ts';
+import { toggleMobileActionTaskStatus } from './today-checklist-actions.ts';
+import {
+  getRegisteredTodayChecklistCache,
+  type CachedTodayChecklistSnapshot,
+} from './today-checklist-cache.ts';
+import {
+  computeLiveOpenActionsOverdueCount,
+  getTodayChecklistCopy,
+  isActionRowMine,
+  mergeRetainedCompletedRows,
+  nextOptimisticTaskStatusMap,
+  reconcileOptimisticCompletedAfterFetch,
+  revertOptimisticTaskStatusMap,
+  isActionRowOptimisticallyDone,
+  type MobileActionTaskToggleStatus,
+  type OptimisticTaskStatusMap,
+  type RetainedCompletedRowsMap,
+} from './today-checklist-model.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 
 export interface OpenActionsViewProps {
@@ -386,12 +404,15 @@ function OpenActionCard(props: {
   isReadOnly: boolean;
   chartPositions: readonly ChartPosition[];
   acceptedLocally: boolean;
+  isCompleted: boolean;
   acceptBusy: boolean;
   dismissBusy: boolean;
+  toggleBusy: boolean;
   anyBusy: boolean;
   feedback: { tone: 'info' | 'danger'; text: string } | null;
   onAccept: (row: OpenActionItemRow, positionId: string | null) => void;
   onDismiss: (row: OpenActionItemRow) => void;
+  onToggleStatus: (row: OpenActionItemRow, nextStatus: MobileActionTaskToggleStatus) => void;
   onOpenMeeting: (meetingId: string) => void;
 }) {
   const {
@@ -401,15 +422,19 @@ function OpenActionCard(props: {
     isReadOnly,
     chartPositions,
     acceptedLocally,
+    isCompleted,
     acceptBusy,
     dismissBusy,
+    toggleBusy,
     anyBusy,
     feedback,
     onAccept,
     onDismiss,
+    onToggleStatus,
     onOpenMeeting,
   } = props;
   const palette = usePalette();
+  const checklistCopy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
   const state = useMemo(
     () => resolveOpenActionAcceptState(row, { role, chartPositions }),
     [row, role, chartPositions],
@@ -448,9 +473,13 @@ function OpenActionCard(props: {
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
       <View style={styles.actionsRow}>
-        {row.overdue ? <Badge label={t('meetings.openActions.overdueBadge')} tone="danger" /> : null}
+        {row.overdue && !isCompleted ? (
+          <Badge label={t('meetings.openActions.overdueBadge')} tone="danger" />
+        ) : null}
         {isAccepted ? (
-          row.taskHidden ? (
+          isCompleted ? (
+            <Badge label={checklistCopy.doneBadge} tone="success" />
+          ) : row.taskHidden ? (
             <Badge label={t('meetings.openActions.statusHidden')} tone="info" />
           ) : row.taskStatus ? (
             <Badge label={t(openActionTaskStatusLabelKey(row.taskStatus))} tone="success" />
@@ -576,6 +605,32 @@ function OpenActionCard(props: {
                 />
               ) : null}
             </View>
+          </View>
+        )
+      ) : !row.taskHidden ? (
+        role === 'viewer' ? (
+          <Body tone="muted">{t('meetings.detail.viewerReadOnly')}</Body>
+        ) : (
+          <View style={styles.actionsRow}>
+            {isCompleted ? (
+              <SecondaryButton
+                label={toggleBusy ? checklistCopy.reopeningButton : checklistCopy.reopenButton}
+                accessibilityLabel={checklistCopy.reopenA11y(titleText)}
+                accessibilityHint={isReadOnly ? checklistCopy.offlineMutationHint : undefined}
+                busy={toggleBusy}
+                disabled={isReadOnly || anyBusy}
+                onPress={() => onToggleStatus(row, 'todo')}
+              />
+            ) : (
+              <PrimaryButton
+                label={toggleBusy ? checklistCopy.completingButton : checklistCopy.completeButton}
+                accessibilityLabel={checklistCopy.completeA11y(titleText)}
+                accessibilityHint={isReadOnly ? checklistCopy.offlineMutationHint : undefined}
+                busy={toggleBusy}
+                disabled={isReadOnly || anyBusy}
+                onPress={() => onToggleStatus(row, 'done')}
+              />
+            )}
           </View>
         )
       ) : null}
@@ -767,8 +822,15 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>('flat');
 
-  const [actingItem, setActingItem] = useState<{ id: string; mode: 'accept' | 'dismiss' } | null>(null);
+  const [actingItem, setActingItem] = useState<{
+    id: string;
+    mode: 'accept' | 'dismiss' | 'toggle-status';
+  } | null>(null);
   const [acceptedIds, setAcceptedIds] = useState<Record<string, boolean>>({});
+  const [acceptedTaskIds, setAcceptedTaskIds] = useState<Record<string, string>>({});
+  const [optimisticStatuses, setOptimisticStatuses] = useState<OptimisticTaskStatusMap>({});
+  const [retainedCompletedRows, setRetainedCompletedRows] = useState<RetainedCompletedRowsMap>({});
+  const [cachedChecklist, setCachedChecklist] = useState<CachedTodayChecklistSnapshot | null>(null);
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
   const [bannerNotice, setBannerNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
@@ -786,6 +848,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const mountedRef = useRef(true);
   const actingItemRef = useRef<string | null>(null);
   const actingSeqRef = useRef(0);
+  const confirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
+  const lastToggleAtMsRef = useRef(0);
+  const activeFilterKey = `${ownerScope}:${overdueOnly ? '1' : '0'}:${debouncedQuery}:${selectedPartyId ?? ''}:${selectedDealId ?? ''}:${selectedProjectId ?? ''}`;
+  const activeFilterKeyRef = useRef(activeFilterKey);
+  activeFilterKeyRef.current = activeFilterKey;
   const focusSeqRef = useRef(0);
   const focusBusyRef = useRef(false);
   const shareSeqRef = useRef(0);
@@ -840,6 +907,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     setGroupBy('flat');
     setActingItem(null);
     setAcceptedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setAcceptedTaskIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setOptimisticStatuses((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setRetainedCompletedRows((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    confirmedDroppedRef.current = new Set();
     setDismissedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setBannerNotice(null);
@@ -898,8 +969,35 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     scopeRef.current = currentScope;
     revokedKeyRef.current = null;
     setRevokedReason(null);
+    setCachedChecklist(null);
     wipeViewLocalState();
-  }, [currentScope, serverUrl, orgSlug, userId, wipeViewLocalState]);
+
+    let cancelled = false;
+    const checklistCache = getRegisteredTodayChecklistCache();
+    if (checklistCache && userId && role !== 'viewer') {
+      const checklistStartEpoch = checklistCache.epoch();
+      void checklistCache
+        .load(serverUrl, orgSlug, userId)
+        .then((snap) => {
+          if (
+            !cancelled &&
+            mountedRef.current &&
+            scopeRef.current === currentScope &&
+            checklistCache.epoch() === checklistStartEpoch
+          ) {
+            setCachedChecklist(snap);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && mountedRef.current && scopeRef.current === currentScope) {
+            setCachedChecklist(null);
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentScope, serverUrl, orgSlug, userId, role, wipeViewLocalState]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -907,13 +1005,23 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       setSessionTick((n) => n + 1);
       revokedKeyRef.current = null;
       setRevokedReason(null);
+      const nextState = session.state();
+      const nextBoundUser = session.boundUserId();
+      const sameTenantActive =
+        nextState.status === 'active' &&
+        nextState.serverUrl === serverUrl &&
+        nextState.orgSlug === orgSlug &&
+        isOpenActionsBoundUser(nextBoundUser, userId);
       const stillValid = isOpenActionsSessionBound({
-        sessionState: session.state(),
-        boundUserId: session.boundUserId(),
+        sessionState: nextState,
+        boundUserId: nextBoundUser,
         serverUrl,
         orgSlug,
         userId,
       });
+      if (!sameTenantActive) {
+        setCachedChecklist(null);
+      }
       if (!stillValid) {
         wipeViewLocalState();
         purgeOpenActionsScopeQueries(qcRef.current, { serverUrl, orgSlug });
@@ -922,9 +1030,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     });
   }, [serverUrl, orgSlug, userId, wipeViewLocalState]);
 
-  // Clear stale on-demand focus picks whenever query filters change so picks never outlive their filter scope.
+  // Clear stale on-demand focus picks and retained completed rows whenever query filters change so neither outlives its filter scope.
   useEffect(() => {
     resetFocusState();
+    setRetainedCompletedRows((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    confirmedDroppedRef.current = new Set();
   }, [ownerScope, overdueOnly, debouncedQuery, selectedPartyId, selectedDealId, selectedProjectId, resetFocusState]);
 
   function isActiveBoundSession(): boolean {
@@ -967,6 +1077,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
   function clearRevokedScopeCacheAndQueries(): void {
     void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
+    void Promise.resolve(
+      getRegisteredTodayChecklistCache()?.clearScope({ serverUrl, orgSlug, userId }),
+    ).catch(() => undefined);
+    setCachedChecklist(null);
     purgeOpenActionsScopeQueries(qc, { serverUrl, orgSlug });
     onAllCountChangeRef.current?.(null);
   }
@@ -1013,6 +1127,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const checklistCache = getRegisteredTodayChecklistCache();
+      const checklistStartEpoch = checklistCache?.epoch();
       const activeScope = currentScope;
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
         throw createStaleSessionError();
@@ -1048,6 +1164,40 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         });
       }
 
+      const isUnfilteredFirstPage =
+        pageParam === 0 &&
+        ownerScope === 'all' &&
+        !overdueOnly &&
+        debouncedQuery === '' &&
+        selectedPartyId === null &&
+        selectedDealId === null &&
+        selectedProjectId === null;
+      if (isUnfilteredFirstPage && checklistCache && userId) {
+        void checklistCache
+          .upsertOpenActions({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            rows: outcome.value.result.rows,
+            totalOpen: outcome.value.result.totalOpen,
+            overdueCount: outcome.value.result.overdueCount,
+            ...(checklistStartEpoch !== undefined ? { expectedEpoch: checklistStartEpoch } : {}),
+            signal,
+            isSessionStillActive: () => isActiveBoundSession(),
+          })
+          .then((saved) => {
+            if (
+              saved &&
+              isSameTenantEpoch(activeScope, startEpoch) &&
+              (checklistStartEpoch === undefined || checklistCache.epoch() === checklistStartEpoch)
+            ) {
+              setCachedChecklist(saved);
+            }
+          })
+          .catch(() => undefined);
+      }
+
       return outcome.value;
     },
     getNextPageParam: (lastPage, allPages) => {
@@ -1076,8 +1226,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       if (revokedKeyRef.current !== key) {
         revokedKeyRef.current = key;
         setRevokedReason(err.reason);
+        setCachedChecklist(null);
         wipeViewLocalState();
         void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
+        void Promise.resolve(
+          getRegisteredTodayChecklistCache()?.clearScope({ serverUrl, orgSlug, userId }),
+        ).catch(() => undefined);
         clearRevokedMeetingsQueries(qc, {
           serverUrl,
           orgSlug,
@@ -1268,6 +1422,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       if (isSameTenantEpoch(activeScope, startEpoch)) {
         resetFocusState();
         setAcceptedIds((prev) => ({ ...prev, [row.id]: true }));
+        setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.value.taskId }));
         setItemFeedback((prev) => ({
           ...prev,
           [row.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
@@ -1290,6 +1445,169 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       }
 
       await invalidateRowQueries(row.meetingId);
+    } finally {
+      if (actingSeqRef.current === seq && actingItemRef.current === row.id) {
+        actingItemRef.current = null;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setActingItem(null);
+        }
+      }
+    }
+  }
+
+  async function handleToggleTaskStatus(
+    row: OpenActionItemRow,
+    nextStatus: MobileActionTaskToggleStatus,
+  ) {
+    const isAcceptedRow = row.assigned || Boolean(acceptedIds[row.id]);
+    if (
+      !mountedRef.current ||
+      actingItemRef.current !== null ||
+      isReadOnly ||
+      isOffline ||
+      isModuleDisabled ||
+      isForbidden ||
+      role === 'viewer' ||
+      !isAcceptedRow ||
+      row.taskHidden === true
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++actingSeqRef.current;
+    const filterKeyAtStart = activeFilterKeyRef.current;
+    actingItemRef.current = row.id;
+    setActingItem({ id: row.id, mode: 'toggle-status' });
+    setBannerNotice(null);
+    setItemFeedback((prev) => {
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+
+    const previousOptimistic = Object.hasOwn(optimisticStatuses, row.id)
+      ? optimisticStatuses[row.id]
+      : undefined;
+    setOptimisticStatuses((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
+
+    const localTaskId = acceptedTaskIds[row.id];
+    const rowWithTaskId: OpenActionItemRow & { taskId?: string | null } = localTaskId
+      ? { ...row, assigned: true, taskId: localTaskId }
+      : isAcceptedRow && !row.assigned
+        ? { ...row, assigned: true }
+        : row;
+    const checklistCopy = getTodayChecklistCopy(locale);
+
+    try {
+      const outcome = await toggleMobileActionTaskStatus({
+        client,
+        isOffline: isReadOnly || isOffline,
+        role,
+        row: rowWithTaskId,
+        nextStatus,
+        isStillValid: () =>
+          actingSeqRef.current === seq &&
+          isSameTenantSessionEpoch(startEpoch) &&
+          scopeRef.current === activeScope,
+        onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
+      });
+
+      if (!isSameTenantSessionEpoch(startEpoch) || scopeRef.current !== activeScope) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (!mountedRef.current) {
+          return;
+        }
+        setOptimisticStatuses((prev) =>
+          revertOptimisticTaskStatusMap(prev, row.id, previousOptimistic),
+        );
+        if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+          revokedKeyRef.current = `${activeScope}:${outcome.reason}`;
+          setRevokedReason(outcome.reason);
+          wipeViewLocalState();
+          clearRevokedScopeCacheAndQueries();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        const retryAfter = clampOpenActionsRetryAfterSeconds(outcome.retryAfterSeconds);
+        const errorText =
+          outcome.reason === 'rate-limited' && retryAfter !== null
+            ? t('meetings.detail.error.rateLimitedWait', { seconds: String(retryAfter) })
+            : outcome.reason === 'task-not-found'
+              ? checklistCopy.taskNotFoundError
+              : outcome.reason === 'task-hidden'
+                ? checklistCopy.taskHiddenError
+                : outcome.reason === 'offline'
+                  ? checklistCopy.offlineMutationHint
+                  : outcome.reason === 'viewer'
+                    ? checklistCopy.viewerMutationHint
+                    : outcome.reason === 'kernel-step-up' || outcome.reason === 'rate-limited'
+                      ? t(safeMeetingErrorKey(outcome.reason))
+                      : checklistCopy.updateFailedError;
+        setItemFeedback((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'danger', text: errorText },
+        }));
+        return;
+      }
+
+      if (nextStatus === 'done') {
+        const checklistCache = getRegisteredTodayChecklistCache();
+        if (checklistCache && userId) {
+          const checklistEpoch = checklistCache.epoch();
+          void checklistCache
+            .removeOpenAction({
+              serverUrl,
+              orgSlug,
+              userId,
+              itemId: row.id,
+              savedAt: Date.now(),
+              expectedEpoch: checklistEpoch,
+              isSessionStillActive: () => isActiveBoundSession(),
+            })
+            .then((saved) => {
+              if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                setCachedChecklist(saved);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      if (mountedRef.current) {
+        resetFocusState();
+        setOptimisticStatuses((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
+        setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.taskId }));
+        lastToggleAtMsRef.current = Date.now();
+        const nextDropped = new Set(confirmedDroppedRef.current);
+        nextDropped.delete(row.id);
+        confirmedDroppedRef.current = nextDropped;
+        if (nextStatus === 'done' && activeFilterKeyRef.current === filterKeyAtStart) {
+          setRetainedCompletedRows((prev) => ({
+            ...prev,
+            [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
+          }));
+        }
+        setItemFeedback((prev) => ({
+          ...prev,
+          [row.id]: {
+            tone: 'info',
+            text:
+              nextStatus === 'done'
+                ? checklistCopy.completedFeedback
+                : checklistCopy.reopenedFeedback,
+          },
+        }));
+      }
+
+      void invalidateRowQueries(row.meetingId);
+      if (userId) {
+        void qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug, userId] });
+      }
     } finally {
       if (actingSeqRef.current === seq && actingItemRef.current === row.id) {
         actingItemRef.current = null;
@@ -1374,6 +1692,26 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         resetFocusState();
         setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
         setBannerNotice({ tone: 'info', text: t('meetings.openActions.dismissedSuccess') });
+        const checklistCache = getRegisteredTodayChecklistCache();
+        if (checklistCache && userId) {
+          const checklistEpoch = checklistCache.epoch();
+          void checklistCache
+            .removeOpenAction({
+              serverUrl,
+              orgSlug,
+              userId,
+              itemId: row.id,
+              savedAt: Date.now(),
+              expectedEpoch: checklistEpoch,
+              isSessionStillActive: () => isActiveBoundSession(),
+            })
+            .then((saved) => {
+              if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                setCachedChecklist(saved);
+              }
+            })
+            .catch(() => undefined);
+        }
       }
 
       await invalidateRowQueries(row.meetingId);
@@ -1452,6 +1790,22 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     }
   }
 
+  const checklistCopy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
+  const currentSessionState = session.state();
+  const isSameTenantActiveForOfflineCache =
+    currentSessionState.status === 'active' &&
+    currentSessionState.serverUrl === serverUrl &&
+    currentSessionState.orgSlug === orgSlug &&
+    isOpenActionsBoundUser(session.boundUserId(), userId);
+  const hasOfflineCachedChecklist =
+    isOffline &&
+    !isViewer &&
+    !isModuleDisabled &&
+    !isForbidden &&
+    isSameTenantActiveForOfflineCache &&
+    cachedChecklist !== null &&
+    cachedChecklist.openActions.length > 0;
+
   const mergedRows = useMemo(
     () =>
       actionsQuery.data
@@ -1459,11 +1813,115 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         : [],
     [actionsQuery.data],
   );
+  useEffect(() => {
+    if (!actionsQuery.data || actionsQuery.isFetching) return;
+    if (actionsQuery.dataUpdatedAt < lastToggleAtMsRef.current) return;
+    const reconciled = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: optimisticStatuses,
+      retainedMap: retainedCompletedRows,
+      confirmedDroppedIds: confirmedDroppedRef.current,
+      fetchedRows: mergedRows,
+    });
+    if (!reconciled.changed) return;
+    confirmedDroppedRef.current = reconciled.confirmedDroppedIds;
+    if (reconciled.optimisticMap !== optimisticStatuses) {
+      setOptimisticStatuses(reconciled.optimisticMap);
+    }
+    if (reconciled.retainedMap !== retainedCompletedRows) {
+      setRetainedCompletedRows(reconciled.retainedMap);
+    }
+  }, [
+    actionsQuery.data,
+    actionsQuery.dataUpdatedAt,
+    actionsQuery.isFetching,
+    mergedRows,
+    optimisticStatuses,
+    retainedCompletedRows,
+  ]);
+  const offlineFilteredRows = useMemo(() => {
+    if (!hasOfflineCachedChecklist || !cachedChecklist) return [];
+    const queryLower = debouncedQuery.trim().toLowerCase();
+    return cachedChecklist.openActions.filter((row) => {
+      if (dismissedIds[row.id]) return false;
+      if (ownerScope === 'mine' && !isActionRowMine(row, userId)) return false;
+      if (ownerScope === 'unassigned' && (row.assigned || row.whoUserId !== null)) return false;
+      if (overdueOnly && !row.overdue) return false;
+      if (
+        selectedPartyId &&
+        !row.links.some((link) => link.kind === 'party' && link.id === selectedPartyId)
+      ) {
+        return false;
+      }
+      if (
+        selectedDealId &&
+        !row.links.some((link) => link.kind === 'deal' && link.id === selectedDealId)
+      ) {
+        return false;
+      }
+      if (
+        selectedProjectId &&
+        !row.links.some((link) => link.kind === 'project' && link.id === selectedProjectId)
+      ) {
+        return false;
+      }
+      if (queryLower.length > 0) {
+        const haystack = `${row.title} ${row.who} ${row.meetingTitle}`.toLowerCase();
+        if (!haystack.includes(queryLower)) return false;
+      }
+      return true;
+    });
+  }, [
+    hasOfflineCachedChecklist,
+    cachedChecklist,
+    dismissedIds,
+    ownerScope,
+    overdueOnly,
+    selectedPartyId,
+    selectedDealId,
+    selectedProjectId,
+    debouncedQuery,
+    userId,
+  ]);
+
   const visibleRows = useMemo(
-    () => mergedRows.filter((row) => !dismissedIds[row.id]),
-    [mergedRows, dismissedIds],
+    () =>
+      hasOfflineCachedChecklist
+        ? offlineFilteredRows
+        : mergeRetainedCompletedRows(mergedRows, retainedCompletedRows, optimisticStatuses).filter(
+            (row) => !dismissedIds[row.id],
+          ),
+    [
+      hasOfflineCachedChecklist,
+      offlineFilteredRows,
+      mergedRows,
+      retainedCompletedRows,
+      optimisticStatuses,
+      dismissedIds,
+    ],
   );
-  const blockedList = isViewer || isModuleDisabled || isForbidden || isOffline || !sessionBound;
+  const shareableOpenRows = useMemo(
+    () => visibleRows.filter((row) => !isActionRowOptimisticallyDone(row, optimisticStatuses)),
+    [visibleRows, optimisticStatuses],
+  );
+  const blockedList =
+    isViewer ||
+    isModuleDisabled ||
+    isForbidden ||
+    (isOffline && !hasOfflineCachedChecklist) ||
+    (!isOffline && !sessionBound);
+
+  const liveOverdueBadgeCount = useMemo(() => {
+    if (hasOfflineCachedChecklist && cachedChecklist) {
+      return cachedChecklist.openActions.filter((r) => r.overdue).length;
+    }
+    if (!firstPageResult) return 0;
+    return computeLiveOpenActionsOverdueCount({
+      serverOverdueCount: clampOpenActionsCount(firstPageResult.overdueCount),
+      fetchedRows: mergedRows,
+      dismissedIds,
+      optimisticMap: optimisticStatuses,
+    });
+  }, [hasOfflineCachedChecklist, cachedChecklist, firstPageResult, mergedRows, dismissedIds, optimisticStatuses]);
 
   const unassignedGroupLabel = t('meetings.openActions.unassignedGroupLabel');
   const listEntries = useMemo<OpenActionsListEntry[]>(
@@ -1529,13 +1987,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       isForbidden ||
       !isActiveBoundSession() ||
       actionsQuery.isFetching ||
-      refreshingRef.current
+      refreshingRef.current ||
+      actingItemRef.current !== null
     ) {
       return;
     }
     const seq = ++refreshSeqRef.current;
     refreshingRef.current = true;
     setBannerNotice(null);
+    confirmedDroppedRef.current = new Set();
+    setOptimisticStatuses({});
+    setRetainedCompletedRows({});
     try {
       void Promise.resolve(actionsQuery.refetch())
         .catch(() => undefined)
@@ -1672,14 +2134,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       sharingChecklistRef.current ||
       sharingChecklist ||
       blockedList ||
-      visibleRows.length === 0
+      shareableOpenRows.length === 0
     ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
     if (!isSameTenantSessionEpoch(startEpoch)) return;
     const text = formatOpenActionsChecklistForShare({
-      rows: visibleRows,
+      rows: shareableOpenRows,
       groupBy,
       locale,
     });
@@ -1774,7 +2236,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                     onPress={() => handleChangeScope('unassigned')}
                   />
                   <ChoiceChip
-                    label={t('meetings.openActions.filter.overdueOnly')}
+                    label={
+                      liveOverdueBadgeCount > 0
+                        ? `${t('meetings.openActions.filter.overdueOnly')} (${liveOverdueBadgeCount})`
+                        : t('meetings.openActions.filter.overdueOnly')
+                    }
                     selected={overdueOnly}
                     onPress={() => {
                       setBannerNotice(null);
@@ -1948,7 +2414,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                         disabled={focusBusy || actingItem !== null}
                         onPress={() => void handleRunOpenFocus()}
                       />
-                      {visibleRows.length > 0 ? (
+                      {shareableOpenRows.length > 0 ? (
                         <SecondaryButton
                           label={t('meetings.openActions.shareButton')}
                           busy={sharingChecklist}
@@ -2028,7 +2494,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
               </Banner>
             ) : isOffline ? (
               <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
-                <Body tone="warning">{t('meetings.openActions.offlineBanner')}</Body>
+                <Body tone="warning">
+                  {hasOfflineCachedChecklist
+                    ? checklistCopy.offlineOpenActionsBanner
+                    : t('meetings.openActions.offlineBanner')}
+                </Body>
               </Banner>
             ) : hasDisplayableQueryError ? (
               <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
@@ -2046,19 +2516,19 @@ export function OpenActionsView(props: OpenActionsViewProps) {
           </View>
         }
         ListEmptyComponent={
-          !blockedList && actionsQuery.isPending ? (
+          !blockedList && !hasOfflineCachedChecklist && actionsQuery.isPending ? (
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.openActions.loading')} />
               <Body tone="muted">{t('meetings.openActions.loading')}</Body>
             </View>
-          ) : !blockedList && !actionsQuery.isError ? (
+          ) : !blockedList && (hasOfflineCachedChecklist || !actionsQuery.isError) ? (
             <Banner tone="info">
               <Body tone="muted">{emptyMessage}</Body>
             </Banner>
           ) : undefined
         }
         ListFooterComponent={
-          !blockedList && actionsQuery.hasNextPage ? (
+          !blockedList && !hasOfflineCachedChecklist && actionsQuery.hasNextPage ? (
             <View style={{ marginTop: 12 }}>
               <SecondaryButton
                 label={
@@ -2122,12 +2592,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
               isReadOnly={isOffline}
               chartPositions={chartPositions}
               acceptedLocally={Boolean(acceptedIds[row.id])}
+              isCompleted={isActionRowOptimisticallyDone(row, optimisticStatuses)}
               acceptBusy={actingItem?.id === row.id && actingItem.mode === 'accept'}
               dismissBusy={actingItem?.id === row.id && actingItem.mode === 'dismiss'}
+              toggleBusy={actingItem?.id === row.id && actingItem.mode === 'toggle-status'}
               anyBusy={actingItem !== null}
               feedback={itemFeedback[row.id] ?? null}
               onAccept={(target, positionId) => void handleAcceptRow(target, positionId)}
               onDismiss={handleConfirmDismiss}
+              onToggleStatus={(target, nextStatus) =>
+                void handleToggleTaskStatus(target, nextStatus)
+              }
               onOpenMeeting={onOpenMeeting}
             />
           );

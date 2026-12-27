@@ -168,6 +168,10 @@ describe('the books comparison', () => {
     expect(booksExpense({ lines: [line('0.0000', '40000000.0000', ['911'])] })).toBe('0');
   });
 
+  it('leaves out the closing of a Global chart, against 8900', () => {
+    expect(booksExpense({ lines: [line('3000.00', '0.00', ['2000']), line('0.00', '40000.00', ['8900'])] })).toBe('3000');
+  });
+
   it('counts a line against other accounts, and a reversal that is not a closing', () => {
     // A credit against 331 or 111 is an ordinary correction: it stays.
     expect(booksExpense({ lines: [line('5000000.0000', '0.0000', ['331']), line('0.0000', '1200000.0000', ['331'])] })).toBe('3800000');

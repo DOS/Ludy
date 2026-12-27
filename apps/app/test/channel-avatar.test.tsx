@@ -80,6 +80,7 @@ vi.mock('../src/components/social-plan-review.tsx', () => ({ PlanReviewCard: stu
 vi.mock('../src/components/social-calendar-feed.tsx', () => ({ CalendarFeedCard: stub('calendar-feed') }));
 vi.mock('../src/components/social-share.tsx', () => ({ ShareCard: stub('share') }));
 vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets'), QueueFollow: stub('queue-follow') }));
+vi.mock('../src/components/web-chat-widget-card.tsx', () => ({ WebChatWidgetCard: stub('web-chat-widget') }));
 
 const { ChannelAvatar } = await import('../src/components/channel-avatar.tsx');
 const { PlatformBrandIcon } = await import('../src/components/platform-brand-icon.tsx');

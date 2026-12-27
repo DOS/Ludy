@@ -4,7 +4,7 @@
 // SECURITY DEFINER resolution (returning an identical opaque 404 across invalid/disabled/revoked/expired/max_uses/MODULE_OFF),
 // and enforces per-IP + per-token/email rate limits without third-party CAPTCHA (#203).
 import { sql } from 'kysely';
-import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
+import { DEFAULT_MESSAGE_ID_DOMAIN, mapBillingQuotaPgError, resolveSoftHardQuota } from '@ludy/kernel';
 import {
   zSignDirectFormField,
   zSignDirectIntakeSchema,
@@ -13,6 +13,7 @@ import {
   zSignDirectPdfInput,
   zSignDirectStartInput,
   zSignDirectViewInput,
+  zSignTemplateStarterConfig,
   zSignToken,
   type SignDirectFormField,
   type SignDirectIntakeField,
@@ -21,12 +22,25 @@ import {
   type SignDirectStartResult,
   type SignDirectView,
 } from '@ludy/kernel-contract';
-import { DomainError, entitledTo, sha256Hex, type ErrorStatus, type Runtime } from '@ludy/kernel-runtime';
 import {
+  DomainError,
+  entitledTo,
+  fileKey,
+  putFile,
+  sha256Hex,
+  type BlobStore,
+  type ErrorStatus,
+  type Runtime,
+} from '@ludy/kernel-runtime';
+import {
+  buildA4PageDimensions,
+  buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   generateRawSigningToken,
   hashSigningToken,
   normalizeSignPageDimensions,
   parseSharedSummary,
+  renderStarterContractPdf,
   sanitizeSignUserAgent,
 } from '@ludy/mod-sign';
 import {
@@ -93,6 +107,7 @@ type SqlDirectResolveRow =
       mergeVariables?: unknown;
       formFields?: unknown;
       intakeSchema?: unknown;
+      starterConfig?: unknown;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
@@ -440,6 +455,7 @@ export async function runSignDirectStart(
   body: unknown,
   meta: SignRequestMeta,
   limitToken?: SignTokenLimiterFn,
+  store?: BlobStore | undefined,
 ): Promise<
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
@@ -456,7 +472,10 @@ export async function runSignDirectStart(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
 
-  const resolved = await resolvePublicDirectLink(runtime, billing, tokenHash, null);
+  const rawClaimToken =
+    typeof body === 'object' && body !== null ? (body as Record<string, unknown>).otpSessionToken : undefined;
+  const earlyClaimHash = zSignToken.safeParse(rawClaimToken).success ? hashSigningToken(rawClaimToken as string) : null;
+  const resolved = await resolvePublicDirectLink(runtime, billing, tokenHash, earlyClaimHash);
   if (!resolved) return { status: 'not_found' };
 
   const parsed = zSignDirectStartInput.safeParse(body);
@@ -495,6 +514,65 @@ export async function runSignDirectStart(
   const fieldValuesJson = parsed.data.fieldValues !== undefined ? JSON.stringify(parsed.data.fieldValues) : null;
   const intakeValuesJson = parsed.data.intakeValues !== undefined ? JSON.stringify(parsed.data.intakeValues) : null;
 
+  // Resolve commercial monthly eSign envelope quota before rendering/DB work (Issue #12738 Slice 1E, Section 4.4);
+  // enforced atomically under ludy.esign_quota:<orgId> inside ludy_sign.enforce_billing_esign_quota_trg on ludy_app.
+  const directQuota = await resolveSoftHardQuota(billing.snapshot, resolved.orgId, 'esignEnvelopesPerMonth');
+  const directHardCfg = directQuota && directQuota.hard !== null ? String(directQuota.hard) : '';
+  const directSoftCfg = directQuota && directQuota.soft !== null ? String(directQuota.soft) : '';
+
+  // Wave 53C (#12995): Validate & synchronously render wrapped multi-page A4 PDF BEFORE public_direct_start
+  // so invalid values return 422 before creating any envelope or consuming max_uses, and attachment is 100% atomic.
+  let starterReflowJson: string | null = null;
+  if (store && resolved.state === 'ready' && resolved.starterConfig) {
+    const parsedConfig = zSignTemplateStarterConfig.safeParse(resolved.starterConfig);
+    if (parsedConfig.success) {
+      const parsedSchema = zSignDirectIntakeSchema.safeParse(resolved.intakeSchema);
+      const visibleIntakeValues = filterVisibleStarterIntakeValues(
+        parsedSchema.success ? parsedSchema.data : null,
+        parsed.data.intakeValues ?? null,
+      );
+      let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+      try {
+        draftVars = buildStarterDraftVariablesFromConfig({
+          config: parsedConfig.data,
+          submittedName: parsed.data.name,
+          values: visibleIntakeValues,
+        });
+      } catch (err) {
+        return {
+          status: 'validation_error',
+          message: err instanceof Error ? err.message : 'Invalid starter contract intake value',
+        };
+      }
+      const rendered = renderStarterContractPdf(draftVars);
+      const storageKey = fileKey(resolved.orgId, rendered.sha256);
+      const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+      const preplacedFieldsMap: Record<
+        string,
+        { pageNumber: number; xNorm: number; yNorm: number; wNorm: number; hNorm: number }
+      > = {};
+      for (const f of rendered.preplacedFields) {
+        preplacedFieldsMap[`${f.roleKey}:${f.fieldType}`] = {
+          pageNumber: f.pageNumber,
+          xNorm: f.xNorm,
+          yNorm: f.yNorm,
+          wNorm: f.wNorm,
+          hNorm: f.hNorm,
+        };
+      }
+      starterReflowJson = JSON.stringify({
+        filename: rendered.filename,
+        sizeBytes: rendered.bytes.byteLength,
+        storageKey,
+        generation,
+        sha256: rendered.sha256,
+        pageCount: rendered.pageCount,
+        pageDimensions: buildA4PageDimensions(rendered.pageCount),
+        preplacedFields: preplacedFieldsMap,
+      });
+    }
+  }
+
   type SqlDirectStartRow =
     | { status: 'not_found' }
     | SqlErrorPayload
@@ -512,69 +590,80 @@ export async function runSignDirectStart(
     | null;
 
   const res = await runtime.orgless(async (db) => {
-    if (intakeValuesJson !== null) {
+    try {
+      if (intakeValuesJson !== null || starterReflowJson !== null || directHardCfg !== '' || directSoftCfg !== '') {
+        const { rows } = await sql<{ result: SqlDirectStartRow }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy_sign.direct_intake_values', ${intakeValuesJson ?? ''}, true) AS _v1,
+              pg_catalog.set_config('ludy_sign.direct_starter_reflow', ${starterReflowJson ?? ''}, true) AS _v2,
+              pg_catalog.set_config('ludy_billing.esign_quota_hard', ${directHardCfg}, true) AS _h,
+              pg_catalog.set_config('ludy_billing.esign_quota_soft', ${directSoftCfg}, true) AS _s,
+              pg_catalog.set_config('ludy_billing.esign_quota_public', '1', true) AS _p
+          )
+          SELECT ludy_sign.public_direct_start(
+            ${tokenHash},
+            ${parsed.data.name},
+            ${parsed.data.email ?? null},
+            ${claimHash},
+            ${signingTokenSha256},
+            ${mergeValuesJson}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)},
+            ${fieldValuesJson}::jsonb
+          ) AS result
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
+      if (fieldValuesJson !== null) {
+        const { rows } = await sql<{ result: SqlDirectStartRow }>`
+          SELECT ludy_sign.public_direct_start(
+            ${tokenHash},
+            ${parsed.data.name},
+            ${parsed.data.email ?? null},
+            ${claimHash},
+            ${signingTokenSha256},
+            ${mergeValuesJson}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)},
+            ${fieldValuesJson}::jsonb
+          ) AS result
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
+      if (mergeValuesJson !== null) {
+        const { rows } = await sql<{ result: SqlDirectStartRow }>`
+          SELECT ludy_sign.public_direct_start(
+            ${tokenHash},
+            ${parsed.data.name},
+            ${parsed.data.email ?? null},
+            ${claimHash},
+            ${signingTokenSha256},
+            ${mergeValuesJson}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)}
+          ) AS result
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
       const { rows } = await sql<{ result: SqlDirectStartRow }>`
-        WITH _cfg AS MATERIALIZED (
-          SELECT pg_catalog.set_config('ludy_sign.direct_intake_values', ${intakeValuesJson}, true) AS _v
-        )
         SELECT ludy_sign.public_direct_start(
           ${tokenHash},
           ${parsed.data.name},
           ${parsed.data.email ?? null},
           ${claimHash},
           ${signingTokenSha256},
-          ${mergeValuesJson}::jsonb,
-          ${signIpHash(meta.ip)},
-          ${sanitizeSignUserAgent(meta.userAgent)},
-          ${fieldValuesJson}::jsonb
-        ) AS result
-        FROM _cfg
-      `.execute(db);
-      return rows[0]?.result ?? { status: 'not_found' as const };
-    }
-    if (fieldValuesJson !== null) {
-      const { rows } = await sql<{ result: SqlDirectStartRow }>`
-        SELECT ludy_sign.public_direct_start(
-          ${tokenHash},
-          ${parsed.data.name},
-          ${parsed.data.email ?? null},
-          ${claimHash},
-          ${signingTokenSha256},
-          ${mergeValuesJson}::jsonb,
-          ${signIpHash(meta.ip)},
-          ${sanitizeSignUserAgent(meta.userAgent)},
-          ${fieldValuesJson}::jsonb
-        ) AS result
-      `.execute(db);
-      return rows[0]?.result ?? { status: 'not_found' as const };
-    }
-    if (mergeValuesJson !== null) {
-      const { rows } = await sql<{ result: SqlDirectStartRow }>`
-        SELECT ludy_sign.public_direct_start(
-          ${tokenHash},
-          ${parsed.data.name},
-          ${parsed.data.email ?? null},
-          ${claimHash},
-          ${signingTokenSha256},
-          ${mergeValuesJson}::jsonb,
           ${signIpHash(meta.ip)},
           ${sanitizeSignUserAgent(meta.userAgent)}
         ) AS result
       `.execute(db);
       return rows[0]?.result ?? { status: 'not_found' as const };
+    } catch (err) {
+      const mapped = mapBillingQuotaPgError(err);
+      if (mapped) throw mapped;
+      throw err;
     }
-    const { rows } = await sql<{ result: SqlDirectStartRow }>`
-      SELECT ludy_sign.public_direct_start(
-        ${tokenHash},
-        ${parsed.data.name},
-        ${parsed.data.email ?? null},
-        ${claimHash},
-        ${signingTokenSha256},
-        ${signIpHash(meta.ip)},
-        ${sanitizeSignUserAgent(meta.userAgent)}
-      ) AS result
-    `.execute(db);
-    return rows[0]?.result ?? { status: 'not_found' as const };
   });
 
   if (res.status === 'not_found') return { status: 'not_found' };

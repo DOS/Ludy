@@ -480,6 +480,12 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
        VALUES ($1, ludy_kernel.mail_address_hash($2), 'marketing', 'manual')`,
       [owner.orgId, remRows[1]!.email],
     );
+    // A fourth remainder recipient whose only suppression is a follow-up stop (scope `followup`, #12178) is still mailed (#12195): it does not count among the skipped.
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'manual')`,
+      [owner.orgId, remRows[3]!.email],
+    );
     for (let k = 0; k < 3; k += 1) {
       await admin(
         `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_hash, message_id_header, status)
@@ -516,6 +522,7 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
     expect(detail.recipients.find((r) => r.contactPointId === remRows[0]!.contact_point_id)?.skipReason).toBe('unsubscribed');
     expect(detail.recipients.find((r) => r.contactPointId === remRows[1]!.contact_point_id)?.skipReason).toBe('suppressed');
     expect(detail.recipients.find((r) => r.contactPointId === remRows[2]!.contact_point_id)?.skipReason).toBe('freq_cap_24h');
+    expect(detail.recipients.find((r) => r.contactPointId === remRows[3]!.contact_point_id)?.skipReason ?? null).toBeNull();
   });
 
   it('supports R2 human early pick (email.campaign.pick_winner) and refuses members, duplicate picks, and non-A/B campaigns', async () => {

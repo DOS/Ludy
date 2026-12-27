@@ -132,6 +132,11 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: routerState.slug }),
+  useLocation: () => ({
+    searchStr: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    href: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    state: {},
+  }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {

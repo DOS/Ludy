@@ -9,7 +9,7 @@
 // a while by the open items, so reopening the screen or changing the month does not pay for the same note twice. A failure is named, never quoted: neither the items nor the model's
 // answer is logged.
 import { AiBudgetExhaustedError, monthCloseQuiet, type InboxReader, type MonthCloseFacts } from '@ludy/agent';
-import { MONTH_CLOSE_ITEMS, type MonthClose, type MonthCloseNote } from '@ludy/kernel-contract';
+import { MONTH_CLOSE_ITEMS, type MonthClose, type MonthCloseKey, type MonthCloseNote } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface MonthCloseAi {
@@ -26,16 +26,19 @@ export function monthCloseAi(reader: MonthCloseAi['reader'], budget: DraftBudget
   return { reader, budget, kept: new Map() };
 }
 
+// Items only Vietnam books have (the tax portal list, the VAT return and the marketplace settlements). The screen hides them on a Global org, so its note never names one.
+const VN_ONLY_ITEMS: ReadonlySet<MonthCloseKey> = new Set<MonthCloseKey>(['invoices', 'vat', 'marketplace']);
+
 // The facts the note is written from: the language and the keys of the open items, in the fixed order. Never a count.
-export function monthCloseFacts(checklist: MonthClose, language: 'vi' | 'en'): MonthCloseFacts {
+export function monthCloseFacts(checklist: MonthClose, language: 'vi' | 'en', isGlobalPack = false): MonthCloseFacts {
   const open = new Set(checklist.items.filter((item) => item.count > 0).map((item) => item.key));
-  return { language, open: MONTH_CLOSE_ITEMS.filter((key) => open.has(key)) };
+  return { language, open: MONTH_CLOSE_ITEMS.filter((key) => open.has(key) && !(isGlobalPack && VN_ONLY_ITEMS.has(key))) };
 }
 
-export async function explainMonthClose(ai: MonthCloseAi, orgId: string, userId: string, checklist: MonthClose, language: 'vi' | 'en', now: () => number = Date.now): Promise<MonthCloseNote> {
+export async function explainMonthClose(ai: MonthCloseAi, orgId: string, userId: string, checklist: MonthClose, language: 'vi' | 'en', now: () => number = Date.now, isGlobalPack = false): Promise<MonthCloseNote> {
   const answer = (state: MonthCloseNote['ai'], text: string | null = null, order: MonthCloseNote['order'] = []): MonthCloseNote => ({ ai: state, text, order });
   if (!ai.reader) return answer('off');
-  const facts = monthCloseFacts(checklist, language);
+  const facts = monthCloseFacts(checklist, language, isGlobalPack);
   if (monthCloseQuiet(facts)) return answer('quiet');
   const key = `${orgId}\n${language}\n${facts.open.join(',')}`;
   const hit = ai.kept.get(key);

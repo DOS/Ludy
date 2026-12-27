@@ -56,7 +56,7 @@ import {
 const OVERTIME = hrManifest.tables.ludy_hr.overtime_request;
 const HR_OVERTIME_PHYSICAL_MONTH_MAX_HOURS = 744;
 
-async function lockOvertimeEmployeeMonth(
+export async function lockOvertimeEmployeeMonth(
   trx: QueryContext['trx'],
   orgId: string,
   employeeId: string,

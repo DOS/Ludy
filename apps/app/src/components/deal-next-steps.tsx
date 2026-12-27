@@ -18,6 +18,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { refreshDeals } from './deal-form.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
+import { LifecycleRemindersSection } from './lifecycle-reminders-section.tsx';
 import { Empty, ErrorText, MoneyText } from './ui.tsx';
 
 type Scope = 'mine' | 'all';
@@ -218,6 +219,7 @@ export function DealNextSteps({ canEdit, canManage, slug }: { canEdit: boolean; 
       )}
       {canManage && <QuietCustomersSection slug={slug} />}
       {canManage && <DueBackCustomersSection slug={slug} />}
+      <LifecycleRemindersSection slug={slug} canEdit={canEdit} />
     </section>
   );
 }

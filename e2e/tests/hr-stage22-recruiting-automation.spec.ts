@@ -680,6 +680,17 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
     );
     await assertMinTouchHeight(hirePanel.getByTestId('hr-candidate-hire'), 'Hire & sync profile button');
 
+    expect(
+      await scanPanelA11y(page, 'hr-hire-panel', '375px /hr/recruiting hire & handover panel'),
+    ).toEqual([]);
+    expect(
+      await scanPanelA11y(page, 'hr-candidate-detail', '375px /hr/recruiting candidate detail'),
+    ).toEqual([]);
+
+    // Close Candidate 360 PeekSheet before interacting with the underlying page on 375px mobile
+    await page.getByTestId('hr-candidate-detail').locator('[data-slot="sheet-close"]').click();
+    await expect(page.getByTestId('hr-candidate-detail')).toHaveCount(0);
+
     // Open OpeningForm on mobile to verify SME template select touch target & 375px a11y
     await page.getByTestId('hr-opening-new').click();
     const openingForm = page.getByTestId('hr-opening-form');
@@ -695,14 +706,10 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
     expect(
       await scanPanelA11y(page, 'hr-recruiting-followup-panel', '375px /hr/recruiting follow-up queue'),
     ).toEqual([]);
-    expect(
-      await scanPanelA11y(page, 'hr-hire-panel', '375px /hr/recruiting hire & handover panel'),
-    ).toEqual([]);
-    expect(
-      await scanPanelA11y(page, 'hr-candidate-detail', '375px /hr/recruiting candidate detail'),
-    ).toEqual([]);
 
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/${slug}/hr/recruiting?candidateId=${candHandoverId}`);
+    await expect(page.getByTestId('hr-candidate-detail')).toBeVisible();
   });
 
   await test.step('5. Execute 1-click Hire & Sync Profile and verify Postgres SubjectVault + employment invariants', async () => {

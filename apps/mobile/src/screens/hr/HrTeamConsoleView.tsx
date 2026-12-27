@@ -50,11 +50,19 @@ import {
 } from './branch-coverage-model.ts';
 import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
-import { DEFAULT_HR_CURRENCY, type HrLocalizationPack } from './currency.ts';
+import { DEFAULT_HR_CURRENCY, DEFAULT_HR_LOCALIZATION_PACK, type HrLocalizationPack } from './currency.ts';
+import {
+  HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX,
+  HR_LEAVE_CALENDAR_QUERY_PREFIX,
+  purgeAttendanceWorkbenchQueriesForTrigger,
+  purgeLeaveCalendarQueriesForTrigger,
+} from './hr-query-cache.ts';
+import { HrAttendanceExceptionsCard } from './HrAttendanceExceptionsCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
+import { HrTeamLeaveCalendarCard } from './HrTeamLeaveCalendarCard.tsx';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
 import {
@@ -331,6 +339,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     role,
     locale,
     baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isUnlinkedManager = false,
     initialFocusKioskOffline = false,
     initialFocusKioskHighSkew = false,
@@ -344,11 +353,17 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
+  const [hasManagedTeamInScope, setHasManagedTeamInScope] = useState(false);
+  const [knownDeptLegalEntityById, setKnownDeptLegalEntityById] = useState<Record<string, string>>(
+    {},
+  );
   const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
   const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
   const [headcountSlotsRefreshSignal, setHeadcountSlotsRefreshSignal] = useState(0);
+  const [leaveCalendarRefreshSignal, setLeaveCalendarRefreshSignal] = useState(0);
+  const [attendanceWorkbenchRefreshSignal, setAttendanceWorkbenchRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -420,6 +435,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     actionInFlightRef.current = false;
     adviseReqRef.current += 1;
     setSelectedDepartmentId('');
+    setHasManagedTeamInScope(false);
+    setKnownDeptLegalEntityById({});
     setBranchWindow(currentBranchCoverageWindow());
     setCategoryFilter('all');
     setReadinessFilter('all');
@@ -442,6 +459,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     purgeStaffExpenseApprovalQueries(qc);
     purgeCommissionApprovalQueries(qc);
     purgeHeadcountSlotsQueries(qc);
+    purgeLeaveCalendarQueriesForTrigger(qc, 'org-switch');
+    purgeAttendanceWorkbenchQueriesForTrigger(qc, 'org-switch');
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -449,6 +468,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
       purgeHeadcountSlotsQueries(qc);
+      purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
+      purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
     }
   }, [isActiveTab, qc]);
 
@@ -665,6 +686,32 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     (teamBranchSummary !== null && teamBranchSummary.branches.length > 0) ||
     (teamBranchGaps !== null && teamBranchGaps.totalGaps > 0);
 
+  useEffect(() => {
+    if (isAccessDeniedError) return;
+    if (managesTeam || hasTeamBranchCoverage) {
+      setHasManagedTeamInScope(true);
+    }
+    if (data?.departments && data.departments.length > 0) {
+      setKnownDeptLegalEntityById((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const dept of data.departments) {
+          if (dept.legalEntityId && next[dept.id] !== dept.legalEntityId) {
+            next[dept.id] = dept.legalEntityId;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [isAccessDeniedError, managesTeam, hasTeamBranchCoverage, data?.departments]);
+
+  const selectedDepartmentLegalEntityId = selectedDepartmentId
+    ? (data?.departments.find((dept) => dept.id === selectedDepartmentId)?.legalEntityId ??
+      knownDeptLegalEntityById[selectedDepartmentId] ??
+      '')
+    : '';
+
   const filteredQueue = useMemo(() => {
     if (!data) return [];
     return filterTeamQueueItems(data.pendingQueue, {
@@ -751,6 +798,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
 
   useEffect(() => {
     if (!isAccessDeniedError) return;
+    setHasManagedTeamInScope(false);
+    setKnownDeptLegalEntityById({});
     clearTeamDraftPanels();
   }, [isAccessDeniedError, clearTeamDraftPanels]);
 
@@ -808,6 +857,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setStaffExpenseRefreshSignal((prev) => prev + 1);
     setCommissionRefreshSignal((prev) => prev + 1);
     setHeadcountSlotsRefreshSignal((prev) => prev + 1);
+    setLeaveCalendarRefreshSignal((prev) => prev + 1);
+    setAttendanceWorkbenchRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -825,6 +876,36 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const handleKioskOfflineDecided = useCallback(() => {
     void consoleQuery.refetch();
   }, [consoleQuery.refetch]);
+
+  const handleLeaveCalendarDecided = useCallback(() => {
+    if (isReadOnly) return;
+    void consoleQuery.refetch();
+    void teamBranchSummaryQuery.refetch();
+    void teamBranchGapsQuery.refetch();
+    if (managesTeam) void aiStatusQuery.refetch();
+  }, [
+    isReadOnly,
+    consoleQuery,
+    teamBranchSummaryQuery,
+    teamBranchGapsQuery,
+    managesTeam,
+    aiStatusQuery,
+  ]);
+
+  const handleAttendanceWorkbenchDecided = useCallback(() => {
+    if (isReadOnly) return;
+    void consoleQuery.refetch();
+    void teamBranchSummaryQuery.refetch();
+    void teamBranchGapsQuery.refetch();
+    if (managesTeam) void aiStatusQuery.refetch();
+  }, [
+    isReadOnly,
+    consoleQuery,
+    teamBranchSummaryQuery,
+    teamBranchGapsQuery,
+    managesTeam,
+    aiStatusQuery,
+  ]);
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
@@ -919,6 +1000,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
         await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
         await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
+        await qc.invalidateQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
+        await qc.invalidateQueries({ queryKey: HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX });
       }
       if (!isScopeActive(callScope)) return;
 
@@ -929,6 +1012,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
 
       clearTeamDraftPanels();
       setBatchNote('');
+      setLeaveCalendarRefreshSignal((prev) => prev + 1);
+      setAttendanceWorkbenchRefreshSignal((prev) => prev + 1);
       setActionSuccess(
         t('hr.team.batch.approvedSuccess', { count: String(outcome.value.processedCount) }),
       );
@@ -992,6 +1077,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
           await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
           await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
+          await qc.invalidateQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
+          await qc.invalidateQueries({ queryKey: HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX });
         }
         if (!isScopeActive(callScope)) return;
 
@@ -1001,6 +1088,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         }
 
         clearTeamDraftPanels();
+        setLeaveCalendarRefreshSignal((prev) => prev + 1);
+        setAttendanceWorkbenchRefreshSignal((prev) => prev + 1);
         setActionSuccess(
           decision === 'approve'
             ? t('hr.team.queue.singleApprovedSuccess')
@@ -1496,6 +1585,39 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
             );
           })()}
         </View>
+      ) : null}
+
+      {!consoleErrorReason ? (
+        <HrTeamLeaveCalendarCard
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          localizationPack={localizationPack}
+          defaultDepartmentId={selectedDepartmentId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={leaveCalendarRefreshSignal}
+          onDecided={handleLeaveCalendarDecided}
+          onScopeRevoked={onScopeRevoked}
+        />
+      ) : null}
+
+      {!consoleErrorReason && (managesTeam || hasTeamBranchCoverage || hasManagedTeamInScope) ? (
+        <HrAttendanceExceptionsCard
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          localizationPack={localizationPack}
+          defaultDepartmentId={selectedDepartmentId}
+          defaultLegalEntityId={selectedDepartmentLegalEntityId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={attendanceWorkbenchRefreshSignal}
+          onDecided={handleAttendanceWorkbenchDecided}
+          onScopeRevoked={onScopeRevoked}
+        />
       ) : null}
 
       {!isReadOnly && !consoleErrorReason ? (

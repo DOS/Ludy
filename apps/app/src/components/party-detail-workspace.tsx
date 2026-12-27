@@ -17,8 +17,9 @@ import { DealActivityTimeline } from './deal-activity-timeline.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from './notes-panel.tsx';
 import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
+import { RepMailboxTimeline } from './rep-mailbox-timeline.tsx';
 import { Empty, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { isModuleDeployed } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
@@ -138,11 +139,20 @@ function quoteStatusVariant(status: string, expired: boolean): 'secondary' | 'ou
   return 'outline';
 }
 
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+function resolveQuoteCurrency(quoteCurrency: string | null | undefined, orgCurrency: string): string {
+  const trimmed = quoteCurrency?.trim().toUpperCase();
+  if (trimmed && ISO_CURRENCY_RE.test(trimmed)) return trimmed;
+  return normalizeOrgCurrency(orgCurrency);
+}
+
 // Quotes linked to this party via existing orpc.crm.quotes.list({ partyId }) (#10565).
 function ContactQuotes({ partyId, slug }: { partyId: string; slug: string }) {
   const t = useTranslations('contacts.quotes');
   const tq = useTranslations('quotes');
   const { locale } = useLocaleSetting();
+  const orgCurrency = useOrgCurrency();
   const quotes = useQuery(orpc.crm.quotes.list.queryOptions({ input: { partyId, limit: 50 } }));
   const items = quotes.data?.items ?? [];
 
@@ -176,7 +186,7 @@ function ContactQuotes({ partyId, slug }: { partyId: string; slug: string }) {
                 <span className="truncate text-xs text-muted-foreground">{q.dealTitle}</span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <MoneyText className="font-medium text-foreground">{formatMoney(q.total, locale, 'VND')}</MoneyText>
+                <MoneyText className="font-medium text-foreground">{formatMoney(q.total, locale, resolveQuoteCurrency(q.currency, orgCurrency))}</MoneyText>
                 <span className="text-xs text-subtle-foreground">
                   {t('validUntil', { date: formatDate(q.validUntil, locale) })}
                 </span>
@@ -342,27 +352,38 @@ export function PartyDetailWorkspace({
 
         <TabsContent value="email" keepMounted className="space-y-4 pt-4">
           {isTabMounted('email') && (
-            <Card className="space-y-3 p-4">
-              {contact.email && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                  <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
-                  <a
-                    href={`mailto:${contact.email}`}
-                    className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                    data-testid="party-email-compose-link"
-                  >
-                    {t('composeEmail')}
-                  </a>
-                </div>
-              )}
-              <ContactConversations
-                partyId={contact.id}
-                filter="email"
-                title={t('emailThreadsTitle')}
-                emptyText={t('emailEmpty')}
-                testId="contact-email-conversations"
-              />
-            </Card>
+            <>
+              <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-contact-${contact.id}`}
+                  mode="contact"
+                  contactId={contact.id}
+                  contactEmail={contact.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
+              <Card className="space-y-3 p-4">
+                {contact.email && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                    <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
+                    <a
+                      href={`mailto:${contact.email}`}
+                      className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                      data-testid="party-email-compose-link"
+                    >
+                      {t('composeEmail')}
+                    </a>
+                  </div>
+                )}
+                <ContactConversations
+                  partyId={contact.id}
+                  filter="email"
+                  title={t('emailThreadsTitle')}
+                  emptyText={t('emailEmpty')}
+                  testId="contact-email-conversations"
+                />
+              </Card>
+            </>
           )}
         </TabsContent>
 

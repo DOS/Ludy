@@ -25,6 +25,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { HrTeamGridSkeleton, QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
+import { HrTeamLeaveCalendarPanel } from './hr/HrTeamLeaveCalendarPanel.tsx';
 import { Empty, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
@@ -329,6 +330,13 @@ export function HrTeamDirectoryWorkspace({
         >
           {tab === 'absences' && (
             <>
+              <HrTeamLeaveCalendarPanel
+                id={`hr-team-leave-calendar-${mode}`}
+                legalEntityId={entityFilter}
+                departmentId={deptFilter}
+                canRequestLeave={mode === 'self'}
+              />
+
               <div className="flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                   <Label htmlFor={`hr-absence-start-${mode}`}>{t('filters.startOn')}</Label>

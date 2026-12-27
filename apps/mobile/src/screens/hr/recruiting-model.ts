@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure data models, RBAC gates, tenant-scoped query keys, error classification, stage-transition rules,
 // scorecard 3..5 criteria validators, decimal-safe formatting, and AI-off fallback helpers for Stage 36
-// S36-3 Mobile Recruiting Pipeline & Post-Interview Scorecards (issue #9665).
+// S36-3 Mobile Recruiting Pipeline & Post-Interview Scorecards (issue #9665), plus the Stage 46 S46-4
+// pipeline board, unified candidate detail, and Ly pipeline check helpers (issue #13066).
 
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { MessageKey } from '../../i18n.ts';
@@ -57,6 +58,43 @@ export type HrScorecardSummaryResult = Awaited<
   ReturnType<LudyClient['hr']['recruiting']['scorecards']['summary']>
 >;
 export type HrScorecardConsensusSignal = HrScorecardSummaryResult['consensusSignal'];
+
+type RecruitingPipelineClient = LudyClient['hr']['recruiting']['pipeline'];
+
+export type HrRecruitingPipelineBoard = Awaited<ReturnType<RecruitingPipelineClient['board']>>;
+export type HrRecruitingPipelineColumn = HrRecruitingPipelineBoard['columns'][number];
+export type HrRecruitingPipelineCard = HrRecruitingPipelineColumn['cards'][number];
+export type HrRecruitingPipelineFocus = HrRecruitingPipelineBoard['focus'];
+
+export type HrRecruitingCandidate360 = Awaited<
+  ReturnType<LudyClient['hr']['recruiting']['candidates']['detail360']>
+>;
+export type HrRecruitingOffer = NonNullable<HrRecruitingCandidate360['activeOffer']>;
+export type HrRecruitingOfferStatus = HrRecruitingOffer['status'];
+export type HrRecruitingPreboarding = NonNullable<HrRecruitingCandidate360['preboarding']>;
+
+export type HrRecruitingPipelineAiStatus = Awaited<
+  ReturnType<RecruitingPipelineClient['aiStatus']>
+>;
+export type HrRecruitingPipelineCheck = HrRecruitingPipelineAiStatus['checks'][number];
+export type HrRecruitingPipelineBriefResult = Awaited<
+  ReturnType<RecruitingPipelineClient['brief']>
+>;
+export type HrRecruitingPipelineAiMode = HrRecruitingPipelineBriefResult['aiMode'];
+
+export const HR_RECRUITING_PIPELINE_FOCUS_FILTERS = [
+  'all',
+  'bottleneck',
+  'offer_ready',
+  'missing_onboarding',
+] as const satisfies readonly HrRecruitingPipelineFocus[];
+
+export const HR_RECRUITING_PIPELINE_CHECK_CODES = [
+  'recruiting_stage_sla_bottleneck',
+  'recruiting_scorecard_overdue',
+  'recruiting_offer_expiring_or_ready_to_hire',
+  'recruiting_hired_missing_onboarding',
+] as const satisfies readonly HrRecruitingPipelineCheck['code'][];
 
 export const HR_RECRUITING_HORIZON_MIN = 1;
 export const HR_RECRUITING_HORIZON_MAX = 30;
@@ -1172,4 +1210,361 @@ export function scorecardValidationMessageKey(error: ScorecardValidationError): 
     case 'notes-invalid-char':
       return 'hr.recruiting.scorecard.error.notesInvalidChar';
   }
+}
+
+export function buildPipelineBoardInput(input?: {
+  focus?: HrRecruitingPipelineFocus | null;
+  openingId?: string | null;
+}): Parameters<RecruitingPipelineClient['board']>[0] {
+  const payload: Parameters<RecruitingPipelineClient['board']>[0] = {
+    focus: input?.focus ?? 'all',
+  };
+  if (input?.openingId && isValidUuid(input.openingId)) {
+    payload.openingId = input.openingId.trim();
+  }
+  return payload;
+}
+
+export function buildPipelineAiStatusInput(input?: {
+  openingId?: string | null;
+}): Parameters<RecruitingPipelineClient['aiStatus']>[0] {
+  const payload: Parameters<RecruitingPipelineClient['aiStatus']>[0] = {};
+  if (input?.openingId && isValidUuid(input.openingId)) {
+    payload.openingId = input.openingId.trim();
+  }
+  return payload;
+}
+
+/** Only called from an explicit tap: `withAi: true` is what allows a metered model call. */
+export function buildPipelineBriefInput(input: {
+  openingId?: string | null;
+  lang: Locale;
+}): Parameters<RecruitingPipelineClient['brief']>[0] {
+  const payload: Parameters<RecruitingPipelineClient['brief']>[0] = {
+    lang: input.lang,
+    checksOnly: false,
+    withAi: true,
+  };
+  if (input.openingId && isValidUuid(input.openingId)) {
+    payload.openingId = input.openingId.trim();
+  }
+  return payload;
+}
+
+/** Board cards in pipeline order, optionally narrowed to one stage. */
+export function selectPipelineCards(
+  board: Pick<HrRecruitingPipelineBoard, 'columns'> | null | undefined,
+  stage: HrCandidateStage | 'all',
+): HrRecruitingPipelineCard[] {
+  if (!board) return [];
+  return board.columns
+    .filter((column) => stage === 'all' || column.stage === stage)
+    .flatMap((column) => column.cards);
+}
+
+export function countPipelineCards(
+  board: Pick<HrRecruitingPipelineBoard, 'columns'> | null | undefined,
+): number {
+  return board ? board.columns.reduce((sum, column) => sum + column.count, 0) : 0;
+}
+
+/**
+ * All, Bottleneck and Offer Ready are always offered. Missing onboarding appears only when it has
+ * someone in it, because the offer-ready watch also counts new hires without onboarding details.
+ */
+export function visiblePipelineFocusFilters(
+  summary: Pick<HrRecruitingPipelineBoard['summary'], 'missingOnboardingCount'> | null | undefined,
+  selected: HrRecruitingPipelineFocus,
+): HrRecruitingPipelineFocus[] {
+  return HR_RECRUITING_PIPELINE_FOCUS_FILTERS.filter(
+    (focus) =>
+      focus !== 'missing_onboarding' ||
+      selected === 'missing_onboarding' ||
+      (summary?.missingOnboardingCount ?? 0) > 0,
+  );
+}
+
+export function pipelineFocusCount(
+  summary: HrRecruitingPipelineBoard['summary'] | null | undefined,
+  focus: HrRecruitingPipelineFocus,
+): number {
+  if (!summary) return 0;
+  switch (focus) {
+    case 'all':
+      return summary.totalCandidates;
+    case 'bottleneck':
+      return summary.bottleneckCount;
+    case 'offer_ready':
+      return summary.offerReadyCount;
+    case 'missing_onboarding':
+      return summary.missingOnboardingCount;
+  }
+}
+
+export function pipelineFocusMessageKey(focus: HrRecruitingPipelineFocus): MessageKey {
+  switch (focus) {
+    case 'all':
+      return 'hr.recruiting.pipeline.focus.all';
+    case 'bottleneck':
+      return 'hr.recruiting.pipeline.focus.bottleneck';
+    case 'offer_ready':
+      return 'hr.recruiting.pipeline.focus.offer_ready';
+    case 'missing_onboarding':
+      return 'hr.recruiting.pipeline.focus.missing_onboarding';
+  }
+}
+
+/** Time in stage only matters while a candidate is still moving through the pipeline. */
+export function showsStageDwell(stage: HrCandidateStage): boolean {
+  return stage !== 'hired' && stage !== 'rejected';
+}
+
+/**
+ * The next stage a single tap may move to. Offer needs optional wage and start-date fields and
+ * rejection needs a confirmation, so both stay in the full stage form.
+ */
+export function getOneTapNextStage(
+  candidate: Pick<HrCandidateView, 'stage' | 'erasedAt'>,
+): HrCandidateTransitionStage | null {
+  if (!canMoveCandidateStage(candidate)) return null;
+  if (candidate.stage === 'applied') return 'screening';
+  if (candidate.stage === 'screening') return 'interview';
+  return null;
+}
+
+export function offerStatusMessageKey(status: HrRecruitingOfferStatus): MessageKey {
+  switch (status) {
+    case 'draft':
+      return 'hr.recruiting.offer.status.draft';
+    case 'approved':
+      return 'hr.recruiting.offer.status.approved';
+    case 'sent':
+      return 'hr.recruiting.offer.status.sent';
+    case 'accepted':
+      return 'hr.recruiting.offer.status.accepted';
+    case 'declined':
+      return 'hr.recruiting.offer.status.declined';
+    case 'voided':
+      return 'hr.recruiting.offer.status.voided';
+  }
+}
+
+export function offerStatusTone(
+  status: HrRecruitingOfferStatus,
+): 'info' | 'warn' | 'danger' | 'success' {
+  switch (status) {
+    case 'accepted':
+      return 'success';
+    case 'sent':
+      return 'warn';
+    case 'declined':
+    case 'voided':
+      return 'danger';
+    case 'draft':
+    case 'approved':
+      return 'info';
+  }
+}
+
+const OFFER_DISPLAY_PRIORITY: Record<HrRecruitingOfferStatus, number> = {
+  accepted: 1,
+  sent: 2,
+  approved: 3,
+  draft: 4,
+  declined: 5,
+  voided: 6,
+};
+
+function offerDecisionMs(offer: HrRecruitingOffer): number {
+  return Date.parse(offer.decidedAt ?? offer.sentAt ?? offer.approvedAt ?? offer.createdAt);
+}
+
+/**
+ * The server's active offer is only an approved, sent or accepted one. Without it, show the draft,
+ * declined or voided offer the board row shows, so the detail never claims there is no offer.
+ */
+export function resolveDisplayOffer(
+  detail: Pick<HrRecruitingCandidate360, 'activeOffer' | 'offers'>,
+): HrRecruitingOffer | null {
+  if (detail.activeOffer) return detail.activeOffer;
+  return (
+    [...detail.offers].sort(
+      (a, b) =>
+        OFFER_DISPLAY_PRIORITY[a.status] - OFFER_DISPLAY_PRIORITY[b.status] ||
+        offerDecisionMs(b) - offerDecisionMs(a),
+    )[0] ?? null
+  );
+}
+
+/**
+ * The offer-ready watch also counts new hires without onboarding details, whom the offer-ready
+ * filter leaves out. When they are all it counted, open their filter instead of an empty list.
+ */
+export function resolveWatchFocus(
+  focus: HrRecruitingPipelineFocus,
+  summary: Pick<HrRecruitingPipelineBoard['summary'], 'offerReadyCount' | 'missingOnboardingCount'>,
+): HrRecruitingPipelineFocus {
+  return focus === 'offer_ready' &&
+    summary.offerReadyCount === 0 &&
+    summary.missingOnboardingCount > 0
+    ? 'missing_onboarding'
+    : focus;
+}
+
+/** A finished record first, then a link that still works, the candidate's own before the later one. */
+export function resolveOnboardingRecord(
+  detail: Pick<HrRecruitingCandidate360, 'preboarding' | 'selfOnboardingInvite'>,
+  nowMs: number,
+): HrRecruitingPreboarding | null {
+  const records = [detail.preboarding, detail.selfOnboardingInvite].filter(
+    (record): record is HrRecruitingPreboarding => record !== null,
+  );
+  return (
+    records.find((record) => record.status === 'approved' || record.status === 'submitted') ??
+    records.find(
+      (record) => record.status === 'pending' && !(Date.parse(record.expiresAt) <= nowMs),
+    ) ??
+    records.find((record) => record.status === 'pending') ??
+    records[0] ??
+    null
+  );
+}
+
+export function preboardingStatusMessageKey(
+  record: Pick<HrRecruitingPreboarding, 'status' | 'expiresAt'>,
+  nowMs: number,
+): MessageKey {
+  switch (record.status) {
+    case 'pending': {
+      const expiresMs = Date.parse(record.expiresAt);
+      return Number.isFinite(expiresMs) && expiresMs <= nowMs
+        ? 'hr.recruiting.preboarding.status.expired'
+        : 'hr.recruiting.preboarding.status.pending';
+    }
+    case 'submitted':
+      return 'hr.recruiting.preboarding.status.submitted';
+    case 'approved':
+      return 'hr.recruiting.preboarding.status.approved';
+    case 'rejected':
+      return 'hr.recruiting.preboarding.status.rejected';
+    case 'revoked':
+      return 'hr.recruiting.preboarding.status.revoked';
+  }
+}
+
+export interface PreboardingReadinessItem {
+  labelKey: MessageKey;
+  ready: boolean;
+}
+
+/** Presence flags only, never the values. Vietnam social insurance is left out for Global orgs. */
+export function buildPreboardingReadiness(
+  record: Pick<
+    HrRecruitingPreboarding,
+    'hasNationalId' | 'hasTaxCode' | 'hasBankAccount' | 'hasInsuranceNumber'
+  >,
+  isGlobalPack: boolean,
+): PreboardingReadinessItem[] {
+  const items: PreboardingReadinessItem[] = [
+    { labelKey: 'hr.recruiting.preboarding.field.nationalId', ready: record.hasNationalId },
+    { labelKey: 'hr.recruiting.preboarding.field.taxCode', ready: record.hasTaxCode },
+    { labelKey: 'hr.recruiting.preboarding.field.bankAccount', ready: record.hasBankAccount },
+  ];
+  if (!isGlobalPack) {
+    items.push({
+      labelKey: 'hr.recruiting.preboarding.field.insuranceNumber',
+      ready: record.hasInsuranceNumber,
+    });
+  }
+  return items;
+}
+
+/** The Vietnam banner cites a Vietnamese law, so Global orgs get the same promise without it. */
+export function humanDecisionBannerMessageKey(isGlobalPack: boolean): MessageKey {
+  return isGlobalPack
+    ? 'hr.recruiting.ly.humanDecisionBannerGlobal'
+    : 'hr.recruiting.ly.humanDecisionBanner';
+}
+
+export function pipelineCheckMessageKey(code: HrRecruitingPipelineCheck['code']): MessageKey {
+  switch (code) {
+    case 'recruiting_stage_sla_bottleneck':
+      return 'hr.recruiting.ly.pipeline.check.recruiting_stage_sla_bottleneck';
+    case 'recruiting_scorecard_overdue':
+      return 'hr.recruiting.ly.pipeline.check.recruiting_scorecard_overdue';
+    case 'recruiting_offer_expiring_or_ready_to_hire':
+      return 'hr.recruiting.ly.pipeline.check.recruiting_offer_expiring_or_ready_to_hire';
+    case 'recruiting_hired_missing_onboarding':
+      return 'hr.recruiting.ly.pipeline.check.recruiting_hired_missing_onboarding';
+  }
+}
+
+export function pipelineCheckSeverityMessageKey(
+  severity: HrRecruitingPipelineCheck['severity'],
+): MessageKey {
+  switch (severity) {
+    case 'info':
+      return 'hr.recruiting.ly.pipeline.severity.info';
+    case 'warn':
+      return 'hr.recruiting.ly.pipeline.severity.warn';
+    case 'block':
+      return 'hr.recruiting.ly.pipeline.severity.block';
+  }
+}
+
+export function pipelineCheckSeverityTone(
+  severity: HrRecruitingPipelineCheck['severity'],
+): 'success' | 'warn' | 'danger' {
+  switch (severity) {
+    case 'info':
+      return 'success';
+    case 'warn':
+      return 'warn';
+    case 'block':
+      return 'danger';
+  }
+}
+
+export function pipelineAiModeMessageKey(mode: HrRecruitingPipelineAiMode): MessageKey {
+  switch (mode) {
+    case 'used':
+      return 'hr.recruiting.ly.pipeline.mode.used';
+    case 'off':
+      return 'hr.recruiting.ly.pipeline.mode.off';
+    case 'over_budget':
+      return 'hr.recruiting.ly.pipeline.mode.over_budget';
+    case 'rate_limited':
+      return 'hr.recruiting.ly.pipeline.mode.rate_limited';
+    case 'refused':
+      return 'hr.recruiting.ly.pipeline.mode.refused';
+    case 'unavailable':
+      return 'hr.recruiting.ly.pipeline.mode.unavailable';
+    case 'not_requested':
+      return 'hr.recruiting.ly.pipeline.mode.not_requested';
+  }
+}
+
+export interface PipelineBriefDisplayModel {
+  summary: string;
+  priorities: readonly string[];
+  highlights: readonly string[];
+  nextActions: readonly string[];
+  aiUsed: boolean;
+  humanApprovalRequired: true;
+}
+
+/** With AI off, over budget or refused, the server's deterministic narrative is shown instead. */
+export function buildPipelineBriefDisplayModel(
+  result: HrRecruitingPipelineBriefResult,
+): PipelineBriefDisplayModel {
+  const narrative = result.narrative.trim();
+  return {
+    summary: result.aiUsed && narrative.length > 0 ? narrative : result.deterministicNarrative,
+    priorities: result.priorities,
+    highlights: result.highlights,
+    // The server may send the priorities again as next actions; one copy is enough.
+    nextActions: result.nextActions.filter((line) => !result.priorities.includes(line)),
+    aiUsed: result.aiUsed,
+    humanApprovalRequired: true,
+  };
 }

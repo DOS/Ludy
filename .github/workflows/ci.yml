@@ -24,6 +24,13 @@ jobs:
     outputs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
       skip_web: ${{ steps.paths.outputs.skip_web }}
+      scope: ${{ steps.scope.outputs.scope }}
+      run_db: ${{ steps.scope.outputs.run_db }}
+      run_backend: ${{ steps.scope.outputs.run_backend }}
+      run_app: ${{ steps.scope.outputs.run_app }}
+      run_web: ${{ steps.scope.outputs.run_web }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
+      run_docker: ${{ steps.scope.outputs.run_docker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,9 +48,17 @@ jobs:
         id: docs
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
+          case "$BASE_REF" in
+            main|release|release/*)
+              echo "docs_only=false: pull requests targeting main or release always run the full matrix"
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null; then
             git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/docs-only.mjs"
             GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/docs-only.mjs"
@@ -58,9 +73,18 @@ jobs:
         id: paths
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
+          case "$BASE_REF" in
+            main|release|release/*)
+              echo "skip_web=false: pull requests targeting main or release always run the full matrix"
+              echo "skip_web=false" >> "$GITHUB_OUTPUT"
+              echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/path-fast-paths.mjs' 2>/dev/null; then
             git show 'HEAD^1:tools/ci/path-fast-paths.mjs' > "$RUNNER_TEMP/path-fast-paths.mjs"
             GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/path-fast-paths.mjs"
@@ -68,6 +92,41 @@ jobs:
             echo "skip_web=false: not a pull request, or the base has no tools/ci/path-fast-paths.mjs yet"
             echo "skip_web=false" >> "$GITHUB_OUTPUT"
             echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fail-closed CI path scoping (#13169): apps/web-only and apps/app+e2e-only PRs to dev skip unrelated DB,
+      # backend Docker/extension, and (for web_only) Playwright jobs. Runs HEAD^1's copy alongside HEAD^1's
+      # docs-only.mjs and protected-paths.mjs so a PR cannot widen its own scope; fails closed to full CI otherwise.
+      - name: CI path scope (classifier from base)
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] \
+            && git cat-file -e 'HEAD^1:tools/ci/ci-scope.mjs' 2>/dev/null \
+            && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null \
+            && git cat-file -e 'HEAD^1:tools/ci/protected-paths.mjs' 2>/dev/null; then
+            rm -rf "$RUNNER_TEMP/ci-scope"
+            mkdir -p "$RUNNER_TEMP/ci-scope"
+            git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/ci-scope/docs-only.mjs"
+            git show 'HEAD^1:tools/ci/protected-paths.mjs' > "$RUNNER_TEMP/ci-scope/protected-paths.mjs"
+            git show 'HEAD^1:tools/ci/ci-scope.mjs' > "$RUNNER_TEMP/ci-scope/ci-scope.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/ci-scope/ci-scope.mjs"
+          else
+            echo "scope=full: not a pull request, or the base has no tools/ci/ci-scope.mjs yet"
+            {
+              echo "scope=full"
+              echo "docs_only=false"
+              echo "run_db=true"
+              echo "run_backend=true"
+              echo "run_app=true"
+              echo "run_web=true"
+              echo "run_e2e=true"
+              echo "run_docker=true"
+            } >> "$GITHUB_OUTPUT"
           fi
 
   # The checks run in parallel jobs (#1041, #5169, #9387, #11457): lint, generated database types and web build run in `static`,
@@ -252,7 +311,7 @@ jobs:
   # The shard count is DB_SHARD_COUNT in tools/ci/db-shards.mjs; a test checks the matrix below follows it.
   db:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_db != 'false'
     name: Database tests (${{ matrix.part.name }})
     runs-on: ubuntu-latest
     # Eighteen balanced shards (#3756, #5833, #7352, #9059) keep every job well under the 30-minute limit: with fourteen,
@@ -401,7 +460,7 @@ jobs:
   # temporary schema is the owned database's property and is the one left out.
   shared-mode-invariants:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_db != 'false'
     name: Core invariants in shared-database mode
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -475,7 +534,7 @@ jobs:
   # 20-minute limit.
   web:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.skip_web != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.skip_web != 'true' && needs.changes.outputs.run_web != 'false'
     name: Marketing site (${{ matrix.part.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -630,7 +689,7 @@ jobs:
   # tag (`node scripts/build.mjs --version 1.2.3`); nothing is published from here.
   extension:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_backend != 'false'
     name: Browser extension (build, manifest permissions, Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -744,6 +803,13 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           SKIP_WEB: ${{ needs.changes.outputs.skip_web }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          RUN_DB: ${{ needs.changes.outputs.run_db }}
+          RUN_BACKEND: ${{ needs.changes.outputs.run_backend }}
+          RUN_APP: ${{ needs.changes.outputs.run_app }}
+          RUN_WEB: ${{ needs.changes.outputs.run_web }}
+          RUN_E2E: ${{ needs.changes.outputs.run_e2e }}
+          RUN_DOCKER: ${{ needs.changes.outputs.run_docker }}
           STATIC: ${{ needs.static.result }}
           TYPECHECK: ${{ needs.typecheck.result }}
           UNIT: ${{ needs.unit.result }}
@@ -762,20 +828,80 @@ jobs:
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
           set -euo pipefail
-          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, skip_web: ${SKIP_WEB:-<unset>}"
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, skip_web: ${SKIP_WEB:-<unset>}, scope: ${SCOPE:-<unset>}"
+          echo "scope flags: run_db=${RUN_DB:-<unset>}, run_backend=${RUN_BACKEND:-<unset>}, run_app=${RUN_APP:-<unset>}, run_web=${RUN_WEB:-<unset>}, run_e2e=${RUN_E2E:-<unset>}, run_docker=${RUN_DOCKER:-<unset>}"
           test "$CHANGES" = success
+          test "$DOCS_ONLY" = false || test "$SCOPE" = docs_only
           # A docs-only pull request (#9454) skipped every part below on purpose.
           if [ "$DOCS_ONLY" = true ]; then
             echo "Docs-only pull request: the heavy parts were skipped (tools/ci/docs-only.mjs)."
             exit 0
           fi
+          # Fail closed unless ci-scope.mjs emitted a valid scope and explicit true/false flags (#13169).
+          for flag in "$RUN_DB" "$RUN_BACKEND" "$RUN_APP" "$RUN_WEB" "$RUN_E2E" "$RUN_DOCKER"; do
+            test "$flag" = true || test "$flag" = false
+          done
+          case "$SCOPE" in
+            web_only)
+              test "$RUN_WEB" = true
+              test "$SKIP_WEB" = false
+              test "$RUN_DB" = false
+              test "$RUN_BACKEND" = false
+              test "$RUN_APP" = false
+              test "$RUN_E2E" = false
+              test "$RUN_DOCKER" = false
+              ;;
+            app_ui_only)
+              test "$RUN_APP" = true
+              test "$RUN_E2E" = true
+              test "$RUN_DB" = false
+              test "$RUN_BACKEND" = false
+              test "$RUN_WEB" = false
+              test "$RUN_DOCKER" = false
+              ;;
+            full)
+              test "$RUN_DB" = true
+              test "$RUN_BACKEND" = true
+              test "$RUN_APP" = true
+              test "$RUN_WEB" = true
+              test "$RUN_E2E" = true
+              test "$RUN_DOCKER" = true
+              ;;
+            *)
+              echo "::error::Unexpected CI scope for non-docs pull request: ${SCOPE:-<unset>}"
+              exit 1
+              ;;
+          esac
           echo "static: $STATIC, typecheck: $TYPECHECK, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
           echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
-          for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
+          for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP"; do
             test "$result" = success
           done
+          require_if() {
+            local flag="$1"
+            local result="$2"
+            if [ "$flag" = true ]; then
+              test "$result" = success
+            else
+              test "$result" = skipped || test "$result" = success
+            fi
+          }
+          require_if "$RUN_DB" "$DB"
+          require_if "$RUN_DB" "$SHARED"
+          require_if "$RUN_DB" "$SUPABASE"
+          require_if "$RUN_BACKEND" "$EXTENSION"
+          require_if "$RUN_DOCKER" "$KERNEL"
+          require_if "$RUN_DOCKER" "$EXTRACT"
+          require_if "$RUN_DOCKER" "$MEDIA"
+          require_if "$RUN_DOCKER" "$BOT"
+          require_if "$RUN_DOCKER" "$SPLIT"
+          require_if "$RUN_DOCKER" "$BACKUP"
+          require_if "$RUN_DOCKER" "$MCP"
           if [ "$SKIP_WEB" = true ]; then
             echo "Marketing site skipped (tools/ci/path-fast-paths.mjs): no marketing-site paths changed."
+            test "$WEB" = skipped || test "$WEB" = success
+          elif [ "$RUN_WEB" = false ]; then
+            echo "Marketing site skipped (tools/ci/ci-scope.mjs): scope=$SCOPE."
             test "$WEB" = skipped || test "$WEB" = success
           else
             test "$WEB" = success
@@ -786,7 +912,7 @@ jobs:
   # `postgres`, which is not a superuser there. Nothing here touches a hosted project.
   supabase-stack:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_db != 'false'
     name: Migrations and hardening guard on the Supabase Postgres image
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -847,7 +973,7 @@ jobs:
   # no PDF, XML or MIME parser package is anywhere in it.
   kernel-image:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: Kernel image (boots, no parser packages)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -977,7 +1103,7 @@ jobs:
   # environment outside its allowlist, and nothing inside it reaches the outside.
   extract-image:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: ludy-extract image (parse in the container, no egress)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1071,7 +1197,7 @@ jobs:
   # its allowlist, and nothing inside it reaches the outside.
   media-image:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: ludy-media image (process in the container, no egress)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1166,7 +1292,7 @@ jobs:
   # with no chunk endpoint wired stops it with exit 78 (SINK_NOT_WIRED) before any connection, nothing of the grant is ever printed, and the image has no database driver, no kernel code and no secret.
   bot-image:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: crove-bot image (stdin grant, read-only, no egress, no database)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1196,7 +1322,7 @@ jobs:
   # bucket, none on a local path.
   split-stack:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: Split api and worker on S3 (end to end)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1265,7 +1391,7 @@ jobs:
   # are masked in the log; the account and org it signs up are in this job's throwaway database.
   mcp-conformance:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: MCP conformance against the compose stack
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1330,7 +1456,7 @@ jobs:
   # empty bucket, and checks the data through the API. It removes everything it made, even on failure.
   backup-drill:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_docker != 'false'
     name: Backup and restore drill
     runs-on: ubuntu-latest
     timeout-minutes: 30

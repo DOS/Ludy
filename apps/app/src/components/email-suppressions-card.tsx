@@ -10,10 +10,12 @@ import {
   EMAIL_SUPPRESSION_DEFAULT_LIMIT,
   EMAIL_SUPPRESSION_MAX_OFFSET,
   EMAIL_SUPPRESSION_REASONS,
+  EMAIL_SUPPRESSION_ITEM_SCOPES,
   EMAIL_SUPPRESSION_SCOPES,
   type EmailSuppressionItem,
   type EmailSuppressionListResult,
   type EmailSuppressionReason,
+  type EmailSuppressionItemScope,
   type EmailSuppressionScope,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -51,8 +53,8 @@ export interface EmailSuppressionsViewProps {
   loadError: unknown;
   searchEmail: string;
   onSearchEmailChange: (value: string) => void;
-  scopeFilter: '' | EmailSuppressionScope;
-  onScopeFilterChange: (value: '' | EmailSuppressionScope) => void;
+  scopeFilter: '' | EmailSuppressionItemScope;
+  onScopeFilterChange: (value: '' | EmailSuppressionItemScope) => void;
   reasonFilter: '' | EmailSuppressionReason;
   onReasonFilterChange: (value: '' | EmailSuppressionReason) => void;
   onClearFilters: () => void;
@@ -208,10 +210,10 @@ export function EmailSuppressionsView({
                 id={scopeFilterId}
                 className="[&_select]:min-h-11"
                 value={scopeFilter}
-                onChange={(e) => onScopeFilterChange(e.target.value as '' | EmailSuppressionScope)}
+                onChange={(e) => onScopeFilterChange(e.target.value as '' | EmailSuppressionItemScope)}
               >
                 <NativeSelectOption value="">{t('allScopes')}</NativeSelectOption>
-                {EMAIL_SUPPRESSION_SCOPES.map((sc) => (
+                {EMAIL_SUPPRESSION_ITEM_SCOPES.map((sc) => (
                   <NativeSelectOption key={sc} value={sc}>
                     {t(`scope.${sc}`)}
                   </NativeSelectOption>
@@ -438,7 +440,7 @@ export function EmailSuppressionsCard() {
   const t = useTranslations('email.suppressions');
   const [searchEmail, setSearchEmail] = useState('');
   const [debouncedSearchEmail, setDebouncedSearchEmail] = useState('');
-  const [scopeFilter, setScopeFilter] = useState<'' | EmailSuppressionScope>('');
+  const [scopeFilter, setScopeFilter] = useState<'' | EmailSuppressionItemScope>('');
   const [reasonFilter, setReasonFilter] = useState<'' | EmailSuppressionReason>('');
   const [offset, setOffset] = useState(0);
 
@@ -495,7 +497,7 @@ export function EmailSuppressionsCard() {
     setOffset(0);
   };
 
-  const handleScopeFilterChange = (value: '' | EmailSuppressionScope) => {
+  const handleScopeFilterChange = (value: '' | EmailSuppressionItemScope) => {
     setScopeFilter(value);
     setOffset(0);
   };

@@ -6,7 +6,7 @@
 #
 #   deploy.sh deploy --release <id> --image <repo@sha256:...> --extract-image <repo@sha256:...>
 #                    --media-image <repo@sha256:...> --compose <file>
-#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--meetings-ai-settings <file>] [--mcp-oauth-settings <file>] [--agent-gateway-settings <file>] [--external-org-sync-settings <file>]
+#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--meetings-ai-settings <file>] [--mcp-oauth-settings <file>] [--agent-gateway-settings <file>] [--external-org-sync-settings <file>] [--legal-settings <file>]
 #                    [--dir <dir>] [--env-file <file>]
 #                    [--registry <host> --registry-user <user> --registry-password-stdin]
 #   deploy.sh rollback [--dir <dir>] [--env-file <file>]
@@ -19,6 +19,7 @@
 #   deploy.sh check-mcp-oauth <file>
 #   deploy.sh check-agent-gateway <file>
 #   deploy.sh check-external-org-sync <file>
+#   deploy.sh check-legal-settings <file>
 #
 # compose.pilot.yml (the pilot's split API and worker, #2133) is taken from the directory of the --compose file and
 # staged with the release; the host chooses the layout by listing it in COMPOSE_FILE of the env file. A --compose file
@@ -254,7 +255,7 @@ check_app_build_probe() {
     return 1
   fi
 
-  raw_assets="$(printf '%s' "$page" | grep -oE '(src|href)=["'\'']/assets/[A-Za-z0-9._-]+\.js["'\'']' | sed -E 's/^(src|href)=["'\'']//; s/["'\'']$//' || true)"
+  raw_assets="$(printf '%s' "$page" | grep -oE '(src|href)=["'\'']/assets/(h/)?[A-Za-z0-9._-]+\.js["'\'']' | sed -E 's/^(src|href)=["'\'']//; s/["'\'']$//' || true)"
   if [ -z "$raw_assets" ]; then
     CHECK_APP_OBSERVED='no script bundle in HTML'
     return 1
@@ -262,7 +263,7 @@ check_app_build_probe() {
 
   while IFS= read -r asset; do
     [ -n "$asset" ] || continue
-    [[ "$asset" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
+    [[ "$asset" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
     if [ "$asset" = '/assets/theme-boot.js' ]; then
       boot_seen=1
       continue
@@ -281,7 +282,7 @@ check_app_build_probe() {
   while [ -n "$queued" ] && ((count < 50)); do
     asset="${queued%% *}"
     if [ "$asset" = "$queued" ]; then queued=''; else queued="${queued#* }"; fi
-    [[ "$asset" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
+    [[ "$asset" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
     case " $seen " in *" $asset "*) continue ;; esac
     seen="${seen:+$seen }$asset"
     count=$((count + 1))
@@ -305,13 +306,13 @@ check_app_build_probe() {
       return 1
     fi
 
-    chunk_refs="$(grep -oE '(/|\./)?assets/[A-Za-z0-9._-]+\.js' "$jsfile" || true)"
+    chunk_refs="$(grep -oE '(/|\./)?assets/(h/)?[A-Za-z0-9._-]+\.js' "$jsfile" || true)"
     if [ -n "$chunk_refs" ]; then
       while IFS= read -r ref; do
         [ -n "$ref" ] || continue
         ref="${ref#./}"
         ref="/${ref#/}"
-        [[ "$ref" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$ref" != *..* ]] || continue
+        [[ "$ref" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$ref" != *..* ]] || continue
         case " $seen $queued " in *" $ref "*) ;; *) queued="${queued:+$queued }$ref" ;; esac
       done <<<"$chunk_refs"
     fi
@@ -495,6 +496,33 @@ SMOKE_EXPECT_AUTH_URL="${SMOKE_EXPECT_AUTH_URL:-}"
 # The module list configured for this deploy (#3531); set by do_deploy, or by the workflow's public smoke test through
 # SMOKE_EXPECT_MODULES. When set, /api/config's "modules" JSON array must match {kernel} U <given modules>.
 SMOKE_EXPECT_MODULES="${SMOKE_EXPECT_MODULES:-}"
+# The legal URLs configured for this deploy (#13185); set by do_deploy, or by the workflow's public smoke test through
+# SMOKE_EXPECT_TERMS_URL and SMOKE_EXPECT_PRIVACY_URL. When set to an https: address, /api/config must report that
+# exact address; when set to "null", /api/config must report null for that field.
+SMOKE_EXPECT_TERMS_URL="${SMOKE_EXPECT_TERMS_URL:-}"
+SMOKE_EXPECT_PRIVACY_URL="${SMOKE_EXPECT_PRIVACY_URL:-}"
+
+# smoke_config_field <base> <key>: extracts a string field from /api/config without jq.
+smoke_config_field() {
+  local body key="$2" re
+  body="$(smoke_get "$1/api/config")" || return 1
+  re='(^|[,{])[[:space:]]*"'"$key"'"[[:space:]]*:[[:space:]]*"([^"]*)"'
+  [[ "$body" =~ $re ]] || return 1
+  printf '%s' "${BASH_REMATCH[2]}"
+}
+
+smoke_config_equals() {
+  local actual
+  actual="$(smoke_config_field "$1" "$2" 2>/dev/null)" || return 1
+  [ "$actual" = "$3" ]
+}
+
+smoke_config_is_null() {
+  local body key="$2" re
+  body="$(smoke_get "$1/api/config")" || return 1
+  re='(^|[,{])[[:space:]]*"'"$key"'"[[:space:]]*:[[:space:]]*null([[:space:]]*[,}]|$)'
+  [[ "$body" =~ $re ]]
+}
 
 _sort_join_items() {
   local LC_ALL=C i j tmp out=''
@@ -607,6 +635,16 @@ smoke() {
   fi
   if [ -n "$SMOKE_EXPECT_MODULES" ]; then
     smoke_check '/api/config lists the expected modules' smoke_modules "$base" "$SMOKE_EXPECT_MODULES"
+  fi
+  if [ "$SMOKE_EXPECT_TERMS_URL" = null ]; then
+    smoke_check '/api/config clears the terms URL (TERMS_URL)' smoke_config_is_null "$base" termsUrl
+  elif [ -n "$SMOKE_EXPECT_TERMS_URL" ]; then
+    smoke_check '/api/config names the configured terms URL (TERMS_URL)' smoke_config_equals "$base" termsUrl "$SMOKE_EXPECT_TERMS_URL"
+  fi
+  if [ "$SMOKE_EXPECT_PRIVACY_URL" = null ]; then
+    smoke_check '/api/config clears the privacy URL (PRIVACY_URL)' smoke_config_is_null "$base" privacyUrl
+  elif [ -n "$SMOKE_EXPECT_PRIVACY_URL" ]; then
+    smoke_check '/api/config names the configured privacy URL (PRIVACY_URL)' smoke_config_equals "$base" privacyUrl "$SMOKE_EXPECT_PRIVACY_URL"
   fi
   # Supabase Auth through the kernel's /auth/v1 proxy, the way signing in goes. A remote provider has no proxy here.
   if ((remote)); then
@@ -3984,20 +4022,20 @@ count_plain_idempotency_rows() {
 # those names and of AUTH_SIGNUP_POLICY, AUTH_SIGNUP_ALLOWED_DOMAINS and PROBER_AUTH_URL (the kernel refuses a sign-up policy that
 # needs the bundled proxy; the prober then follows PUBLIC_AUTH_URL). Every other line stays as it is, AUTH_JWT_SECRET included.
 #
-# The three OAuth App settings (#4713: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_SETTING_CARRIED) follow a different
+# The four OAuth App settings (#4713, #12672: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_POST_LOGOUT_URL, AUTH_SETTING_CARRIED) follow a different
 # rule, "carried": a line the settings file gives (with a value) replaces every assignment of that name in the env file, as above;
 # a line it does not give leaves the env file's own assignment of that name alone, so a deploy that sets the other settings never
 # drops an OAuth App sign-in that is already there (the pilot's was set by hand before this existed). The reverse holds as well: the
-# file is not the whole truth for these three, so a deploy cannot clear one (remove the variable and the line stays; to go back
+# file is not the whole truth for these four, so a deploy cannot clear one (remove the variable and the line stays; to go back
 # to the form set AUTH_SIGN_IN=form, which the kernel reads as its default; clearing the client id or the words needs the host or a
 # later change). Their values are checked here (a UUID, form or oauth, the button's words), and the combination is checked against
 # what the env file would hold once written (auth_oauth_check): AUTH_SIGN_IN=oauth needs a client id and none of
 # AUTH_OAUTH_PROVIDERS and AUTH_HOSTED_LOGIN_URL, as the kernel's boot demands, so a deploy that the kernel would refuse stops before
 # anything is pulled or written.
 
-AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
+AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_POST_LOGOUT_URL)
 AUTH_SETTING_REQUIRED=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS)
-AUTH_SETTING_CARRIED=(AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
+AUTH_SETTING_CARRIED=(AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_POST_LOGOUT_URL)
 AUTH_SETTING_DROPPED=(AUTH_SIGNUP_POLICY AUTH_SIGNUP_ALLOWED_DOMAINS PROBER_AUTH_URL)
 # The result of auth_settings_load: the values by name (an associative array, declared there so that the other commands, smoke
 # included, still load under bash 3), and the lines to write.
@@ -4126,7 +4164,7 @@ auth_settings_load() {
       bad=1
     fi
   done
-  for name in AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL; do
+  for name in AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_POST_LOGOUT_URL; do
     if [ -n "${AUTH_SET[$name]:-}" ] && ! auth_url_ok "${AUTH_SET[$name]}"; then
       err "$name must be an https address of a host name, with a plain path and no query, fragment or user"
       bad=1
@@ -4246,6 +4284,14 @@ auth_oauth_check() {
     carried_name="$(env_var_last_value AUTH_OAUTH_NAME "$envf" 2>/dev/null || true)"
     if [ -n "$carried_name" ] && ! auth_name_ok "$carried_name"; then
       err 'AUTH_OAUTH_NAME in the env file must be at most 40 characters of plain text'
+      ok=0
+    fi
+  fi
+  if [ -z "${AUTH_SET[AUTH_POST_LOGOUT_URL]:-}" ]; then
+    local carried_post_logout
+    carried_post_logout="$(env_var_last_value AUTH_POST_LOGOUT_URL "$envf" 2>/dev/null || true)"
+    if [ -n "$carried_post_logout" ] && ! auth_url_ok "$carried_post_logout"; then
+      err 'AUTH_POST_LOGOUT_URL in the env file must be an https address of a host name, with a plain path and no query, fragment or user'
       ok=0
     fi
   fi
@@ -4685,6 +4731,92 @@ external_org_sync_settings_summary() {
   printf '%s' "$out"
 }
 
+# ---------------------------------------------------------------------------------------------------------------
+# Opt-in legal URL settings (#13185). Writes the allowlisted TERMS_URL and PRIVACY_URL settings
+# into the host's env file via --legal-settings <file> using the same single dated backup and rollback path.
+LEGAL_SETTING_NAMES=(TERMS_URL PRIVACY_URL)
+LEGAL_LINES=()
+LEGAL_TERMS_URL=''
+LEGAL_PRIVACY_URL=''
+
+# legal_settings_load <file>: validates the file with shell builtins only and builds LEGAL_LINES.
+# Prints the names that fail, never a value. Returns 1 when anything fails.
+legal_settings_load() {
+  # Never traced: keep parity with all settings loaders.
+  { set +x; } 2>/dev/null
+  local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
+  local -A LEGAL_SET=()
+  LEGAL_LINES=()
+  LEGAL_TERMS_URL=''
+  LEGAL_PRIVACY_URL=''
+  if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
+    err "the legal settings file is not a readable regular file: $file"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if [[ "$line" == *$'\r'* ]]; then
+      err 'a line of the legal settings contains a carriage return'
+      bad=1
+      continue
+    fi
+    if ! [[ "$line" =~ ^([A-Z][A-Z0-9_]{0,63})=(.*)$ ]]; then
+      err 'a line of the legal settings is not NAME=value'
+      bad=1
+      continue
+    fi
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    known=0
+    for name in "${LEGAL_SETTING_NAMES[@]}"; do
+      if [ "$name" = "$key" ]; then known=1; fi
+    done
+    if ((known == 0)); then
+      err "unknown legal setting $key"
+      bad=1
+    elif [ -n "${LEGAL_SET[$key]+x}" ]; then
+      err "legal setting $key is given twice"
+      bad=1
+    else
+      LEGAL_SET[$key]="$value"
+      seen_count=$((seen_count + 1))
+    fi
+  done <"$file"
+  if ((seen_count == 0)) && ((bad == 0)); then
+    err 'the legal settings file is empty'
+    return 1
+  fi
+  ((bad == 0)) || return 1
+
+  for name in "${LEGAL_SETTING_NAMES[@]}"; do
+    if [ -n "${LEGAL_SET[$name]+x}" ]; then
+      if [ -z "${LEGAL_SET[$name]}" ]; then
+        err "$name must not be empty"
+        bad=1
+      elif ! auth_url_ok "${LEGAL_SET[$name]}"; then
+        err "$name must be an https address of a public host name (non-localhost), with a plain path and no query, fragment or user"
+        bad=1
+      fi
+    fi
+  done
+  ((bad == 0)) || return 1
+
+  for name in "${LEGAL_SETTING_NAMES[@]}"; do
+    if [ -n "${LEGAL_SET[$name]:-}" ]; then
+      LEGAL_LINES+=("$name=${LEGAL_SET[$name]}")
+    fi
+  done
+  LEGAL_TERMS_URL="${LEGAL_SET[TERMS_URL]:-}"
+  LEGAL_PRIVACY_URL="${LEGAL_SET[PRIVACY_URL]:-}"
+  return 0
+}
+
+legal_settings_summary() {
+  local line out=''
+  for line in "${LEGAL_LINES[@]}"; do out+="${out:+ }${line%%=*}"; done
+  printf '%s' "$out"
+}
+
 ENV_BACKUP='' ENV_CHANGED=0 ENV_WRITING=0 ENV_TMP='' ENV_WRITTEN_DIGEST='' ENV_UNDO='' ENV_UNDO_KIND='' ENV_RECORD='' ENV_PRE_DIGEST='' ENV_CHANGE_LABEL='the identity provider settings'
 
 # env_digest <file>: a checksum of the file's content, read from stdin so that nothing of it is an argument. It tells a rollback whether
@@ -4721,6 +4853,7 @@ restore_env_of() {
     mcp-oauth) ENV_CHANGE_LABEL='the MCP OAuth settings' ;;
     agent-gateway) ENV_CHANGE_LABEL='the Agent Gateway settings' ;;
     external-org-sync) ENV_CHANGE_LABEL='the External Org Sync settings' ;;
+    legal) ENV_CHANGE_LABEL='the legal URL settings' ;;
     *) ENV_CHANGE_LABEL='the identity provider settings' ;;
   esac
   ENV_UNDO_KIND="$kind"
@@ -4823,15 +4956,15 @@ auth_settings_probe() {
   ((ok))
 }
 
-# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1] [has_agent_gateway 0|1] [has_external_org_sync 0|1]: writes AUTH_LINES,
-# LUDY_MODULES=<list>, MEETINGS_AI_LINES, MCP_OAUTH_LINES, AGENT_GATEWAY_LINES, and/or EXTERNAL_ORG_SYNC_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
+# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1] [has_agent_gateway 0|1] [has_external_org_sync 0|1] [has_legal 0|1]: writes AUTH_LINES,
+# LUDY_MODULES=<list>, MEETINGS_AI_LINES, MCP_OAUTH_LINES, AGENT_GATEWAY_LINES, EXTERNAL_ORG_SYNC_LINES, and/or LEGAL_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
 # next to it (mode 600).
 # Returns 0 (done, or the file already had exactly these settings: then no copy is made), 1 (nothing changed) or 2 (the write
 # failed and the file could not be put back: the copy is kept and named).
 apply_env_settings() {
   # Never traced: a `set -x` of a caller would print the values.
   { set +x; } 2>/dev/null
-  local has_auth="$1" has_modules="$2" modules_list="${3:-}" has_meetings_ai="${4:-0}" has_mcp_oauth="${5:-0}" has_agent_gateway="${6:-0}" has_external_org_sync="${7:-0}"
+  local has_auth="$1" has_modules="$2" modules_list="${3:-}" has_meetings_ai="${4:-0}" has_mcp_oauth="${5:-0}" has_agent_gateway="${6:-0}" has_external_org_sync="${7:-0}" has_legal="${8:-0}"
   local line key cr='' lines stamp removed='' name found written_count=0 mod_line=0 n=0 mod_seen=0
   local -A managed=() dropped=() kept=()
   local -a gone=() written=()
@@ -4870,6 +5003,11 @@ apply_env_settings() {
   if ((has_external_org_sync)); then
     for line in "${EXTERNAL_ORG_SYNC_LINES[@]}"; do
       managed[${line%%=*}]=1
+    done
+  fi
+  if ((has_legal)); then
+    for key in "${LEGAL_SETTING_NAMES[@]}"; do
+      managed[$key]=1
     done
   fi
 
@@ -4915,7 +5053,7 @@ apply_env_settings() {
         rhs_raw="${BASH_REMATCH[3]}"
         opens_q=''
         if deploy_dotenv_rhs_open_quote "$rhs_raw"; then opens_q="$DEPLOY_OPEN_QUOTE"; fi
-        if { ((has_auth)) || ((has_meetings_ai)) || ((has_mcp_oauth)) || ((has_agent_gateway)) || ((has_external_org_sync)); } && [ -n "${managed[$key]:-}" ]; then
+        if { ((has_auth)) || ((has_meetings_ai)) || ((has_mcp_oauth)) || ((has_agent_gateway)) || ((has_external_org_sync)) || ((has_legal)); } && [ -n "${managed[$key]:-}" ]; then
           if [ -n "${dropped[$key]:-}" ]; then gone+=("$key"); fi
           if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=1; fi
           continue
@@ -4965,6 +5103,12 @@ apply_env_settings() {
     fi
     if ((has_external_org_sync)); then
       for line in "${EXTERNAL_ORG_SYNC_LINES[@]}"; do
+        printf '%s%s\n' "$line" "$cr"
+        written_count=$((written_count + 1))
+      done
+    fi
+    if ((has_legal)); then
+      for line in "${LEGAL_LINES[@]}"; do
         printf '%s%s\n' "$line" "$cr"
         written_count=$((written_count + 1))
       done
@@ -5079,6 +5223,21 @@ apply_env_settings() {
       fi
     done
   fi
+  if ((has_legal)); then
+    for line in "${LEGAL_LINES[@]}"; do
+      found=0
+      for key in "${written[@]}"; do
+        if [ "$key" = "$line$cr" ]; then
+          found=1
+          break
+        fi
+      done
+      if ((found == 0)); then
+        err 'the new env file is incomplete; the env file was not touched'
+        return 1
+      fi
+    done
+  fi
   if cmp -s "$ENV_TMP" "$ENV_FILE"; then
     if ((has_auth)); then log "identity provider settings already in $ENV_FILE: nothing to write"; fi
     if ((has_modules)); then log "module settings already in $ENV_FILE: nothing to write"; fi
@@ -5086,6 +5245,7 @@ apply_env_settings() {
     if ((has_mcp_oauth)); then log "MCP OAuth settings already in $ENV_FILE: nothing to write"; fi
     if ((has_agent_gateway)); then log "Agent Gateway settings already in $ENV_FILE: nothing to write"; fi
     if ((has_external_org_sync)); then log "External Org Sync settings already in $ENV_FILE: nothing to write"; fi
+    if ((has_legal)); then log "legal URL settings already in $ENV_FILE: nothing to write"; fi
     rm -f "$ENV_TMP"
     ENV_TMP=''
     return 0
@@ -5149,6 +5309,9 @@ apply_env_settings() {
   fi
   if ((has_external_org_sync)); then
     log "External Org Sync settings written to $ENV_FILE; set: $(external_org_sync_settings_summary); the previous file is $ENV_BACKUP (mode 600)"
+  fi
+  if ((has_legal)); then
+    log "legal URL settings written to $ENV_FILE; set: $(legal_settings_summary); the previous file is $ENV_BACKUP (mode 600)"
   fi
 }
 
@@ -5338,6 +5501,8 @@ recover() {
   fi
   SMOKE_EXPECT_AUTH_URL=''
   SMOKE_EXPECT_MODULES=''
+  SMOKE_EXPECT_TERMS_URL=''
+  SMOKE_EXPECT_PRIVACY_URL=''
   if ! undo_env_restore; then
     record "$what failed, and so did putting the env file back"
     die "$EXIT_ROLLBACK_FAILED" "$what failed and the env file could not be put back: the instance needs an operator"
@@ -5534,7 +5699,7 @@ read_registry_password() {
 }
 
 do_deploy() {
-  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0 mcp_oauth_settings="" mcp_oauth_given=0 agent_gateway_settings="" agent_gateway_given=0 external_org_sync_settings="" external_org_sync_given=0
+  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0 mcp_oauth_settings="" mcp_oauth_given=0 agent_gateway_settings="" agent_gateway_given=0 external_org_sync_settings="" external_org_sync_given=0 legal_settings="" legal_given=0
   while (($# > 0)); do
     case "$1" in
       --release) release="${2:-}"; shift 2 ;;
@@ -5566,6 +5731,12 @@ do_deploy() {
         (($# >= 2)) || die "$EXIT_USAGE" '--external-org-sync-settings requires a file path'
         external_org_sync_settings="$2"
         external_org_sync_given=1
+        shift 2
+        ;;
+      --legal-settings)
+        (($# >= 2)) || die "$EXIT_USAGE" '--legal-settings requires a file path'
+        legal_settings="$2"
+        legal_given=1
         shift 2
         ;;
       --modules)
@@ -5676,6 +5847,22 @@ do_deploy() {
     fi
     if ((eos_incoming)); then rm -f "$external_org_sync_settings"; fi
   fi
+  if ((legal_given)); then
+    valid_path "$legal_settings" || die "$EXIT_USAGE" "--legal-settings must be an absolute path without spaces: '$legal_settings'"
+    case "/$legal_settings/" in
+      */../*) die "$EXIT_USAGE" "--legal-settings must not contain '..': '$legal_settings'" ;;
+    esac
+    if [ "$legal_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$legal_settings" -ef "$compose" ]; then
+      die "$EXIT_USAGE" '--legal-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed'
+    fi
+    local legal_incoming=0 legal_under="${legal_settings#"$DEPLOY_DIR"/.deploy/incoming/}"
+    if [ "$legal_under" != "$legal_settings" ] && [[ "$legal_under" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/legal-settings\.env$ ]] && [[ "$legal_under" != *..* ]] && [ -f "$legal_settings" ] && [ ! -L "$legal_settings" ]; then legal_incoming=1; fi
+    if ! legal_settings_load "$legal_settings"; then
+      if ((legal_incoming)); then rm -f "$legal_settings"; fi
+      die "$EXIT_USAGE" 'the legal URL settings are not valid (see above); nothing was changed'
+    fi
+    if ((legal_incoming)); then rm -f "$legal_settings"; fi
+  fi
   if [ -n "$auth_settings" ]; then
     ENV_CHANGE_LABEL='the identity provider settings'
   elif ((modules_given)); then
@@ -5688,11 +5875,13 @@ do_deploy() {
     ENV_CHANGE_LABEL='the Agent Gateway settings'
   elif [ -n "$external_org_sync_settings" ]; then
     ENV_CHANGE_LABEL='the External Org Sync settings'
+  elif [ -n "$legal_settings" ]; then
+    ENV_CHANGE_LABEL='the legal URL settings'
   fi
   read_registry_password
   preflight
   retired_env_preflight
-  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ]; then
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ] || [ -n "$legal_settings" ]; then
     # Found out now: a write that fails halfway is the one thing that can leave the env file broken.
     { [ -w "$ENV_FILE" ] && [ -w "$(dirname "$ENV_FILE")" ]; } || die "$EXIT_USAGE" "$ENV_CHANGE_LABEL need $ENV_FILE and its directory writable by the deploy user (the dated copy goes next to it); nothing was changed"
   fi
@@ -5738,6 +5927,14 @@ do_deploy() {
   fi
   if [ -n "$external_org_sync_settings" ]; then
     log "External Org Sync settings given: $(external_org_sync_settings_summary)"
+  fi
+  if [ -n "$legal_settings" ]; then
+    log "legal URL settings given: $(legal_settings_summary)"
+    SMOKE_EXPECT_TERMS_URL="${LEGAL_TERMS_URL:-null}"
+    SMOKE_EXPECT_PRIVACY_URL="${LEGAL_PRIVACY_URL:-null}"
+  else
+    SMOKE_EXPECT_TERMS_URL=''
+    SMOKE_EXPECT_PRIVACY_URL=''
   fi
 
   # Stage the release (before anything changes, so a failure here leaves the running stack alone).
@@ -5961,15 +6158,16 @@ do_deploy() {
 
   # The identity provider, module, and meetings AI settings go into the env file now, after the migration (forward only, it needs none of them) and right
   # before the services are recreated with them. Anything that fails from here puts the dated copy back (recover).
-  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ]; then
-    local applied=0 has_auth=0 has_meetings_ai=0 has_mcp_oauth=0 has_agent_gateway=0 has_external_org_sync=0
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ] || [ -n "$legal_settings" ]; then
+    local applied=0 has_auth=0 has_meetings_ai=0 has_mcp_oauth=0 has_agent_gateway=0 has_external_org_sync=0 has_legal=0
     if [ -n "$auth_settings" ]; then has_auth=1; fi
     if [ -n "$meetings_ai_settings" ]; then has_meetings_ai=1; fi
     if [ -n "$mcp_oauth_settings" ]; then has_mcp_oauth=1; fi
     if [ -n "$agent_gateway_settings" ]; then has_agent_gateway=1; fi
     if [ -n "$external_org_sync_settings" ]; then has_external_org_sync=1; fi
+    if [ -n "$legal_settings" ]; then has_legal=1; fi
 
-    apply_env_settings "$has_auth" "$modules_given" "$modules_list" "$has_meetings_ai" "$has_mcp_oauth" "$has_agent_gateway" "$has_external_org_sync" || applied=$?
+    apply_env_settings "$has_auth" "$modules_given" "$modules_list" "$has_meetings_ai" "$has_mcp_oauth" "$has_agent_gateway" "$has_external_org_sync" "$has_legal" || applied=$?
     if ((applied == 2)); then
       if [ -n "$current" ]; then activate "$current"; fi
       if [ -n "$active_proj" ]; then write_state project "$active_proj"; fi
@@ -6060,6 +6258,7 @@ do_deploy() {
       elif [ -n "$mcp_oauth_settings" ]; then (umask 077; write_state env-backup-kind mcp-oauth)
       elif [ -n "$agent_gateway_settings" ]; then (umask 077; write_state env-backup-kind agent-gateway)
       elif [ -n "$external_org_sync_settings" ]; then (umask 077; write_state env-backup-kind external-org-sync)
+      elif [ -n "$legal_settings" ]; then (umask 077; write_state env-backup-kind legal)
       fi
     elif [ "$first_digest" = "$ENV_PRE_DIGEST" ] && valid_path "$first_path" && [ -f "$first_path" ]; then
       (umask 077; write_state env-backup "$name $first_path $ENV_WRITTEN_DIGEST")
@@ -6076,14 +6275,16 @@ do_deploy() {
   record "deploy $name ok image=$image extract=$extract media=$media$([ "$ENV_CHANGED" = 1 ] && echo ' env=changed')"
   prune_releases
   prune_images
-  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ]; then prune_env_backups; fi
+  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ] || [ -n "$legal_settings" ]; then prune_env_backups; fi
   log "deployed $release ($name)"
 }
 
 do_rollback() {
-  # A rollback goes back to settings without the remote provider or deploy-time module expectations: neither is demanded of it.
+  # A rollback goes back to settings without the remote provider, deploy-time module, or legal URL expectations: none are demanded of it.
   SMOKE_EXPECT_AUTH_URL=''
   SMOKE_EXPECT_MODULES=''
+  SMOKE_EXPECT_TERMS_URL=''
+  SMOKE_EXPECT_PRIVACY_URL=''
   while (($# > 0)); do
     common_option "$@"
     ((OPT_SHIFT > 0)) || die "$EXIT_USAGE" "unknown option $1"
@@ -6287,6 +6488,12 @@ main() {
       external_org_sync_settings_load "$1" || die "$EXIT_USAGE" 'the External Org Sync settings are not valid (see above)'
       log "External Org Sync settings ok; they set: $(external_org_sync_settings_summary)"
       ;;
+    check-legal-settings)
+      (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-legal-settings <file>'
+      valid_path "$1" || die "$EXIT_USAGE" "check-legal-settings file must be an absolute path without spaces: '$1'"
+      legal_settings_load "$1" || die "$EXIT_USAGE" 'the legal URL settings are not valid (see above)'
+      log "legal URL settings ok; they set: $(legal_settings_summary)"
+      ;;
 
     check-meetings-ai)
       (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-meetings-ai <file>'
@@ -6302,7 +6509,7 @@ main() {
       (($# >= 2 && $# <= 3)) || die "$EXIT_USAGE" 'usage: deploy.sh check-app-build <app url> <expected build> [api url]'
       check_app_build "$1" "$2" "${3:-}" || exit "$EXIT_FAILED"
       ;;
-    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai|check-mcp-oauth|check-agent-gateway|check-external-org-sync (see the header of this file)' ;;
+    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai|check-mcp-oauth|check-agent-gateway|check-external-org-sync|check-legal-settings (see the header of this file)' ;;
   esac
 }
 

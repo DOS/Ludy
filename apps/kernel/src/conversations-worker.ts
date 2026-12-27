@@ -11,7 +11,8 @@
 // Sending. A reply or a hide is begun (the call row is committed as started), made with the credential the API sealed, and
 // recorded. A reply is never repeated after an unclear answer (no platform send call has an idempotency key); a hide is
 // idempotent, so its job may repeat it.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   ConversationNoticeError,
   isZaloBroadcastStopText,
@@ -32,7 +33,22 @@ import {
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { BIO_INQUIRY_PROVIDER, conversationAttachmentMaxBytes, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
+import {
+  ATTRIBUTION_CLICK_ID_KINDS,
+  BIO_INQUIRY_PROVIDER,
+  LANDING_PAGE_CHECKOUT_PROVIDER,
+  LANDING_PAGE_PROVIDER,
+  SELF_SERVICE_ORDER_WAKE_TYPE,
+  WEB_CHAT_PROVIDER,
+  conversationAttachmentMaxBytes,
+  sanitizePublicUtmPayload,
+  sanitizeReferralCode,
+  zConversationBioInquiryIngest,
+  zConversationLandingPageLeadIngest,
+  zConversationWebChatIngest,
+  zId,
+  type ConversationLeadIngested,
+} from '@ludy/kernel-contract';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { BlobConflictError, DomainError, egressFetch, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -47,16 +63,64 @@ import {
   type ReplyDraftResult,
   type TranscribeConfig,
 } from '@ludy/agent';
-import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
-import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
+import { isCommentDmOptOutText, type AttachmentAiSource, type AttachmentSource, type DraftSource, type HideWork, type HistoryWork, type ProfileWork, type ReplyWork, type TelegramChatWork, type UsageLimits, type UsageReserveResult } from '@ludy/kernel';
+import type { ConversationAwayReplyEnqueue, ConversationCommentAutoCandidate, ConversationFaqReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
+import type { CrmSelfServiceOrderFinalizeResult } from '@ludy/mod-crm';
+import { WAKE_CURRENCIES, wakeEvent } from './mcp-wake-body.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
-const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zBioInquiryNotice = zConversationBioInquiryIngest.extend({
+  orgId: zId,
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
+const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
+const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
+  orgId: zId,
+  pipelineId: zId.nullable().optional(),
+  stageId: zId.nullable().optional(),
+  emailSequenceId: zId.nullable().optional(),
+  emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
+const zLandingPageCheckoutNotice = z.strictObject({
+  orgId: zId,
+  submissionId: zId,
+  pageId: zId,
+  pageSlug: z.string().min(1).max(64).optional(),
+  orderId: zId,
+  partyId: zId,
+  placedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().trim().min(1).max(16),
+  utmSource: z.string().max(80).nullable().optional(),
+  utmMedium: z.string().max(80).nullable().optional(),
+  utmCampaign: z.string().max(80).nullable().optional(),
+  utmContent: z.string().max(80).nullable().optional(),
+  utmTerm: z.string().max(80).nullable().optional(),
+  referrerHost: z.string().max(253).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
+
+// Fixed RFC 4122 v5 namespace dedicated to self-service landing-page order wake deliveries (#12504).
+const SELF_SERVICE_ORDER_WAKE_NAMESPACE = 'b4e9c710-2504-5f2a-9c3d-7e8a1b4f6c20';
+
+export function selfServiceOrderWakeDeliveryId(orderId: string, grantId: string): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(SELF_SERVICE_ORDER_WAKE_NAMESPACE.replace(/-/g, ''), 'hex'))
+    .update(`self-service-order:${orderId}:${grantId}`)
+    .digest();
+  hash[6] = ((hash[6] as number) & 0x0f) | 0x50;
+  hash[8] = ((hash[8] as number) & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
 export const CONVERSATION_LEASE_SECONDS = 120;
@@ -153,6 +217,11 @@ export interface IntakeDeps {
   // with the connected Page's sealed credential. Without it (no credential broker or no adapter in this deployment),
   // those lookups are skipped safely.
   businessLookup?: BusinessLookup | undefined;
+  // Optional zero-PII wake delivery enqueue toggle and test hook for immediate coworker wakes (e.g. self-service landing-page orders, #12504).
+  // In production worker runs, wakeEnabled stores the delivery row via kernel.mcp.wake.enqueue and mcp-wake-sweep hands it to QUEUES.mcpWake.
+  wakeEnabled?: boolean | undefined;
+  wakeSend?: ((job: { orgId: string; id: string }) => Promise<unknown>) | null | undefined;
+  now?: (() => Date) | undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -253,6 +322,28 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
     if (notice.dropped || notice.body === null) {
       out.dropped++;
       lost.push(notice);
+      if (
+        (notice.provider === LANDING_PAGE_PROVIDER || notice.provider === LANDING_PAGE_CHECKOUT_PROVIDER) &&
+        notice.body !== null &&
+        deps.runtime.installed('social')
+      ) {
+        try {
+          const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+          const orgId = zId.safeParse(raw.orgId);
+          const submissionId = zId.safeParse(raw.submissionId);
+          if (orgId.success && submissionId.success) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId: submissionId.data, status: 'failed' },
+                { actor: SYSTEM, orgId: orgId.data },
+              )
+              .catch(() => {});
+          }
+        } catch {
+          // Body already unreadable; nothing to link.
+        }
+      }
       log(`dropped notice ${notice.seq} (${notice.provider}, ${notice.reason ?? 'unknown'}) after ${notice.attempts} attempt(s)`);
       continue;
     }
@@ -277,17 +368,529 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, ...inquiry } = parsedBio.data;
+      const { orgId, referralCode: bioReferralCode, ...inquiry } = parsedBio.data;
       try {
-        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null; partyId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
         if (done.conversationId && deps.runtime.installed('social')) {
           await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
+        }
+        if (done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'bio_page',
+                sourceRefId: inquiry.pageId,
+                utmSource: inquiry.utmSource ?? null,
+                utmMedium: inquiry.utmMedium ?? null,
+                utmCampaign: inquiry.utmCampaign ?? null,
+                utmContent: inquiry.utmContent ?? null,
+                referrerHost: inquiry.referrerHost ?? null,
+                clickId: inquiry.clickId ?? null,
+                clickIdKind: inquiry.clickIdKind ?? null,
+                touchedAt: inquiry.consentedAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`bio inquiry attribution record failed (${code})`);
+          }
+          const cleanBioRef = sanitizeReferralCode(bioReferralCode);
+          if (cleanBioRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanBioRef,
+                  sourceKind: 'bio_page',
+                  sourceRefId: inquiry.pageId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`bio inquiry referral attribution failed (${code})`);
+            }
+          }
         }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {
         if (isPermanent(error)) {
           log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === WEB_CHAT_PROVIDER) {
+      let parsedWebChat: ReturnType<typeof zWebChatNotice.safeParse> | null = null;
+      try {
+        parsedWebChat = zWebChatNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedWebChat = null;
+      }
+      if (!parsedWebChat?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...webChatMsg } = parsedWebChat.data;
+      try {
+        const done = await deps.runtime.execute<{
+          stored: number;
+          conversationId?: string | null;
+          partyId?: string | null;
+          createdConversation?: boolean;
+        }>(
+          'kernel.conversation.web_chat_ingest',
+          webChatMsg,
+          { actor: SYSTEM, orgId },
+        );
+        const msgUtm = sanitizePublicUtmPayload(webChatMsg);
+        const hasExplicitUtm = Boolean(
+          msgUtm.utmSource ||
+            msgUtm.utmMedium ||
+            msgUtm.utmCampaign ||
+            msgUtm.utmContent ||
+            (msgUtm.clickId && msgUtm.clickIdKind),
+        );
+        const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasExplicitUtm;
+        if (done.partyId && shouldRecordWebChatTouch && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'web_chat',
+                sourceRefId: webChatMsg.widgetId,
+                utmSource: msgUtm.utmSource,
+                utmMedium: msgUtm.utmMedium,
+                utmCampaign: msgUtm.utmCampaign,
+                utmContent: msgUtm.utmContent,
+                referrerHost: msgUtm.referrerHost,
+                clickId: msgUtm.clickId ?? null,
+                clickIdKind: msgUtm.clickIdKind ?? null,
+                touchedAt: webChatMsg.sentAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`web chat attribution record failed (${code})`);
+          }
+        }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === LANDING_PAGE_CHECKOUT_PROVIDER) {
+      let parsedCheckout: ReturnType<typeof zLandingPageCheckoutNotice.safeParse> | null = null;
+      try {
+        parsedCheckout = zLandingPageCheckoutNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedCheckout = null;
+      }
+      if (!parsedCheckout?.success) {
+        if (deps.runtime.installed('social')) {
+          try {
+            const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+            const orgId = zId.safeParse(raw.orgId);
+            const submissionId = zId.safeParse(raw.submissionId);
+            if (orgId.success && submissionId.success) {
+              await deps.runtime
+                .execute(
+                  'social.landing_page.submission_link',
+                  { submissionId: submissionId.data, status: 'failed' },
+                  { actor: SYSTEM, orgId: orgId.data },
+                )
+                .catch(() => {});
+            }
+          } catch {
+            // Unparseable JSON; drop cleanly.
+          }
+        }
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const {
+        orgId,
+        submissionId,
+        pageId,
+        pageSlug,
+        orderId,
+        partyId,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+        utmContent,
+        referrerHost,
+        clickId,
+        clickIdKind,
+        referralCode: checkoutReferralCode,
+      } = parsedCheckout.data;
+      const now = deps.now ?? (() => new Date());
+      let transientFailed = false;
+      try {
+        let finalized: CrmSelfServiceOrderFinalizeResult | null = null;
+        if (deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          finalized = await deps.runtime.execute<CrmSelfServiceOrderFinalizeResult | null>(
+            'crm.sales_order.finalize_self_service',
+            {
+              orderId,
+              pageId,
+              pageSlug: pageSlug ?? null,
+              utmSource: utmSource ?? null,
+              utmMedium: utmMedium ?? null,
+              utmCampaign: utmCampaign ?? null,
+              utmContent: utmContent ?? null,
+              referrerHost: referrerHost ?? null,
+              clickId: clickId ?? null,
+              clickIdKind: clickIdKind ?? null,
+            },
+            { actor: SYSTEM, orgId },
+          );
+          const cleanCheckoutRef = sanitizeReferralCode(checkoutReferralCode);
+          if (cleanCheckoutRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: partyId,
+                  referralCode: cleanCheckoutRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: pageSlug ?? pageId,
+                  salesOrderId: orderId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page checkout referral attribution failed (${code})`);
+              // A passing fault must not lose the referral: keep the notice for the next pass (#12659).
+              if (!isPermanent(error)) transientFailed = true;
+            }
+          }
+        }
+        if (deps.runtime.installed('social')) {
+          await deps.runtime.execute(
+            'social.landing_page.submission_link',
+            {
+              submissionId,
+              partyId,
+              salesOrderId: orderId,
+              status: 'processed',
+            },
+            { actor: SYSTEM, orgId },
+          );
+        }
+        if (finalized?.wake && (deps.wakeEnabled || deps.wakeSend) && finalized.grants.length > 0) {
+          const wake = finalized.wake;
+          const wakeCurRaw = wake.currency.trim().toLowerCase();
+          const wakeCurrency = (WAKE_CURRENCIES as readonly string[]).includes(wakeCurRaw) ? wakeCurRaw : 'other';
+          for (const grantId of finalized.grants) {
+            const id = selfServiceOrderWakeDeliveryId(wake.orderId, grantId);
+            try {
+              const body = wakeEvent({
+                id,
+                type: SELF_SERVICE_ORDER_WAKE_TYPE,
+                created_at: now().toISOString(),
+                org: orgId,
+                grant: grantId,
+                data: {
+                  order_id: wake.orderId,
+                  page_id: wake.pageId,
+                  placed_on: wake.placedOn,
+                  amount: wake.amount,
+                  currency: wakeCurrency,
+                  vip_tier: wake.vipTier,
+                },
+              });
+              const stored = await deps.runtime.execute<{ stored: boolean }>(
+                'kernel.mcp.wake.enqueue',
+                { id, grantId, type: SELF_SERVICE_ORDER_WAKE_TYPE, body },
+                { actor: SYSTEM, orgId },
+              );
+              if (stored.stored && deps.wakeSend) {
+                await deps.wakeSend({ orgId, id }).catch((error: unknown) => {
+                  const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
+                  log(`self-service order wake ${id.slice(0, 8)} not handed over (${code}), will retry`);
+                });
+              }
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
+              log(`self-service order wake grant ${grantId.slice(0, 8)} failed (${code})`);
+              const isPermanentWakeErr =
+                (error instanceof DomainError && (error.code === 'MCP_WAKE_GRANT_NOT_FOUND' || error.code === 'MCP_WAKE_SCOPE')) ||
+                error instanceof TypeError ||
+                error instanceof RangeError;
+              if (!isPermanentWakeErr) {
+                transientFailed = true;
+              }
+            }
+          }
+        }
+        if (!transientFailed) {
+          out.stored += 1;
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused (${(error as DomainError).code})`);
+          if (deps.runtime.installed('social')) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId, status: 'failed' },
+                { actor: SYSTEM, orgId },
+              )
+              .catch(() => {});
+          }
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === LANDING_PAGE_PROVIDER) {
+      let parsedLp: ReturnType<typeof zLandingPageNotice.safeParse> | null = null;
+      try {
+        parsedLp = zLandingPageNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedLp = null;
+      }
+      if (!parsedLp?.success) {
+        if (deps.runtime.installed('social')) {
+          try {
+            const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+            const orgId = zId.safeParse(raw.orgId);
+            const submissionId = zId.safeParse(raw.submissionId);
+            if (orgId.success && submissionId.success) {
+              await deps.runtime
+                .execute(
+                  'social.landing_page.submission_link',
+                  { submissionId: submissionId.data, status: 'failed' },
+                  { actor: SYSTEM, orgId: orgId.data },
+                )
+                .catch(() => {});
+            }
+          } catch {
+            // Unparseable JSON; drop notice cleanly.
+          }
+        }
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, referralCode: lpReferralCode, ...leadInput } = parsedLp.data;
+      let failed = false;
+      let crmFailedPermanent = false;
+      try {
+        const done = await deps.runtime.execute<ConversationLeadIngested>(
+          'kernel.conversation.landing_page_lead_ingest',
+          leadInput,
+          { actor: SYSTEM, orgId },
+        );
+        out.stored += done.stored;
+        let dealId: string | null = null;
+        if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'landing_page',
+                sourceRefId: leadInput.slug,
+                utmSource: leadInput.utmSource ?? null,
+                utmMedium: leadInput.utmMedium ?? null,
+                utmCampaign: leadInput.utmCampaign ?? null,
+                utmContent: leadInput.utmContent ?? null,
+                referrerHost: leadInput.referrerHost ?? null,
+                clickId: leadInput.clickId ?? null,
+                clickIdKind: leadInput.clickIdKind ?? null,
+                touchedAt: leadInput.consentedAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`landing page attribution record failed (${code})`);
+          }
+          try {
+            const deal = await deps.runtime.execute<{ dealId: string; created: boolean }>(
+              'crm.deal.create_from_lead',
+              {
+                conversationId: done.conversationId,
+                partyId: done.partyId,
+                formName: done.formName ?? leadInput.pageTitle,
+                pipelineId: pipelineId ?? null,
+                stageId: stageId ?? null,
+                sourceTag: leadInput.sourceTag ?? null,
+              },
+              { actor: SYSTEM, orgId },
+            );
+            dealId = deal.dealId;
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+            log(`landing page deal creation failed (${code})`);
+            if (isPermanent(error)) {
+              crmFailedPermanent = true;
+            } else {
+              failed = true;
+            }
+          }
+          const cleanLpRef = sanitizeReferralCode(lpReferralCode);
+          if (cleanLpRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanLpRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: leadInput.slug,
+                  dealId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page referral attribution failed (${code})`);
+            }
+          }
+        }
+        let alreadyLinkedEnrollmentId: string | null = null;
+        if (!failed && deps.runtime.installed('social')) {
+          const initialLink = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
+            'social.landing_page.submission_link',
+            {
+              submissionId: leadInput.submissionId,
+              conversationId: done.conversationId,
+              partyId: done.partyId,
+              dealId,
+            },
+            { actor: SYSTEM, orgId },
+          );
+          alreadyLinkedEnrollmentId = initialLink.emailEnrollmentId;
+        }
+        let emailContactPointId: string | null = null;
+        let emailEnrollmentId: string | null = alreadyLinkedEnrollmentId;
+        let emailPendingConfirmation = false;
+        let emailFailedPermanent = false;
+        const emailEnrollArgs =
+          leadInput.emailMarketingConsent && emailSequenceId && leadInput.email && done.partyId
+            ? {
+                submissionId: leadInput.submissionId,
+                sequenceId: emailSequenceId,
+                partyId: done.partyId,
+                email: leadInput.email,
+                name: leadInput.name ?? null,
+                consentVersion: leadInput.consentVersion,
+                emailConsentTextVersion: emailConsentTextVersion ?? null,
+                consentedAt: leadInput.consentedAt,
+                pageSlug: leadInput.slug,
+                pageTitle: leadInput.pageTitle,
+              }
+            : null;
+        if (
+          !failed &&
+          !alreadyLinkedEnrollmentId &&
+          emailEnrollArgs &&
+          deps.runtime.installed('email') &&
+          (await deps.runtime.appOn(orgId, 'email', { fresh: true }))
+        ) {
+          try {
+            const enrolled = await deps.runtime.execute<{
+              enrolled: boolean;
+              pendingConfirmation: boolean;
+              contactPointId: string | null;
+              enrollmentId: string | null;
+            }>('email.sequence.enroll_from_landing_page', emailEnrollArgs, { actor: SYSTEM, orgId });
+            emailContactPointId = enrolled.contactPointId;
+            emailEnrollmentId = enrolled.enrollmentId;
+            emailPendingConfirmation = enrolled.pendingConfirmation;
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_ERROR';
+            log(`landing page email sequence enrollment failed (${code})`);
+            if (isPermanent(error)) {
+              emailFailedPermanent = true;
+            } else {
+              failed = true;
+            }
+          }
+        }
+        if (!failed && deps.runtime.installed('social')) {
+          const linked = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
+            'social.landing_page.submission_link',
+            {
+              submissionId: leadInput.submissionId,
+              conversationId: done.conversationId,
+              partyId: done.partyId,
+              dealId,
+              emailContactPointId,
+              emailEnrollmentId,
+              status: crmFailedPermanent || emailFailedPermanent ? 'failed' : 'processed',
+            },
+            { actor: SYSTEM, orgId },
+          );
+          if (emailPendingConfirmation && !linked.emailEnrollmentId && emailEnrollArgs && deps.runtime.installed('email')) {
+            // Reconcile the narrow race window where the visitor confirmed DOI between sending the confirmation
+            // mail and linking email_contact_point_id (so landing_page_subscription_sync missed this submission).
+            try {
+              const reconciled = await deps.runtime.execute<{
+                enrolled: boolean;
+                pendingConfirmation: boolean;
+                contactPointId: string | null;
+                enrollmentId: string | null;
+              }>(
+                'email.sequence.enroll_from_landing_page',
+                { ...emailEnrollArgs, reconcileOnly: true },
+                { actor: SYSTEM, orgId },
+              );
+              if (reconciled.enrollmentId) {
+                await deps.runtime.execute(
+                  'social.landing_page.submission_link',
+                  {
+                    submissionId: leadInput.submissionId,
+                    emailEnrollmentId: reconciled.enrollmentId,
+                  },
+                  { actor: SYSTEM, orgId },
+                );
+              }
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_RECONCILE_ERROR';
+              log(`landing page email sequence reconcile failed (${code})`);
+              if (!isPermanent(error)) {
+                failed = true;
+              }
+            }
+          }
+        }
+        if (!failed) await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          if (deps.runtime.installed('social')) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId: leadInput.submissionId, status: 'failed' },
+                { actor: SYSTEM, orgId },
+              )
+              .catch(() => {});
+          }
           await finishNotice(deps.workerDb, notice.seq);
         }
       }
@@ -502,7 +1105,13 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number; deferred?: number; awayReplyCandidates?: ConversationAwayReplyEnqueue[] }>(
+          const done = await deps.runtime.execute<{
+            stored: number;
+            deferred?: number;
+            awayReplyCandidates?: ConversationAwayReplyEnqueue[];
+            faqReplyCandidates?: ConversationFaqReplyEnqueue[];
+            commentAutoCandidates?: ConversationCommentAutoCandidate[];
+          }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -530,7 +1139,87 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               }
             }
           }
+          // Facebook Page / Instagram explicit STOP / opt-out reply (#12845): record keyed-hash comment-DM opt-out fail-closed.
+          let commentOptOutFailed = false;
+          if (notice.provider === 'facebook_page' || notice.provider === 'instagram') {
+            for (const ev of parsed.events) {
+              if (
+                ev.direction === 'in' &&
+                !ev.fromBot &&
+                !ev.removed &&
+                !ev.moderation &&
+                ev.contact?.id &&
+                !ev.contact.id.startsWith('commenter:') &&
+                typeof ev.text === 'string' &&
+                isCommentDmOptOutText(ev.text)
+              ) {
+                try {
+                  await deps.runtime.execute(
+                    'kernel.conversation.comment_opt_out_record_system',
+                    { channelConnectionId: target.connectionId, externalUserId: ev.contact.id, reason: 'stop_request' },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (optOutError) {
+                  if (isPermanent(optOutError)) log(`comment dm stop opt-out refused (${(optOutError as DomainError).code})`);
+                  else {
+                    failed = true;
+                    commentOptOutFailed = true;
+                  }
+                }
+              }
+            }
+          }
+          // Facebook Page / Instagram post-ingest comment anti-sniping auto-hide + keyword comment-to-DM funnel (#12845).
+          for (const candidate of done.commentAutoCandidates ?? []) {
+            try {
+              await deps.runtime.execute(
+                'kernel.conversation.comment_auto_hide_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+            } catch (hideError) {
+              if (isPermanent(hideError)) {
+                log(`comment auto-hide enqueue skipped (${notice.provider}, ${(hideError as DomainError).code})`);
+              } else {
+                failed = true;
+                const code = hideError instanceof DomainError ? hideError.code : 'UNKNOWN';
+                log(`comment auto-hide enqueue failed transiently (${notice.provider}, ${code}); will retry notice`);
+              }
+            }
+            if (commentOptOutFailed) continue;
+            try {
+              await deps.runtime.execute(
+                'kernel.conversation.comment_auto_dm_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+            } catch (dmError) {
+              if (isPermanent(dmError)) {
+                log(`comment auto-dm enqueue skipped (${notice.provider}, ${(dmError as DomainError).code})`);
+              } else {
+                failed = true;
+                const code = dmError instanceof DomainError ? dmError.code : 'UNKNOWN';
+                log(`comment auto-dm enqueue failed transiently (${notice.provider}, ${code}); will retry notice`);
+              }
+            }
+          }
+          const faqRepliedConversations = new Set<string>();
+          for (const candidate of done.faqReplyCandidates ?? []) {
+            try {
+              const faqRes = await deps.runtime.execute<{ queued: boolean; messageId: string | null; ruleId: string | null }>(
+                'kernel.conversation.faq_reply_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              if (faqRes.queued) faqRepliedConversations.add(candidate.conversationId);
+            } catch (faqError) {
+              const code = faqError instanceof DomainError ? faqError.code : 'UNKNOWN';
+              log(`faq auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
+            // FAQ rule already queued a fixed reply for this inbound message: suppress away reply to avoid double auto-replies.
+            if (faqRepliedConversations.has(candidate.conversationId)) continue;
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
             } catch (awayError) {

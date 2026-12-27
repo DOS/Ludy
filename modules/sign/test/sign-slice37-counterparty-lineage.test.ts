@@ -142,4 +142,72 @@ describe('buildCounterpartyLineage pure logic (#7882)', () => {
     expect(chain.nodes.map((n) => n.id)).toEqual([ID_CYCLE_A, ID_CYCLE_B]);
     expect(chain.nodes.map((n) => n.depth)).toEqual([0, 1]);
   });
+
+  it('exposes per-node external signerEmails and signerRoleLabels and supports searching by them', () => {
+    const envelopes: CounterpartyLineageEnvelopeInput[] = [
+      {
+        id: ID_CYCLE_A,
+        title: 'Master Service Agreement',
+        status: 'completed',
+        sourceKind: 'standalone',
+        parentEnvelopeId: null,
+        relationshipKind: null,
+        createdAt: '2026-02-01T08:00:00.000Z',
+        completedAt: '2026-02-02T08:00:00.000Z',
+        sourceFileId: null,
+      },
+      {
+        id: ID_CYCLE_B,
+        title: 'Addendum 1',
+        status: 'completed',
+        sourceKind: 'standalone',
+        parentEnvelopeId: ID_CYCLE_A,
+        relationshipKind: 'addendum',
+        createdAt: '2026-03-01T08:00:00.000Z',
+        completedAt: '2026-03-02T08:00:00.000Z',
+        sourceFileId: null,
+      },
+    ];
+    const signers: CounterpartyLineageSignerInput[] = [
+      {
+        envelopeId: ID_CYCLE_A,
+        name: 'Internal Staff',
+        email: 'staff@example.com',
+        roleLabel: 'Director',
+        userId: null,
+        routingOrder: 1,
+      },
+      {
+        envelopeId: ID_CYCLE_A,
+        name: 'External Customer',
+        email: 'Partner@Example.COM',
+        roleLabel: 'Customer (MST 0312345678)',
+        userId: null,
+        routingOrder: 2,
+      },
+      {
+        envelopeId: ID_CYCLE_B,
+        name: 'Different Signer',
+        email: 'other-party@example.com',
+        roleLabel: 'Subsidiary (MST 0312345678-002)',
+        userId: null,
+        routingOrder: 1,
+      },
+    ];
+
+    const bySecondEmail = buildCounterpartyLineage({
+      envelopes,
+      signers,
+      obligations: [],
+      search: 'partner@example.com',
+      todayIso: '2026-06-01',
+    });
+
+    expect(bySecondEmail.groups).toHaveLength(1);
+    const nodes = bySecondEmail.groups[0]!.chains[0]!.nodes;
+    expect(nodes[0]!.signerEmails).toEqual(['staff@example.com', 'partner@example.com']);
+    expect(nodes[0]!.signerRoleLabels).toEqual(['Director', 'Customer (MST 0312345678)']);
+    expect(nodes[1]!.signerEmails).toEqual(['other-party@example.com']);
+    expect(nodes[1]!.signerRoleLabels).toEqual(['Subsidiary (MST 0312345678-002)']);
+  });
 });

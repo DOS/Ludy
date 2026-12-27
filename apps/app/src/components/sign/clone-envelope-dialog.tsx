@@ -34,7 +34,10 @@ import {
 } from '../../lib/sign-clone-remap.ts';
 import type { SignDeliveryMode } from '../../lib/sign-fields.ts';
 import { ErrorText } from '../ui.tsx';
-import type { SignerDirectoryOption } from './signer-panel.tsx';
+import {
+  isSignerWorkspaceMemberRole,
+  type SignerDirectoryOption,
+} from './signer-panel.tsx';
 
 interface CloneEnvelopeResult {
   envelopeId: string;
@@ -87,6 +90,7 @@ export function CloneEnvelopeDialog({
 }: CloneEnvelopeDialogProps) {
   const t = useTranslations('sign.cloneDialog');
   const tRole = useTranslations('sign.signer.roles');
+  const tMemberRole = useTranslations('sign.signer.directoryMemberRoles');
   const common = useTranslations('common');
   const idPrefix = useId();
   const wasOpenRef = useRef(false);
@@ -427,6 +431,7 @@ export function CloneEnvelopeDialog({
                                 id={`${idPrefix}-dir-${signer.id}`}
                                 value=""
                                 disabled={submitting}
+                                className="max-md:min-h-11"
                                 onChange={(e) =>
                                   applyDirectoryPick(signer.id, e.target.value)
                                 }
@@ -435,16 +440,22 @@ export function CloneEnvelopeDialog({
                                 <NativeSelectOption value="">
                                   {t('directoryPickPlaceholder')}
                                 </NativeSelectOption>
-                                {directoryOptions.map((opt) => (
-                                  <NativeSelectOption key={opt.key} value={opt.key}>
-                                    {opt.name}
-                                    {opt.email ? ` (${opt.email})` : ''} [
-                                    {opt.source === 'crm'
-                                      ? t('directorySourceCrm')
-                                      : t('directorySourcePast')}
-                                    ]
-                                  </NativeSelectOption>
-                                ))}
+                                {directoryOptions.map((opt) => {
+                                  const sourceTag =
+                                    opt.source === 'team'
+                                      ? isSignerWorkspaceMemberRole(opt.memberRole)
+                                        ? `${t('directorySourceTeam')} · ${tMemberRole(opt.memberRole)}`
+                                        : t('directorySourceTeam')
+                                      : opt.source === 'crm'
+                                        ? t('directorySourceCrm')
+                                        : t('directorySourcePast');
+                                  return (
+                                    <NativeSelectOption key={opt.key} value={opt.key}>
+                                      {opt.name}
+                                      {opt.email ? ` (${opt.email})` : ''} [{sourceTag}]
+                                    </NativeSelectOption>
+                                  );
+                                })}
                               </NativeSelect>
                             </div>
                           ) : null}

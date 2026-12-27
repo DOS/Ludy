@@ -30,6 +30,7 @@ import {
   type HrPreboardingInviteApproveResult,
   type HrPreboardingInviteCreated,
   type HrPreboardingInviteSummary,
+  type HrRunSheet,
   type HrRunWritten,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -54,6 +55,7 @@ import {
   type HrPreboardingAiPorts,
 } from '../src/hr-preboarding-ai.ts';
 import { createHttpApp } from '../src/http.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -166,9 +168,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -196,9 +196,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
   afterAll(async () => {
     await pool?.end();
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('enforces MAX_ACTIVE_INVITES_PER_EMPLOYEE = 5 on partial-fill active employees', async () => {
@@ -584,6 +582,120 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       ),
     );
     expect(Number(glDeps.rows[0]?.cnt ?? 0)).toBe(0);
+  });
+
+  it('clamps preboarding dependent registered_on to max(start_date, birth_date) so retroactive payroll never over-applies PIT deduction (#12236)', async () => {
+    const vn = await setupOrg({ global: false });
+    const vnHttp = makeHttp(vn);
+
+    const emp = await vn.exec<HrWritten>(vn.owner, 'hr.payroll.employee.add', {
+      displayName: 'Vo Van Sinh Con Giua Nam',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '30000000',
+      },
+    });
+
+    const inv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: emp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+
+    const sub = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: inv.token,
+        displayName: 'Vo Van Sinh Con Giua Nam',
+        pdplConsentAccepted: true,
+        dependents: [
+          { fullName: 'Vo Be Sinh Truoc', relationship: 'child', birthDate: '2020-04-10' },
+          { fullName: 'Vo Be Sinh Thang Ba', relationship: 'child', birthDate: '2026-03-15' },
+          { fullName: 'Vo Me Khong Ngay Sinh', relationship: 'parent' },
+        ],
+      }),
+    });
+    expect(sub.status).toBe(200);
+
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: inv.inviteId,
+    });
+
+    const depRows = await withAdmin((c) =>
+      c.query<{ display_name: string; birth_date: string | null; registered_on: string }>(
+        `SELECT display_name, birth_date::text AS birth_date, registered_on::text AS registered_on
+           FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2
+          ORDER BY display_name`,
+        [vn.orgId, emp.employeeId],
+      ),
+    );
+    expect(
+      depRows.rows.map((r) => ({
+        name: r.display_name,
+        birthDate: r.birth_date,
+        registeredOn: r.registered_on,
+      })),
+    ).toEqual([
+      { name: 'Vo Be Sinh Thang Ba', birthDate: '2026-03-15', registeredOn: '2026-03-15' },
+      { name: 'Vo Be Sinh Truoc', birthDate: '2020-04-10', registeredOn: '2026-01-01' },
+      { name: 'Vo Me Khong Ngay Sinh', birthDate: null, registeredOn: '2026-01-01' },
+    ]);
+
+    // Retroactive payroll for February 2026 counts only the 2 dependents already eligible before March 2026.
+    const febRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-02' });
+    const febSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: febRun.runId });
+    const febLine = febSheet.lines.find((l) => l.employeeId === emp.employeeId);
+    expect((febLine?.breakdown?.tax as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(2);
+
+    // Payroll for March 2026 (the newborn's birth month) counts all 3 dependents.
+    const marRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-03' });
+    const marSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: marRun.runId });
+    const marLine = marSheet.lines.find((l) => l.employeeId === emp.employeeId);
+    expect((marLine?.breakdown?.tax as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(3);
+
+    // Same-month overlap dedupe: an existing dependent ended on 2026-03-10 still counts for 2026-03
+    // in payroll-run.ts, so submitting a matching dependent clamped to 2026-03-15 must NOT insert a duplicate.
+    const monthOverlapDep = await vn.exec<{ dependentId: string }>(vn.owner, 'hr.payroll.dependent.add', {
+      employeeId: emp.employeeId,
+      displayName: 'Vo Be Trung Thang',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    await vn.exec(vn.owner, 'hr.payroll.dependent.end', {
+      dependentId: monthOverlapDep.dependentId,
+      endedOn: '2026-03-10',
+    });
+    const invSameMonth = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: emp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+    const subSameMonth = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: invSameMonth.token,
+        displayName: 'Vo Van Sinh Con Giua Nam',
+        pdplConsentAccepted: true,
+        dependents: [{ fullName: 'Vo Be Trung Thang', relationship: 'child', birthDate: '2026-03-15' }],
+      }),
+    });
+    expect(subSameMonth.status).toBe(200);
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: invSameMonth.inviteId,
+    });
+    const sameMonthRows = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND display_name = 'Vo Be Trung Thang'`,
+        [vn.orgId, emp.employeeId],
+      ),
+    );
+    expect(sameMonthRows.rows).toHaveLength(1);
   });
 
   it('shreds staging subject keys and clears PII/bank/emergency fields across revoke, reject, and employeeErase', async () => {

@@ -379,6 +379,16 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     expect(f1.body.status).toBe('select');
     expect(f1.body.candidates).toHaveLength(2);
     expect(JSON.stringify(f1.body)).not.toContain('scontent.xx.fbcdn.net');
+    expect(f1.body.candidates.map((c: { hasAvatar?: boolean }) => c.hasAvatar)).toEqual([true, true]);
+
+    // The picker's picture comes from Ludy's own address, and connecting then stores it without a second download (#12694).
+    const picture = await app.request(`/api/channels/oauth-selections/${f1.body.selectionId}/accounts/p-ok/avatar`, {
+      headers: { authorization: `Bearer ${ownerTok}`, 'x-ludy-org': slug },
+    });
+    expect(picture.status).toBe(200);
+    expect(picture.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await picture.arrayBuffer()).equals(PNG_BYTES)).toBe(true);
+    expect(nextAvatarCall).toBe(1);
 
     const sel = await callRpc(
       'channels/oauthSelect',
@@ -388,6 +398,8 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     );
     expect(sel.status).toBe(200);
     expect(sel.body.connections).toHaveLength(2);
+    // Only the account without a picture yet was downloaded.
+    expect(nextAvatarCall).toBe(2);
 
     const listedAvatars = await callRpc('social/channels/avatars', viewerTok, {}, slug);
     expect(listedAvatars.status).toBe(200);

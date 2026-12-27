@@ -9,6 +9,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { deliveryTotalsOf } from './order-delivery-totals.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const config = vi.hoisted(() => ({ modules: [] as string[] }));
@@ -54,13 +55,8 @@ const goods = (lineNo: number, description: string, quantity = '2') => ({
   stockItemId: null,
 });
 type TestDelivery = { id: string; lineNo: number; quantity: string; deliveredOn: string; reversed: boolean };
-const order = (deliveries: TestDelivery[]) => ({
-  id: ORDER_ID,
-  number: 'DH-2026-0001',
-  status: 'confirmed',
-  lines: [goods(1, 'Gói kế toán năm'), goods(2, 'Gói hóa đơn'), { ...goods(3, 'Giao trong 3 ngày'), kind: 'text', unit: null, quantity: null, unitPrice: null, vatRate: null, amount: '0', vatAmount: '0' }],
-  deliveries,
-});
+const LINES = [goods(1, 'Gói kế toán năm'), goods(2, 'Gói hóa đơn'), { ...goods(3, 'Giao trong 3 ngày'), kind: 'text', unit: null, quantity: null, unitPrice: null, vatRate: null, amount: '0', vatAmount: '0' }];
+const order = (deliveries: TestDelivery[]) => ({ id: ORDER_ID, number: 'DH-2026-0001', status: 'confirmed', lines: LINES, deliveries, deliveryTotals: deliveryTotalsOf(LINES, deliveries) });
 
 function render(canEdit: boolean, deliveries: TestDelivery[], modules: string[] = [], locale: 'vi' | 'en' = 'vi'): string {
   setActiveLocale(locale);
@@ -122,6 +118,27 @@ describe('the delivery panel of an order (#2697, #11937)', () => {
     expect(count(html, 'data-testid="order-delivery-stock-partial-undo"')).toBe(1);
     expect(html).toContain(viMessages.quotes.orders.delivery.stockPartialUndoManual);
     expect(count(html, 'data-testid="order-delivery-stock"')).toBe(0);
+  });
+
+  it('reads quantities from the totals, not from the listed batches, and says when older batches are not listed (#12061)', () => {
+    const listed = [{ id: DEL_1, lineNo: 1, quantity: '0.5', deliveredOn: '2026-11-15', reversed: false }];
+    const seeded = order(listed);
+    const [first, ...rest] = seeded.deliveryTotals;
+    setActiveLocale('vi');
+    config.modules = [];
+    client.current.setQueryData(['crm', 'salesOrders', 'get'], { ...seeded, deliveryTotals: [{ ...first!, deliveredQuantity: '1.5', remainingQuantity: '0.5', deliveryCount: 23 }, ...rest] });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client.current}>
+        <I18nProvider>
+          <DeliveryPanel orderId={ORDER_ID} canEdit />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('Giao một phần 1.5/2');
+    expect(count(html, 'data-testid="order-delivery-batch"')).toBe(1);
+    expect(count(html, 'data-testid="order-delivery-batches-shown"')).toBe(1);
+    expect(html).toContain('1 / 23');
+    expect(count(render(true, listed), 'data-testid="order-delivery-batches-shown"')).toBe(0);
   });
 
   it('with Kế toán, a person who may edit sees the stock state of each fully delivered or reversed line and a button to record it, asked again safely', () => {

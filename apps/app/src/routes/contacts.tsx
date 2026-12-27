@@ -42,7 +42,10 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ContactBulkBar, buildContactCsvLabels } from '../components/contact-bulk-bar.tsx';
 import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
+import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
+import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from '../components/crm-custom-field-filter-controls.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
+import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
@@ -222,7 +225,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     return base;
   }, [mode, t]);
   const [adding, setAdding] = useState(false);
-  const [section, setSection] = useState<'list' | 'enrichment'>('list');
+  const [section, setSection] = useState<'list' | 'hot_leads' | 'enrichment'>('list');
+  const [hotLeadsMounted, setHotLeadsMounted] = useState(false);
   const [enrichmentMounted, setEnrichmentMounted] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [exportingCsv, setExportingCsv] = useState(false);
@@ -315,6 +319,31 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       return next;
     });
   };
+  const customFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({
+      input: { entityType: mode === 'companies' ? 'company' : 'contact' },
+    }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const customFields = useMemo(
+    () => (Array.isArray(customFieldsQuery.data) ? customFieldsQuery.data : []),
+    [customFieldsQuery.data],
+  );
+  const loyaltyTiersQuery = useQuery({
+    ...orpc.crm.loyalty.tiers.queryOptions({ input: {} }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const loyaltyTiers = useMemo(() => loyaltyTiersQuery.data?.tiers ?? [], [loyaltyTiersQuery.data]);
+  const customFieldChipNames = useMemo(() => {
+    const map = buildCustomFieldNameMap(customFields);
+    for (const tier of loyaltyTiers) {
+      map.set(`loyalty_tier:${tier.code}`, tier.name);
+    }
+    return map;
+  }, [customFields, loyaltyTiers]);
+  const customFieldFilterCount = bar.rest.filter((c) => c.field.startsWith('cf:')).length;
   const handleExportFilteredCsv = async () => {
     if (exportingCsv || actionsDisabled) return;
     const runId = exportRunIdRef.current + 1;
@@ -347,12 +376,47 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         cursor = page.next;
       }
       if (exportRunIdRef.current !== runId) return;
+      const exportEntityType = mode === 'companies' ? 'company' : 'contact';
+      let customFieldsExport:
+        | {
+            definitions: Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['definitions'];
+            byEntityId: Record<
+              string,
+              Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['byEntityId'][string]
+            >;
+          }
+        | undefined;
+      const shouldFetchCustomFields = !customFieldsQuery.isSuccess || customFields.length > 0;
+      if (shouldFetchCustomFields && collected.length > 0) {
+        const mergedValues: Record<
+          string,
+          Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['byEntityId'][string]
+        > = {};
+        let defsSnapshot = customFields;
+        for (let i = 0; i < collected.length; i += 200) {
+          const batchIds = collected.slice(i, i + 200).map((c) => c.id);
+          const batch = await orgClient.crm.crmCustomFields.valuesBatch({
+            entityType: exportEntityType,
+            entityIds: batchIds,
+          });
+          if (exportRunIdRef.current !== runId) return;
+          if (Array.isArray(batch?.definitions)) defsSnapshot = batch.definitions;
+          if (defsSnapshot.length === 0) break;
+          if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
+            Object.assign(mergedValues, batch.byEntityId);
+          }
+        }
+        if (defsSnapshot.length > 0) {
+          customFieldsExport = { definitions: defsSnapshot, byEntityId: mergedValues };
+        }
+      }
       const csv = buildContactsCsv(
         collected,
         mode,
         members,
         buildContactCsvLabels((key, values) => t(key as never, values as never)),
         baseCurrency,
+        customFieldsExport,
       );
       downloadContactsCsv(contactsCsvFilename(mode, slug), csv);
       shouldFocusExportNoticeRef.current = true;
@@ -385,8 +449,10 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
     (bar.lifecycleStage !== '' ? 1 : 0) +
     (bar.targetTier !== '' ? 1 : 0) +
+    ((bar.loyaltyTier ?? '') !== '' ? 1 : 0) +
     ((bar.tag ?? '').trim() !== '' ? 1 : 0) +
     (bar.archived === true ? 1 : 0) +
+    customFieldFilterCount +
     (sort !== null ? 1 : 0);
 
   const openPartyDetail = (id: string) => {
@@ -459,8 +525,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       <Tabs
         value={section}
         onValueChange={(v) => {
-          const next = v as 'list' | 'enrichment';
+          const next = v as 'list' | 'hot_leads' | 'enrichment';
           setSection(next);
+          if (next === 'hot_leads') setHotLeadsMounted(true);
           if (next === 'enrichment') setEnrichmentMounted(true);
         }}
       >
@@ -470,6 +537,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             <TabsList aria-label={t('views.tabsLabel')} className="scroll-fade-x max-w-full justify-start overflow-x-auto">
               <TabsTrigger value="list" className={PHONE_TARGET} data-testid="contacts-view-list">
                 {t('views.list')}
+              </TabsTrigger>
+              <TabsTrigger value="hot_leads" className={PHONE_TARGET} data-testid="contacts-view-hot-leads">
+                {t('views.hotLeads')}
               </TabsTrigger>
               <TabsTrigger value="enrichment" className={PHONE_TARGET} data-testid="contacts-view-enrichment">
                 {t('views.enrichment')}
@@ -503,6 +573,16 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             )}
           </div>
         </header>
+        <TabsContent value="hot_leads" keepMounted>
+          {(hotLeadsMounted || section === 'hot_leads') && (
+            <HotLeadsQueue
+              key={`${slug}:hot-leads`}
+              slug={slug}
+              canEdit={canEdit}
+              canManage={canManageConnectors}
+            />
+          )}
+        </TabsContent>
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
             <CrmEnrichmentPanel
@@ -607,6 +687,27 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                         ))}
                       </NativeSelect>
                     </div>
+                    {loyaltyTiers.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="contact-loyalty-tier-filter" className="text-xs text-subtle-foreground">
+                          {t('loyalty.filterLabel')}
+                        </Label>
+                        <NativeSelect
+                          id="contact-loyalty-tier-filter"
+                          size="sm"
+                          value={bar.loyaltyTier ?? ''}
+                          onChange={(e) => setBar({ ...bar, loyaltyTier: e.target.value })}
+                          data-testid="contact-loyalty-tier-filter"
+                        >
+                          <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                          {loyaltyTiers.map((tier) => (
+                            <NativeSelectOption key={tier.code} value={tier.code}>
+                              {tier.name}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+                    )}
                     <div className="flex flex-col gap-1">
                       <Label htmlFor="contact-tag-filter" className="text-xs text-subtle-foreground">
                         {t('filters.tag')}
@@ -643,6 +744,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                         ))}
                       </NativeSelect>
                     </div>
+                    <CrmCustomFieldFilterControls
+                      definitions={customFields}
+                      rest={bar.rest}
+                      onChange={(rest) => setBar({ ...bar, rest })}
+                      idPrefix="contact"
+                    />
                     {popoverFilterCount > 0 && (
                       <Button
                         type="button"
@@ -670,7 +777,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             }
             activeChips={
               bar.rest.length > 0 ? (
-                <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
+                <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} names={customFieldChipNames} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
               ) : undefined
             }
           />
@@ -752,6 +859,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             members={members}
             orgSlug={slug}
             baseCurrency={baseCurrency}
+            hasCustomFields={!customFieldsQuery.isSuccess || customFields.length > 0}
             onClearSelection={() => setSelectedIds(new Set())}
           />
           {contacts.isPending && rows.length === 0 ? (
@@ -901,6 +1009,9 @@ export function ContactRows({
             </Link>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
             <ContactLifecycleBadges profile={contact.profile} />
+            {contact.loyalty && (contact.loyalty.orderCount > 0 || contact.loyalty.isManualOverride) && (
+              <LoyaltyTierBadge loyalty={contact.loyalty} testId={`company-loyalty-${contact.id}`} />
+            )}
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         ) : (
@@ -917,6 +1028,9 @@ export function ContactRows({
             </Link>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
             <ContactLifecycleBadges profile={contact.profile} />
+            {contact.loyalty && (contact.loyalty.orderCount > 0 || contact.loyalty.isManualOverride) && (
+              <LoyaltyTierBadge loyalty={contact.loyalty} testId={`contact-loyalty-${contact.id}`} />
+            )}
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         )}

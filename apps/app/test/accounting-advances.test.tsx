@@ -70,6 +70,8 @@ vi.mock('../src/lib/api.ts', async () => {
     client: {},
     queryClient: apiState.current,
     apiFetch: () => undefined,
+    fetchFile: () => Promise.reject(new Error('not fetched in SSR test')),
+    uploadFiles: () => Promise.reject(new Error('not uploaded in SSR test')),
     getCurrentOrg: () => null,
     errorMessage: String,
   };

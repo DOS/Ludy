@@ -836,6 +836,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(optionValues).toEqual(['', 'in_invite', 'in_writing', 'in_call_chat']);
       expect(optionValues).not.toContain('told_at_start');
       expect(ui.getById('strict-note')!.textContentValue()).toBe(VIETNAMESE.strictNote);
+      expect(ui.getById('consent-remembered')?.hidden).toBe(true);
       expect(ui.getById('popup-notice')!.textContentValue()).toBe(VIETNAMESE.blockers.consentPolicy);
       expect(ui.getById('agreed')!.checked).toBe(false);
       expect(ui.getById('start')!.disabled).toBe(true);
@@ -872,6 +873,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       });
       expect(ui.getById('agreed')).toBeUndefined();
       expect(ui.getById('strict-note')).toBeUndefined();
+      expect(ui.getById('consent-remembered')).toBeUndefined();
       expect(ui.getById('start')!.disabled).toBe(false);
 
       // Trigger strict mode on org2 and verify sign-out resets strictOrg back to 1-click on org1.
@@ -880,13 +882,22 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       await waitForUi(() => {
         expect(ui.getById('method')).toBeDefined();
       });
-      // Remembered written method ('in_call_chat') is restored on strict reveal while #agreed stays unchecked.
+      // Remembered written method ('in_call_chat') is restored with subtle hint while #agreed stays strictly unchecked.
       const restoredMethod = ui.getById('method')!;
       expect(
         restoredMethod.children.some(
           (c) => typeof c !== 'string' && c.attributes.value === 'in_call_chat' && (c as unknown as { selected?: boolean }).selected === true,
         ),
       ).toBe(true);
+      const rememberedHint = ui.getById('consent-remembered')!;
+      expect(rememberedHint.hidden).toBe(false);
+      expect(rememberedHint.textContentValue()).toBe(VIETNAMESE.consentRemembered);
+      expect(ui.getById('agreed')!.checked).toBe(false);
+      expect(ui.getById('start')!.disabled).toBe(true);
+
+      // Changing the method manually hides the remembered hint while keeping #agreed unchecked.
+      restoredMethod.selectOption('in_writing');
+      expect(rememberedHint.hidden).toBe(true);
       expect(ui.getById('agreed')!.checked).toBe(false);
       expect(ui.getById('start')!.disabled).toBe(true);
 
@@ -897,6 +908,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       });
       expect(ui.getById('agreed')).toBeUndefined();
       expect(ui.getById('strict-note')).toBeUndefined();
+      expect(ui.getById('consent-remembered')).toBeUndefined();
       expect(ui.getById('start')!.disabled).toBe(false);
     } finally {
       await ui.cleanup();

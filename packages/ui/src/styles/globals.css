@@ -362,14 +362,10 @@
   p {
     text-wrap: pretty;
   }
-  /* Reserve a stable scrollbar gutter on desktop viewports while letting mobile viewports and overlay sheets/dialogs use the full viewport width. */
+  /* Reserve a stable scrollbar gutter on desktop viewports and keep it constant while overlays/dialogs/sheets open so background content never shifts horizontally (#13119). */
   @media (min-width: 768px) {
     html {
       scrollbar-gutter: stable;
-    }
-    html:has([data-slot='sheet-content']),
-    html:has([data-slot='dialog-content']) {
-      scrollbar-gutter: auto;
     }
   }
   /* High-contrast keyboard focus ring (>= 3:1 against light and dark backgrounds, WCAG 1.4.11) on native interactive

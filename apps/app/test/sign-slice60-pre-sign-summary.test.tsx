@@ -327,6 +327,146 @@ describe('eSign Slice 60: buildPreSignSummary pure helper (#8142)', () => {
     expect(summary.line2.text).toContain('30%');
   });
 
+  it('includes live ROUND_HALF_UP deposit and remaining balance in Line 2 when pricing_table matches depositPreview (#13135)', () => {
+    const pricingConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      vatRate: '10',
+      packages: [{ id: 'pkg-pro', name: 'Pro', unitPrice: '10000000', defaultSelected: true }],
+      addons: [{ id: 'seo', name: 'SEO', unitPrice: '2000000', defaultQty: 2 }],
+    };
+    const pricingField = makeField({
+      id: 'f-pricing',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá',
+      options: pricingConfig,
+    });
+    const matchedView = makeReadyView({
+      fields: [pricingField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+      depositPreview: {
+        amountMode: 'formula',
+        formulaFieldKey: 'pkg_quote',
+        depositPercent: 30,
+      },
+    });
+
+    const viSummary = buildPreSignSummary({
+      viewState: matchedView,
+      locale: 'vi',
+      incompleteRequiredCount: 1,
+      computedPricingTotals: { 'f-pricing': { grandTotal: '15400000', currency: 'VND' } },
+    });
+    expect(viSummary.line2.source).toBe('pricing_table');
+    expect(viSummary.line2.totalAmountVnd).toBe('15400000');
+    expect(viSummary.line2.depositPercent).toBe('30');
+    expect(viSummary.line2.text).toContain('15.400.000 VND');
+    expect(viSummary.line2.text).toContain('4.620.000 VND');
+    expect(viSummary.line2.text).toContain('10.780.000 VND');
+
+    const unmatchedView = makeReadyView({
+      fields: [pricingField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+      depositPreview: {
+        amountMode: 'formula',
+        formulaFieldKey: 'other_field',
+        depositPercent: 30,
+      },
+    });
+    const enUnmatched = buildPreSignSummary({
+      viewState: unmatchedView,
+      locale: 'en',
+      incompleteRequiredCount: 1,
+      computedPricingTotals: { 'f-pricing': { grandTotal: '15400000', currency: 'VND' } },
+    });
+    expect(enUnmatched.line2.depositPercent).toBeNull();
+    expect(enUnmatched.line2.text).not.toContain('4,620,000 VND');
+
+    // Duplicate fieldKey must suppress deposit breakdown (never sum 2x) to match dry-run & server guards.
+    const dupPricingField = makeField({
+      id: 'f-pricing-dup',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá 2',
+      options: pricingConfig,
+    });
+    const duplicateSummary = buildPreSignSummary({
+      viewState: makeReadyView({
+        fields: [pricingField, dupPricingField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+        depositPreview: {
+          amountMode: 'formula',
+          formulaFieldKey: 'pkg_quote',
+          depositPercent: 30,
+        },
+      }),
+      locale: 'en',
+      incompleteRequiredCount: 1,
+      computedPricingTotals: {
+        'f-pricing': { grandTotal: '15400000', currency: 'VND' },
+        'f-pricing-dup': { grandTotal: '15400000', currency: 'VND' },
+      },
+    });
+    expect(duplicateSummary.line2.depositPercent).toBeNull();
+    expect(duplicateSummary.line2.text).not.toContain('9,240,000 VND');
+
+    // Missing computedPricingTotals must NOT derive a deposit from fallback totals (single without default or multi with discount).
+    const singleNoDefaultField = makeField({
+      id: 'f-pricing-nodef',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá',
+      options: {
+        currency: 'VND',
+        vatRate: '10',
+        packages: [{ id: 'pkg-a', name: 'A', unitPrice: '10000000' }],
+        addons: [],
+      },
+    });
+    const noDefaultSummary = buildPreSignSummary({
+      viewState: makeReadyView({
+        fields: [singleNoDefaultField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+        depositPreview: {
+          amountMode: 'formula',
+          formulaFieldKey: 'pkg_quote',
+          depositPercent: 30,
+        },
+      }),
+      locale: 'en',
+      incompleteRequiredCount: 1,
+    });
+    expect(noDefaultSummary.line2.depositPercent).toBeNull();
+    expect(noDefaultSummary.line2.text).not.toContain('VietQR deposit');
+
+    const multiDiscountField = makeField({
+      id: 'f-pricing-multi',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá',
+      options: {
+        currency: 'VND',
+        selectionMode: 'multi',
+        vatRate: '10',
+        discountPercent: '20',
+        packages: [
+          { id: 'pkg-base', name: 'Base', unitPrice: '10000000', optional: true },
+        ],
+        addons: [],
+      },
+    });
+    const multiDiscountSummary = buildPreSignSummary({
+      viewState: makeReadyView({
+        fields: [multiDiscountField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+        depositPreview: {
+          amountMode: 'formula',
+          formulaFieldKey: 'pkg_quote',
+          depositPercent: 30,
+        },
+      }),
+      locale: 'vi',
+      incompleteRequiredCount: 1,
+    });
+    expect(multiDiscountSummary.line2.depositPercent).toBeNull();
+    expect(multiDiscountSummary.line2.text).not.toContain('Cọc VietQR');
+  });
+
   it('falls back to required fields scope + OTP/delegation notes and handles signer vs approver Line 3', () => {
     const signerView = makeReadyView({
       requireEmailOtp: true,

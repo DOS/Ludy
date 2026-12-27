@@ -19,6 +19,9 @@ export const DEFAULT_PRE_DUE_DAYS = 3;
 export const NOTICE_LEVEL_FROM_DAYS = { 1: 1, 2: 15, 3: 30 } as const;
 export type NoticeLevel = 1 | 2 | 3;
 export type ReminderStage = 'pre_due_3d' | 'due' | 'overdue';
+export const CADENCE_STAGES = ['upcoming_3d', 'overdue_7d', 'overdue_30d'] as const;
+export type CadenceStage = (typeof CADENCE_STAGES)[number];
+export const CADENCE_THRESHOLDS = { overdue_7d: 7, overdue_30d: 30 } as const;
 export type ReminderChannel = 'email' | 'zalo_oa';
 export type ReminderLang = 'vi' | 'en';
 // Two reminders of one notice level within this many days ask for a confirmation before the second goes out.
@@ -221,6 +224,114 @@ export function reminderLang(invoices: readonly { currency: string }[], localiza
   return invoices.length > 0 && invoices.every((i) => i.currency.trim().toUpperCase() !== 'VND') ? 'en' : 'vi';
 }
 
+export type ReminderPackInput =
+  | string
+  | {
+      readonly localizationPack?: string | null | undefined;
+      readonly localization_pack?: string | null | undefined;
+    }
+  | null
+  | undefined;
+
+// True when the org uses the Vietnam localization pack (or legacy unset default); false for Global packs (global, us_gaap, uk_gaap, ifrs_sme).
+export function isVietnamReminderPack(localizationPack?: ReminderPackInput): boolean {
+  if (localizationPack === null || localizationPack === undefined) return true;
+  const raw =
+    typeof localizationPack === 'string'
+      ? localizationPack
+      : (localizationPack.localizationPack ?? localizationPack.localization_pack ?? '');
+  const normalized = raw.trim().toLowerCase();
+  return normalized === '' || normalized === 'vn';
+}
+
+// Channels allowed for payment reminders by localization pack: Vietnam retains Email + Zalo OA; Global packs expose Email only (never Zalo OA).
+export function availableReminderChannels(localizationPack?: ReminderPackInput): readonly ReminderChannel[] {
+  return isVietnamReminderPack(localizationPack) ? ['email', 'zalo_oa'] : ['email'];
+}
+
+// True only when VN-only VietQR payment links/QR codes may be attached (Vietnam pack + VND book currency).
+export function supportsVietQrReminder(localizationPack?: ReminderPackInput, bookCurrency?: string): boolean {
+  if (!isVietnamReminderPack(localizationPack)) return false;
+  if (!bookCurrency || bookCurrency.trim() === '') return true;
+  return bookCurrency.trim().toUpperCase() === 'VND';
+}
+
+// Clamps a requested reminder channel to what the localization pack supports (Zalo OA falls back to email on Global packs).
+export function normalizeReminderChannel(channel: ReminderChannel, localizationPack?: ReminderPackInput): ReminderChannel {
+  const allowed = availableReminderChannels(localizationPack);
+  return allowed.includes(channel) ? channel : 'email';
+}
+
+export const REMINDER_TONES = ['heads_up', 'gentle', 'firm', 'final', 'escalate'] as const;
+export type ReminderTone = (typeof REMINDER_TONES)[number];
+
+export interface BehaviorToneInput {
+  daysOverdue?: number | undefined;
+  oldestDaysOverdue?: number | undefined;
+  invoicesOver30DaysCount?: number | undefined;
+  weightedDaysNumerator?: string | undefined;
+  totalOverdueExposure?: string | undefined;
+  weightedAvgDaysOverdue?: string | undefined;
+  chronicLatePayer?: boolean | undefined;
+  collectionPaused?: boolean | undefined;
+  stage?: ReminderStage | undefined;
+}
+
+export interface BehaviorToneGuidance {
+  tone: ReminderTone;
+  noticeLevel: NoticeLevel | null;
+  escalateToHuman: boolean;
+}
+
+const BEHAVIOR_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+
+function parsePositiveBehaviorDecimal(raw?: string): InstanceType<typeof Decimal> | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!BEHAVIOR_DECIMAL_RE.test(trimmed)) return null;
+  const parsed = new Decimal(trimmed);
+  return parsed.isFinite() && parsed.greaterThan(0) ? parsed : null;
+}
+
+// Deterministic behavior-aware tone helper: escalates chronic late payers and severely overdue accounts without altering VN notice levels.
+export function behaviorAwareReminderTone(input: BehaviorToneInput): BehaviorToneGuidance {
+  if (input.collectionPaused === true) {
+    return { tone: 'heads_up', noticeLevel: null, escalateToHuman: false };
+  }
+  const rawDays = input.oldestDaysOverdue ?? input.daysOverdue ?? 0;
+  const oldestDays = Number.isFinite(rawDays) ? Math.trunc(rawDays) : 0;
+  const over30Count =
+    input.invoicesOver30DaysCount !== undefined && Number.isFinite(input.invoicesOver30DaysCount)
+      ? Math.max(0, Math.trunc(input.invoicesOver30DaysCount))
+      : 0;
+  // Prefer exact unrounded numerator / exposure when available so values like 44.95d stay consistent with priority tiering.
+  const exactNumerator = parsePositiveBehaviorDecimal(input.weightedDaysNumerator);
+  const exactExposure = parsePositiveBehaviorDecimal(input.totalOverdueExposure);
+  const weightedDays =
+    exactNumerator && exactExposure
+      ? exactNumerator.dividedBy(exactExposure)
+      : (parsePositiveBehaviorDecimal(input.weightedAvgDaysOverdue) ?? new Decimal(0));
+  const isChronic = input.chronicLatePayer === true || over30Count >= 2 || oldestDays >= 60;
+
+  if (oldestDays <= 0) {
+    if (input.stage === 'due') {
+      return { tone: 'gentle', noticeLevel: 1, escalateToHuman: false };
+    }
+    return { tone: 'heads_up', noticeLevel: null, escalateToHuman: false };
+  }
+
+  if (oldestDays >= 90 || (isChronic && weightedDays.greaterThanOrEqualTo(45))) {
+    return { tone: 'escalate', noticeLevel: 3, escalateToHuman: true };
+  }
+  if (isChronic || oldestDays >= NOTICE_LEVEL_FROM_DAYS[3]) {
+    return { tone: 'final', noticeLevel: 3, escalateToHuman: isChronic };
+  }
+  if (oldestDays >= NOTICE_LEVEL_FROM_DAYS[2]) {
+    return { tone: 'firm', noticeLevel: 2, escalateToHuman: false };
+  }
+  return { tone: 'gentle', noticeLevel: 1, escalateToHuman: false };
+}
+
 // The words around the facts. Fixed text with no digit in it: the amounts, dates and numbers of a reminder come from the facts block
 // the code builds, and the same rule (no digit, no link) is what a drafted text must meet to replace this one.
 export interface ReminderWords {
@@ -306,5 +417,239 @@ export function templateWords(input: {
     greeting,
     lead,
     closing: 'Nếu có điểm nào chưa khớp, Quý khách vui lòng phản hồi thư này để chúng tôi cùng kiểm tra. Trân trọng cảm ơn Quý khách.',
+  };
+}
+
+// Deterministic 3-stage reminder cadence bucketing (#13047, Wave 28-1):
+// - upcoming_3d: due within `preDueDays` (default 3) days or due today (-preDueDays <= daysOverdue <= 0)
+// - overdue_7d: 7 to 29 days overdue (firm reminder)
+// - overdue_30d: 30+ days overdue (escalation)
+// Days 1..6 overdue return null (normal first-notice window) and invoices further out than -preDueDays return null.
+export function classifyCadenceStage(daysOverdue: number, preDueDays: number = DEFAULT_PRE_DUE_DAYS): CadenceStage | null {
+  if (!Number.isFinite(daysOverdue)) return null;
+  const days = Math.trunc(daysOverdue);
+  const window = Number.isFinite(preDueDays) ? Math.max(1, Math.min(14, Math.trunc(preDueDays))) : DEFAULT_PRE_DUE_DAYS;
+  if (days >= CADENCE_THRESHOLDS.overdue_30d) return 'overdue_30d';
+  if (days >= CADENCE_THRESHOLDS.overdue_7d) return 'overdue_7d';
+  if (days >= -window && days <= 0) return 'upcoming_3d';
+  return null;
+}
+
+export interface ReminderVirtualAccountCandidate {
+  id: string;
+  provider: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+  status: string;
+  dispatchStatus: string;
+}
+
+export interface ReminderCollectionIntentCandidate {
+  id: string;
+  provider: string;
+  status: string;
+  dispatchStatus: string;
+  paymentUrl: string | null;
+  virtualAccountNumber: string | null;
+  bankCode: string | null;
+}
+
+export interface ReminderCollectionSnippet {
+  paymentUrl: string | null;
+  vaBankCode: string | null;
+  vaAccountNumber: string | null;
+  vaAccountName: string | null;
+  text: string;
+}
+
+const SAFE_HTTPS_URL_RE = /^https:\/\/[^\s<>"{}|\\^`\p{Cc}]+$/u;
+
+function isPendingVaNumber(accountNumber: string): boolean {
+  return accountNumber.trim().toUpperCase().startsWith('PENDING-');
+}
+
+function safeHttpsPaymentUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return SAFE_HTTPS_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+// Strict readiness check for Tingee Virtual Accounts: only active, dispatched (`ready`), non-PENDING-* Tingee VAs may be attached.
+export function isReadyTingeeVirtualAccount(va: ReminderVirtualAccountCandidate | null | undefined): va is ReminderVirtualAccountCandidate {
+  if (!va) return false;
+  if (va.provider !== 'tingee') return false;
+  if (va.status !== 'active') return false;
+  if (va.dispatchStatus !== 'ready') return false;
+  const bankCode = va.bankCode.trim();
+  const accountNumber = va.accountNumber.trim();
+  if (!bankCode || !accountNumber) return false;
+  if (isPendingVaNumber(accountNumber)) return false;
+  return true;
+}
+
+// Strict readiness check for Tingee payment-collection intents: only open (`pending` or `partial`), dispatched (`ready`) Tingee intents
+// carrying a valid HTTPS payment link or a non-PENDING-* VA number may be attached.
+export function isReadyTingeeCollectionIntent(
+  intent: ReminderCollectionIntentCandidate | null | undefined,
+): intent is ReminderCollectionIntentCandidate {
+  if (!intent) return false;
+  if (intent.provider !== 'tingee') return false;
+  if (intent.status !== 'pending' && intent.status !== 'partial') return false;
+  if (intent.dispatchStatus !== 'ready') return false;
+  const paymentUrl = safeHttpsPaymentUrl(intent.paymentUrl);
+  const intentVa = intent.virtualAccountNumber?.trim() ?? '';
+  const intentBank = intent.bankCode?.trim() ?? '';
+  const hasReadyIntentVa = Boolean(intentVa && intentBank && !isPendingVaNumber(intentVa));
+  return paymentUrl !== null || hasReadyIntentVa;
+}
+
+// Builds a deterministic, human-verifiable Tingee collection snippet for Vietnam orgs.
+// Strictly excludes Global packs, sandbox providers, queued/failed dispatches, and PENDING-* VAs.
+export function buildReadyCollectionSnippet(input: {
+  lang: ReminderLang;
+  localizationPack?: ReminderPackInput;
+  intent?: ReminderCollectionIntentCandidate | null | undefined;
+  va?: ReminderVirtualAccountCandidate | null | undefined;
+}): ReminderCollectionSnippet | null {
+  if (!isVietnamReminderPack(input.localizationPack)) return null;
+  const readyIntent = isReadyTingeeCollectionIntent(input.intent) ? input.intent : null;
+  const readyVa = isReadyTingeeVirtualAccount(input.va) ? input.va : null;
+
+  const paymentUrl = readyIntent ? safeHttpsPaymentUrl(readyIntent.paymentUrl) : null;
+
+  let vaBankCode: string | null = null;
+  let vaAccountNumber: string | null = null;
+  let vaAccountName: string | null = null;
+
+  if (readyVa) {
+    vaBankCode = readyVa.bankCode.trim();
+    vaAccountNumber = readyVa.accountNumber.trim();
+    vaAccountName = readyVa.accountName.trim() || null;
+  } else if (readyIntent) {
+    const intentVa = readyIntent.virtualAccountNumber?.trim() ?? '';
+    const intentBank = readyIntent.bankCode?.trim() ?? '';
+    if (intentVa && intentBank && !isPendingVaNumber(intentVa)) {
+      vaBankCode = intentBank;
+      vaAccountNumber = intentVa;
+      vaAccountName = null;
+    }
+  }
+
+  if (paymentUrl === null && vaAccountNumber === null) return null;
+
+  const parts: string[] = [];
+  if (paymentUrl !== null) {
+    parts.push(
+      input.lang === 'vi'
+        ? `Liên kết thanh toán nhanh (QR/Tingee): ${paymentUrl}`
+        : `Quick payment link (QR/Tingee): ${paymentUrl}`,
+    );
+  }
+  if (vaBankCode !== null && vaAccountNumber !== null) {
+    const holderSuffix = vaAccountName ? ` (${vaAccountName})` : '';
+    if (input.lang === 'vi') {
+      const lead = paymentUrl !== null ? 'Hoặc chuyển khoản vào tài khoản định danh (VA)' : 'Chuyển khoản vào tài khoản định danh (VA)';
+      parts.push(`${lead}: ${vaBankCode} - ${vaAccountNumber}${holderSuffix}.`);
+    } else {
+      const lead = paymentUrl !== null ? 'Or transfer to your dedicated Virtual Account (VA)' : 'Transfer to your dedicated Virtual Account (VA)';
+      parts.push(`${lead}: ${vaBankCode} - ${vaAccountNumber}${holderSuffix}.`);
+    }
+  }
+
+  return {
+    paymentUrl,
+    vaBankCode,
+    vaAccountNumber,
+    vaAccountName,
+    text: parts.join('\n'),
+  };
+}
+
+export interface CadenceBucketInput {
+  partyId: string;
+  daysOverdue: number;
+  total: string;
+  hasRecurringTemplate?: boolean | undefined;
+  hasReadyCollectionSnippet?: boolean | undefined;
+}
+
+export interface CadenceStageSummary {
+  stage: CadenceStage;
+  count: number;
+  total: string;
+  partyIds: string[];
+  recurringCount: number;
+  readySnippetCount: number;
+}
+
+export interface CadenceSummary {
+  upcoming_3d: CadenceStageSummary;
+  overdue_7d: CadenceStageSummary;
+  overdue_30d: CadenceStageSummary;
+  totalCount: number;
+  totalAmount: string;
+}
+
+// Summarizes reminder candidates into the 3 deterministic cadence buckets using decimal.js string arithmetic only.
+export function summarizeCadenceBuckets(
+  items: readonly CadenceBucketInput[],
+  preDueDays: number = DEFAULT_PRE_DUE_DAYS,
+): CadenceSummary {
+  const buckets: Record<
+    CadenceStage,
+    { count: number; total: InstanceType<typeof Decimal>; partyIds: string[]; recurringCount: number; readySnippetCount: number }
+  > = {
+    upcoming_3d: { count: 0, total: new Decimal(0), partyIds: [], recurringCount: 0, readySnippetCount: 0 },
+    overdue_7d: { count: 0, total: new Decimal(0), partyIds: [], recurringCount: 0, readySnippetCount: 0 },
+    overdue_30d: { count: 0, total: new Decimal(0), partyIds: [], recurringCount: 0, readySnippetCount: 0 },
+  };
+  let totalCount = 0;
+  let totalAmount = new Decimal(0);
+
+  for (const item of items) {
+    const stage = classifyCadenceStage(item.daysOverdue, preDueDays);
+    if (stage === null) continue;
+    const bucket = buckets[stage];
+    bucket.count += 1;
+    bucket.partyIds.push(item.partyId);
+    if (item.hasRecurringTemplate) bucket.recurringCount += 1;
+    if (item.hasReadyCollectionSnippet) bucket.readySnippetCount += 1;
+
+    const amount = parsePositiveBehaviorDecimal(item.total);
+    if (amount !== null) {
+      bucket.total = bucket.total.plus(amount);
+      totalAmount = totalAmount.plus(amount);
+    }
+    totalCount += 1;
+  }
+
+  return {
+    upcoming_3d: {
+      stage: 'upcoming_3d',
+      count: buckets.upcoming_3d.count,
+      total: buckets.upcoming_3d.total.toFixed(),
+      partyIds: buckets.upcoming_3d.partyIds,
+      recurringCount: buckets.upcoming_3d.recurringCount,
+      readySnippetCount: buckets.upcoming_3d.readySnippetCount,
+    },
+    overdue_7d: {
+      stage: 'overdue_7d',
+      count: buckets.overdue_7d.count,
+      total: buckets.overdue_7d.total.toFixed(),
+      partyIds: buckets.overdue_7d.partyIds,
+      recurringCount: buckets.overdue_7d.recurringCount,
+      readySnippetCount: buckets.overdue_7d.readySnippetCount,
+    },
+    overdue_30d: {
+      stage: 'overdue_30d',
+      count: buckets.overdue_30d.count,
+      total: buckets.overdue_30d.total.toFixed(),
+      partyIds: buckets.overdue_30d.partyIds,
+      recurringCount: buckets.overdue_30d.recurringCount,
+      readySnippetCount: buckets.overdue_30d.readySnippetCount,
+    },
+    totalCount,
+    totalAmount: totalAmount.toFixed(),
   };
 }

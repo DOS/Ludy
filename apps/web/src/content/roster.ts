@@ -16,17 +16,17 @@ interface Coworker {
 }
 
 export const ROSTER: Readonly<Record<CoworkerKey, Coworker>> = {
-  // The general manager across every app and Ludy Cộng tác.
+  // The general manager across every app and Ludy Teamwork.
   gm: {
     name: 'Vy',
     title: { vi: 'Tổng quản', en: 'General manager' },
     scope: { vi: 'Điều phối cả đội, xuyên suốt mọi ứng dụng', en: 'Coordinates the whole team, across every app' },
   },
-  // Ludy Tài chính and Ludy Nhân sự (#3225).
+  // Ludy Finance and Ludy HRM (#3225).
   finance: {
     name: 'Ly',
     title: { vi: 'Giám đốc tài chính', en: 'CFO' },
-    scope: { vi: 'Ludy Tài chính và Nhân sự: đọc hoá đơn, soạn sẵn bút toán và rà bảng lương', en: 'Ludy Finance and HR: reads invoices, drafts the entries and reviews payroll' },
+    scope: { vi: 'Ludy Finance và Ludy HRM: đọc hóa đơn, soạn sẵn bút toán và rà bảng lương', en: 'Ludy Finance and HR: reads invoices, drafts the entries and reviews payroll' },
   },
   // Ludy CRM: Unified Inbox, social comments, leads/deals pipeline, and customer profiles.
   sales: {

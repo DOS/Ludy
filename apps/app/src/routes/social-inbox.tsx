@@ -13,6 +13,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { cn } from '@ludy/ui/lib/utils';
 import { AutoAttachmentAiControl, AutoDraftControl, SavedRepliesPanel, useAutoAttachmentAiState, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
 import { EmailAddressCard } from '../components/conversation-email-address.tsx';
+import { WebChatWidgetCard } from '../components/web-chat-widget-card.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
@@ -169,6 +170,9 @@ function InboxSettingsDrawer({
               )}
               <div className="border-t border-border pt-4 empty:hidden">
                 <EmailAddressCard embedded />
+              </div>
+              <div className="border-t border-border pt-4 empty:hidden">
+                <WebChatWidgetCard canEdit={isAdmin} embedded />
               </div>
             </>
           )}

@@ -186,6 +186,20 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     ]);
   });
 
+  it('quote send above the org\'s discount threshold: flagged with both percents, and not at all when no threshold is set (#11936)', async () => {
+    const empty = await exec<Quote>('crm.quote.save', { dealId, lines: [] });
+    const quote = await exec<Quote>('crm.quote.save', { quoteId: empty.id, version: empty.version, lines: [item({ discountPercent: '12.5' })] });
+    const ask = { quoteId: quote.id, version: quote.version, via: 'link' };
+    expect((await cardOf('crm.quote.send_approved', ask)).about?.some((a) => a.label === 'requiresDiscountApproval')).toBe(false);
+    const setting = { validDays: 14, defaultVat: '10%', defaultTerms: null };
+    await exec('crm.quote_setting.set', { ...setting, discountApprovalThresholdPct: '10' });
+    try {
+      expect((await cardOf('crm.quote.send_approved', ask)).about).toContainEqual({ label: 'requiresDiscountApproval', value: '12.5% > 10%' });
+    } finally {
+      await exec('crm.quote_setting.set', { ...setting, discountApprovalThresholdPct: null });
+    }
+  });
+
   it('quote send to a customer with no email on file: any address the AI names is flagged (#8200)', async () => {
     const bare = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, 'Khách không email', 'organization', '0312345679', '1 Lê Lợi') RETURNING id", [h.orgId])).rows[0]?.id as string;
     const bareDeal = (await exec<Deal>('crm.deal.create', { partyId: bare, title: 'Gói nhỏ', amount: '1000000', expectedClose: '2026-12-31' })).id;

@@ -13,15 +13,24 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
-import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { SignPacketTabs, isIntroDeckPacketDoc } from '../components/sign/sign-packet-tabs.tsx';
+import { SellerContactStrip } from '../components/sign/seller-contact-strip.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
 import { PublicInstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
+import {
+  CeremonyMobileFormSheet,
+  CeremonyMobileModeToggle,
+  CeremonyMobileStep2QuickBar,
+} from '../components/sign/ceremony-mobile-form-sheet.tsx';
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
+import { CeremonyDraftResumeBanner } from '../components/sign/ceremony-draft-resume-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
-import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
+import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
+import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
+import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -66,9 +75,34 @@ import {
   orderSignFieldsByPosition,
 } from '../features/sign/public-sign-field-nav.ts';
 import {
+  buildCeremonyStepperState,
+  hasCeremonySharedSummary,
+  type CeremonyStepId,
+} from '../features/sign/ceremony-stepper.ts';
+import {
+  MOBILE_FORM_VIEWPORT_MAX_PX,
+  groupMobileFormFields,
+  hasMobileFormDataFields,
+  type CeremonyViewMode,
+} from '../features/sign/ceremony-mobile-form.ts';
+import {
+  buildSignerPreSignChecklistState,
+  getReadabilityScaleClassName,
+  type SignerReadabilityScale,
+} from '../features/sign/signer-presign-checklist.ts';
+import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
 } from '../features/sign/post-sign-receipt.ts';
+import {
+  CEREMONY_SESSION_DRAFT_DEBOUNCE_MS,
+  clearCeremonySessionDraft,
+  isCeremonySessionDraftAllowed,
+  loadCeremonySessionDraft,
+  resolveCeremonyDraftResumePlan,
+  saveCeremonySessionDraft,
+  type CeremonySessionDraftRecord,
+} from '../features/sign/ceremony-draft-autosave.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   parsePricingTableConfigOption,
@@ -735,6 +769,7 @@ interface CeremonyViewError {
 export function SignCeremonyPage() {
   const t = useTranslations('sign.ceremony');
   const tDraft = useTranslations('sign.ceremonyDraft');
+  const tSessionDraft = useTranslations('sign.ceremony.draftResume');
   const tQr = useTranslations('sign.qrHandoff');
   const tComments = useTranslations('sign.comments');
 
@@ -777,6 +812,7 @@ export function SignCeremonyPage() {
   const [pdfError, setPdfError] = useState(false);
   const [pdfRendered, setPdfRendered] = useState(false);
   const [viewerRenderError, setViewerRenderError] = useState<string | null>(null);
+  const [mobileFormActiveForDwell, setMobileFormActiveForDwell] = useState(false);
   // Translated on every render, so a language switch (#8406) re-renders these errors in the new language; loadView
   // therefore needs no translator and never re-runs on a switch.
   const viewErrorText = viewError
@@ -852,9 +888,12 @@ export function SignCeremonyPage() {
     record: CeremonyDraftRecord;
     restorableCount: number;
   } | null>(null);
+  const [pendingSessionDraft, setPendingSessionDraft] = useState<CeremonySessionDraftRecord | null>(null);
+  const [deviceDraftChecked, setDeviceDraftChecked] = useState(false);
   const [draftAutosaveArmed, setDraftAutosaveArmed] = useState(false);
 
   const draftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionDraftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const overlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const qrButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -870,7 +909,13 @@ export function SignCeremonyPage() {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
+    setDeviceDraftChecked(false);
     setDraftAutosaveArmed(false);
     setQrOpen(false);
     setQrPollTimedOut(false);
@@ -962,13 +1007,17 @@ export function SignCeremonyPage() {
         inPersonModeRef.current = true;
         setInPersonMode(true);
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       setViewState(view);
       if (isTerminalCeremonyViewState(view)) {
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       const keepPortalToken =
@@ -1034,26 +1083,50 @@ export function SignCeremonyPage() {
           isApproverCeremony: isApproverCeremonyMode(view),
           inPersonIsolated: isInPersonCeremonyIsolated(),
         });
+        const sessionDraftAllowedForView = isCeremonySessionDraftAllowed({
+          isInPerson: Boolean(inPersonModeRef.current || view.inPerson),
+          inPersonMode: inPersonModeRef.current,
+          isApproverCeremony: isApproverCeremonyMode(view),
+          inPersonIsolated: isInPersonCeremonyIsolated(),
+        });
+        if (sessionDraftAllowedForView) {
+          const sessionRecord = loadCeremonySessionDraft(activeToken, {
+            isInPerson: Boolean(view.inPerson),
+            inPersonMode: inPersonModeRef.current,
+            isApproverCeremony: isApproverCeremonyMode(view),
+          });
+          setPendingSessionDraft(sessionRecord);
+        } else {
+          setPendingSessionDraft(null);
+        }
         if (draftAllowedForView) {
+          setDeviceDraftChecked(false);
           void loadCeremonyDraft(activeToken, {
             isInPerson: Boolean(view.inPerson),
             inPersonMode: inPersonModeRef.current,
             isApproverCeremony: isApproverCeremonyMode(view),
-          }).then((record) => {
-            if (requestGenRef.current !== requestId) return;
-            if (!record) {
-              setPendingDraft(null);
-              return;
-            }
-            const preview = filterRestorableDraftAnswers(record, view.fields);
-            if (preview.restoredFieldCount > 0) {
-              setPendingDraft({ record, restorableCount: preview.restoredFieldCount });
-            } else {
-              setPendingDraft(null);
-            }
-          });
+          })
+            .then((record) => {
+              if (requestGenRef.current !== requestId) return;
+              if (!record) {
+                setPendingDraft(null);
+                return;
+              }
+              const preview = filterRestorableDraftAnswers(record, view.fields);
+              if (preview.restoredFieldCount > 0) {
+                setPendingDraft({ record, restorableCount: preview.restoredFieldCount });
+              } else {
+                setPendingDraft(null);
+              }
+            })
+            .finally(() => {
+              if (requestGenRef.current === requestId) {
+                setDeviceDraftChecked(true);
+              }
+            });
         } else {
           setPendingDraft(null);
+          setDeviceDraftChecked(true);
           setDraftAutosaveArmed(false);
         }
         setLoadingPdf(true);
@@ -1220,7 +1293,7 @@ export function SignCeremonyPage() {
   // Privacy-preserving per-page dwell tracking (#11285): fires only when the ceremony is unlocked & ready,
   // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, before submit/decline, and unmount.
   useEffect(() => {
-    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || pageNumber < 1) {
+    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || mobileFormActiveForDwell || pageNumber < 1) {
       flushEngagementRef.current = null;
       return;
     }
@@ -1277,7 +1350,7 @@ export function SignCeremonyPage() {
       window.removeEventListener('pagehide', onPageHide);
       flush(true);
     };
-  }, [token, inPersonMode, viewState?.state, pdfRendered, pageNumber]);
+  }, [token, inPersonMode, viewState?.state, pdfRendered, mobileFormActiveForDwell, pageNumber]);
 
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
   const readyDocs = useMemo(
@@ -1319,18 +1392,40 @@ export function SignCeremonyPage() {
         clearTimeout(draftAutosaveTimerRef.current);
         draftAutosaveTimerRef.current = null;
       }
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
   }, [token, isInPersonForDraft, viewState]);
+
+  const activeDraftResumePlan = useMemo(() => {
+    if (!draftAllowed || !deviceDraftChecked || viewState?.state !== 'ready') return null;
+    return resolveCeremonyDraftResumePlan({
+      sessionDraft: pendingSessionDraft,
+      deviceDraft: pendingDraft?.record ?? null,
+      viewFields: viewState.fields,
+    });
+  }, [draftAllowed, deviceDraftChecked, pendingSessionDraft, pendingDraft, viewState]);
 
   useEffect(() => {
     if (draftAutosaveTimerRef.current !== null) {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
-    if (!draftAllowed || !draftAutosaveArmed || pendingDraft !== null || !token || viewState?.state !== 'ready') {
+    if (
+      !draftAllowed ||
+      !deviceDraftChecked ||
+      !draftAutosaveArmed ||
+      activeDraftResumePlan !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
       return;
     }
     const activeToken = token;
@@ -1352,8 +1447,9 @@ export function SignCeremonyPage() {
     };
   }, [
     draftAllowed,
+    deviceDraftChecked,
     draftAutosaveArmed,
-    pendingDraft,
+    activeDraftResumePlan,
     token,
     viewState,
     answers,
@@ -1362,20 +1458,99 @@ export function SignCeremonyPage() {
     isApproverCeremony,
   ]);
 
-  const handleRestoreDraft = useCallback(() => {
-    if (!pendingDraft || viewState?.state !== 'ready') return;
-    setAnswers((prev) => filterRestorableDraftAnswers(pendingDraft.record, viewState.fields, prev).answers);
+  useEffect(() => {
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
+    if (
+      !draftAllowed ||
+      !deviceDraftChecked ||
+      !draftAutosaveArmed ||
+      activeDraftResumePlan !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
+      return;
+    }
+    const activeToken = token;
+    const fieldsSnapshot = viewState.fields;
+    const persistNow = () => {
+      saveCeremonySessionDraft(activeToken, answers, {
+        fields: fieldsSnapshot,
+        isInPerson: isInPersonForDraft,
+        inPersonMode,
+        isApproverCeremony,
+      });
+    };
+    sessionDraftAutosaveTimerRef.current = setTimeout(() => {
+      sessionDraftAutosaveTimerRef.current = null;
+      persistNow();
+    }, CEREMONY_SESSION_DRAFT_DEBOUNCE_MS);
+    const handlePageHide = () => {
+      persistNow();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+    return () => {
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+    };
+  }, [
+    draftAllowed,
+    deviceDraftChecked,
+    draftAutosaveArmed,
+    activeDraftResumePlan,
+    token,
+    viewState,
+    answers,
+    isInPersonForDraft,
+    inPersonMode,
+    isApproverCeremony,
+  ]);
+
+  const handleRestoreSessionDraft = useCallback(() => {
+    if (!activeDraftResumePlan || activeDraftResumePlan.source !== 'session' || viewState?.state !== 'ready') return;
+    setAnswers((prev) => activeDraftResumePlan.apply(prev).answers);
+    setPendingSessionDraft(null);
     setPendingDraft(null);
     setDraftAutosaveArmed(true);
     setSubmitError(null);
-    toast(tDraft('restoredToast', { count: String(pendingDraft.restorableCount) }));
-  }, [pendingDraft, viewState, tDraft]);
+    toast(tSessionDraft('restoredToast', { count: String(activeDraftResumePlan.restorableCount) }));
+  }, [activeDraftResumePlan, viewState, tSessionDraft]);
+
+  const handleDiscardSessionDraft = useCallback(() => {
+    if (token) {
+      clearCeremonySessionDraft(token);
+    }
+    setPendingSessionDraft(null);
+    setDraftAutosaveArmed(false);
+    toast(tSessionDraft('discardedToast'));
+  }, [token, tSessionDraft]);
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!activeDraftResumePlan || activeDraftResumePlan.source !== 'device' || viewState?.state !== 'ready') return;
+    setAnswers((prev) => activeDraftResumePlan.apply(prev).answers);
+    setPendingDraft(null);
+    setPendingSessionDraft(null);
+    setDraftAutosaveArmed(true);
+    setSubmitError(null);
+    toast(tDraft('restoredToast', { count: String(activeDraftResumePlan.restorableCount) }));
+  }, [activeDraftResumePlan, viewState, tDraft]);
 
   const handleDiscardDraft = useCallback(() => {
     if (token) {
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
     setDraftAutosaveArmed(false);
     toast(tDraft('discardedToast'));
   }, [token, tDraft]);
@@ -1668,7 +1843,9 @@ export function SignCeremonyPage() {
             forgetSignToken();
           }
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
           const nextEnvelopeStatus =
@@ -1694,6 +1871,7 @@ export function SignCeremonyPage() {
                 }
               : {}),
             ...(wasInPerson ? { inPerson: true } : {}),
+            ...(!wasInPerson && viewState.sellerContact ? { sellerContact: viewState.sellerContact } : {}),
             ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
             ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
             ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
@@ -1753,7 +1931,9 @@ export function SignCeremonyPage() {
       const wasInPerson = Boolean(inPersonMode || viewState.inPerson);
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDeclineOpen(false);
       toast(t(isApproverCeremony ? 'approverDeclineSuccessToast' : 'declineSuccessToast'));
@@ -1816,7 +1996,9 @@ export function SignCeremonyPage() {
       });
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDelegateOpen(false);
       toast(t('delegateSuccessToast'));
@@ -1933,7 +2115,9 @@ export function SignCeremonyPage() {
         if (isTerminalCeremonyViewState(nextView)) {
           forgetSignToken();
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           setPdfBytes(null);
         } else if (nextView.state === 'otp_required') {
@@ -1948,7 +2132,9 @@ export function SignCeremonyPage() {
         setQrPollTimedOut(false);
         forgetSignToken();
         void clearCeremonyDraft(token);
+        clearCeremonySessionDraft(token);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
         setPdfBytes(null);
         setQrHandoffEnded({ title: readyTitle });
@@ -2196,11 +2382,20 @@ export function SignCeremonyPage() {
           </Card>
         ) : viewState?.state === 'ready' ? (
           <>
-            {draftAllowed && pendingDraft ? (
+            {activeDraftResumePlan?.source === 'session' ? (
+              <div className="mb-4">
+                <CeremonyDraftResumeBanner
+                  fieldCount={activeDraftResumePlan.restorableCount}
+                  savedAt={activeDraftResumePlan.savedAt}
+                  onRestore={handleRestoreSessionDraft}
+                  onDiscard={handleDiscardSessionDraft}
+                />
+              </div>
+            ) : activeDraftResumePlan?.source === 'device' ? (
               <div className="mb-4">
                 <CeremonyDraftRestoreBanner
-                  fieldCount={pendingDraft.restorableCount}
-                  savedAt={pendingDraft.record.savedAt}
+                  fieldCount={activeDraftResumePlan.restorableCount}
+                  savedAt={activeDraftResumePlan.savedAt}
                   onRestore={handleRestoreDraft}
                   onDiscard={handleDiscardDraft}
                 />
@@ -2357,6 +2552,7 @@ export function SignCeremonyPage() {
             setOverlayFieldRef={(fieldId, el) => {
               overlayFieldRefs.current[fieldId] = el;
             }}
+            onMobileFormActiveChange={setMobileFormActiveForDwell}
           />
           </>
         ) : null}
@@ -2535,6 +2731,8 @@ export interface SignCeremonyReadyViewProps {
   onValidationTriggeredChange?: ((triggered: boolean) => void) | undefined;
   setFieldCardRef?: (fieldId: string, el: HTMLDivElement | null) => void;
   setOverlayFieldRef?: (fieldId: string, el: HTMLButtonElement | null) => void;
+  viewportWidth?: number | undefined;
+  onMobileFormActiveChange?: ((active: boolean) => void) | undefined;
 }
 
 interface CeremonyInitialsSummary {
@@ -2670,6 +2868,50 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   };
 
   const isApproverCeremony = isApproverCeremonyMode(viewState);
+  const [detectedIsMobile, setDetectedIsMobile] = useState<boolean>(() => {
+    if (typeof props.viewportWidth === 'number') {
+      return props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX;
+    }
+    if (typeof window === 'undefined') return false;
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia(`(max-width: ${MOBILE_FORM_VIEWPORT_MAX_PX - 1}px)`).matches;
+    }
+    return typeof window.innerWidth === 'number' && window.innerWidth > 0
+      ? window.innerWidth < MOBILE_FORM_VIEWPORT_MAX_PX
+      : false;
+  });
+
+  useEffect(() => {
+    if (typeof props.viewportWidth === 'number') {
+      setDetectedIsMobile(props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX);
+      return;
+    }
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(`(max-width: ${MOBILE_FORM_VIEWPORT_MAX_PX - 1}px)`);
+    setDetectedIsMobile(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setDetectedIsMobile(event.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, [props.viewportWidth]);
+
+  const isMobileViewport =
+    typeof props.viewportWidth === 'number'
+      ? props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX
+      : detectedIsMobile;
+  const mobileFormEligible = useMemo(
+    () => isMobileViewport && hasMobileFormDataFields(viewState.fields, isApproverCeremony),
+    [isMobileViewport, viewState.fields, isApproverCeremony],
+  );
+  const [userSelectedViewMode, setUserSelectedViewMode] = useState<CeremonyViewMode | null>(null);
+  const resolvedViewMode: CeremonyViewMode = mobileFormEligible ? (userSelectedViewMode ?? 'form') : 'pdf';
+  const mobileFormActive = mobileFormEligible && resolvedViewMode === 'form';
+  const onMobileFormActiveChange = props.onMobileFormActiveChange;
+  useEffect(() => {
+    onMobileFormActiveChange?.(mobileFormActive);
+  }, [mobileFormActive, onMobileFormActiveChange]);
   const isInPerson = Boolean(props.inPerson || viewState.inPerson);
   const canDelegateCeremony = Boolean(
     !isInPerson &&
@@ -2685,6 +2927,19 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const visibleFields = useMemo(
     () => viewState.fields.filter((field) => logicEval.visibleByFieldId[field.id] !== false),
     [viewState.fields, logicEval],
+  );
+  const mobileGroupedFields = useMemo(
+    () =>
+      mobileFormEligible
+        ? groupMobileFormFields({
+            visibleFields,
+            answers,
+            logicEval,
+            documents: packetDocuments,
+            doc1Id,
+          })
+        : null,
+    [mobileFormEligible, visibleFields, answers, logicEval, packetDocuments, doc1Id],
   );
   const requiredFieldProgress = useMemo(
     () =>
@@ -2725,20 +2980,38 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const completedRequiredCount = requiredFieldProgress.completed;
   const progressPercent = requiredFieldProgress.percent;
   const consentCardRef = useRef<HTMLDivElement | null>(null);
+  const sharedSummaryRef = useRef<HTMLDivElement | null>(null);
+  const documentViewerRef = useRef<HTMLDivElement | null>(null);
+  const mobileFormSheetRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollToPdfRef = useRef(false);
+  const fieldsSectionRef = useRef<HTMLDivElement | null>(null);
+  const submitDockRef = useRef<HTMLDivElement | null>(null);
+  const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const localOverlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const localFieldCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [uncontrolledActiveFieldId, setUncontrolledActiveFieldId] = useState<string | null>(null);
   const [uncontrolledHasStarted, setUncontrolledHasStarted] = useState(false);
   const [uncontrolledValidationTriggered, setUncontrolledValidationTriggered] = useState(false);
   const [consentHighlighted, setConsentHighlighted] = useState(false);
+  const [sharedSummaryHighlighted, setSharedSummaryHighlighted] = useState(false);
+  const [submitDockHighlighted, setSubmitDockHighlighted] = useState(false);
   const [lastJumpedFieldId, setLastJumpedFieldId] = useState<string | null>(null);
+  const [readabilityScale, setReadabilityScale] = useState<SignerReadabilityScale>(100);
   const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
   const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedSummaryHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submitDockHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (consentHighlightTimerRef.current !== null) {
         clearTimeout(consentHighlightTimerRef.current);
+      }
+      if (sharedSummaryHighlightTimerRef.current !== null) {
+        clearTimeout(sharedSummaryHighlightTimerRef.current);
+      }
+      if (submitDockHighlightTimerRef.current !== null) {
+        clearTimeout(submitDockHighlightTimerRef.current);
       }
     };
   }, []);
@@ -2795,24 +3068,26 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     } else {
       setUncontrolledHasStarted(true);
     }
+    const isSigTarget =
+      field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
+    if (mobileFormActive && isSigTarget) {
+      setUserSelectedViewMode('pdf');
+    }
     setResolvedActiveFieldId(field.id);
     const fieldDoc =
       packetDocuments.find((d) => (d.id ?? null) === (field.documentId ?? doc1Id ?? null)) ?? packetDocuments[0]!;
     const fieldDocKey = fieldDoc.id ?? 'doc-1';
-    if (fieldDocKey !== resolvedDocKey || field.pageNumber !== props.pageNumber) {
+    if ((!mobileFormActive || isSigTarget) && (fieldDocKey !== resolvedDocKey || field.pageNumber !== props.pageNumber)) {
       selectDoc(fieldDocKey, field.pageNumber);
     }
-    const overlayEl = localOverlayFieldRefs.current[field.id];
+    const overlayEl = mobileFormActive ? null : localOverlayFieldRefs.current[field.id];
     const cardEl = localFieldCardRefs.current[field.id];
     if (overlayEl) {
       overlayEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     } else {
       cardEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }
-    if (
-      (field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp') &&
-      !isApproverCeremony
-    ) {
+    if (isSigTarget && !isApproverCeremony) {
       props.onOpenPad(field.id);
     } else {
       const inputEl = document.getElementById(
@@ -2853,6 +3128,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       props.onSubmit();
       return;
     }
+    if (mobileFormActive && props.consentChecked && !props.canSubmit) {
+      pendingScrollToPdfRef.current = true;
+      setUserSelectedViewMode('pdf');
+      setFieldNavAnnouncement(t('mobileForm.reviewPdfBeforeSubmitAnnouncement'));
+      return;
+    }
     setResolvedValidationTriggered(true);
     handleJumpToConsent();
   };
@@ -2870,6 +3151,39 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     }, 2500);
   };
 
+  const handleJumpToSharedSummary = () => {
+    sharedSummaryRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    sharedSummaryRef.current?.focus?.();
+    setSharedSummaryHighlighted(true);
+    setFieldNavAnnouncement(t('stepper.jumpedSummaryAnnouncement'));
+    if (sharedSummaryHighlightTimerRef.current !== null) {
+      clearTimeout(sharedSummaryHighlightTimerRef.current);
+    }
+    sharedSummaryHighlightTimerRef.current = setTimeout(() => {
+      setSharedSummaryHighlighted(false);
+      sharedSummaryHighlightTimerRef.current = null;
+    }, 2500);
+  };
+
+  const handleJumpToSubmitDock = () => {
+    submitDockRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (stepperState.canSubmit && !props.submitting) {
+      submitButtonRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedSubmitReadyAnnouncement'));
+    } else {
+      submitDockRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedSubmitReviewAnnouncement'));
+    }
+    setSubmitDockHighlighted(true);
+    if (submitDockHighlightTimerRef.current !== null) {
+      clearTimeout(submitDockHighlightTimerRef.current);
+    }
+    submitDockHighlightTimerRef.current = setTimeout(() => {
+      setSubmitDockHighlighted(false);
+      submitDockHighlightTimerRef.current = null;
+    }, 2500);
+  };
+
   const nextIncompleteField = useMemo(
     () =>
       findNextIncompleteField(visibleFields, answers, lastJumpedFieldId, {
@@ -2880,6 +3194,61 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       incompleteRequired[0] ??
       null,
     [visibleFields, answers, lastJumpedFieldId, logicEval, packetDocuments, doc1Id, incompleteRequired],
+  );
+
+  const hasSharedSummary = useMemo(
+    () => hasCeremonySharedSummary(viewState.sharedSummary),
+    [viewState.sharedSummary],
+  );
+
+  const stepperState = useMemo(
+    () =>
+      buildCeremonyStepperState({
+        consentChecked: props.consentChecked,
+        requiredFieldProgress,
+        incompleteFieldCount: incompleteRequired.length,
+        nextIncompleteFieldId: nextIncompleteField?.id ?? null,
+        canSubmit: props.canSubmit,
+        submitting: props.submitting,
+        hasSharedSummary,
+        isApproverCeremony,
+      }),
+    [
+      props.consentChecked,
+      requiredFieldProgress,
+      incompleteRequired.length,
+      nextIncompleteField?.id,
+      props.canSubmit,
+      props.submitting,
+      hasSharedSummary,
+      isApproverCeremony,
+    ],
+  );
+
+  const presignChecklistState = useMemo(
+    () =>
+      buildSignerPreSignChecklistState({
+        fields: visibleFields,
+        answers,
+        incompleteFields: incompleteRequired,
+        currentFieldId: lastJumpedFieldId,
+        readabilityScale,
+        isApproverCeremony,
+        logicEval,
+        documents: packetDocuments,
+        doc1Id,
+      }),
+    [
+      visibleFields,
+      answers,
+      incompleteRequired,
+      lastJumpedFieldId,
+      readabilityScale,
+      isApproverCeremony,
+      logicEval,
+      packetDocuments,
+      doc1Id,
+    ],
   );
 
   const triggerGuidedJump = () => {
@@ -2896,6 +3265,37 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     );
     handleJumpToField(nextField.id);
     props.onJumpToNext();
+  };
+
+  const handleSelectStepperStep = (stepId: CeremonyStepId) => {
+    if (stepId === 'consent') {
+      handleJumpToConsent();
+      setFieldNavAnnouncement(t('stepper.jumpedConsentAnnouncement'));
+      return;
+    }
+    if (stepId === 'fill') {
+      if (nextIncompleteField) {
+        triggerGuidedJump();
+        return;
+      }
+      if (mobileFormActive && mobileFormSheetRef.current) {
+        mobileFormSheetRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        mobileFormSheetRef.current.focus?.();
+        setFieldNavAnnouncement(t('stepper.jumpedFieldsDoneAnnouncement'));
+        return;
+      }
+      if (fieldsSectionRef.current) {
+        fieldsSectionRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        fieldsSectionRef.current.focus?.();
+        setFieldNavAnnouncement(t('stepper.jumpedFieldsDoneAnnouncement'));
+        return;
+      }
+      documentViewerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      documentViewerRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedDocumentAnnouncement'));
+      return;
+    }
+    handleJumpToSubmitDock();
   };
 
   const triggerGuidedJumpRef = useRef(triggerGuidedJump);
@@ -3039,13 +3439,52 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     toast(t('savedKitAppliedToast', { count: String(savedKitPlan.length) }));
   };
 
+  useEffect(() => {
+    if (resolvedViewMode !== 'pdf' || !pendingScrollToPdfRef.current) return;
+    pendingScrollToPdfRef.current = false;
+    documentViewerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [resolvedViewMode]);
+
+  const handleProceedToPdfAndSign = () => {
+    pendingScrollToPdfRef.current = true;
+    setUserSelectedViewMode('pdf');
+    const targetSig = mobileGroupedFields?.firstUnfilledSignField ?? null;
+    if (targetSig) {
+      const fieldDoc =
+        packetDocuments.find((d) => (d.id ?? null) === (targetSig.documentId ?? doc1Id ?? null)) ??
+        packetDocuments[0]!;
+      const fieldDocKey = fieldDoc.id ?? 'doc-1';
+      if (fieldDocKey !== resolvedDocKey || targetSig.pageNumber !== props.pageNumber) {
+        selectDoc(fieldDocKey, targetSig.pageNumber);
+      }
+      setResolvedActiveFieldId(targetSig.id);
+    }
+  };
+
+  const firstUnfilledSignatureFieldId = useMemo(
+    () =>
+      visibleFields.find((f) => f.fieldType === 'signature' && f.required && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      visibleFields.find((f) => f.fieldType === 'signature' && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      null,
+    [visibleFields, answers, logicEval],
+  );
+  const firstUnfilledStampFieldId = useMemo(
+    () =>
+      visibleFields.find((f) => f.fieldType === 'stamp' && f.required && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      visibleFields.find((f) => f.fieldType === 'stamp' && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      null,
+    [visibleFields, answers, logicEval],
+  );
+
   return (
     <div
       className={cn(
         'space-y-4 overflow-x-clip',
         !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+        getReadabilityScaleClassName(readabilityScale),
       )}
       data-testid="sign-ceremony-ready"
+      data-readability-scale={String(readabilityScale)}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -3123,6 +3562,18 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </div>
       </div>
 
+      <SignCeremonyStepper
+        state={stepperState}
+        onSelectStep={handleSelectStepperStep}
+        onJumpToSharedSummary={hasSharedSummary ? handleJumpToSharedSummary : undefined}
+      />
+
+      <SignerPreSignChecklistBar
+        state={presignChecklistState}
+        onJumpNext={triggerGuidedJump}
+        onToggleReadabilityScale={setReadabilityScale}
+      />
+
       <CeremonyPreSignSummaryCard
         viewState={viewState}
         visibleFields={visibleFields}
@@ -3133,9 +3584,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         onOpenFullTerms={() => setMobileTermsOpen(true)}
       />
 
+      {!isInPerson && viewState.sellerContact ? (
+        <SellerContactStrip contact={viewState.sellerContact} />
+      ) : null}
+
       {!isApproverCeremony ? (
         <div
-          className="hidden sm:flex sticky top-3 z-30 items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur"
+          className="hidden sm:flex items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm"
           data-testid="ceremony-desktop-guided-bar"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -3233,16 +3688,14 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </div>
       ) : null}
 
-      {!isApproverCeremony ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="sr-only"
-          data-testid="ceremony-field-nav-status"
-        >
-          {fieldNavAnnouncement}
-        </p>
-      ) : null}
+      <p
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="ceremony-field-nav-status"
+      >
+        {fieldNavAnnouncement}
+      </p>
 
       {!isApproverCeremony && initialsSummary.totalFields >= 2 ? (
         <div
@@ -3361,11 +3814,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       ) : null}
 
       {viewState.sharedSummary ? (
-        <CounterpartySummaryBanner
-          sharedSummary={viewState.sharedSummary}
-          pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
-          onJumpToPage={(page) => jumpToCounterpartySummaryPage(selectDoc, doc1Id, page)}
-        />
+        <div
+          ref={sharedSummaryRef}
+          tabIndex={-1}
+          data-testid="ceremony-shared-summary-section"
+          className={cn(
+            'scroll-mt-36 rounded-xl transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28',
+            sharedSummaryHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
+          )}
+        >
+          <CounterpartySummaryBanner
+            sharedSummary={viewState.sharedSummary}
+            pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
+            onJumpToPage={(page) => {
+              if (mobileFormActive) {
+                pendingScrollToPdfRef.current = true;
+                setUserSelectedViewMode('pdf');
+              }
+              jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
+            }}
+          />
+        </div>
       ) : null}
 
       {viewState.installments && viewState.installments.length > 0 ? (
@@ -3378,29 +3847,125 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       {props.loadingPdf ? <ListSkeleton rows={3} /> : null}
       {props.pdfError ? <ErrorText>{props.pdfError}</ErrorText> : null}
 
-      {packetDocuments.length > 1 ? (
-        <SignPacketTabs
-          idPrefix={packetPanelId}
-          panelId={packetPanelId}
-          items={packetDocuments.map((doc) => {
-            const docFields = visibleFields.filter((f) => (f.documentId ?? doc1Id ?? null) === (doc.id ?? null));
-            const requiredDocsFields = docFields.filter((f) => f.required);
-            const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id], logicEval)).length;
-            return {
-              key: doc.id ?? 'doc-1',
-              documentId: doc.id,
-              docIndex: doc.docIndex,
-              title: doc.title,
-              pageCount: doc.pageCount,
-              remainingRequiredCount: missingCount,
-              totalRequiredCount: requiredDocsFields.length,
-            };
-          })}
-          activeKey={activeDoc.id ?? 'doc-1'}
-          onSelect={(key) => selectDoc(key, 1)}
+      {mobileFormEligible ? (
+        <CeremonyMobileModeToggle
+          mode={resolvedViewMode}
+          onModeChange={(nextMode) => {
+            if (nextMode === 'pdf') {
+              pendingScrollToPdfRef.current = true;
+            }
+            setUserSelectedViewMode(nextMode);
+          }}
         />
       ) : null}
 
+      {mobileFormActive && mobileGroupedFields ? (
+        <CeremonyMobileFormSheet
+          sheetRef={(el) => {
+            mobileFormSheetRef.current = el;
+          }}
+          viewState={viewState}
+          grouped={mobileGroupedFields}
+          answers={answers}
+          logicEval={logicEval}
+          activeFieldId={resolvedActiveFieldId}
+          validationTriggered={resolvedValidationTriggered}
+          missingReasonByFieldId={missingReasonByFieldId}
+          uploadingFieldIds={props.uploadingFieldIds}
+          attachmentErrors={props.attachmentErrors}
+          attachmentPreviews={props.attachmentPreviews}
+          imageErrors={imageErrors}
+          imageProcessingId={imageProcessingId}
+          ctaBrandClassName={submitCtaBrand.className}
+          ctaBrandStyle={submitCtaBrand.style}
+          onActiveFieldChange={setResolvedActiveFieldId}
+          onUpdateAnswer={props.onUpdateAnswer}
+          onAdvanceField={advanceActiveFieldAfter}
+          onUploadAttachment={props.onUploadAttachment}
+          onInlineImagePick={(fieldId, file) => void handleInlineImagePick(fieldId, file)}
+          onClearImageError={(fieldId) => setImageErrors((prev) => ({ ...prev, [fieldId]: null }))}
+          onProceedToPdfAndSign={handleProceedToPdfAndSign}
+          setFieldCardRef={(fieldId, el) => {
+            localFieldCardRefs.current[fieldId] = el;
+            props.setFieldCardRef?.(fieldId, el);
+          }}
+        />
+      ) : (
+      <>
+      {mobileFormEligible && resolvedViewMode === 'pdf' ? (
+        <CeremonyMobileStep2QuickBar
+          hasSavedKit={savedKitPlan.length > 0}
+          onApplySavedKit={handleApplySavedKit}
+          unfilledSignatureFieldId={firstUnfilledSignatureFieldId}
+          unfilledInitialsCount={initialsSummary.unfilledFieldIds.length}
+          canApplyRemainingInitials={Boolean(
+            initialsSummary.sourceAnswer?.signaturePngDataUrl && initialsSummary.unfilledFieldIds.length > 0,
+          )}
+          firstUnfilledInitialsFieldId={initialsSummary.unfilledFieldIds[0] ?? null}
+          unfilledStampFieldId={firstUnfilledStampFieldId}
+          onOpenPad={(fieldId) => props.onOpenPad(fieldId)}
+          onApplyRemainingInitials={handleApplyRemainingInitials}
+          onBackToForm={() => setUserSelectedViewMode('form')}
+          ctaBrandClassName={submitCtaBrand.className}
+          ctaBrandStyle={submitCtaBrand.style}
+        />
+      ) : null}
+
+      {(() => {
+        if (packetDocuments.length <= 1) return null;
+        const packetTabItems = packetDocuments.map((doc) => {
+          const docId = doc.id ?? null;
+          const allDocFieldsCount = viewState.fields.filter((f) => (f.documentId ?? doc1Id ?? null) === docId).length;
+          const docFields = visibleFields.filter((f) => (f.documentId ?? doc1Id ?? null) === docId);
+          const requiredDocsFields = docFields.filter((f) => f.required);
+          const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id], logicEval)).length;
+          const introDeck = isIntroDeckPacketDoc(doc) && allDocFieldsCount === 0;
+          return {
+            key: doc.id ?? 'doc-1',
+            documentId: doc.id,
+            docIndex: doc.docIndex,
+            title: doc.title,
+            pageCount: doc.pageCount,
+            remainingRequiredCount: missingCount,
+            totalRequiredCount: requiredDocsFields.length,
+            packetRole: introDeck
+              ? ('intro_deck' as const)
+              : doc.packetRole === 'appendix'
+                ? ('appendix' as const)
+                : ('contract' as const),
+            isReadOnly: introDeck,
+          };
+        });
+        const activeIsIntroDeck = packetTabItems.some(
+          (item) => item.key === (activeDoc.id ?? 'doc-1') && item.isReadOnly,
+        );
+        return (
+          <>
+            <SignPacketTabs
+              idPrefix={packetPanelId}
+              panelId={packetPanelId}
+              items={packetTabItems}
+              activeKey={activeDoc.id ?? 'doc-1'}
+              onSelect={(key) => selectDoc(key, 1)}
+            />
+            {activeIsIntroDeck ? (
+              <div
+                role="note"
+                className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                data-testid="sign-packet-intro-deck-notice"
+              >
+                {tPacket('introDeckNotice')}
+              </div>
+            ) : null}
+          </>
+        );
+      })()}
+
+      <div
+        ref={documentViewerRef}
+        tabIndex={-1}
+        className="scroll-mt-36 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+      >
       <PdfCanvasViewer
         panelId={packetDocuments.length > 1 ? packetPanelId : undefined}
         panelRole={packetDocuments.length > 1 ? 'tabpanel' : undefined}
@@ -3519,6 +4084,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           </div>
         )}
       />
+      </div>
 
       {isApproverCeremony ? (
         <Card data-testid="ceremony-approver-card">
@@ -3786,6 +4352,11 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       })()}
 
       {visibleFields.some((f) => f.fieldType !== 'attachment') ? (
+        <div
+          ref={fieldsSectionRef}
+          tabIndex={-1}
+          className="scroll-mt-36 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+        >
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">{tField('paletteTitle')}</CardTitle>
@@ -4395,7 +4966,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             })}
           </CardContent>
         </Card>
+        </div>
       ) : null}
+      </>
+      )}
 
       {!isApproverCeremony ? (
         <CeremonyMissingFieldsGuard
@@ -4410,7 +4984,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
 
-      <div ref={consentCardRef}>
+      <div ref={consentCardRef} className="scroll-mt-36 sm:scroll-mt-28">
         <Card
           className={cn(
             'border-border/80 shadow-sm transition-shadow',
@@ -4451,7 +5025,15 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </div>
           ) : null}
 
-          <div className="flex flex-col-reverse gap-2.5 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            ref={submitDockRef}
+            tabIndex={-1}
+            data-testid="ceremony-submit-dock"
+            className={cn(
+              'flex scroll-mt-36 flex-col-reverse gap-2.5 rounded-lg border-t border-border/60 pt-4 transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28 sm:flex-row sm:items-center sm:justify-between',
+              submitDockHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
+            )}
+          >
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 type="button"
@@ -4506,6 +5088,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               data-testid="ceremony-submit-btn-wrapper"
             >
               <Button
+                ref={submitButtonRef}
                 type="button"
                 className={cn('min-h-11 w-full sm:w-auto', submitCtaBrand.className)}
                 style={submitCtaBrand.style}
@@ -4532,6 +5115,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         isApproverCeremony={isApproverCeremony}
         onJumpToPage={(page) => {
           setMobileTermsOpen(false);
+          if (mobileFormActive) {
+            pendingScrollToPdfRef.current = true;
+            setUserSelectedViewMode('pdf');
+          }
           jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
         }}
       />
@@ -5203,7 +5790,16 @@ export function SignCustomerStatusPortalCard({
   const t = useTranslations('sign.ceremony');
   const locale = useLocale();
   const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    source: 'portal' | 'receipt';
+    message: string;
+  } | null>(null);
+  const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
+
+  useEffect(() => {
+    setComputedSealedSha256(null);
+    setDownloadError(null);
+  }, [token, view.sealedSha256]);
 
   const hasSealedPdf = view.hasSealedPdf === true;
   const hasCertificate = view.hasCertificate === true;
@@ -5220,7 +5816,7 @@ export function SignCustomerStatusPortalCard({
         : { variant: 'warning' as const, label: t('portalStatusInProgress') };
 
   const handleDownload = useCallback(
-    async (artifact: 'sealed' | 'certificate') => {
+    async (artifact: 'sealed' | 'certificate', source: 'portal' | 'receipt' = 'portal') => {
       if (!token || downloading) return;
       setDownloading(artifact);
       setDownloadError(null);
@@ -5229,6 +5825,22 @@ export function SignCustomerStatusPortalCard({
         const bytes = await fetcher(token, artifact);
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
+        if (
+          artifact === 'sealed' &&
+          !view.sealedSha256 &&
+          typeof globalThis.crypto !== 'undefined' &&
+          typeof globalThis.crypto.subtle?.digest === 'function'
+        ) {
+          try {
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', copy);
+            const hex = Array.from(new Uint8Array(digest), (byte) =>
+              byte.toString(16).padStart(2, '0'),
+            ).join('');
+            setComputedSealedSha256(hex);
+          } catch {
+            // Keep download resilient even when Web Crypto digest is unavailable.
+          }
+        }
         const blob = new Blob([copy], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         try {
@@ -5243,12 +5855,15 @@ export function SignCustomerStatusPortalCard({
           URL.revokeObjectURL(url);
         }
       } catch (error) {
-        setDownloadError(publicErrorMessage(error, t('portalDownloadError')));
+        setDownloadError({
+          source,
+          message: publicErrorMessage(error, t('portalDownloadError')),
+        });
       } finally {
         setDownloading(null);
       }
     },
-    [downloading, onDownloadArtifact, t, token, view.title],
+    [downloading, onDownloadArtifact, t, token, view.sealedSha256, view.title],
   );
 
   const signerStatusMeta = (signer: { status: string; signerRole: 'signer' | 'approver' }) => {
@@ -5272,7 +5887,7 @@ export function SignCustomerStatusPortalCard({
   };
 
   return (
-    <div className="mx-auto max-w-lg space-y-4">
+    <div className="mx-auto w-full min-w-0 max-w-lg space-y-4">
       <Card className="print:hidden" data-testid="sign-ceremony-completed">
       <CardHeader className="py-6 text-center">
         <CeremonyStatusIcon kind="check" tone="success" />
@@ -5326,8 +5941,8 @@ export function SignCustomerStatusPortalCard({
                   </Button>
                 ) : null}
               </div>
-              {downloadError ? (
-                <ErrorText data-testid="portal-download-error">{downloadError}</ErrorText>
+              {downloadError?.source === 'portal' ? (
+                <ErrorText data-testid="portal-download-error">{downloadError.message}</ErrorText>
               ) : null}
             </div>
           ) : view.status === 'completed' && !hasSealedPdf && !hasCertificate ? (
@@ -5382,7 +5997,7 @@ export function SignCustomerStatusPortalCard({
         </CardContent>
       ) : null}
       </Card>
-      <SignPostSignReceiptCard
+      <PostSignReceiptCard
         receipt={{
           title: view.title,
           orgName: view.orgName,
@@ -5394,11 +6009,18 @@ export function SignCustomerStatusPortalCard({
           completedAt: view.completedAt,
           hasSealedPdf: view.hasSealedPdf,
           hasCertificate: view.hasCertificate,
+          sealedSha256: view.sealedSha256 ?? computedSealedSha256,
+          sealedSha256Source: view.sealedSha256 ? 'server' : 'downloaded',
           hasCountersigner: view.hasCountersigner,
           countersignerRoleLabel: view.countersignerRoleLabel,
           signers: view.signers,
         }}
+        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed', 'receipt') : undefined}
+        downloadingSealed={downloading === 'sealed'}
+        downloadDisabled={downloading !== null}
+        downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
+      {!view.inPerson && view.sellerContact ? <SellerContactStrip contact={view.sellerContact} /> : null}
     </div>
   );
 }

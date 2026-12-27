@@ -281,7 +281,7 @@ describe('Strictly-VND useFormat().money callers in USD Global orgs (#11550)', (
       'components/sign/envelope-obligations-card.tsx',
       'components/sign/acceptance-liquidation-dialog.tsx',
       'components/bank-sign-deposit-line.tsx',
-      'components/bank-payroll-line.tsx',
+      // components/bank-payroll-line.tsx moved to org book currency in #12693 (Global Payroll parity).
       'components/hr-stage6c-panels.tsx',
       'components/tt58-books-panel.tsx',
       'components/tt58-statements-panel.tsx',

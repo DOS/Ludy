@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SME Costing & Profitability Hub (/$slug/accounting/costing, Wave 70b, Refs #8126):
-// Per-SKU, per-Customer, and per-Channel gross margin analysis with MoM delta, loss/thin margin
-// badges, 1-click formula-safe CSV export, and optional Vy Drawer handoff.
+// SME Costing & Profitability Hub (/$slug/accounting/costing, Wave 70b, Refs #8126; Wave 29-3, Refs #13188):
+// Per-SKU, per-Customer, per-Channel gross margin analysis and GL-reconciled Project & Contract P&L
+// (Month / Quarter / YTD), formula-safe CSV export, and optional Vy Drawer handoff.
 // Works 100% deterministically with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useParams } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { CostingMarginStatusOut, CostingProfitabilityRowOut } from '@ludy/kernel-contract';
+import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
+  type CostObjectKind,
+  type CostingMarginStatusOut,
+  type CostingProfitabilityRowOut,
+  type CostingProjectPnlBucketOut,
+  type CostingProjectPnlPeriodKind,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -17,6 +27,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CostingProjectPnlControls, CostingProjectPnlTab } from '../components/finance/costing-project-pnl-tab.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -27,28 +38,25 @@ import {
   PageHeader,
   TableSkeleton,
 } from '../components/ui.tsx';
-import { useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  buildProjectPnlCsv,
+  buildProjectPnlQuarterOptions,
+  escapeCostingCsvCell,
+  quarterOfMonth,
+} from '../lib/costing-project-pnl.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 
-type CostingTab = 'sku' | 'customer' | 'channel';
+type CostingTab = 'sku' | 'customer' | 'channel' | 'projects';
 type StatusFilter = 'all' | 'loss' | 'thin' | 'healthy';
 
-const COSTING_TABS: readonly CostingTab[] = ['sku', 'customer', 'channel'];
+const COSTING_TABS: readonly CostingTab[] = ['sku', 'customer', 'channel', 'projects'];
+const DIMENSION_TABS: readonly Exclude<CostingTab, 'projects'>[] = ['sku', 'customer', 'channel'];
 const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'loss', 'thin', 'healthy'];
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
-
-function escapeCsvCell(value: string | null | undefined): string {
-  const raw = value ?? '';
-  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
-  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
-    return `"${safe.replaceAll('"', '""')}"`;
-  }
-  return safe;
-}
 
 function normalizeSearch(value: string): string {
   return value
@@ -75,19 +83,54 @@ function formatDeltaPct(delta: string | null): string {
 }
 
 export function FinanceCostingPage() {
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   const t = useTranslations('financeCosting');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const bookCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const gmName = useCoworkerNames().gm;
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const orgVerified = !org.isPending && (slug === undefined || org.data?.slug === slug);
+  const isGlobalOrg = Boolean(slug && org.data?.slug === slug && isGlobalPack(org.data));
+  const effectiveCurrency =
+    slug && org.data?.slug === slug && org.data.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
 
   const today = useMemo(() => new Date(), []);
   const months = useMemo(() => closeMonths(today), [today]);
+  const quarterOptions = useMemo(() => buildProjectPnlQuarterOptions(months), [months]);
 
   const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
+  const [projectPeriodKind, setProjectPeriodKind] = useState<CostingProjectPnlPeriodKind>('month');
+  const [projectQuarter, setProjectQuarter] = useState<string>(() => quarterOfMonth(defaultCloseMonth(today)));
+  const [projectKindFilter, setProjectKindFilter] = useState<'all' | CostObjectKind>('all');
   const [activeTab, setActiveTab] = useState<CostingTab>('sku');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+
+  const prevScopeRef = useRef<{ slug: string | undefined; legalEntityId: string | undefined }>({
+    slug,
+    legalEntityId: entity.legalEntityId,
+  });
+
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.slug === slug && prev.legalEntityId === entity.legalEntityId) return;
+    prevScopeRef.current = { slug, legalEntityId: entity.legalEntityId };
+    const nextMonth = defaultCloseMonth(today);
+    setMonth(nextMonth);
+    setProjectPeriodKind('month');
+    setProjectQuarter(quarterOfMonth(nextMonth));
+    setProjectKindFilter('all');
+    setActiveTab('sku');
+    setStatusFilter('all');
+    setSearch('');
+  }, [slug, entity.legalEntityId, today]);
+
+  const isProjectsTab = activeTab === 'projects';
+  const activeProjectPeriod = projectPeriodKind === 'quarter' ? projectQuarter : month;
 
   const queryInput = useMemo(
     () => ({
@@ -97,11 +140,36 @@ export function FinanceCostingPage() {
     [month, entity.legalEntityId],
   );
 
+  const projectPnlQueryInput = useMemo(
+    () => ({
+      periodKind: projectPeriodKind,
+      period: activeProjectPeriod,
+      limit: 200,
+      ...(projectKindFilter !== 'all' ? { kind: projectKindFilter } : {}),
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+    }),
+    [projectPeriodKind, activeProjectPeriod, projectKindFilter, entity.legalEntityId],
+  );
+
   const costingQuery = useQuery({
     ...orpc.financeCosting.profitability.queryOptions({ input: queryInput }),
-    enabled: entity.ready,
+    enabled: entity.ready && orgVerified,
   });
-  const report = costingQuery.data;
+  const projectPnlQuery = useQuery({
+    ...orpc.financeCosting.projectPnl.queryOptions({ input: projectPnlQueryInput }),
+    enabled: entity.ready && orgVerified && isProjectsTab,
+  });
+  const report = orgMatchesSlug ? costingQuery.data : undefined;
+  const projectReport = orgMatchesSlug ? projectPnlQuery.data : undefined;
+  const activeQuery = isProjectsTab ? projectPnlQuery : costingQuery;
+  const activeRegime = isProjectsTab ? projectReport?.regime : report?.regime;
+  const isIntlReport = activeRegime ? isInternationalRegime(activeRegime) : false;
+  const showGlobalRegime = Boolean((isProjectsTab ? projectReport : report) && (isGlobalOrg || isIntlReport));
+  const regimeMeta = activeRegime ? ACCOUNTING_STANDARD_META[activeRegime] : null;
+  const globalStandardLabel =
+    activeRegime && isIntlReport && regimeMeta ? regimeMeta.displayLabel : t('globalStandardFallback');
+  const globalStandardShort =
+    activeRegime && isIntlReport && regimeMeta ? regimeMeta.shortLabel : t('globalStandardFallback');
 
   const channelDisplayName = useCallback(
     (key: string): string => {
@@ -114,13 +182,14 @@ export function FinanceCostingPage() {
   );
 
   const tabRows = useMemo<readonly CostingProfitabilityRowOut[]>(() => {
-    if (!report) return [];
+    if (!report || activeTab === 'projects') return [];
     if (activeTab === 'sku') return report.bySku;
     if (activeTab === 'customer') return report.byCustomer;
     return report.byChannel;
   }, [report, activeTab]);
 
   const filteredRows = useMemo(() => {
+    if (activeTab === 'projects') return [];
     const q = normalizeSearch(search);
     return tabRows.filter((row) => {
       if (statusFilter !== 'all' && row.status !== statusFilter) return false;
@@ -131,17 +200,87 @@ export function FinanceCostingPage() {
     });
   }, [tabRows, statusFilter, search, activeTab, channelDisplayName]);
 
+  const filteredProjectRows = useMemo<readonly CostingProjectPnlBucketOut[]>(() => {
+    if (!projectReport) return [];
+    const q = normalizeSearch(search);
+    return projectReport.projects.filter((row) => {
+      if (projectKindFilter !== 'all' && row.costObjectKind !== projectKindFilter) return false;
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+      if (!q) return true;
+      const haystack = normalizeSearch(`${row.costObjectCode} ${row.label}`);
+      return haystack.includes(q);
+    });
+  }, [projectReport, projectKindFilter, statusFilter, search]);
+
+  const projectLossCount = useMemo(() => {
+    if (!projectReport) return 0;
+    return projectReport.projects.filter((r) => r.status === 'loss').length;
+  }, [projectReport]);
+
   const lossCounts = useMemo(() => {
-    if (!report) return { sku: 0, customer: 0, channel: 0 };
     return {
-      sku: report.bySku.filter((r) => r.status === 'loss').length,
-      customer: report.byCustomer.filter((r) => r.status === 'loss').length,
-      channel: report.byChannel.filter((r) => r.status === 'loss').length,
+      sku: report ? report.bySku.filter((r) => r.status === 'loss').length : 0,
+      customer: report ? report.byCustomer.filter((r) => r.status === 'loss').length : 0,
+      channel: report ? report.byChannel.filter((r) => r.status === 'loss').length : 0,
+      projects: projectLossCount,
     };
-  }, [report]);
+  }, [report, projectLossCount]);
 
   const handleDownloadCsv = () => {
-    if (!report || filteredRows.length === 0) return;
+    if (!orgMatchesSlug) return;
+    if (isProjectsTab) {
+      if (!projectReport || projectPnlQuery.isError) return;
+      const includeSummaryRows = !search.trim() && statusFilter === 'all' && projectKindFilter === 'all';
+      const includeOtherAssigned = Boolean(
+        includeSummaryRows || (projectReport.truncated && !search.trim() && statusFilter === 'all'),
+      );
+      const csv = buildProjectPnlCsv(
+        projectReport,
+        filteredProjectRows,
+        {
+          period: t('projects.csv.period'),
+          range: t('projects.csv.range'),
+          kind: t('projects.csv.kind'),
+          code: t('csv.code'),
+          label: t('csv.name'),
+          revenue: t('csv.revenue'),
+          directCost: t('projects.csv.directCost'),
+          grossProfit: t('csv.grossProfit'),
+          opex: t('projects.csv.opex'),
+          netProfit: t('projects.csv.netProfit'),
+          netMarginPct: t('projects.csv.netMarginPct'),
+          status: t('csv.status'),
+          entryCount: t('projects.csv.entryCount'),
+          kindNames: {
+            project: t('projects.kindNames.project'),
+            contract: t('projects.kindNames.contract'),
+            department: t('projects.kindNames.department'),
+            unassigned: t('projects.kindNames.unassigned'),
+            other_assigned: t('projects.kindNames.other_assigned'),
+            total: t('projects.csv.totalLabel'),
+          },
+          statusNames: {
+            loss: t('status.loss'),
+            thin: t('status.thin'),
+            healthy: t('status.healthy'),
+            no_revenue: t('status.no_revenue'),
+          },
+        },
+        { includeSummaryRows, includeOtherAssigned },
+      );
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `ludy-costing-projects-${projectReport.periodKind}-${projectReport.period}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    if (!report || costingQuery.isError || filteredRows.length === 0) return;
     const dimLabel = t(`tabs.${activeTab}`);
     const headerCells = [
       t('csv.dimension'),
@@ -155,7 +294,7 @@ export function FinanceCostingPage() {
       t('csv.marginDeltaPct'),
       t('csv.status'),
     ];
-    const lines = [headerCells.map(escapeCsvCell).join(',')];
+    const lines = [headerCells.map(escapeCostingCsvCell).join(',')];
     for (const row of filteredRows) {
       const displayLabel = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
       lines.push(
@@ -171,7 +310,7 @@ export function FinanceCostingPage() {
           row.marginDeltaPct ?? '',
           t(`status.${row.status}`),
         ]
-          .map(escapeCsvCell)
+          .map(escapeCostingCsvCell)
           .join(','),
       );
     }
@@ -187,7 +326,27 @@ export function FinanceCostingPage() {
     URL.revokeObjectURL(url);
   };
 
+  const projectsHaveActiveFilters = Boolean(search.trim() || statusFilter !== 'all' || projectKindFilter !== 'all');
+  const canExportCsv = isProjectsTab
+    ? Boolean(
+        orgMatchesSlug &&
+          projectReport &&
+          !projectPnlQuery.isError &&
+          (!projectsHaveActiveFilters || filteredProjectRows.length > 0),
+      )
+    : Boolean(orgMatchesSlug && report && !costingQuery.isError && filteredRows.length > 0);
+
   const handleAskVy = () => {
+    if (!orgMatchesSlug) return;
+    if (isProjectsTab) {
+      dispatchOpenVyDrawer({
+        prompt: t('projects.askVyPrompt', {
+          periodKind: t(`projects.periodKinds.${projectPeriodKind}`),
+          period: activeProjectPeriod,
+        }),
+      });
+      return;
+    }
     dispatchOpenVyDrawer({
       prompt: t('askVyPrompt', { month, dimension: t(`tabs.${activeTab}`) }),
     });
@@ -200,28 +359,32 @@ export function FinanceCostingPage() {
         subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="whitespace-nowrap">{t('monthLabel')}</span>
-              <NativeSelect
-                className="w-40 max-md:min-h-11 [&_select]:min-h-11"
-                value={month}
-                onChange={(e) => setMonth(e.target.value)}
-                data-testid="costing-month-select"
-              >
-                {months.map((m) => (
-                  <NativeSelectOption key={m} value={m}>
-                    {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
+            {(!isProjectsTab || projectPeriodKind !== 'quarter') && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="whitespace-nowrap">
+                  {isProjectsTab && projectPeriodKind === 'ytd' ? t('projects.ytdThroughLabel') : t('monthLabel')}
+                </span>
+                <NativeSelect
+                  className="w-40 min-h-11 pointer-coarse:min-h-11 [&_select]:min-h-11 [&_select]:pointer-coarse:min-h-11"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  data-testid="costing-month-select"
+                >
+                  {months.map((m) => (
+                    <NativeSelectOption key={m} value={m}>
+                      {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11"
               onClick={handleDownloadCsv}
-              disabled={!report || costingQuery.isError || filteredRows.length === 0}
+              disabled={!canExportCsv}
               data-testid="costing-csv-export"
             >
               {t('exportCsvAction')}
@@ -230,8 +393,9 @@ export function FinanceCostingPage() {
               type="button"
               variant="secondary"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11"
               onClick={handleAskVy}
+              disabled={!orgMatchesSlug}
               data-testid="costing-ask-vy"
             >
               {t('askVyAction', { name: gmName })}
@@ -240,23 +404,161 @@ export function FinanceCostingPage() {
         }
       />
 
-      {costingQuery.isError && (
+      {orgMatchesSlug && activeQuery.isError && (
         <div className="accounting-panel-reveal mb-4">
           <LoadError
-            error={costingQuery.error}
-            refetch={costingQuery.refetch}
-            isFetching={costingQuery.isFetching}
+            error={activeQuery.error}
+            refetch={activeQuery.refetch}
+            isFetching={activeQuery.isFetching}
           />
         </div>
       )}
 
-      {report?.stockClosePending && !costingQuery.isError && (
+      {showGlobalRegime && !activeQuery.isError && (
+        <div
+          className="accounting-panel-reveal mb-4 flex flex-wrap items-center gap-2"
+          data-testid="costing-global-regime-bar"
+        >
+          <Badge variant="secondary" className="accounting-status-badge" data-testid="costing-regime-badge">
+            {globalStandardLabel}
+          </Badge>
+          {isIntlReport && (
+            <span className="font-mono text-xs text-muted-foreground" data-testid="costing-regime-accounts">
+              {isProjectsTab ? t('projects.globalAccountsHint') : t('globalAccountsHint')}
+            </span>
+          )}
+        </div>
+      )}
+
+      {!isProjectsTab && report?.stockClosePending && !costingQuery.isError && (
         <div className="accounting-panel-reveal mb-4">
           <Notice>{t('stockClosePendingNotice')}</Notice>
         </div>
       )}
 
-      {!report && !costingQuery.isError ? (
+      {isProjectsTab ? (
+        !projectReport && (!orgMatchesSlug || !projectPnlQuery.isError) ? (
+          <div
+            className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
+            data-testid="costing-projects-stat-strip-skeleton"
+          >
+            {[0, 1, 2, 3, 4].map((i) => (
+              <CardSkeleton key={i} className="min-h-[104px]" />
+            ))}
+          </div>
+        ) : (
+          <div
+            className="accounting-entry-reveal mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
+            data-testid="costing-projects-stat-strip"
+          >
+            <StatCard
+              className="min-w-0"
+              label={t('projects.stats.revenue')}
+              value={
+                projectPnlQuery.isError ? (
+                  <span className="text-muted-foreground">--</span>
+                ) : projectReport ? (
+                  <MoneyText data-testid="stat-project-pnl-revenue">
+                    {formatMoney(projectReport.totals.revenue, locale, effectiveCurrency)}
+                  </MoneyText>
+                ) : (
+                  '...'
+                )
+              }
+              hint={
+                !projectPnlQuery.isError && projectReport
+                  ? t('projects.rangeText', { from: projectReport.from, to: projectReport.to })
+                  : undefined
+              }
+            />
+            <StatCard
+              className="min-w-0"
+              label={t('projects.stats.directCost')}
+              value={
+                projectPnlQuery.isError ? (
+                  <span className="text-muted-foreground">--</span>
+                ) : projectReport ? (
+                  <MoneyText data-testid="stat-project-pnl-direct-cost">
+                    {formatMoney(projectReport.totals.directCost, locale, effectiveCurrency)}
+                  </MoneyText>
+                ) : (
+                  '...'
+                )
+              }
+            />
+            <StatCard
+              className="min-w-0"
+              label={t('projects.stats.opex')}
+              value={
+                projectPnlQuery.isError ? (
+                  <span className="text-muted-foreground">--</span>
+                ) : projectReport ? (
+                  <MoneyText data-testid="stat-project-pnl-opex">
+                    {formatMoney(projectReport.totals.opex, locale, effectiveCurrency)}
+                  </MoneyText>
+                ) : (
+                  '...'
+                )
+              }
+            />
+            <StatCard
+              className="min-w-0"
+              label={t('projects.stats.netProfit')}
+              value={
+                projectPnlQuery.isError ? (
+                  <span className="text-muted-foreground">--</span>
+                ) : projectReport ? (
+                  <MoneyText
+                    className={cn(projectReport.totals.netProfit.startsWith('-') && 'text-destructive')}
+                    data-testid="stat-project-pnl-net-profit"
+                  >
+                    {formatMoney(projectReport.totals.netProfit, locale, effectiveCurrency)}
+                  </MoneyText>
+                ) : (
+                  '...'
+                )
+              }
+            />
+            <StatCard
+              className="min-w-0"
+              label={t('projects.stats.netMarginPct')}
+              value={
+                projectPnlQuery.isError ? (
+                  <span className="text-muted-foreground">--</span>
+                ) : projectReport ? (
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-mono tabular-nums" data-testid="stat-project-pnl-net-margin">
+                      {projectReport.totals.netMarginPct !== null
+                        ? t('stats.marginPctValue', { pct: projectReport.totals.netMarginPct })
+                        : t('stats.marginUnavailable')}
+                    </span>
+                    {projectLossCount > 0 && (
+                      <Badge
+                        variant="destructive"
+                        className="accounting-status-badge"
+                        data-testid="stat-project-pnl-loss-badge"
+                      >
+                        {projectReport.truncated
+                          ? t('projects.stats.lossCountBadgePartial', { count: String(projectLossCount) })
+                          : t('projects.stats.lossCountBadge', { count: String(projectLossCount) })}
+                      </Badge>
+                    )}
+                  </span>
+                ) : (
+                  '...'
+                )
+              }
+              hint={
+                !projectPnlQuery.isError && projectReport
+                  ? projectReport.tieOut.reconciled
+                    ? t('projects.tieOut.reconciled')
+                    : t('projects.tieOut.mismatch')
+                  : undefined
+              }
+            />
+          </div>
+        )
+      ) : !report && (!orgMatchesSlug || !costingQuery.isError) ? (
         <StatStrip columns={4} className="mb-6" data-testid="costing-stat-strip-skeleton">
           {[0, 1, 2, 3].map((i) => (
             <CardSkeleton key={i} className="min-h-[104px]" />
@@ -271,15 +573,19 @@ export function FinanceCostingPage() {
                 <span className="text-muted-foreground">--</span>
               ) : report ? (
                 <MoneyText data-testid="stat-costing-revenue">
-                  {formatMoney(report.totals.totalRevenue, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalRevenue, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
               )
             }
             hint={
-              !costingQuery.isError && report
-                ? t('stats.regimeHint', { regime: report.regime.toUpperCase() })
+              !costingQuery.isError && report && regimeMeta
+                ? showGlobalRegime
+                  ? isIntlReport
+                    ? t('stats.globalRegimeHint', { standard: globalStandardShort })
+                    : globalStandardShort
+                  : t('stats.regimeHint', { regime: regimeMeta.shortLabel })
                 : undefined
             }
           />
@@ -291,7 +597,7 @@ export function FinanceCostingPage() {
                 <span className="text-muted-foreground">--</span>
               ) : report ? (
                 <MoneyText data-testid="stat-costing-cogs">
-                  {formatMoney(report.totals.totalCogs, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalCogs, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
@@ -314,7 +620,7 @@ export function FinanceCostingPage() {
                   className={cn(report.totals.totalGrossProfit.startsWith('-') && 'text-destructive')}
                   data-testid="stat-costing-gross-profit"
                 >
-                  {formatMoney(report.totals.totalGrossProfit, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalGrossProfit, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
@@ -361,22 +667,23 @@ export function FinanceCostingPage() {
           className="gap-4"
           value={activeTab}
           onValueChange={(next) => {
-            if (next === 'sku' || next === 'customer' || next === 'channel') setActiveTab(next);
+            if (next === 'sku' || next === 'customer' || next === 'channel' || next === 'projects') setActiveTab(next);
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList aria-label={t('tabsAriaLabel')} className="h-auto flex-wrap">
               {COSTING_TABS.map((tab) => {
                 const tabLoss = lossCounts[tab];
+                const hideLoss = tab === 'projects' ? projectPnlQuery.isError : costingQuery.isError;
                 return (
                   <TabsTrigger
                     key={tab}
                     value={tab}
-                    className="min-h-11 flex-none gap-1.5 px-3 focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
+                    className="min-h-11 flex-none gap-1.5 px-3 focus-visible:ring-2 focus-visible:ring-ring md:min-h-8 pointer-coarse:min-h-11"
                     data-testid={`costing-tab-${tab}`}
                   >
                     <span>{t(`tabs.${tab}`)}</span>
-                    {!costingQuery.isError && tabLoss > 0 && (
+                    {!hideLoss && tabLoss > 0 && (
                       <Badge variant="destructive" className="accounting-status-badge" data-testid={`costing-tab-loss-${tab}`}>
                         {String(tabLoss)}
                       </Badge>
@@ -391,9 +698,9 @@ export function FinanceCostingPage() {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={t('searchPlaceholder')}
+                placeholder={isProjectsTab ? t('projects.searchPlaceholder') : t('searchPlaceholder')}
                 aria-label={t('searchLabel')}
-                className="min-h-11 w-56"
+                className="min-h-11 pointer-coarse:min-h-11 w-56"
                 data-testid="costing-search"
               />
               <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('statusFilterLabel')}>
@@ -403,7 +710,7 @@ export function FinanceCostingPage() {
                     type="button"
                     variant={statusFilter === sf ? 'secondary' : 'ghost'}
                     size="sm"
-                    className="min-h-11"
+                    className="min-h-11 pointer-coarse:min-h-11"
                     aria-pressed={statusFilter === sf}
                     onClick={() => setStatusFilter(sf)}
                     data-testid={`costing-status-${sf}`}
@@ -415,15 +722,27 @@ export function FinanceCostingPage() {
             </div>
           </div>
 
-          {report && !costingQuery.isError && (
+          {isProjectsTab && (
+            <CostingProjectPnlControls
+              periodKind={projectPeriodKind}
+              onPeriodKindChange={setProjectPeriodKind}
+              quarter={projectQuarter}
+              quarterOptions={quarterOptions}
+              onQuarterChange={setProjectQuarter}
+              kindFilter={projectKindFilter}
+              onKindFilterChange={setProjectKindFilter}
+            />
+          )}
+
+          {((isProjectsTab && projectReport && !projectPnlQuery.isError) || (!isProjectsTab && report && !costingQuery.isError)) && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="costing-live-status">
-              {`${t(`tabs.${activeTab}`)} · ${t(`statusFilter.${statusFilter}`)}: ${filteredRows.length}`}
+              {`${t(`tabs.${activeTab}`)} · ${t(`statusFilter.${statusFilter}`)}: ${isProjectsTab ? filteredProjectRows.length : filteredRows.length}`}
             </p>
           )}
 
-          {COSTING_TABS.map((tab) => (
+          {DIMENSION_TABS.map((tab) => (
             <TabsContent key={tab} value={tab}>
-              {tab !== activeTab ? null : !report && !costingQuery.isError ? (
+              {tab !== activeTab ? null : !report && (!orgMatchesSlug || !costingQuery.isError) ? (
                 <div data-testid="costing-table-skeleton">
                   <TableSkeleton columns={activeTab === 'sku' ? 8 : 7} rows={6} rowClassName="min-h-11 py-2" />
                 </div>
@@ -437,7 +756,7 @@ export function FinanceCostingPage() {
                         <Button
                           type="button"
                           variant="outline"
-                          className="min-h-11"
+                          className="min-h-11 pointer-coarse:min-h-11"
                           onClick={() => {
                             setSearch('');
                             setStatusFilter('all');
@@ -484,14 +803,14 @@ export function FinanceCostingPage() {
                             )}
                             <TableCell className="font-medium text-foreground">{displayName}</TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.revenue, locale, bookCurrency)}</MoneyText>
+                              <MoneyText>{formatMoney(row.revenue, locale, effectiveCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText>
+                              <MoneyText>{formatMoney(row.cogs, locale, effectiveCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
                               <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
-                                {formatMoney(row.grossProfit, locale, bookCurrency)}
+                                {formatMoney(row.grossProfit, locale, effectiveCurrency)}
                               </MoneyText>
                             </TableCell>
                             <TableCell className="text-right font-mono tabular-nums">
@@ -525,6 +844,27 @@ export function FinanceCostingPage() {
               )}
             </TabsContent>
           ))}
+
+          <TabsContent value="projects">
+            {activeTab !== 'projects' ? null : (
+              <CostingProjectPnlTab
+                slug={slug}
+                report={projectReport}
+                filteredRows={filteredProjectRows}
+                loading={!projectReport && (!orgMatchesSlug || !projectPnlQuery.isError)}
+                isError={projectPnlQuery.isError}
+                locale={locale}
+                effectiveCurrency={effectiveCurrency}
+                hasActiveFilters={projectsHaveActiveFilters}
+                hasKindFilter={projectKindFilter !== 'all'}
+                onResetFilters={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                  setProjectKindFilter('all');
+                }}
+              />
+            )}
+          </TabsContent>
         </Tabs>
       </Card>
     </PageCanvas>

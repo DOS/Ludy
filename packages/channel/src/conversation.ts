@@ -43,6 +43,9 @@ export interface InboundConversationEvent {
   hidden?: boolean | undefined;
   // A hide or unhide notice that carried no comment text: updates an existing comment when found, and never creates a blank one when not.
   hiddenOnly?: boolean | undefined;
+  // Explicit comment moderation verb (`hide` or `unhide`) from the platform, even when the webhook echoes the comment text:
+  // never re-triggers inbound comment automation (anti-sniping auto-hide or keyword comment-to-DM).
+  moderation?: boolean | undefined;
   // A reply fetched from a deferred thread outside the main poll pages: attaches only when the thread still exists in storage,
   // so a thread erased since the poll deferred it is never recreated by a co-commenter's reply.
   existingOnly?: boolean | undefined;

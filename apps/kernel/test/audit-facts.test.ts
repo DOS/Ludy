@@ -73,8 +73,24 @@ const ALLOWED: Record<string, Record<string, string>> = {
   },
   // Not classified before the labels of a meeting (ludy_meetings.meeting_label.label, personal data since #4964) made the name `label` one; none of these facts carries a meeting label.
   'packages/kernel/src/conversations.ts': { 'label <- input.intent': 'the intent a conversation was set to, a closed set of codes (ludy_kernel.conversation.intent), written under the key label' },
-  // Not classified before the place of a meeting (ludy_meetings.meeting.place, personal data since #5013) made the name `place` one; these facts carry where a card or a column was moved, the word before or after, never the place of a meeting.
-  'modules/notes/src/todos.ts': { 'place <- input.place': 'where a to-do was moved relative to its anchor, the word before or after (a closed set)' },
+  // Not classified before the place of a meeting (ludy_meetings.meeting.place, personal data since #5013) or lifecycle reminder due date (ludy_crm.lifecycle_reminder.due_on, personal data since #12846) made those names classified; these facts carry internal to-do/onboarding/project due dates or card move direction, never a customer's birthday.
+  'modules/notes/src/onboarding-packs.ts': {
+    'hasDueOn <- dueOn !== null': 'whether an internal SOP onboarding assignment has a due date (boolean), never a customer birthday (#12846)',
+  },
+  'modules/notes/src/system.ts': {
+    'dueOn <- row.due_on': 'due date of an internal employee to-do (ludy_notes.todo.due_on, internal), never a customer birthday (#12846)',
+  },
+  'modules/notes/src/todos.ts': {
+    'place <- input.place': 'where a to-do was moved relative to its anchor, the word before or after (a closed set)',
+    'dueOn <- input.dueOn': 'due date of an internal employee to-do (ludy_notes.todo.due_on, internal), never a customer birthday (#12846)',
+    'dueOn <- next.due_on': 'due date of an internal employee to-do (ludy_notes.todo.due_on, internal), never a customer birthday (#12846)',
+  },
+  'modules/projects/src/automations.ts': {
+    'dueOn <- input.dueOn': 'due date of an internal project task (ludy_projects.task.due_on, internal), never a customer birthday (#12846)',
+  },
+  'modules/projects/src/portal-doc-requests.ts': {
+    'dueOn <- row.due_on': 'due date of a project portal document request (ludy_projects.portal_doc_request.due_on, internal), never a customer birthday (#12846)',
+  },
   'modules/projects/src/columns.ts': { 'place <- input.place': 'where a column or task was moved relative to its anchor, the word before or after (a closed set)' },
   'modules/projects/src/projects.ts': { 'place <- input.place': 'where a task was moved relative to its anchor, the word before or after (a closed set)' },
   'packages/kernel/src/mcp.ts': { 'label <- input.label': 'the label of an MCP pairing the member typed for their own device (ludy_kernel.mcp_pairing, internal), never a meeting label' },

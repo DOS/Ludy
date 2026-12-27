@@ -1798,6 +1798,28 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect(left.map((r) => r.label)).toEqual([`gọi ${REDACTION_MARK_BY_KIND.phone}`]);
   });
 
+  // A label that an older or a manual write left decomposed (NFD) comes back composed (NFC) from a redaction, so the filter of the search, which compares it with the NFC text a member types, finds it (#12250).
+  it('puts a redacted label back composed (NFC), finds it as the filter compares it, and leaves the labels it did not touch as they were (#12250)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp nhãn phân rã' });
+    const label = (text: string) => sqlAdmin<{ id: string }>('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [orgId, meetingId, text, users.recorder]);
+    const composed = 'Khách Hưng'.normalize('NFC');
+    const decomposed = composed.normalize('NFD');
+    expect(decomposed).not.toBe(composed);
+    await label(`${decomposed} +84 (912) 345 678`);
+    await label('Quý 4'.normalize('NFC'));
+    const labels = async () => (await query<{ labels: Array<{ id: string; label: string }> }>('attendee', 'meetings.label.list', { meetingId })).labels.map((l) => l.label);
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const found = surfaceOf(scan, 'meeting_label.label');
+    expect(found.map((c) => c.kind)).toEqual(['phone']);
+    await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(found) });
+    // The redacted label is composed, in the same place, and the one the redaction did not touch is as it was.
+    const typed = `${composed} ${REDACTION_MARK_BY_KIND.phone}`.normalize('NFC');
+    expect(await labels()).toEqual([typed, 'Quý 4'.normalize('NFC')]);
+    // The comparison of the search filter (`lower(label) = lower(typed text)`) finds it.
+    const hit = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting_label l WHERE l.org_id = $1 AND l.meeting_id = $2 AND pg_catalog.lower(l.label) = pg_catalog.lower($3)', [orgId, meetingId, typed]);
+    expect(hit[0]!.n).toBe('1');
+  });
+
   // A refusal after the label was taken out must put it back: the whole redaction is one transaction, so a stale place in the same selection leaves the old label row (same id and text) in place (#6039).
   it('a refusal after a label was taken out leaves the label exactly as it was (a label with a stale place in one selection)', async () => {
     const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp nhãn và địa điểm' });

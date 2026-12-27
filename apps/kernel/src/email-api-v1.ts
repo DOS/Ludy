@@ -8,6 +8,7 @@
 // and contacts/consent/audience/sequence mutations with strict suppression refusal.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { mapBillingQuotaPgError, resolveSoftHardQuota } from '@ludy/kernel';
 import {
   EMAIL_API_BATCH_MAX_ITEMS,
   lintEmailContent,
@@ -825,8 +826,76 @@ export async function runEmailApiV1Send(
     orgName,
   };
 
+  // Commercial monthly outbound email hard/soft ceiling (Issue #12738 Slice 1E, Section 4.4):
+  // enforced atomically under ludy.email_quota:<orgId> inside ludy_kernel.enforce_billing_email_quota_trg on ludy_app;
+  // Idempotency-Key replays return before INSERT so replayed requests are never refused.
+  const sendEmailQuota = await resolveSoftHardQuota(billing.snapshot, auth.orgId, 'outboundEmailsPerMonth');
+  const sendEmailHardCfg = sendEmailQuota && sendEmailQuota.hard !== null ? String(sendEmailQuota.hard) : '';
+  const sendEmailSoftCfg = sendEmailQuota && sendEmailQuota.soft !== null ? String(sendEmailQuota.soft) : '';
+
   const sendRow = await runtime.orgless(async (db) => {
-    if (scheduledAt !== null || tags.length > 0) {
+    try {
+      if (sendEmailHardCfg !== '' || sendEmailSoftCfg !== '') {
+        if (scheduledAt !== null || tags.length > 0) {
+          const { rows } = await sql<{ res: RawSendResult | null }>`
+            WITH _cfg AS MATERIALIZED (
+              SELECT
+                pg_catalog.set_config('ludy_billing.email_quota_hard', ${sendEmailHardCfg}, true) AS _h,
+                pg_catalog.set_config('ludy_billing.email_quota_soft', ${sendEmailSoftCfg}, true) AS _s
+            )
+            SELECT ludy_email.api_v1_send(
+              ${auth.keySha256}::text,
+              ${idempotencyKey}::text,
+              ${requestSha256}::text,
+              ${toAddress}::text,
+              ${subject}::text,
+              ${messageIdDomain}::text,
+              ${JSON.stringify(mailPayload)}::jsonb,
+              ${EMAIL_API_V1_TEMPLATE}::text,
+              ${scheduledAt}::timestamptz,
+              ${JSON.stringify(tags)}::jsonb
+            ) AS res
+            FROM _cfg
+          `.execute(db);
+          return rows[0]?.res ?? null;
+        }
+        const { rows } = await sql<{ res: RawSendResult | null }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy_billing.email_quota_hard', ${sendEmailHardCfg}, true) AS _h,
+              pg_catalog.set_config('ludy_billing.email_quota_soft', ${sendEmailSoftCfg}, true) AS _s
+          )
+          SELECT ludy_email.api_v1_send(
+            ${auth.keySha256}::text,
+            ${idempotencyKey}::text,
+            ${requestSha256}::text,
+            ${toAddress}::text,
+            ${subject}::text,
+            ${messageIdDomain}::text,
+            ${JSON.stringify(mailPayload)}::jsonb,
+            ${EMAIL_API_V1_TEMPLATE}::text
+          ) AS res
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.res ?? null;
+      }
+      if (scheduledAt !== null || tags.length > 0) {
+        const { rows } = await sql<{ res: RawSendResult | null }>`
+          SELECT ludy_email.api_v1_send(
+            ${auth.keySha256}::text,
+            ${idempotencyKey}::text,
+            ${requestSha256}::text,
+            ${toAddress}::text,
+            ${subject}::text,
+            ${messageIdDomain}::text,
+            ${JSON.stringify(mailPayload)}::jsonb,
+            ${EMAIL_API_V1_TEMPLATE}::text,
+            ${scheduledAt}::timestamptz,
+            ${JSON.stringify(tags)}::jsonb
+          ) AS res
+        `.execute(db);
+        return rows[0]?.res ?? null;
+      }
       const { rows } = await sql<{ res: RawSendResult | null }>`
         SELECT ludy_email.api_v1_send(
           ${auth.keySha256}::text,
@@ -836,26 +905,15 @@ export async function runEmailApiV1Send(
           ${subject}::text,
           ${messageIdDomain}::text,
           ${JSON.stringify(mailPayload)}::jsonb,
-          ${EMAIL_API_V1_TEMPLATE}::text,
-          ${scheduledAt}::timestamptz,
-          ${JSON.stringify(tags)}::jsonb
+          ${EMAIL_API_V1_TEMPLATE}::text
         ) AS res
       `.execute(db);
       return rows[0]?.res ?? null;
+    } catch (err) {
+      const mapped = mapBillingQuotaPgError(err);
+      if (mapped) throw mapped;
+      throw err;
     }
-    const { rows } = await sql<{ res: RawSendResult | null }>`
-      SELECT ludy_email.api_v1_send(
-        ${auth.keySha256}::text,
-        ${idempotencyKey}::text,
-        ${requestSha256}::text,
-        ${toAddress}::text,
-        ${subject}::text,
-        ${messageIdDomain}::text,
-        ${JSON.stringify(mailPayload)}::jsonb,
-        ${EMAIL_API_V1_TEMPLATE}::text
-      ) AS res
-    `.execute(db);
-    return rows[0]?.res ?? null;
   });
 
   if (!sendRow || sendRow.status === 'unauthorized') return { status: 'unauthorized' };
@@ -2072,16 +2130,50 @@ export async function runEmailApiV1SendBatch(
 
   const requestSha256 = sha256Hex(JSON.stringify({ items: canonicalForHash }));
 
+  // Commercial monthly outbound email hard/soft ceiling (Issue #12738 Slice 1E, Section 4.4):
+  // enforced atomically under ludy.email_quota:<orgId> inside ludy_kernel.enforce_billing_email_quota_trg on ludy_app;
+  // Idempotency-Key replays return before INSERT so replayed batches are never refused.
+  const validBatchCount = preparedItems.filter((item) => item.valid).length;
+  const batchEmailQuota =
+    validBatchCount > 0
+      ? await resolveSoftHardQuota(billing.snapshot, auth.orgId, 'outboundEmailsPerMonth')
+      : null;
+  const batchEmailHardCfg = batchEmailQuota && batchEmailQuota.hard !== null ? String(batchEmailQuota.hard) : '';
+  const batchEmailSoftCfg = batchEmailQuota && batchEmailQuota.soft !== null ? String(batchEmailQuota.soft) : '';
+
   const sendRow = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ res: RawBatchSendResult | null }>`
-      SELECT ludy_email.api_v1_send_batch(
-        ${auth.keySha256}::text,
-        ${idempotencyKey}::text,
-        ${requestSha256}::text,
-        ${JSON.stringify(preparedItems)}::jsonb
-      ) AS res
-    `.execute(db);
-    return rows[0]?.res ?? null;
+    try {
+      if (batchEmailHardCfg !== '' || batchEmailSoftCfg !== '') {
+        const { rows } = await sql<{ res: RawBatchSendResult | null }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy_billing.email_quota_hard', ${batchEmailHardCfg}, true) AS _h,
+              pg_catalog.set_config('ludy_billing.email_quota_soft', ${batchEmailSoftCfg}, true) AS _s
+          )
+          SELECT ludy_email.api_v1_send_batch(
+            ${auth.keySha256}::text,
+            ${idempotencyKey}::text,
+            ${requestSha256}::text,
+            ${JSON.stringify(preparedItems)}::jsonb
+          ) AS res
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.res ?? null;
+      }
+      const { rows } = await sql<{ res: RawBatchSendResult | null }>`
+        SELECT ludy_email.api_v1_send_batch(
+          ${auth.keySha256}::text,
+          ${idempotencyKey}::text,
+          ${requestSha256}::text,
+          ${JSON.stringify(preparedItems)}::jsonb
+        ) AS res
+      `.execute(db);
+      return rows[0]?.res ?? null;
+    } catch (err) {
+      const mapped = mapBillingQuotaPgError(err);
+      if (mapped) throw mapped;
+      throw err;
+    }
   });
 
   if (!sendRow || sendRow.status === 'unauthorized') return { status: 'unauthorized' };

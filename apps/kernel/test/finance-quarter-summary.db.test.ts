@@ -15,6 +15,7 @@ import type { FinanceOverview, FinanceQuarterSummary, HouseholdCnkd, HouseholdPr
 import { Runtime } from '@ludy/kernel-runtime';
 import { money, sum } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 import { contextToken } from './context-token.ts';
@@ -168,7 +169,7 @@ suite('the quarter in plain words (#5183)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
-    appPool = new pg.Pool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     kyselyPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     db = createDb(kyselyPool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
@@ -239,10 +240,7 @@ suite('the quarter in plain words (#5183)', () => {
     await appPool?.end();
     await kyselyPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('gives a TT133 company its figures against the previous quarter and the same quarter last year', async () => {

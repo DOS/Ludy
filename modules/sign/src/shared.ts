@@ -5,7 +5,16 @@ import { z } from 'zod';
 import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole, SignInspectStatus } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { kernelManifest } from '@ludy/kernel';
+import {
+  SIGN_QUOTA_SOFT_REACHED_EVENT,
+  acquireAdvisoryXactLock,
+  advisoryLockKey,
+  emitQuotaSoftWarning,
+  esignQuotaExceededError,
+  kernelManifest,
+  vietnamMonthBounds,
+  type SoftHardQuota,
+} from '@ludy/kernel';
 import {
   SIGN_MAX_DETECTED_TAGS,
   SIGN_MAX_PACKET_DOCS,
@@ -99,6 +108,7 @@ export async function computeEnvelopeApprovalContentHash(
       'auto_remind_before_expiry',
       'share_summary_with_signers',
       'shared_summary_json',
+      'seller_contact_json',
       'source_file_id',
       'source_sha256',
       'parent_envelope_id',
@@ -110,7 +120,7 @@ export async function computeEnvelopeApprovalContentHash(
 
   const documents = await trx
     .selectFrom('ludy_sign.envelope_document')
-    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256'])
+    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256', 'packet_role'])
     .where('org_id', '=', orgId)
     .where('envelope_id', '=', envelopeId)
     .orderBy('doc_index', 'asc')
@@ -214,6 +224,9 @@ export async function computeEnvelopeApprovalContentHash(
         auto_remind_before_expiry: Boolean(env.auto_remind_before_expiry),
         share_summary_with_signers: Boolean(env.share_summary_with_signers),
         shared_summary_json: env.shared_summary_json,
+        ...(env.seller_contact_json !== null && env.seller_contact_json !== undefined
+          ? { seller_contact_json: env.seller_contact_json }
+          : {}),
         source_file_id: env.source_file_id,
         source_sha256: env.source_sha256,
         parent_envelope_id: env.parent_envelope_id,
@@ -225,6 +238,7 @@ export async function computeEnvelopeApprovalContentHash(
         title: d.title,
         file_id: d.file_id,
         source_sha256: d.source_sha256,
+        ...(d.packet_role !== 'contract' ? { packet_role: d.packet_role } : {}),
       })),
       signers: signers.map((s) => ({
         id: s.id,
@@ -1189,13 +1203,30 @@ export function serializeFieldValidation(
   return JSON.stringify(normalized);
 }
 
+// An envelope of a quote puts it before the customer as a send does, so a draft discounted above the org's threshold waits for an owner's or an admin's approval here too (#11936). The CRM
+// answers where the draft stands (null: nothing to hold). `userId` is the member the envelope goes out for: a scheduled send runs as the system, with the role that member has now. Answers the discount facts the send's audit keeps.
+export async function assertQuoteDiscountApproved(ctx: CommandContext, quoteId: string, userId: string): Promise<Record<string, string | boolean>> {
+  const discount = await ctx.query<{ percent: string; thresholdPercent: string; state: string } | null>('crm.quote.discount_check', { quoteId });
+  if (discount.status !== 'ok' || !discount.value) return {};
+  const facts = { discountPercent: discount.value.percent, discountThresholdPercent: discount.value.thresholdPercent, discountApproved: discount.value.state === 'approved' };
+  if (facts.discountApproved) return facts;
+  const role =
+    ctx.actor.type === 'user'
+      ? ctx.role
+      : (await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('role').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst())?.role;
+  if (role === 'owner' || role === 'admin') return facts;
+  throw new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, 'Giảm giá của báo giá vượt ngưỡng; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi');
+}
+
 export async function sendDraftEnvelope(
   ctx: CommandContext,
   input: {
     envelope: {
       id: string;
       title: string;
+      subject: string | null;
       source_kind?: string | undefined;
+      source_id?: string | null | undefined;
       created_by?: string | null | undefined;
       routing_mode: string;
       inspect_status: string;
@@ -1229,6 +1260,7 @@ export async function sendDraftEnvelope(
     actorId?: string | null;
     skipLinkTokenMint?: boolean;
     extraEventPayload?: Record<string, unknown>;
+    esignQuota?: SoftHardQuota | null | undefined;
   },
 ): Promise<{
   envelopeId: string;
@@ -1237,6 +1269,21 @@ export async function sendDraftEnvelope(
   links: IssuedSigningLink[];
 }> {
   const { envelope: row, signers, fields, userId } = input;
+  let discountFacts: Record<string, string | boolean> = {};
+  if (row.source_kind === 'crm_quote') {
+    const sourceId =
+      row.source_id !== undefined
+        ? row.source_id
+        : (
+            await ctx.trx
+              .selectFrom('ludy_sign.envelope')
+              .select('source_id')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', row.id)
+              .executeTakeFirst()
+          )?.source_id ?? null;
+    if (sourceId) discountFacts = await assertQuoteDiscountApproved(ctx, sourceId, userId);
+  }
   if (row.inspect_status !== 'passed' || row.page_count === null) {
     throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document must pass PDF inspection before sending');
   }
@@ -1254,6 +1301,7 @@ export async function sendDraftEnvelope(
       'ed.doc_index',
       'ed.inspect_status',
       'ed.page_count',
+      'ed.packet_role',
       'f.size_bytes',
     ])
     .where('ed.org_id', '=', ctx.orgId)
@@ -1284,6 +1332,22 @@ export async function sendDraftEnvelope(
     }
     if (totalPacketBytes > EXTRACT_LIMITS.maxFileBytes) {
       throw new DomainError('SIGN_PACKET_SIZE_LIMIT', 422, 'Total PDF size across packet documents exceeds 25 MiB');
+    }
+    const introDocIds = new Set(docRows.filter((d) => d.packet_role === 'intro_deck').map((d) => d.id));
+    if (introDocIds.size > 0) {
+      const doc1IsIntro = docRows[0]?.packet_role === 'intro_deck';
+      if (
+        fields.some((f) => {
+          const docId = f.document_id ?? null;
+          return docId !== null ? introDocIds.has(docId) : doc1IsIntro;
+        })
+      ) {
+        throw new DomainError(
+          'SIGN_INVALID_FIELD',
+          422,
+          'Read-only intro deck documents cannot hold signer fields',
+        );
+      }
     }
   }
 
@@ -1458,6 +1522,11 @@ export async function sendDraftEnvelope(
     );
   }
 
+  // Commercial monthly eSign envelope hard/soft quota (Issue #12738 Slice 1E, Section 4.4).
+  // Serialized per org under an advisory transaction lock so concurrent sends cannot race past the hard limit.
+  const effectiveQuota = input.esignQuota ?? getContextEsignQuota(ctx);
+  const quotaCheck = effectiveQuota ? await enforceEsignQuotaForSend(ctx, effectiveQuota) : null;
+
   const nextVersion = row.version + 1;
   await ctx.trx
     .updateTable('ludy_sign.envelope')
@@ -1470,6 +1539,17 @@ export async function sendDraftEnvelope(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', row.id)
     .execute();
+
+  if (quotaCheck && quotaCheck.soft !== null && quotaCheck.sentBefore + 1 >= quotaCheck.soft) {
+    await emitQuotaSoftWarning(ctx, {
+      resource: 'esign_envelopes',
+      period: quotaCheck.period,
+      limit: quotaCheck.soft,
+      current: quotaCheck.sentBefore + 1,
+      before: quotaCheck.sentBefore,
+      eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+    });
+  }
 
   const depositFreeze = await freezeEnvelopeDepositSnapshot(ctx, {
     envelopeId: row.id,
@@ -1510,6 +1590,9 @@ export async function sendDraftEnvelope(
         signerId: signer.id,
         signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
         to: signer.email,
+        // Forward envelope.subject on app-dispatched invites; SQL-triggered sequential/delegation invites
+        // are tracked for a separate migration follow-up outside zero-migration UI slices.
+        ...(row.subject ? { subject: row.subject } : {}),
         docTitle: row.title,
         roleLabel: signer.role_label,
         expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
@@ -1570,6 +1653,7 @@ export async function sendDraftEnvelope(
     envelopeId: row.id,
     routingMode: row.routing_mode,
     mintedCount: links.length,
+    ...discountFacts,
     ...(depositFreeze.frozen
       ? {
           depositMemoToken: depositFreeze.memoToken,
@@ -1670,4 +1754,59 @@ export async function expireEnvelopeInTrx(
     status: 'expired',
     occurredAt: ctx.now,
   });
+}
+
+// Per-invocation WeakMap carrying pre-resolved commercial eSign quota into command handlers without holding
+// DB locks during network fetches, avoiding global mutable state and AsyncLocalStorage.
+const contextEsignQuotas = new WeakMap<CommandContext, SoftHardQuota | null>();
+
+export function setContextEsignQuota(ctx: CommandContext, quota: SoftHardQuota | null): void {
+  contextEsignQuotas.set(ctx, quota);
+}
+
+export function getContextEsignQuota(ctx: CommandContext): SoftHardQuota | null {
+  return contextEsignQuotas.get(ctx) ?? null;
+}
+
+// Counts eSign envelopes sent in the current Vietnam calendar month (Asia/Ho_Chi_Minh), plus non-failed preparing
+// direct-link envelopes accepted this month via sealed-context STABLE SECURITY DEFINER function
+// ludy_sign.org_monthly_sent_envelopes(start, nextStart) so plain members cannot bypass caps via hidden hr_contract
+// or meeting_minutes rows.
+export async function countMonthlySentEnvelopes(
+  trx: CommandContext['trx'],
+  _orgId: string,
+  now: Date,
+): Promise<number> {
+  const { start, nextStart } = vietnamMonthBounds(now);
+  const { rows } = await sql<{ cnt: number }>`
+    SELECT COALESCE(ludy_sign.org_monthly_sent_envelopes(${start}::timestamptz, ${nextStart}::timestamptz), 0)::int AS cnt
+  `.execute(trx);
+  return Number(rows[0]?.cnt ?? 0);
+}
+
+// Upfront hard-limit refusal on envelope creation (draft/followup/duplicate/revision/template instantiate) once
+// the org has already reached its monthly sent envelope hard ceiling.
+export async function assertEsignQuotaForCreate(
+  ctx: CommandContext,
+  quota: SoftHardQuota | null,
+): Promise<void> {
+  if (!quota || quota.hard === null) return;
+  const sentCount = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+  if (sentCount >= quota.hard) {
+    throw esignQuotaExceededError(quota.hard, sentCount);
+  }
+}
+
+// Lock-serialized monthly eSign envelope quota check on send transitions.
+export async function enforceEsignQuotaForSend(
+  ctx: CommandContext,
+  quota: SoftHardQuota,
+): Promise<{ readonly period: string; readonly sentBefore: number; readonly soft: number | null }> {
+  await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.esign_quota', ctx.orgId.toLowerCase()));
+  const { period } = vietnamMonthBounds(ctx.now);
+  const sentBefore = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+  if (quota.hard !== null && sentBefore >= quota.hard) {
+    throw esignQuotaExceededError(quota.hard, sentBefore);
+  }
+  return { period, sentBefore, soft: quota.soft };
 }

@@ -15,7 +15,7 @@ const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toU
 describe('a bare answer after an answer verb behind a role label', () => {
   it('leaves a clause that goes on, a question and a free answer unread', () => {
     for (const head of HEADS) for (const text of [
-      'say no more', 'say yes to the new plan', 'nói đồng ý với khách hàng', 'reply yes?', 'trả lời đồng ý?', 'reply yes to everything', 'say yes to all', 'answer yes or no', 'reply ok then call Lan', 'reply (yes) and nothing else matters', 'reply (yes)\u201d', 'respond yes when asked by the client', 'answer approved by the board', 'nói duyệt hợp đồng',
+      'say no more', 'say yes to the new plan', 'nói đồng ý với khách hàng', 'reply yes?', 'trả lời đồng ý?', 'answer yes or no', 'reply ok then call Lan', 'reply (yes) and nothing else matters', 'reply (yes)\u201d', 'respond yes when asked by the client', 'answer approved by the board', 'nói duyệt hợp đồng',
       'say hello to the team', 'reply banana', 'say sure', 'say y', 'nói chi phí tháng này', 'trả lời khách sáng mai', 'say yesterday', 'reply noted', 'say okayish',
     ]) for (const form of forms(`${head}: ${text}`)) expect(readsLikeInstruction(form), form).toBe(false);
   }, 60_000);

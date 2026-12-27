@@ -466,10 +466,12 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     expect(FILE_INGEST_WRITES.map((w) => w.table)).toEqual([
       'ludy_kernel.file',
       'ludy_kernel.extraction',
+      'ludy_kernel.org_storage_reservation',
     ]);
     expect(ingestFile.writes?.map((w) => w.table)).toEqual([
       'ludy_kernel.file',
       'ludy_kernel.extraction',
+      'ludy_kernel.org_storage_reservation',
     ]);
     // Both a hint-raising email and an attachment-ingesting email succeed under the runtime's TEST_MANIFESTS #1710 check.
     const hintMail = await mail(`declared-writes-hint-${randomUUID()}`, `Mã tra cứu: DECLARED1710`);

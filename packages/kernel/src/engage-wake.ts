@@ -24,6 +24,7 @@ import {
   likePattern,
   wakeReadCoworkerOf,
   zEngageWakeChannels,
+  zEngageWakeCommentLeads,
   zEngageWakeContactShares,
   zEngageWakeLeads,
   zEngageWakeOffsetInput,
@@ -33,6 +34,7 @@ import {
   zEngageWakeRules,
   zTodayItems,
   type EngageWakeChannels,
+  type EngageWakeCommentLeads,
   type EngageWakeContactShares,
   type EngageWakeLeads,
   type EngageWakeConversations,
@@ -469,4 +471,45 @@ export const wakeContactShares = defineQuery({
   },
 });
 
-export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads, wakeContactShares];
+// kernel.wake.comment_leads (#12845, Wave I1): pending auto-hidden phone comment leads in the last 7 days,
+// returning ids and timestamp only (logId, conversationId, detectedAt; zero phone numbers, names, or comment text).
+// Whole-org company grants alone.
+export const wakeCommentLeads = defineQuery({
+  name: 'kernel.wake.comment_leads',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCommentLeads> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const { rows: scope } = await sql<{ whole: boolean }>`
+      SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+    if (scope[0]?.whole !== true) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP toàn công ty mới dùng được truy vấn này');
+    }
+    const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_comment_log')
+      .select(['id', 'conversation_id', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('action_kind', '=', 'auto_hide')
+      .where('lead_follow_up_status', '=', 'pending')
+      .where('status', 'in', ['queued', 'done'])
+      .where('created_at', '>=', since)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeCommentLeads.parse({
+      leads: rows.map((r) => ({
+        logId: r.id,
+        conversationId: r.conversation_id,
+        detectedAt: new Date(r.created_at).toISOString(),
+      })),
+    });
+  },
+});
+
+export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads, wakeContactShares, wakeCommentLeads];

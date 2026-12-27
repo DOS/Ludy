@@ -17,11 +17,19 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
+import { MoreHorizontalIcon } from '../components/sign/sign-icons.tsx';
 import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
@@ -496,6 +504,8 @@ export function MessengerPage() {
   const canCreateTask = canParticipate && projectsEnabled;
   const canSaveNote = canParticipate && notesEnabled;
   const canPackageThread = canParticipate && projectsEnabled;
+  const canManageWebhooks = Boolean((role === 'owner' || role === 'admin') && activeChannel && activeChannel.kind !== 'dm');
+  const hasChannelMenuActions = canPackageThread || canSaveNote || canManageWebhooks;
   const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
   const hasObjectFilter = Boolean(search.objectType && search.objectId);
   const effectiveMobilePane: MobilePane =
@@ -603,48 +613,6 @@ export function MessengerPage() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {canPackageThread ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setVyPackagerState({ open: true })}
-                      aria-label={t('vyPackager.trigger')}
-                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
-                      data-testid="messenger-channel-vy-packager-trigger"
-                    >
-                      <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-proposal" />
-                      <span className="hidden sm:inline">{t('vyPackager.trigger')}</span>
-                    </Button>
-                  ) : null}
-                  {(role === 'owner' || role === 'admin') && activeChannel.kind !== 'dm' ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setWebhooksOpen(true)}
-                      aria-label={t('channel.webhooks')}
-                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
-                      data-testid="messenger-channel-webhooks-trigger"
-                    >
-                      <span className="hidden sm:inline">{t('channel.webhooks')}</span>
-                      <span className="sm:hidden">Apps</span>
-                    </Button>
-                  ) : null}
-                  {canSaveNote ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSaveNoteState({ open: true })}
-                      aria-label={t('channel.saveAsNote')}
-                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
-                      data-testid="messenger-channel-save-note-trigger"
-                    >
-                      <NavIcon name="notes" className="size-3.5 shrink-0" />
-                      <span className="hidden sm:inline">{t('channel.saveAsNote')}</span>
-                    </Button>
-                  ) : null}
                   <Badge
                     variant={live ? 'secondary' : 'outline'}
                     className="shrink-0 text-xs"
@@ -652,6 +620,55 @@ export function MessengerPage() {
                   >
                     {live ? t('liveConnected') : t('livePolling')}
                   </Badge>
+                  {hasChannelMenuActions ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t('channel.moreActions')}
+                            className="min-h-11 min-w-11 motion-reduce:transition-none md:min-h-8 md:min-w-8"
+                            data-testid="messenger-channel-actions-menu-trigger"
+                          />
+                        }
+                      >
+                        <MoreHorizontalIcon className="size-4" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-60">
+                        {canPackageThread ? (
+                          <DropdownMenuItem
+                            onClick={() => setVyPackagerState({ open: true })}
+                            data-testid="messenger-channel-vy-packager-trigger"
+                          >
+                            <ProjectIcon name="sparkles" className="size-4 shrink-0 text-proposal" />
+                            <span>{t('vyPackager.trigger')}</span>
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canSaveNote ? (
+                          <DropdownMenuItem
+                            onClick={() => setSaveNoteState({ open: true })}
+                            data-testid="messenger-channel-save-note-trigger"
+                          >
+                            <NavIcon name="notes" className="size-4 shrink-0" />
+                            <span>{t('channel.saveAsNote')}</span>
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canManageWebhooks && (canPackageThread || canSaveNote) ? (
+                          <DropdownMenuSeparator />
+                        ) : null}
+                        {canManageWebhooks ? (
+                          <DropdownMenuItem
+                            onClick={() => setWebhooksOpen(true)}
+                            data-testid="messenger-channel-webhooks-trigger"
+                          >
+                            <span>{t('channel.webhooks')}</span>
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : null}
                 </div>
               </header>
 
@@ -874,6 +891,7 @@ export function MessengerPage() {
       <CreateChannelDialog
         open={createChannelOpen}
         onOpenChange={setCreateChannelOpen}
+        existingChannels={channels}
         objectType={search.objectType}
         objectId={search.objectId}
         onCreated={(created) => handleSelectChannel(created.id)}

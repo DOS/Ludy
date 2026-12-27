@@ -82,6 +82,32 @@ export function billingPeriodMatchesCadence(period: string, cadence: RecurringSa
   return /^\d{4}$/.test(period);
 }
 
+function billingPeriodLengthMonths(period: string): number {
+  if (/^\d{4}-Q[1-4]$/.test(period)) return 3;
+  if (/^\d{4}$/.test(period)) return 12;
+  return 1;
+}
+
+/**
+ * True when an existing run's actual coverage window [runDateA month, +lenA-1] overlaps a candidate
+ * run's coverage window [runDateB month, +cadenceMonths(cadenceB)-1]. Preserves start_date-anchored
+ * phases so e.g. a monthly 2026-01 draft does not block a yearly schedule starting 2026-02-01.
+ */
+export function runWindowsOverlap(
+  runDateA: string,
+  periodKeyA: string,
+  runDateB: string,
+  cadenceB: RecurringSalesInvoiceCadence,
+): boolean {
+  const a = parseLocalDate(runDateA);
+  const b = parseLocalDate(runDateB);
+  const aStart = a.year * 12 + (a.month - 1);
+  const aEnd = aStart + billingPeriodLengthMonths(periodKeyA) - 1;
+  const bStart = b.year * 12 + (b.month - 1);
+  const bEnd = bStart + cadenceMonths(cadenceB) - 1;
+  return aStart <= bEnd && bStart <= aEnd;
+}
+
 /**
  * Computes the first scheduled run date >= startDate for (dayOfMonth, cadence).
  * Returns null if endDate is set and the first candidate falls after endDate.
@@ -120,6 +146,38 @@ export function advanceRunDate(
     return null;
   }
   return next;
+}
+
+/**
+ * Computes the first scheduled run date >= floorDate while strictly preserving the cadence phase
+ * anchored on startDate (e.g. a quarterly schedule starting 2026-01-01 always stays in Jan/Apr/Jul/Oct,
+ * and a yearly schedule starting 2026-03-01 always stays in March).
+ */
+export function nextRunOnOrAfter(
+  startDate: string,
+  dayOfMonth: number,
+  cadence: RecurringSalesInvoiceCadence,
+  floorDate: string,
+  endDate: string | null,
+): string | null {
+  let candidate = firstRunDate(startDate, dayOfMonth, cadence, endDate);
+  if (candidate === null) return null;
+  if (candidate >= floorDate) return candidate;
+  const step = cadenceMonths(cadence);
+  const startParts = parseLocalDate(candidate);
+  const floorParts = parseLocalDate(floorDate);
+  const monthDiff = (floorParts.year - startParts.year) * 12 + (floorParts.month - startParts.month);
+  const jumps = Math.max(0, Math.floor(monthDiff / step));
+  if (jumps > 0) {
+    candidate = addMonthsClamped(startParts.year, startParts.month, jumps * step, dayOfMonth);
+  }
+  while (candidate < floorDate) {
+    const next = advanceRunDate(candidate, dayOfMonth, cadence, endDate);
+    if (next === null) return null;
+    candidate = next;
+  }
+  if (endDate !== null && candidate > endDate) return null;
+  return candidate;
 }
 
 /** Normalizes lines for storage and computes deterministic book-currency totals rounded to the currency's minor units. */

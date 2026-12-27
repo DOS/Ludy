@@ -30,6 +30,24 @@ describe('earliestFeedFrom', () => {
     expect(earliestFeedFrom(now, 'bank_sepay', row('20261118246000'))).toBeNull();
   });
 
+  it('reads Wise\'s cursor, a UTC instant: the day after, except at midnight UTC where the whole day is still fetched', () => {
+    expect(earliestFeedFrom(now, 'bank_wise', null)).toBe('2026-10-20');
+    expect(earliestFeedFrom(now, 'bank_wise', row('2026-11-18T08:30:00.000Z'))).toBe('2026-11-19');
+    expect(earliestFeedFrom(now, 'bank_wise', row('2026-11-18T00:00:00.000Z'))).toBe('2026-11-18');
+    for (const bad of ['2026-11-18', '2026-02-30T00:00:00.000Z', '2026-11-18T24:00:00.000Z', '2026-11-18T08:30:00Z', '2026-11-18T08:30:00.000+07:00', '20261118083000']) expect(earliestFeedFrom(now, 'bank_wise', row(bad)), bad).toBeNull();
+  });
+
+  it('reads Stripe\'s cursor, a day and a token: the whole day without a token, the day after with one', () => {
+    expect(earliestFeedFrom(now, 'bank_stripe', null)).toBe('2026-10-20');
+    expect(earliestFeedFrom(now, 'bank_stripe', row('2026-11-18|'))).toBe('2026-11-18');
+    expect(earliestFeedFrom(now, 'bank_stripe', row('2026-11-18|txn_1Abc'))).toBe('2026-11-19');
+    for (const bad of ['2026-11-18', '2026-02-30|txn_1', '|txn_1', '2026-11-18|txn 1', '2026-11-18|a|b', 'txn_1']) expect(earliestFeedFrom(now, 'bank_stripe', row(bad)), bad).toBeNull();
+  });
+
+  it('gives no day after a sync for a provider with no cursor reader', () => {
+    expect(earliestFeedFrom(now, 'bank_other', row('2026-11-18'))).toBeNull();
+  });
+
   it('keeps the day the mapping holds when that is later, and never goes under the reach', () => {
     expect(earliestFeedFrom(now, 'bank_sandbox', row('2026-11-18', '2026-11-19'))).toBe('2026-11-19');
     expect(earliestFeedFrom(now, 'bank_sandbox', row('2026-10-01'))).toBe('2026-11-13');

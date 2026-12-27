@@ -344,5 +344,59 @@ describe('HR Stage 23 S23-2 addendum eSign bridge UI & i18n (#8479)', () => {
     const htmlDeclinedOnly = renderLocale(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'vi');
     expect(htmlDeclinedOnly).toContain('Đã từ chối ký eSign');
     expect(htmlDeclinedOnly).not.toContain('data-testid="hr-addendum-esign-sync-bar"');
+
+    // Completed non-pay linked addenda (future scheduled & applied) stay settled without sync bar or Void button.
+    const scheduledNonPay = makeAddendum({
+      id: '00000000-0000-7000-8000-000000002355',
+      addendumNumber: 'PL-TITLE-FUT',
+      effectiveOn: '2099-03-01',
+      previousPayRate: null,
+      newPayRate: null,
+      signEnvelopeId: ENV_COMPLETED_ID,
+      signedPdfFileId: SEALED_FILE_ID,
+      esignStatus: 'completed',
+      syncedEmploymentId: null,
+      linkedChangeStatus: 'scheduled',
+      linkedChangeHasPay: false,
+    });
+    const appliedNonPay = makeAddendum({
+      id: '00000000-0000-7000-8000-000000002356',
+      addendumNumber: 'PL-TITLE-APP',
+      effectiveOn: '2026-03-01',
+      previousPayRate: null,
+      newPayRate: null,
+      signEnvelopeId: ENV_SYNCED_ID,
+      signedPdfFileId: SEALED_FILE_ID,
+      esignStatus: 'completed',
+      syncedEmploymentId: null,
+      linkedChangeStatus: 'applied',
+      linkedChangeHasPay: false,
+    });
+    cache.current.setQueryData(
+      ['hr', 'addendum', 'list', { employeeId: EMP_ID }],
+      [scheduledNonPay, appliedNonPay],
+    );
+    cache.current.setQueryData(
+      [
+        'sign',
+        'envelope',
+        'by_source',
+        { sourceKind: 'hr_contract', sourceIds: [scheduledNonPay.id, appliedNonPay.id] },
+      ],
+      { items: [] },
+    );
+    const htmlNonPayVi = renderLocale(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'vi');
+    expect(htmlNonPayVi).toContain('data-state="scheduled_no_pay"');
+    expect(htmlNonPayVi).toContain('Đã ký xong - Chờ ngày hiệu lực');
+    expect(htmlNonPayVi).toContain('data-state="completed_no_pay"');
+    expect(htmlNonPayVi).toContain('Đã ký xong - Không thay đổi lương');
+    expect(htmlNonPayVi).not.toContain('data-testid="hr-addendum-esign-sync-bar"');
+    expect(htmlNonPayVi).not.toContain('data-testid="hr-addendum-void-open"');
+
+    const htmlNonPayEn = renderLocale(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'en');
+    expect(htmlNonPayEn).toContain('Signed - Effective on schedule');
+    expect(htmlNonPayEn).toContain('Signed - No pay change');
+    expect(htmlNonPayEn).not.toContain('data-testid="hr-addendum-esign-sync-bar"');
+    expect(htmlNonPayEn).not.toContain('data-testid="hr-addendum-void-open"');
   });
 });

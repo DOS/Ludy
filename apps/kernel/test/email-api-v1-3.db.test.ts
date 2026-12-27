@@ -1340,6 +1340,10 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
       [orgA.orgId, hashALifted, ownerA.userId],
     );
 
+    // A row of the narrow scope `followup` (a stop reply to a follow-up email, #12178) is outside the documented v1 enum: it is left out of the list and its total.
+    const hashFollowup = (await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('followup-pii-canary@example.com') AS h"))[0]!.h;
+    await admin("INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, $2, 'followup', 'manual')", [orgA.orgId, hashFollowup]);
+
     // Auth, scope, unentitled, and invalid query param checks.
     expect((await apiGet('/api/v1/email/suppressions')).status).toBe(401);
     expect((await apiGet('/api/v1/email/suppressions', `Bearer ${sendOnlySecret}`)).status).toBe(403);
@@ -1386,6 +1390,12 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     expect(prefixes).toContain(prefixA2);
     expect(prefixes).not.toContain(prefixALifted);
     expect(prefixes).not.toContain(prefixB);
+    expect(prefixes).not.toContain(`${sha256Hex(`ludy.email.suppression.v1|${orgA.orgId}|${hashFollowup}`).slice(0, 12)}...`);
+    expect(listBody.suppressions.map((item) => item.scope).every((scope) => scope === 'all' || scope === 'marketing')).toBe(true);
+    // The total counts the same rows the list shows, and the scope filter still accepts only the two documented values.
+    const shown = await admin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.mail_suppression WHERE org_id = $1 AND lifted_at IS NULL AND scope <> 'followup'", [orgA.orgId]);
+    expect(listBody.total).toBe(Number(shown[0]!.n));
+    expect((await apiGet('/api/v1/email/suppressions?scope=followup', `Bearer ${readOnlySecret}`)).status).toBe(422);
 
     const rawText = JSON.stringify(listBody);
     for (const forbidden of [

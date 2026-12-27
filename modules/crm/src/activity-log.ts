@@ -29,11 +29,16 @@ import {
   type DealNextStepReason,
   type DealStageKind,
   type MeetingOfTarget,
+  MEETING_LINK_PAGE,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { closeNextSteps } from './next-steps.ts';
 
 type Reader = QueryContext | CommandContext;
+
+// The most keyset pages of a deal's linked meetings one timeline page reads. The tasks filter asks the source for the meetings with an open item (#12260), so every row of a page is a match and one page is the normal case; the bound
+// stays as a safety net (an answer whose rows the loop still drops reads at most 20 pages of 50 meetings, about 80 statements).
+const AI_MEETING_PAGES_MAX = 20;
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -773,32 +778,52 @@ export const dealTimeline = defineQuery({
 
     if (wantAiMeetings) {
       try {
-        const res = await ctx.query<MeetingOfTarget[]>('meetings.link.by_target', { kind: 'deal', targetId: deal.id });
-        if (res.status === 'ok') {
-          const matchingAi = res.value
-            .filter((m) => (!onlyOpenItemAiMeetings ? true : (m.openItems ?? 0) > 0))
-            .map((m) => ({ m, at: m.startedAt ? isoUs(m.startedAt) : deal.created_at_iso }))
-            .filter(({ m, at }) => isBeforeCursor(at, m.linkId, cursor))
-            .sort((a, b) => {
-              if (a.at !== b.at) return b.at < a.at ? -1 : 1;
-              if (a.m.linkId === b.m.linkId) return 0;
-              return b.m.linkId < a.m.linkId ? -1 : 1;
-            })
-            .slice(0, limit + 1);
-          for (const { m, at } of matchingAi) {
-            collected.push({
-              source: 'ai_meeting',
-              id: m.linkId,
-              at,
-              meetingId: m.meetingId,
-              title: m.title,
-              status: m.status,
-              visibility: m.visibility,
-              startedAt: m.startedAt,
-              decisions: m.decisions ?? 0,
-              openItems: m.openItems ?? 0,
-            });
+        // The newest meetings linked to the deal, by keyset pages (#9579): the timeline needs the first `limit + 1` that match and come after the cursor, so it asks for the pages below the cursor until it has them
+        // (one page when no filter drops a row) instead of filtering the newest 50 after the cap. The source orders by the meeting's own day (started_at, else created_at) and the link id, and so does the cursor.
+        // The tasks filter is applied at the source (`onlyOpenItems`), so every row read is a candidate and `limit + 1` rows are all a page needs, as without a filter.
+        const pageSize = Math.min(MEETING_LINK_PAGE, limit + 1);
+        const matchingAi: Array<{ m: MeetingOfTarget; at: string }> = [];
+        let before: { at: string; linkId: string } | undefined = cursor ? { at: isoUs(cursor.at), linkId: cursor.id.toLowerCase() } : undefined;
+        for (let page = 0; page < AI_MEETING_PAGES_MAX; page += 1) {
+          const res = await ctx.query<MeetingOfTarget[]>('meetings.link.by_target', {
+            kind: 'deal',
+            targetId: deal.id,
+            limit: pageSize,
+            keyset: before === undefined ? {} : { before },
+            // The tasks filter keeps only meetings with an open item: the source drops the others, so no page is spent on a meeting that is then dropped (#12260).
+            ...(onlyOpenItemAiMeetings ? { onlyOpenItems: true } : {}),
+          });
+          if (res.status !== 'ok') break;
+          for (const m of res.value) {
+            // The source already kept only meetings with an open item; this stays as a guard for an answer that did not apply the filter.
+            if (onlyOpenItemAiMeetings && (m.openItems ?? 0) <= 0) continue;
+            // `sortAt` is the source's own key; an answer without it (an older server) falls back to the start time, then the deal's day, as before.
+            const at = m.sortAt !== undefined ? isoUs(m.sortAt) : m.startedAt ? isoUs(m.startedAt) : deal.created_at_iso;
+            if (isBeforeCursor(at, m.linkId, cursor)) matchingAi.push({ m, at });
           }
+          const last = res.value[res.value.length - 1];
+          if (matchingAi.length > limit || res.value.length < pageSize || last === undefined || last.sortAt === undefined) break;
+          before = { at: last.sortAt, linkId: last.linkId.toLowerCase() };
+        }
+        matchingAi.sort((a, b) => {
+          if (a.at !== b.at) return b.at < a.at ? -1 : 1;
+          if (a.m.linkId === b.m.linkId) return 0;
+          return b.m.linkId < a.m.linkId ? -1 : 1;
+        });
+        matchingAi.splice(limit + 1);
+        for (const { m, at } of matchingAi) {
+          collected.push({
+            source: 'ai_meeting',
+            id: m.linkId,
+            at,
+            meetingId: m.meetingId,
+            title: m.title,
+            status: m.status,
+            visibility: m.visibility,
+            startedAt: m.startedAt,
+            decisions: m.decisions ?? 0,
+            openItems: m.openItems ?? 0,
+          });
         }
       } catch (err) {
         if (!(err instanceof DomainError && (err.code === 'FORBIDDEN' || err.code === 'MODULE_OFF'))) {

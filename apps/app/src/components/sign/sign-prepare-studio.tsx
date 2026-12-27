@@ -27,15 +27,21 @@ import {
   type SignFieldType,
 } from '../../lib/sign-fields.ts';
 import {
-  alignFields,
-  duplicateFieldWithinBounds,
-  matchFieldWidth,
   matchStudioFieldShortcut,
-  nudgeFieldGroupWithinBounds,
-  nudgeFieldWithinBounds,
   type StudioAlignAxis,
   type StudioNudgeDirection,
 } from '../../features/sign/studio-field-geometry.ts';
+import {
+  canCopyFieldToNextPage,
+  copyStudioFieldToNextPage,
+  duplicateStudioFieldOnSamePage,
+} from '../../features/sign/studio-field-duplicate.ts';
+import {
+  applyStudioAlignmentAction,
+  computeStudioFieldBoxUpdates,
+  nudgeFieldByPixels,
+  nudgeFieldGroupByPixels,
+} from '../../features/sign/studio-field-alignment.ts';
 import {
   STUDIO_CONTACT_PRESETS,
   STUDIO_DRAG_MIME,
@@ -49,10 +55,13 @@ import {
   matchStudioHistoryShortcut,
   type StudioContactPresetId,
 } from '../../lib/sign-prepare-studio.ts';
-import { FieldOverlayLayer } from './field-placer.tsx';
+import type { StudioRoleBalanceEntry } from '../../features/sign/studio-role-balance.ts';
+import { FieldOverlayLayer, SignStudioRoleBalanceBar } from './field-placer.tsx';
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
 import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
+import { StudioAlignmentToolbar } from './studio-alignment-toolbar.tsx';
+import { StudioFieldChecklist, type StudioFieldChecklistEntry } from './studio-field-checklist.tsx';
 
 function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
   const cls = cn('size-4 shrink-0', className);
@@ -683,6 +692,7 @@ export interface SignPrepareStudioProps {
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   onDuplicateField?: (fieldId: string, nextBox: NormalizedBox) => void;
+  onCopyFieldToNextPage?: (fieldId: string, targetPage: number, nextBox: NormalizedBox) => void;
   onBatchUpdateFieldBoxes?: (
     updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
   ) => void;
@@ -736,6 +746,20 @@ export interface SignPrepareStudioProps {
   canPrepPages?: boolean;
   preppingPages?: boolean;
   onApplyPagePrep?: (pages: PdfPagePrepOp[], confirmDropAffectedFields: boolean) => Promise<void> | void;
+}
+
+function findPlacedFieldElement(container: HTMLElement, fieldId: string): HTMLElement | null {
+  const expected = `placed-field-${fieldId}`;
+  if (/^[\w-]+$/.test(fieldId)) {
+    return container.querySelector(`[data-testid="${expected}"]`) as HTMLElement | null;
+  }
+  const candidates = container.querySelectorAll('[data-testid]');
+  for (const node of Array.from(candidates)) {
+    if (node.getAttribute('data-testid') === expected) {
+      return node as HTMLElement;
+    }
+  }
+  return null;
 }
 
 const MIN_STUDIO_SCALE = 0.4;
@@ -823,6 +847,7 @@ export function SignPrepareStudio({
   onUpdateFieldBox,
   onCommitFieldBox,
   onDuplicateField,
+  onCopyFieldToNextPage,
   onBatchUpdateFieldBoxes,
   onBatchDeleteFields,
   onDeleteField,
@@ -884,10 +909,14 @@ export function SignPrepareStudio({
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
   const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
   const [senderPrefillMode, setSenderPrefillMode] = useState(false);
+  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [extraSelectedFieldIds, setExtraSelectedFieldIds] = useState<string[]>([]);
   const skipClearExtraForIdRef = useRef<string | null>(null);
   const pendingFocusFieldChangeRef = useRef(false);
+  const pendingJumpFieldIdRef = useRef<string | null>(null);
+  const pendingQuickAddSignatureSignerIdRef = useRef<string | null>(null);
+  const [pendingJumpNonce, setPendingJumpNonce] = useState(0);
 
   const selectedField = useMemo(
     () => (selectedFieldId ? fieldsOnDoc.find((field) => field.localId === selectedFieldId) ?? null : null),
@@ -912,6 +941,7 @@ export function SignPrepareStudio({
   );
   const canAlign = activeSelectedFields.length >= 2;
   const canDuplicate = Boolean(selectedField && activeSelectedFields.length === 1);
+  const canCopyToNextPage = Boolean(canDuplicate && canCopyFieldToNextPage(selectedField, pageCount));
   const showSelectionBar = Boolean(selectedField && selectedField.pageNumber === pageNumber);
 
   const textFieldsOnDoc = useMemo(
@@ -933,6 +963,13 @@ export function SignPrepareStudio({
       setAnnouncement(externalAnnouncement);
     }
   }, [open, externalAnnouncement]);
+
+  // Reset shortcuts popover whenever Studio closes, a nested dialog opens, or the selection bar hides.
+  useEffect(() => {
+    if (!open || !showSelectionBar || nestedDialogOpen) {
+      setShortcutsPopoverOpen(false);
+    }
+  }, [open, showSelectionBar, nestedDialogOpen]);
 
   // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
   // Also reset multi-selection whenever the primary selection changes externally (e.g. adding a new field)
@@ -991,25 +1028,64 @@ export function SignPrepareStudio({
 
   const handleDuplicateSelected = useCallback(() => {
     if (!selectedField || activeSelectedFields.length !== 1) return;
-    const duplicated = duplicateFieldWithinBounds(selectedField);
+    const existingIds = new Set(fields.map((field) => field.localId));
+    const duplicated = duplicateStudioFieldOnSamePage(selectedField, existingIds);
     const nextBox = clampFieldBox(duplicated);
     pendingFocusFieldChangeRef.current = true;
     if (onDuplicateField) {
       onDuplicateField(selectedField.localId, nextBox);
     } else {
       onAddField(
-        selectedField.fieldType,
+        duplicated.fieldType,
         {
-          pageNumber: selectedField.pageNumber,
+          pageNumber: duplicated.pageNumber,
           xCenterNorm: nextBox.xNorm + nextBox.wNorm / 2,
           yCenterNorm: nextBox.yNorm + nextBox.hNorm / 2,
         },
-        selectedField.label ?? undefined,
+        duplicated.label ?? undefined,
       );
     }
     setExtraSelectedFieldIds([]);
     setAnnouncement(tStudio('selectionBar.announceDuplicated'));
-  }, [activeSelectedFields.length, onAddField, onDuplicateField, selectedField, tStudio]);
+  }, [activeSelectedFields.length, fields, onAddField, onDuplicateField, selectedField, tStudio]);
+
+  const handleCopySelectedToNextPage = useCallback(() => {
+    if (!selectedField || activeSelectedFields.length !== 1) return;
+    const existingIds = new Set(fields.map((field) => field.localId));
+    const copied = copyStudioFieldToNextPage(selectedField, pageCount, existingIds);
+    if (!copied) return;
+    const nextBox = clampFieldBox(copied);
+    pendingFocusFieldChangeRef.current = true;
+    if (onCopyFieldToNextPage) {
+      onCopyFieldToNextPage(selectedField.localId, copied.pageNumber, nextBox);
+    } else {
+      onAddField(
+        copied.fieldType,
+        {
+          pageNumber: copied.pageNumber,
+          xCenterNorm: nextBox.xNorm + nextBox.wNorm / 2,
+          yCenterNorm: nextBox.yNorm + nextBox.hNorm / 2,
+        },
+        copied.label ?? undefined,
+      );
+    }
+    onPageChange(copied.pageNumber);
+    setExtraSelectedFieldIds([]);
+    setAnnouncement(
+      tStudio('selectionBar.announceCopiedToNextPage', {
+        page: String(copied.pageNumber),
+      }),
+    );
+  }, [
+    activeSelectedFields.length,
+    fields,
+    onAddField,
+    onCopyFieldToNextPage,
+    onPageChange,
+    pageCount,
+    selectedField,
+    tStudio,
+  ]);
 
   const handleDeleteSelected = useCallback(() => {
     if (activeSelectedFields.length === 0) return;
@@ -1028,37 +1104,44 @@ export function SignPrepareStudio({
   const handleNudgeSelected = useCallback(
     (direction: StudioNudgeDirection, coarse: boolean) => {
       if (activeSelectedFields.length === 0) return;
+      let canvasSize: { readonly width: number; readonly height: number } | undefined;
+      if (dialogRef.current) {
+        const surface = (dialogRef.current.querySelector(
+          `[data-testid="pdf-page-surface-${pageNumber}"]`,
+        ) ?? dialogRef.current.querySelector('[data-testid="pdf-page-surface"]')) as HTMLElement | null;
+        const rect = surface?.getBoundingClientRect?.();
+        if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0) {
+          canvasSize = { width: rect.width, height: rect.height };
+        }
+      }
+      const nudgeOptions = {
+        shiftKey: coarse,
+        ...(canvasSize ? { canvasSize } : {}),
+      };
       const nudged =
         activeSelectedFields.length > 1
-          ? nudgeFieldGroupWithinBounds(activeSelectedFields, direction, { coarse })
+          ? nudgeFieldGroupByPixels(activeSelectedFields, direction, nudgeOptions)
           : activeSelectedFields.map((field) => ({
               ...field,
-              ...nudgeFieldWithinBounds(clampFieldBox(field), direction, { coarse }),
+              ...nudgeFieldByPixels(clampFieldBox(field), direction, nudgeOptions),
             }));
-      const updates = activeSelectedFields.map((field, idx) => ({
-        fieldId: field.localId,
-        originBox: clampFieldBox(field),
-        box: clampFieldBox(nudged[idx]!),
-      }));
+      const updates = computeStudioFieldBoxUpdates(activeSelectedFields, nudged);
       applyFieldBoxUpdates(updates);
     },
-    [activeSelectedFields, applyFieldBoxUpdates],
+    [activeSelectedFields, applyFieldBoxUpdates, pageNumber],
   );
 
   const handleAlignSelected = useCallback(
     (axis: StudioAlignAxis) => {
       if (!selectedField || activeSelectedFields.length < 2) return;
-      const aligned = alignFields(samePageFields, activeSelectedIdSet, axis, selectedField.localId);
-      const updates = aligned
-        .filter((field) => activeSelectedIdSet.has(field.localId))
-        .map((field) => {
-          const original = samePageFields.find((item) => item.localId === field.localId)!;
-          return {
-            fieldId: field.localId,
-            originBox: clampFieldBox(original),
-            box: clampFieldBox(field),
-          };
-        });
+      const action = axis === 'left' ? 'align-left' : 'align-top';
+      const aligned = applyStudioAlignmentAction(
+        samePageFields,
+        activeSelectedIdSet,
+        action,
+        selectedField.localId,
+      );
+      const updates = computeStudioFieldBoxUpdates(samePageFields, aligned, activeSelectedIdSet);
       applyFieldBoxUpdates(updates);
       setAnnouncement(
         tStudio(axis === 'left' ? 'selectionBar.announceAlignedLeft' : 'selectionBar.announceAlignedTop', {
@@ -1071,17 +1154,13 @@ export function SignPrepareStudio({
 
   const handleMatchWidthSelected = useCallback(() => {
     if (!selectedField || activeSelectedFields.length < 2) return;
-    const matched = matchFieldWidth(samePageFields, activeSelectedIdSet, selectedField.localId);
-    const updates = matched
-      .filter((field) => activeSelectedIdSet.has(field.localId))
-      .map((field) => {
-        const original = samePageFields.find((item) => item.localId === field.localId)!;
-        return {
-          fieldId: field.localId,
-          originBox: clampFieldBox(original),
-          box: clampFieldBox(field),
-        };
-      });
+    const matched = applyStudioAlignmentAction(
+      samePageFields,
+      activeSelectedIdSet,
+      'match-width',
+      selectedField.localId,
+    );
+    const updates = computeStudioFieldBoxUpdates(samePageFields, matched, activeSelectedIdSet);
     applyFieldBoxUpdates(updates);
     setAnnouncement(
       tStudio('selectionBar.announceMatchedWidth', {
@@ -1106,6 +1185,7 @@ export function SignPrepareStudio({
 
   const handleSelectSingleField = useCallback(
     (fieldId: string | null) => {
+      pendingJumpFieldIdRef.current = null;
       setExtraSelectedFieldIds([]);
       onSelectField(fieldId);
     },
@@ -1114,6 +1194,7 @@ export function SignPrepareStudio({
 
   const handleToggleFieldSelection = useCallback(
     (fieldId: string) => {
+      pendingJumpFieldIdRef.current = null;
       if (!selectedField) {
         setExtraSelectedFieldIds([]);
         onSelectField(fieldId);
@@ -1150,6 +1231,133 @@ export function SignPrepareStudio({
       }
     },
     [activeSelectedFields, extraSelectedFieldIds, fieldsOnDoc, onSelectField, selectedField],
+  );
+
+  // Scroll and focus the target placed field after role-balance jump switches page/document/selection.
+  useEffect(() => {
+    if (!open) {
+      pendingJumpFieldIdRef.current = null;
+      return;
+    }
+    if (!pendingJumpFieldIdRef.current || !dialogRef.current) return;
+    const targetFieldId = pendingJumpFieldIdRef.current;
+    const targetEl = findPlacedFieldElement(dialogRef.current, targetFieldId);
+    if (!targetEl) return;
+    pendingJumpFieldIdRef.current = null;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    targetEl.scrollIntoView?.({
+      block: 'center',
+      inline: 'nearest',
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+    targetEl.focus?.();
+  }, [open, pageNumber, activeDocKey, fieldsOnDoc, selectedFieldId, pendingJumpNonce]);
+
+  const handleCanvasRenderStatusChange = useCallback(
+    (status: { rendered: boolean; error: string | null }) => {
+      if (status.rendered && pendingJumpFieldIdRef.current) {
+        setPendingJumpNonce((prev) => prev + 1);
+      }
+    },
+    [],
+  );
+
+  const handleManualPageChange = useCallback(
+    (nextPage: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onPageChange(nextPage);
+    },
+    [onPageChange],
+  );
+
+  const handleManualSelectDocument = useCallback(
+    (docId: string | null, docIndex: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onSelectDocument(docId, docIndex);
+    },
+    [onSelectDocument],
+  );
+
+  const handleSelectRoleOrChecklistEntry = useCallback(
+    (entry: StudioRoleBalanceEntry | StudioFieldChecklistEntry) => {
+      pendingQuickAddSignatureSignerIdRef.current = null;
+      onSelectSigner(entry.signerId);
+      if (entry.firstFieldId !== null && entry.firstFieldPage !== null) {
+        let switchedDoc = false;
+        if (!entry.firstFieldOnActiveDoc && documents.length > 1) {
+          const targetDoc =
+            (entry.firstFieldDocumentId !== null
+              ? documents.find((doc) => doc.id === entry.firstFieldDocumentId)
+              : undefined) ??
+            (entry.firstFieldDocIndex !== null
+              ? documents.find((doc) => doc.docIndex === entry.firstFieldDocIndex)
+              : undefined);
+          if (targetDoc) {
+            onSelectDocument(targetDoc.id ?? null, targetDoc.docIndex);
+            switchedDoc = true;
+          }
+        }
+        if (switchedDoc || entry.firstFieldPage !== pageNumber) {
+          onPageChange(entry.firstFieldPage);
+        }
+        setExtraSelectedFieldIds([]);
+        onSelectField(entry.firstFieldId);
+        pendingJumpFieldIdRef.current = entry.firstFieldId;
+        setPendingJumpNonce((prev) => prev + 1);
+        setAnnouncement(
+          tStudio('roleBalance.announceSwitchedAndJumped', {
+            name: entry.name,
+            page: String(entry.firstFieldPage),
+          }),
+        );
+        return;
+      }
+      pendingJumpFieldIdRef.current = null;
+      setAnnouncement(
+        entry.totalFields === 0 && entry.signerRole === 'signer'
+          ? tStudio('roleBalance.announceSwitchedEmpty', { name: entry.name })
+          : tStudio('roleBalance.announceSwitched', { name: entry.name }),
+      );
+    },
+    [documents, onPageChange, onSelectDocument, onSelectField, onSelectSigner, pageNumber, tStudio],
+  );
+
+  // Flush deferred 1-click 'Add Signature' from StudioFieldChecklist once activeSignerId switches.
+  useEffect(() => {
+    if (!open) {
+      pendingQuickAddSignatureSignerIdRef.current = null;
+      return;
+    }
+    const targetSignerId = pendingQuickAddSignatureSignerIdRef.current;
+    if (!targetSignerId || activeSignerId !== targetSignerId) return;
+    pendingQuickAddSignatureSignerIdRef.current = null;
+    onAddField('signature');
+    const targetIndex = signers.findIndex((s) => s.id === targetSignerId);
+    const rawName = (signerNameById.get(targetSignerId) ?? '').trim();
+    const targetName = rawName.length > 0 ? rawName : `#${Math.max(0, targetIndex) + 1}`;
+    setAnnouncement(
+      tStudio('fieldChecklist.announceAddedSignature', { name: targetName }),
+    );
+  }, [open, activeSignerId, onAddField, signerNameById, signers, tStudio]);
+
+  const handleQuickAddSignatureFromChecklist = useCallback(
+    (entry: StudioFieldChecklistEntry) => {
+      pendingJumpFieldIdRef.current = null;
+      if (entry.signerId === activeSignerId) {
+        pendingQuickAddSignatureSignerIdRef.current = null;
+        onAddField('signature');
+        setAnnouncement(
+          tStudio('fieldChecklist.announceAddedSignature', { name: entry.name }),
+        );
+        return;
+      }
+      pendingQuickAddSignatureSignerIdRef.current = entry.signerId;
+      onSelectSigner(entry.signerId);
+    },
+    [activeSignerId, onAddField, onSelectSigner, tStudio],
   );
 
   // Focus management: focus studio heading on open; restore triggerRef on close.
@@ -1221,6 +1429,11 @@ export function SignPrepareStudio({
       }
       if (event.key === 'Escape') {
         if (isEditableEventTarget(event.target)) return;
+        if (shortcutsPopoverOpen) {
+          event.preventDefault();
+          setShortcutsPopoverOpen(false);
+          return;
+        }
         event.preventDefault();
         onClose();
         return;
@@ -1262,6 +1475,7 @@ export function SignPrepareStudio({
   }, [
     open,
     nestedDialogOpen,
+    shortcutsPopoverOpen,
     onClose,
     canUndo,
     canRedo,
@@ -1302,6 +1516,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId) return;
+    pendingJumpFieldIdRef.current = null;
     onAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('announceFieldDropped', {
@@ -1318,6 +1533,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId || !onAddContactPreset) return;
+    pendingJumpFieldIdRef.current = null;
     onAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('senderPrefill.announceContactDropped', {
@@ -1602,6 +1818,7 @@ export function SignPrepareStudio({
             fields={fields}
             editable
             onAddField={(fieldType, labelOverride) => {
+              pendingJumpFieldIdRef.current = null;
               onAddField(fieldType, undefined, labelOverride);
               setAnnouncement(
                 tStudio('announceFieldAdded', { field: t(`fields.types.${fieldType}`) }),
@@ -1610,6 +1827,7 @@ export function SignPrepareStudio({
             {...(onAddContactPreset
               ? {
                   onAddContactPreset: (presetId: StudioContactPresetId) => {
+                    pendingJumpFieldIdRef.current = null;
                     onAddContactPreset(presetId);
                     setAnnouncement(
                       tStudio('senderPrefill.announceContactAdded', {
@@ -1637,7 +1855,7 @@ export function SignPrepareStudio({
           />
         </aside>
 
-        {/* Center Canvas: Coachmark + PDF Viewer with drop + snapping overlays */}
+        {/* Center Canvas: Sticky Role Balance Bar + Coachmark + PDF Viewer with drop + snapping overlays */}
         <section
           aria-label={tStudio('canvasRailLabel')}
           className={cn(
@@ -1646,6 +1864,21 @@ export function SignPrepareStudio({
           )}
           data-testid="studio-center-canvas"
         >
+          <SignStudioRoleBalanceBar
+            signers={signers}
+            fields={fields}
+            activeDocFields={fieldsOnDoc}
+            activeSignerId={activeSignerId}
+            onSelectRole={handleSelectRoleOrChecklistEntry}
+          />
+          <StudioFieldChecklist
+            signers={signers}
+            fields={fields}
+            activeDocFields={fieldsOnDoc}
+            activeSignerId={activeSignerId}
+            onSelectSigner={handleSelectRoleOrChecklistEntry}
+            onQuickAddSignature={handleQuickAddSignatureFromChecklist}
+          />
           <SignStudioCoachmark orgKey={orgKey} />
           {canvasBanner}
           {senderPrefillMode && onUpdateFieldPrefill ? (
@@ -1674,7 +1907,10 @@ export function SignPrepareStudio({
                     variant="outline"
                     className="min-h-11 text-xs"
                     disabled={!activeSignerId}
-                    onClick={() => onAddField('text')}
+                    onClick={() => {
+                      pendingJumpFieldIdRef.current = null;
+                      onAddField('text');
+                    }}
                     data-testid="studio-prefill-add-text-btn"
                   >
                     {tStudio('senderPrefill.addQuickTextButton')}
@@ -1742,139 +1978,33 @@ export function SignPrepareStudio({
             </section>
           ) : null}
           {showSelectionBar ? (
-            <div
-              role="toolbar"
-              aria-label={tStudio('selectionBar.toolbarLabel')}
-              data-testid="studio-field-align-bar"
-              className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 shadow-xs"
-            >
-              <Badge
-                variant="secondary"
-                className="shrink-0 text-xs tabular-nums"
-                data-testid="studio-selected-count-badge"
-              >
-                {tStudio('selectionBar.selectedCount', { count: String(activeSelectedFields.length) })}
-              </Badge>
-              {samePageFields.length >= 2 && activeSelectedFields.length < samePageFields.length ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs"
-                  aria-label={tStudio('selectionBar.selectAllOnPageTitle')}
-                  onClick={handleSelectAllOnPage}
-                  data-testid="studio-select-page-fields-btn"
-                >
-                  {tStudio('selectionBar.selectAllOnPageButton')}
-                </Button>
-              ) : null}
-              <div
-                role="group"
-                aria-label={tStudio('selectionBar.toolbarLabel')}
-                className="flex flex-wrap items-center gap-1"
-              >
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.alignLeftTitle')
-                      : `${tStudio('selectionBar.alignLeftButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleAlignSelected('left');
-                  }}
-                  data-testid="studio-align-left-btn"
-                >
-                  {tStudio('selectionBar.alignLeftButton')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.alignTopTitle')
-                      : `${tStudio('selectionBar.alignTopButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleAlignSelected('top');
-                  }}
-                  data-testid="studio-align-top-btn"
-                >
-                  {tStudio('selectionBar.alignTopButton')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.matchWidthTitle')
-                      : `${tStudio('selectionBar.matchWidthButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleMatchWidthSelected();
-                  }}
-                  data-testid="studio-match-width-btn"
-                >
-                  {tStudio('selectionBar.matchWidthButton')}
-                </Button>
-              </div>
-              <span
-                role="separator"
-                aria-orientation="vertical"
-                className="hidden h-5 border-l border-border sm:inline-block"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                aria-disabled={!canDuplicate || undefined}
-                aria-label={tStudio('selectionBar.duplicateTitle')}
-                onClick={() => {
-                  if (!canDuplicate) return;
-                  handleDuplicateSelected();
-                }}
-                data-testid="studio-duplicate-field-btn"
-              >
-                {tStudio('selectionBar.duplicateButton')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="min-h-11 shrink-0 text-xs text-destructive hover:text-destructive"
-                aria-label={tStudio('selectionBar.deleteTitle')}
-                onClick={handleDeleteSelected}
-                data-testid="studio-delete-field-btn"
-              >
-                {tStudio('selectionBar.deleteButton')}
-              </Button>
-              <span className="ml-auto hidden text-xs text-muted-foreground xl:inline">
-                {tStudio('selectionBar.shortcutHint')}
-              </span>
-            </div>
+            <StudioAlignmentToolbar
+              selectedCount={activeSelectedFields.length}
+              samePageCount={samePageFields.length}
+              canAlign={canAlign}
+              canDuplicate={canDuplicate}
+              canCopyToNextPage={canCopyToNextPage}
+              onSelectAllOnPage={handleSelectAllOnPage}
+              onAlignLeft={() => handleAlignSelected('left')}
+              onAlignTop={() => handleAlignSelected('top')}
+              onMatchWidth={handleMatchWidthSelected}
+              onDuplicate={handleDuplicateSelected}
+              onCopyToNextPage={handleCopySelectedToNextPage}
+              onDelete={handleDeleteSelected}
+              shortcutsOpen={shortcutsPopoverOpen}
+              onShortcutsOpenChange={setShortcutsPopoverOpen}
+              nestedDialogOpen={nestedDialogOpen}
+            />
           ) : null}
           <PdfCanvasViewer
             pdfBytes={pdfBytes}
             pageNumber={pageNumber}
             pageCount={pageCount}
             scale={scale}
-            onPageChange={onPageChange}
+            onPageChange={handleManualPageChange}
             onScaleChange={onScaleChange}
             {...(onPageCountDetected ? { onPageCountDetected } : {})}
+            onRenderStatusChange={handleCanvasRenderStatusChange}
             onPaletteDrop={handleStudioPaletteDrop}
             {...(onAddContactPreset ? { onContactPresetDrop: handleStudioContactPresetDrop } : {})}
             renderOverlay={(page) => (
@@ -1941,8 +2071,8 @@ export function SignPrepareStudio({
                 fieldsOnDoc={fieldsOnDoc}
                 documents={documents}
                 activeDocKey={activeDocKey}
-                onSelectDocument={onSelectDocument}
-                onSelectPage={onPageChange}
+                onSelectDocument={handleManualSelectDocument}
+                onSelectPage={handleManualPageChange}
                 canPrepPages={canPrepPages}
                 preppingPages={preppingPages}
                 {...(onApplyPagePrep ? { onApplyPagePrep } : {})}

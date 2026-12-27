@@ -324,7 +324,19 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 39 (#11760, graduated from step 0b #11785): Accounting Partner Connect Slice 2 reconciliation proposal apply command (`finance.partner_reconciliation.apply`).
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
     // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
-    // 42 (#12122, step 0): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`); exact conditional pin: +1 once registered, then pinned strictly in Step 1.
+    // 42 (#12122, graduated from step 0 #12140): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`).
+    // 43 (#12304, Wave E2, graduated from Step 0 #12317): the worker-raised proposal command for Dy's recurring retainer renewal quote and check-in (`crm.retainer.renewal_approve`).
+    // 44 (#12303, Wave E1, graduated from Step 0 #12323): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`).
+    // 45 (#12388, Wave F2, graduated from Step 0 #12401): the proposal-only twin for Dy to propose sending a booking deposit payment reminder (`crm.booking.send_deposit_reminder_approved`).
+    // 46 (#12504, Wave G1, graduated from Step 0 #12533): the proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (`crm.sales_order.confirm_approved`).
+    // 47 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
+    // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
+    // 49 (#12629, Wave H3, graduated from Step 0 #12638): the proposal-only twin for Dy to propose sending a gift card or store credit expiry reminder (`crm.gift_card.send_expiry_reminder_approved`).
+    // 50 (#12946): isolated Tingee supplier batch payout dispatch (`finance.disbursement_batch.approve_dispatch`).
+    // 51 (#12847, Wave I3, graduated from Step 0 #12853): the proposal-only twin for Dy to propose sending a monthly CTV / KOC affiliate commission settlement summary email (`crm.affiliate.send_settlement_notice_approved`).
+    // 52 (#12846, Wave I2, graduated from Step 0 #12856): the proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder (`crm.lifecycle.send_reminder_approved`).
+    // 53 (#12849, Wave I5, graduated from Step 0 #12884): the proposal-only twin for Dy to propose sending a back-in-stock email notice to an opted-in restock waitlist contact (`crm.restock_waitlist.send_notice_approved`).
+    // 54 (#13108, Wave J1, graduated from Step 0 #13117): the proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (`ads.conversion.destination_action_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -341,9 +353,20 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.partner_reconciliation.apply')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
-    const hasCrmCustomFieldFill = registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved');
-    const expectedPolicyVersion = 41 + Number(hasCrmCustomFieldFill);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
+    expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved')).toBe(true);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(54);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

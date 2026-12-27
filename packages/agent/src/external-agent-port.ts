@@ -8,6 +8,23 @@ export const EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
 
+export const PROVISIONABLE_COWORKER_ROLE_MAP = {
+  gm: 'vy',
+  finance: 'ly',
+  sales: 'dy',
+  marketing: 'uy',
+} as const;
+
+export type ProvisionableCoworkerKey = keyof typeof PROVISIONABLE_COWORKER_ROLE_MAP;
+export type GatewayProvisionRole = (typeof PROVISIONABLE_COWORKER_ROLE_MAP)[ProvisionableCoworkerKey];
+
+export function gatewayRoleForCoworkerKey(coworkerKey: string): GatewayProvisionRole | null {
+  if (Object.hasOwn(PROVISIONABLE_COWORKER_ROLE_MAP, coworkerKey)) {
+    return PROVISIONABLE_COWORKER_ROLE_MAP[coworkerKey as ProvisionableCoworkerKey];
+  }
+  return null;
+}
+
 export interface ExternalAgentScope {
   grantId: string;
   memberId?: string | undefined;
@@ -29,11 +46,33 @@ export interface ExternalAgentSession {
   createdAt?: string | undefined;
 }
 
+// Images a vision-capable gateway may see (#13114 Phase 2, docs/plan/vy-chat-attachments.md section 3).
+export const EXTERNAL_AGENT_VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type ExternalAgentVisionMimeType = (typeof EXTERNAL_AGENT_VISION_MIME_TYPES)[number];
+export const EXTERNAL_AGENT_VISION_MAX_IMAGES = 3;
+export const EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+/** What the AI meter reserves for each image before a turn; the gateway's reported usage is what is recorded after it. */
+export const EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE = 1_500;
+
+export interface ExternalAgentImageAttachment {
+  readonly attachmentId: string;
+  readonly mimeType: ExternalAgentVisionMimeType;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  /** `data:<mimeType>;base64,...` of the image with its metadata already removed. No other scheme is accepted. */
+  readonly mediaUrl: string;
+  readonly detail?: 'auto' | 'low' | 'high' | undefined;
+}
+
 export interface SendExternalAgentMessageInput {
   agentId: string;
   sessionId: string;
   scope: ExternalAgentScope;
   text: string;
+  /** Sent only when the port's `visionEnabled` is true; ignored otherwise. */
+  attachments?: readonly ExternalAgentImageAttachment[] | undefined;
+  /** The text of the same turn for a gateway that is not shown the images; `text` when absent. */
+  textWithoutImages?: string | undefined;
   idempotencyKey: string;
   signal?: AbortSignal | undefined;
 }
@@ -135,6 +174,8 @@ export interface ExternalAgentEventPage {
 }
 
 export interface ExternalAgentChatPort {
+  /** True when the operator turned image forwarding on (AGENT_GATEWAY_VISION_ENABLED); absent or false: text only. */
+  readonly visionEnabled?: boolean | undefined;
   createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession>;
   sendMessage(input: SendExternalAgentMessageInput): AsyncIterable<ExternalAgentStreamEvent>;
   listEvents(input: ListExternalAgentEventsInput): Promise<ExternalAgentEventPage>;
@@ -160,6 +201,7 @@ export interface SetEntitlementInput {
   orgId: string;
   coworkerKey: string;
   status: CoworkerEntitlementStatus;
+  displayName?: string | undefined;
   externalAgentId?: string | undefined;
   externalGrantId?: string | undefined;
   signal?: AbortSignal | undefined;
@@ -171,11 +213,13 @@ export interface SetEntitlementResult {
   status: CoworkerEntitlementStatus;
   externalAgentId: string | null;
   externalGrantId: string | null;
+  removedAgentId?: string | null | undefined;
 }
 
 export interface AgentProvisioningPort {
   provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult>;
   setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult>;
+  close?(): Promise<void> | void;
 }
 
 export class ExternalAgentNotConfiguredError extends Error {
@@ -258,6 +302,7 @@ export const NOOP_AGENT_PROVISIONING_PORT: AgentProvisioningPort = {
   async setEntitlement(): Promise<SetEntitlementResult> {
     throw new ExternalAgentNotConfiguredError();
   },
+  close(): void {},
 };
 
 export const EXTERNAL_CONNECTOR_STATUSES = ['connected', 'disconnected', 'expired', 'error'] as const;

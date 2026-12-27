@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { SIGN_DYNAMIC_REFLOW_STARTER_KINDS } from '@ludy/kernel-contract';
 import {
   signApi,
   type SignStarterCatalogItem,
@@ -137,6 +138,71 @@ const FALLBACK_SIGN_STARTER_CATALOG: readonly SignStarterCatalogItem[] = [
     defaultFieldsCount: 6,
     featuredOrder: 9,
   },
+  {
+    kind: 'internal_advance_request',
+    category: 'internal_team',
+    labelVi: 'Đề nghị tạm ứng / thanh toán nội bộ',
+    labelEn: 'Internal Advance / Expense Approval',
+    descriptionVi: 'Phiếu đề nghị tạm ứng công tác phí hoặc thanh toán chi phí nội bộ cho nhân viên kèm hạn hoàn ứng và chữ ký duyệt.',
+    descriptionEn: 'Internal employee advance or expense reimbursement request with purpose, amount, settlement deadline, and approval fields.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 10,
+  },
+  {
+    kind: 'employee_asset_handover',
+    category: 'internal_team',
+    labelVi: 'Biên bản bàn giao tài sản & thiết bị nhân viên',
+    labelEn: 'Employee Asset Handover Minute',
+    descriptionVi: 'Biên bản bàn giao máy tính, điện thoại, thẻ ra vào và thiết bị làm việc cho nhân viên kèm trách nhiệm bảo quản, hoàn trả.',
+    descriptionEn: 'Documents company laptop, phone, badge, or equipment issued to an employee with condition and return terms.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 11,
+  },
+  {
+    kind: 'internal_employee_nda',
+    category: 'internal_team',
+    labelVi: 'Cam kết bảo mật thông tin nhân sự',
+    labelEn: 'Internal Employee NDA',
+    descriptionVi: 'Cam kết bảo mật dữ liệu khách hàng, bảng giá, mã nguồn và tài liệu nội bộ dành cho nhân viên theo Bộ luật Lao động 2019.',
+    descriptionEn: 'Internal employee NDA protecting customer lists, pricing, source code, and internal trade secrets.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 12,
+  },
+  {
+    kind: 'company_handbook_ack',
+    category: 'internal_team',
+    labelVi: 'Xác nhận đã đọc & tuân thủ Nội quy công ty',
+    labelEn: 'Company Handbook / Policy Acknowledgement',
+    descriptionVi: 'Biên bản xác nhận nhân viên đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy công ty và chính sách bảo mật.',
+    descriptionEn: 'Confirms the employee received, read, and agrees to comply with the company handbook and internal policies.',
+    estimatedMinutes: 1,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 13,
+  },
+  {
+    kind: 'internal_signing_auth',
+    category: 'internal_team',
+    labelVi: 'Giấy ủy quyền ký duyệt nội bộ có thời hạn',
+    labelEn: 'Time-Bounded Internal Signing Authorization',
+    descriptionVi: 'Ủy quyền nội bộ có thời hạn và hạn mức rõ ràng để quản lý hoặc kế toán thay mặt ký duyệt chứng từ khi Giám đốc đi công tác.',
+    descriptionEn: 'Time-bounded internal signing authorization with clear scope and approval cap for managers or accountants.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 14,
+  },
 ] as const;
 
 interface SignStarterGalleryProps {
@@ -176,6 +242,7 @@ export function SignStarterGallery({
   const isVi = locale.toLowerCase().startsWith('vi');
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [installingKind, setInstallingKind] = useState<SignStarterTemplateKind | null>(null);
+  const [installingMode, setInstallingMode] = useState<'standard' | 'webform'>('standard');
   const [installError, setInstallError] = useState<string | null>(null);
 
   const catalogQuery = useQuery({
@@ -189,21 +256,30 @@ export function SignStarterGallery({
   const items = typeof limit === 'number' && limit > 0 ? sortedItems.slice(0, limit) : sortedItems;
 
   const installMutation = useMutation({
-    mutationFn: async (kind: SignStarterTemplateKind) => {
+    mutationFn: async (vars: { kind: SignStarterTemplateKind; webFormReflow?: boolean }) => {
       setInstallError(null);
-      setInstallingKind(kind);
+      setInstallingKind(vars.kind);
+      setInstallingMode(vars.webFormReflow ? 'webform' : 'standard');
       return signApi.installStarter({
-        kind,
-        ...(createDraftEnvelope ? { createDraftEnvelope: true } : {}),
+        kind: vars.kind,
+        ...(vars.webFormReflow
+          ? { enableDynamicReflow: true, enableDirectLink: true }
+          : createDraftEnvelope
+            ? { createDraftEnvelope: true }
+            : {}),
       });
     },
-    onSuccess: async (result, kind) => {
+    onSuccess: async (result, vars) => {
       await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
       if (result.envelopeId) {
         await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       }
-      toast(t('installedToast', { roles: String(result.rolesCount), fields: String(result.fieldsCount) }));
-      await onInstalled?.(result, kind);
+      toast(
+        vars.webFormReflow
+          ? t('webFormInstalledToast')
+          : t('installedToast', { roles: String(result.rolesCount), fields: String(result.fieldsCount) }),
+      );
+      await onInstalled?.(result, vars.kind);
     },
     onError: (err) => {
       setInstallError(errorMessage(err));
@@ -213,9 +289,9 @@ export function SignStarterGallery({
     },
   });
 
-  const handleInstall = (kind: SignStarterTemplateKind) => {
+  const handleInstall = (kind: SignStarterTemplateKind, webFormReflow = false) => {
     if (installMutation.isPending) return;
-    installMutation.mutate(kind);
+    installMutation.mutate({ kind, webFormReflow });
   };
 
   return (
@@ -261,6 +337,7 @@ export function SignStarterGallery({
             const label = isVi ? item.labelVi : item.labelEn;
             const description = isVi ? item.descriptionVi : item.descriptionEn;
             const isInstallingThis = installMutation.isPending && installingKind === item.kind;
+            const supportsWebFormReflow = (SIGN_DYNAMIC_REFLOW_STARTER_KINDS as readonly string[]).includes(item.kind);
             return (
               <Card
                 key={item.kind}
@@ -286,13 +363,27 @@ export function SignStarterGallery({
                     type="button"
                     size="sm"
                     className="max-md:min-h-11"
-                    loading={isInstallingThis}
+                    loading={isInstallingThis && installingMode === 'standard'}
                     disabled={installMutation.isPending}
-                    onClick={() => handleInstall(item.kind)}
+                    onClick={() => handleInstall(item.kind, false)}
                     data-testid={`starter-install-${item.kind}`}
                   >
                     {t('installButton')}
                   </Button>
+                  {supportsWebFormReflow && !createDraftEnvelope ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      loading={isInstallingThis && installingMode === 'webform'}
+                      disabled={installMutation.isPending}
+                      onClick={() => handleInstall(item.kind, true)}
+                      data-testid={`starter-webform-${item.kind}`}
+                    >
+                      {t('webFormReflowButton')}
+                    </Button>
+                  ) : null}
                   {onCustomizeWithVy ? (
                     <Button
                       type="button"

@@ -33,6 +33,17 @@ describe('xlsx_text extraction (#9833)', () => {
     expect(res.text).toContain('Giao buổi sáng | Trước 11h');
   });
 
+  it('truncates workbooks exceeding 500 rows cleanly with truncated=true instead of failing', async () => {
+    const rows: (string | number)[][] = [['Ma', 'SoTien']];
+    for (let i = 1; i <= 505; i += 1) rows.push([`R${i}`, i * 1000]);
+    const bytes = buildXlsx(rows, { sheetName: 'BigLedger' });
+    const res = await parse('xlsx_text', bytes);
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.kind !== 'xlsx_text') throw new Error('expected xlsx_text success');
+    expect(res.truncated).toBe(true);
+    expect(res.text).toContain('R1 | 1000');
+  });
+
   it('refuses DOCTYPE/ENTITY payloads, legacy .xls OLE files, and corrupt bytes', async () => {
     const xxe = buildXlsx([['ok']], {
       override: {

@@ -12,6 +12,10 @@ function CollapsibleTrigger({ ...props }: CollapsiblePrimitive.Trigger.Props) {
 
 // Smooth native 0 <-> auto height reveal powered by `:root { interpolate-size: allow-keywords; }`
 // with instant functional degradation in browsers without `interpolate-size` and under reduced motion.
+// Uses `overflow-clip` instead of `overflow-hidden` so the animating panel never becomes a programmatic
+// scroll container: otherwise `scrollIntoView()` or focus during the opening height transition scrolls
+// `scrollTop > 0` and clamps back toward 0 on subsequent frames, shifting controls under the pointer
+// between mousedown and mouseup and silently dropping clicks (#12433).
 function CollapsibleContent({
   className,
   keepMounted = false,
@@ -29,7 +33,7 @@ function CollapsibleContent({
         ))
       }
       className={cn(
-        "overflow-hidden opacity-100 h-auto data-starting-style:h-0 data-starting-style:opacity-0 data-ending-style:h-0 data-ending-style:opacity-0 data-closed:h-0 data-closed:opacity-0 data-closed:pointer-events-none motion-safe:transition-[height,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)",
+        "overflow-clip opacity-100 h-auto data-starting-style:h-0 data-starting-style:opacity-0 data-ending-style:h-0 data-ending-style:opacity-0 data-closed:h-0 data-closed:opacity-0 data-closed:pointer-events-none motion-safe:transition-[height,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)",
         className
       )}
       {...props}

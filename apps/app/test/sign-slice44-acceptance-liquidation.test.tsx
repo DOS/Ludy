@@ -106,6 +106,21 @@ vi.mock('../src/lib/sign-api.ts', () => ({
     renderStarterContractPdf: vi.fn(),
     createFollowupEnvelope: vi.fn(),
     draftPostSealSummary: vi.fn(),
+    getPostSealState: vi.fn().mockResolvedValue({
+      state: {
+        envelopeId: 'env-1',
+        contractDirection: 'revenue',
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: null,
+        updatedAt: null,
+        persisted: false,
+      },
+    }),
+    recordPostSealAction: vi.fn(),
   },
   uploadSignPdf: vi.fn(),
 }));

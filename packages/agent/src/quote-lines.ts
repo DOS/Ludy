@@ -112,7 +112,7 @@ export interface QuoteModelOutput {
   lines: QuoteModelLine[];
 }
 
-export type QuotePriceFrom = 'earlier' | 'preset' | 'message' | 'deal';
+export type QuotePriceFrom = 'earlier' | 'preset' | 'message' | 'deal' | 'price_list';
 export type QuoteStockWarning = 'out_of_stock' | 'low_stock';
 
 export interface QuoteProposedLine {
@@ -130,6 +130,10 @@ export interface QuoteProposedLine {
   stockOnHand?: string | null;
   stockWarning?: QuoteStockWarning | null;
   stockProvisional?: boolean;
+  // Deterministic Customer-Group / Loyalty-Tier Price List grounding (#12509, Wave G5).
+  floorUnitPrice?: string | null;
+  belowFloor?: boolean;
+  matchedMinQuantity?: string | null;
 }
 
 export type QuoteSuggestResult =

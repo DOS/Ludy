@@ -21,6 +21,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { nextOccurrence } from './domain/cash-forecast-items.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -131,11 +132,13 @@ const cashForecastItemSet = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input: CashForecastItemSet): Promise<CashForecastItemSaved> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
+    const bookCurrency = await orgBookCurrency(ctx);
+    const amount = assertBookAmount(input.amount, bookCurrency);
     const values = {
       label: input.label,
       category: input.category,
       direction: input.direction,
-      amount: input.amount,
+      amount,
       first_date: input.firstDate,
       recurrence: input.recurrence,
       end_date: input.endDate ?? null,

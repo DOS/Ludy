@@ -51,6 +51,21 @@ type TenantMailRatchetEntry = {
 
 // Explicit closure decisions for every tenant-readable mail/inbound/digest table across all non-system schemas.
 const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
+  'ludy_crm.rep_mailbox_connection': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) sales rep Gmail/Microsoft 365 mailbox connection metadata: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
+  'ludy_crm.rep_mailbox_message': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) privacy-fenced sales rep synced email log: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
+  'ludy_crm.rep_mailbox_proposal': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) Dy next-step/commitment extraction proposals from synced rep emails: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
   'ludy_hr.candidate_email_delivery': {
     mcp: 'mcp_sealed_closed',
     memberVy: 'member_vy_sealed_closed',
@@ -104,10 +119,13 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 // Step 0 pre-registrations (docs/security/invariant-suite.md): tables expected in upcoming migrations so
 // `Invariant suite (from base)` stays green while Step 2 lands, then promote into TENANT_READABLE_MAIL_RATCHET.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {};
+const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
+  // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to TENANT_READABLE_MAIL_RATCHET above.
+};
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
 const INTERNAL_MAIL_RATCHET: Record<string, string> = {
+  'ludy_crm.rep_mailbox_credential': 'CRM Wave J4 (#13111, graduated from Step 0 #13118) sealed OAuth tokens for rep Gmail/Microsoft 365 mailboxes; RLS enabled with no policies, definer-only (zero ludy_tenant/PUBLIC privileges).',
   'ludy_kernel.auth_email_send': 'Global Auth email SHA-256 rate-limit bucket; RLS enabled with no policies, definer-only.',
   'ludy_kernel.conversation_inbound_first_seen': 'Webhook replay deduplication keys; RLS enabled with no policies, definer-only.',
   'ludy_kernel.conversation_inbound_pending': 'Pending inbound conversation webhook queue; RLS enabled with no policies, definer-only.',
@@ -116,6 +134,11 @@ const INTERNAL_MAIL_RATCHET: Record<string, string> = {
   'ludy_kernel.inbound_pending': 'Pending inbound raw email queue; RLS enabled with no policies, definer-only.',
   'ludy_kernel.mail_event_pending': 'Pending mail provider event queue; RLS enabled with no policies, definer-only.',
   'ludy_kernel.mail_hash_key': 'HMAC key material for mail_address_hash; RLS enabled with no policies, definer-only.',
+};
+
+// Step 0 pre-registrations for upcoming definer-only mail tables (promoted into INTERNAL_MAIL_RATCHET in Step 1).
+const PENDING_INTERNAL_MAIL_RATCHET: Record<string, { readonly reason: string; readonly expires: string }> = {
+  // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_credential graduated to INTERNAL_MAIL_RATCHET above.
 };
 
 suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)', () => {
@@ -657,10 +680,23 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
       'a tenant-readable mail-like table in any schema: close it with mcp_sealed_closed or a per-user policy, or write its explicit decision in TENANT_READABLE_MAIL_RATCHET',
     ).toEqual(Object.keys(effectiveRatchet).sort());
 
+    for (const [table, entry] of Object.entries(PENDING_INTERNAL_MAIL_RATCHET)) {
+      expect(table in INTERNAL_MAIL_RATCHET, `PENDING_INTERNAL_MAIL_RATCHET duplicates INTERNAL_MAIL_RATCHET: ${table}`).toBe(false);
+      expect(entry.reason, `PENDING_INTERNAL_MAIL_RATCHET ${table} reason must cite a GitHub issue (#NNN)`).toMatch(/#\d+/);
+      expect(entry.expires, `PENDING_INTERNAL_MAIL_RATCHET ${table} expires must be YYYY-MM-DD`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(entry.expires >= today, `PENDING_INTERNAL_MAIL_RATCHET ${table} expired on ${entry.expires}; promote to INTERNAL_MAIL_RATCHET or remove`).toBe(true);
+    }
+
+    const pendingInternalPresent = Object.entries(PENDING_INTERNAL_MAIL_RATCHET).filter(([table]) => internalOnly.includes(table));
+    const effectiveInternalRatchet: Record<string, string> = {
+      ...INTERNAL_MAIL_RATCHET,
+      ...Object.fromEntries(pendingInternalPresent.map(([table, entry]) => [table, entry.reason])),
+    };
+
     expect(
       internalOnly,
       'an internal mail-like table: confirm it stays unreachable to ludy_tenant and PUBLIC in INTERNAL_MAIL_RATCHET',
-    ).toEqual(Object.keys(INTERNAL_MAIL_RATCHET).sort());
+    ).toEqual(Object.keys(effectiveInternalRatchet).sort());
 
     // No mail-like table may appear in member_vy_table (read or write), and every tenant-readable one must carry agent_write_guard.
     const vyCatalog = (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.member_vy_table`)).rows.map((r) => r.table_name);
@@ -777,7 +813,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
       }
     }
 
-    for (const table of Object.keys(INTERNAL_MAIL_RATCHET)) {
+    for (const table of Object.keys(effectiveInternalRatchet)) {
       const row = discovered.rows.find((r) => r.t === table);
       expect(row?.rls, `${table}: RLS must be enabled`).toBe(true);
       for (const role of ['ludy_tenant', 'public']) {

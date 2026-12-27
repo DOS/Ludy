@@ -15,6 +15,7 @@ import {
   type BriefFacts,
   type BriefLine,
   type BriefTarget,
+  type MeetingContextHistory,
   type SeriesOpenItem,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -35,6 +36,8 @@ import {
 import { copyPlainText, type OpenActionMemberLike } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { FactNumber } from './meeting-open-item.tsx';
+import { MeetingCarryoverPrepCard } from './meeting-carryover-prep-card.tsx';
+import { buildCarryoverPrepModel } from '../lib/meeting-carryover-prep.ts';
 import { useMe } from './conversation-inbox.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -84,10 +87,9 @@ function isValidIsoDay(value: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  probe.setUTCHours(0, 0, 0, 0);
+  // A year before 100 is refused outright, as the open-actions filters do: Date.UTC reads 0-99 as 1900-1999, so no meeting names such a day.
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
   return (
     Number.isFinite(probe.getTime()) &&
     probe.getUTCFullYear() === year &&
@@ -330,11 +332,35 @@ export function briefFailureKey(code: string | null): (typeof KNOWN_FAILURES)[nu
 
 const target = (t: { meetingId: string } | { agendaId: string }): BriefTarget => ('meetingId' in t ? { meetingId: t.meetingId, agendaId: null } : { meetingId: null, agendaId: t.agendaId });
 
-export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: string; emptyNote?: boolean } & ({ meetingId: string } | { agendaId: string })) {
+export function MeetingBrief({
+  slug,
+  emptyNote = false,
+  linkedMeetingId = null,
+  isRecorder: explicitIsRecorder,
+  ...which
+}: {
+  slug: string;
+  emptyNote?: boolean;
+  linkedMeetingId?: string | null | undefined;
+  isRecorder?: boolean | undefined;
+} & ({ meetingId: string } | { agendaId: string })) {
   const t = useTranslations('meetings.brief');
   const common = useTranslations('common');
   const input = target(which);
+  const meetingId = input.meetingId;
+  const effectiveMeetingId = meetingId ?? linkedMeetingId ?? null;
   const facts = useQuery({ ...orpc.meetings.brief.facts.queryOptions({ input }), ...READ_ONCE });
+  const contextHistoryQuery = useQuery({
+    ...orpc.meetings.series.contextHistory.queryOptions({ input: { meetingId: effectiveMeetingId ?? '' } }),
+    ...READ_ONCE,
+    enabled: effectiveMeetingId !== null,
+  });
+  // Observe cached meeting & org data passively (enabled: false) without extra RPCs.
+  const meetingQuery = useQuery({
+    ...orpc.meetings.get.queryOptions({ input: { meetingId: effectiveMeetingId ?? '' } }),
+    enabled: false,
+  });
+  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
   const retryScopeKey = `${slug}:${input.meetingId ? `m:${input.meetingId}` : `a:${input.agendaId ?? ''}`}`;
   const mountedRef = useRef(true);
   const retryingRef = useRef(false);
@@ -385,8 +411,19 @@ export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: stri
   };
 
   const data = facts.data;
-  // No fact, no card: nothing is shown for a meeting with nothing to say, or whose previous meeting the member did not read. Opened by a click (an upcoming event's card), one line says so, and read errors offer retry.
-  if (!data) {
+  const contextHistory = effectiveMeetingId !== null ? (contextHistoryQuery.data ?? null) : null;
+  const isRecorder =
+    explicitIsRecorder !== undefined
+      ? explicitIsRecorder
+      : effectiveMeetingId !== null && meetingQuery.data?.isRecorder === true;
+  const members = (orgQuery.data?.members ?? EMPTY_MEMBERS) as readonly OpenActionMemberLike[];
+  const hasContextHistory = useMemo(() => {
+    if (!Array.isArray(contextHistory?.meetings) || contextHistory.meetings.length === 0) return false;
+    return !buildCarryoverPrepModel({ contextHistory, members }).isEmpty;
+  }, [contextHistory, members]);
+
+  // No fact and no context history, no card: nothing is shown for a meeting with nothing to say, or whose previous meeting the member did not read. Opened by a click (an upcoming event's card), one line says so, and read errors offer retry.
+  if (!data && !hasContextHistory) {
     if (emptyNote && facts.isError) {
       const message = sanitizeBriefInlineText(errorMessage(facts.error)) || common('error');
       return (
@@ -414,30 +451,56 @@ export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: stri
     }
     return null;
   }
-  if (data.empty) {
+  if ((!data || data.empty) && !hasContextHistory) {
     return emptyNote ? (
       <p className="text-xs text-muted-foreground" data-testid="brief-nothing">
         {t('nothing')}
       </p>
     ) : null;
   }
-  const previousTitle = data.previous ? sanitizeBriefInlineText(data.previous.title) : '';
-  const previousDate = data.previous ? safeBriefVnDate(data.previous.startedAt) : '';
+  if ((!data || data.empty) && hasContextHistory) {
+    return (
+      <Card data-testid="meeting-brief">
+        <CardHeader>
+          <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('title')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <MeetingCarryoverPrepCard
+            slug={slug}
+            meetingId={effectiveMeetingId}
+            isRecorder={isRecorder}
+            contextHistory={contextHistory}
+            members={members}
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+  const resolvedData = data!;
+  const previousTitle = resolvedData.previous ? sanitizeBriefInlineText(resolvedData.previous.title) : '';
+  const previousDate = resolvedData.previous ? safeBriefVnDate(resolvedData.previous.startedAt) : '';
   return (
     <Card data-testid="meeting-brief">
       <CardHeader>
         <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('title')}</CardTitle>
-        {data.previous && (
+        {resolvedData.previous && (
           <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{previousDate !== '' ? t('from', { title: previousTitle, date: previousDate }) : previousTitle}</span>
-            <Link to="/$slug/meetings/$id" params={{ slug, id: data.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
+            <Link to="/$slug/meetings/$id" params={{ slug, id: resolvedData.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
               {t('openPrevious')}
             </Link>
           </CardDescription>
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        <BriefBody slug={slug} facts={data} target={input} />
+        <BriefBody
+          slug={slug}
+          facts={resolvedData}
+          target={input}
+          linkedMeetingId={effectiveMeetingId}
+          contextHistory={contextHistory}
+          isRecorder={isRecorder}
+        />
       </CardContent>
     </Card>
   );
@@ -451,6 +514,10 @@ export function BriefBody({
   showSource = false,
   eventTitle,
   describedBy,
+  linkedMeetingId = null,
+  contextHistory = null,
+  isRecorder = false,
+  showCarryover = true,
 }: {
   slug: string;
   facts: BriefFacts;
@@ -458,6 +525,10 @@ export function BriefBody({
   showSource?: boolean;
   eventTitle?: string | undefined;
   describedBy?: string | undefined;
+  linkedMeetingId?: string | null | undefined;
+  contextHistory?: MeetingContextHistory | null | undefined;
+  isRecorder?: boolean | undefined;
+  showCarryover?: boolean | undefined;
 }) {
   const t = useTranslations('meetings.brief');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -570,6 +641,19 @@ export function BriefBody({
             {t('openPrevious')}
           </Link>
         </p>
+      )}
+      {showCarryover && (
+        <MeetingCarryoverPrepCard
+          slug={slug}
+          meetingId={input.meetingId ?? linkedMeetingId}
+          agendaId={input.meetingId ?? linkedMeetingId ? null : input.agendaId}
+          isRecorder={isRecorder}
+          brief={facts}
+          contextHistory={contextHistory}
+          eventTitle={eventTitle}
+          members={members}
+          describedBy={describedBy}
+        />
       )}
       {counts.triageGroupCount >= 2 ? (
         <div
@@ -838,7 +922,7 @@ function Facts({
           <h3 className="text-xs font-medium text-muted-foreground">{customerName !== '' ? t('deals', { name: customerName }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
             {deals.map((line, index) => {
-              const deal = facts.deals[index];
+              const deal = facts.deals?.[index];
               if (!deal) return null;
               const dealTitle = sanitizeBriefInlineText(deal.title);
               const dealStage = sanitizeBriefInlineText(deal.stage);

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createActiveRecordingStore } from '../src/screens/meetings/active-recording.ts';
 import {
   allowedConsentMethodsForPolicy,
+  appendPendingMomentNote,
   appendPendingRecordingNote,
   collectNewConsentRejectionIds,
   CONSENT_NOTICE_VERSION,
@@ -14,13 +15,17 @@ import {
   DEFAULT_STANDARD_CONSENT_METHOD,
   DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
+  formatMomentTagPrefix,
   formatNoteTimestamp,
   formatQuickNoteLine,
   formatRecordingClock,
   isBuiltInSummaryTemplate,
+  isMobileMomentTag,
   MAX_MEETING_AUDIO_BYTES,
   MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
+  MOBILE_MOMENT_TAGS,
+  momentTagLabelKey,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   normalizeMeetingAudioMimeType,
@@ -532,5 +537,74 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('MEETING_SUMMARY_TEMPLATES');
     expect(recordScreenSource).toContain('summaryTemplateLabelKey');
     expect(recordScreenSource).toContain('summaryTemplate: meta.summaryTemplate ?? DEFAULT_SUMMARY_TEMPLATE');
+  });
+
+  it('formats canonical moment tags, appends 1-tap and tagged inline notes without duplicates, and wires RecordMeetingScreen strip (#12366)', () => {
+    expect(MOBILE_MOMENT_TAGS).toEqual(['important', 'action', 'decision', 'pricing']);
+    expect(isMobileMomentTag('important')).toBe(true);
+    expect(isMobileMomentTag('pricing')).toBe(true);
+    expect(isMobileMomentTag('unknown')).toBe(false);
+    expect(isMobileMomentTag('__proto__')).toBe(false);
+
+    for (const tag of MOBILE_MOMENT_TAGS) {
+      expect(momentTagLabelKey(tag)).toBe(`meetings.record.momentTag.${tag}`);
+    }
+
+    expect(formatMomentTagPrefix('important', 'vi')).toBe('[Quan trọng]');
+    expect(formatMomentTagPrefix('action', 'vi')).toBe('[Việc cần làm]');
+    expect(formatMomentTagPrefix('decision', 'vi')).toBe('[Quyết định]');
+    expect(formatMomentTagPrefix('pricing', 'vi')).toBe('[Giá/Chốt]');
+    expect(formatMomentTagPrefix('important', 'en')).toBe('[Important]');
+    expect(formatMomentTagPrefix('action', 'en')).toBe('[Action]');
+    expect(formatMomentTagPrefix('decision', 'en')).toBe('[Decision]');
+    expect(formatMomentTagPrefix('pricing', 'en')).toBe('[Pricing/Deal]');
+
+    // 1-tap empty draft appends canonical tag only.
+    const tap1 = appendPendingMomentNote([], {
+      durationMs: 65_400,
+      tag: 'important',
+      locale: 'vi',
+      draftText: '   \u200B  ',
+    });
+    expect(tap1.ok).toBe(true);
+    if (!tap1.ok) return;
+    expect(tap1.note).toEqual({ elapsedSeconds: 65, text: '[Quan trọng]' });
+    expect(tap1.includedDraft).toBe(false);
+
+    // Inline tagged note strips duplicate leading canonical or legacy tags.
+    const tap2 = appendPendingMomentNote(tap1.notes, {
+      durationMs: 90_000,
+      tag: 'pricing',
+      locale: 'vi',
+      draftText: '[Quyết định]  [Câu hỏi] Giảm 10% nếu ký trong tuần  ',
+    });
+    expect(tap2.ok).toBe(true);
+    if (!tap2.ok) return;
+    expect(tap2.note).toEqual({
+      elapsedSeconds: 90,
+      text: '[Giá/Chốt] Giảm 10% nếu ký trong tuần',
+    });
+    expect(tap2.includedDraft).toBe(true);
+
+    // Non-tag bracket prefixes stay intact.
+    const tap3 = appendPendingMomentNote(tap2.notes, {
+      durationMs: 120_000,
+      tag: 'decision',
+      locale: 'en',
+      draftText: '[Q4] Approve launch date',
+    });
+    expect(tap3.ok).toBe(true);
+    if (!tap3.ok) return;
+    expect(tap3.note).toEqual({
+      elapsedSeconds: 120,
+      text: '[Decision] [Q4] Approve launch date',
+    });
+
+    // Source wiring guards for Moment Bookmark strip.
+    expect(recordScreenSource).toContain('MOBILE_MOMENT_TAGS');
+    expect(recordScreenSource).toContain('momentTagLabelKey');
+    expect(recordScreenSource).toContain('appendPendingMomentNote');
+    expect(recordScreenSource).toContain('meetings.record.momentTagA11y');
+    expect(recordScreenSource).toContain('meetings.record.momentSaved');
   });
 });

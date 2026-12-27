@@ -1,32 +1,71 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Expense variance of the Kế toán overview (#4392) as pure functions: which accounts are expense lines under the entity's books, how a month's net amounts compare with the month before and with the
+// Expense variance of the Kế toán overview (#4392, #12384) as pure functions: which accounts are expense lines under the entity's books, how a month's net amounts compare with the month before and with the
 // average of the three months before it, and which lines are flagged. Money is decimal strings and decimal.js throughout, never JS numbers. The query (../expense-variance.ts) reads the amounts;
 // nothing here reads or writes.
-// - Expense accounts, both regimes: class 6 and the expense accounts of class 8 (811, 821). Revenue, income and the closing entries are the query's to leave out.
-// - Line level, the key a line is compared under (an org's sub-account extends its parent's code, so it rolls up by prefix): TT133 keeps 4 digits for 64xx (its chart has 6421, selling expenses, and 6422,
-//   administration, under 642) and 3 for every other account; TT99 keeps 3 everywhere (641 and 642 are one line each, whatever their level-2 accounts 6411 to 6418 and 6421 to 6428).
-// - Flagged: the change against the month before, or against the average, is at least the amount AND the percent threshold (exact decimals, never the rounded percent). A basis of 0 has no percent: the
-//   line is flagged on the amount alone and is `new` when it rose. A comparison whose months are not all in the chart of the month, or not all after the entity's books begin (a month that ends before the
-//   first entry is not 0, it is not there), is not made at all (no translation between charts).
+// - Expense accounts: under VN TT133/TT99, class 6 and the expense accounts of class 8 (811, 821); under Global pack regimes (US GAAP, UK GAAP, IFRS for SMEs), COGS (5xxx), operating expenses (6xxx),
+//   finance/FX/other expenses (7100, 7150, 7900), and income tax expense (8000). Revenue, finance income, and year-end closing entries (911 for VN, 8900 for Global) are excluded.
+// - Line level, the key a line is compared under (an org's sub-account extends its parent's code, so it rolls up by prefix): Global COA keeps 4 digits (e.g. 5000, 6100, 6200, 6300, 7100, 7150, 7900, 8000);
+//   TT133 keeps 4 digits for 64xx (its chart has 6421, selling expenses, and 6422, administration, under 642) and 3 for every other account; TT99 keeps 3 everywhere (641 and 642 are one line each).
+// - Flagged: the change against the month before, or against the average, is at least the currency-aware amount threshold AND the percent threshold (exact decimals, never the rounded percent). A basis of 0 has
+//   no percent: the line is flagged on the amount alone and is `new` when it rose. A comparison whose months are not all in the chart of the month, or not all after the entity's books begin (a month that ends
+//   before the first entry is not 0, it is not there), is not made at all (no translation between charts).
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
   EXPENSE_VARIANCE_AVERAGE_MONTHS,
   EXPENSE_VARIANCE_MAX_LINES,
   EXPENSE_VARIANCE_MIN_AMOUNT,
   EXPENSE_VARIANCE_MIN_PERCENT,
+  expenseVarianceMinAmount,
+  isAccountingRegime,
+  type AccountingRegime,
   type ExpenseVarianceCompare,
   type ExpenseVarianceRegime,
   type ExpenseVarianceSourceKind,
+  type VnAccountingRegime,
 } from '@ludy/kernel-contract';
+import { accountFor, isInternationalRegime } from './account-map.ts';
 import { minorUnits } from './money.ts';
+import { CLOSING_ACCOUNT } from './tt133-reports.ts';
 
-/** An account the variance reads: class 6, and the class 8 expense accounts 811 (other expenses) and 821 (corporate income tax expense). */
-export function isExpenseAccount(code: string): boolean {
+const VN_EXPENSE_PREFIXES = ['6', '811', '821'] as const;
+
+/** Leakproof SQL account prefixes for expense variance under the active accounting regime. */
+export function expenseAccountPrefixes(regime: ExpenseVarianceRegime = 'tt133'): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      '5',
+      '6',
+      accountFor(regime, 'finance_expense'),
+      accountFor(regime, 'fx_loss'),
+      accountFor(regime, 'other_expense'),
+      accountFor(regime, 'income_tax_expense'),
+    ];
+  }
+  return VN_EXPENSE_PREFIXES;
+}
+
+/** Year-end P&L closing account excluded from expense variance (911 for VN, 8900 for Global). */
+export function expenseVarianceClosingAccount(regime: ExpenseVarianceRegime = 'tt133'): string {
+  return isInternationalRegime(regime) ? accountFor(regime, 'pnl_summary') : CLOSING_ACCOUNT;
+}
+
+/** An account the variance reads under the active regime (default TT133: class 6, 811, 821; Global: 5xxx, 6xxx, 7100, 7150, 7900, 8000). */
+export function isExpenseAccount(code: string, regime: ExpenseVarianceRegime = 'tt133'): boolean {
+  if (isInternationalRegime(regime)) {
+    return (
+      /^[56]\d/.test(code) ||
+      code.startsWith(accountFor(regime, 'finance_expense')) ||
+      code.startsWith(accountFor(regime, 'fx_loss')) ||
+      code.startsWith(accountFor(regime, 'other_expense')) ||
+      code.startsWith(accountFor(regime, 'income_tax_expense'))
+    );
+  }
   return /^6\d/.test(code) || /^(811|821)/.test(code);
 }
 
 /** The line an account code is compared under for the regime. */
 export function varianceLineCode(code: string, regime: ExpenseVarianceRegime): string {
+  if (isInternationalRegime(regime)) return code.slice(0, 4);
   if (regime === 'tt133' && /^64\d\d/.test(code)) return code.slice(0, 4);
   return code.slice(0, 3);
 }
@@ -67,12 +106,20 @@ export interface BooksRow {
   effectiveFrom: string;
 }
 
-/** The chart an entity keeps its books under on a date: the newest row that starts on or before it, TT133 2026.1 when there is none (the rule of the database's own check of a journal line). */
-export function booksOnDate(rows: readonly BooksRow[], date: string): { regime: ExpenseVarianceRegime; version: string } {
+/** Vietnam chart in force on a date (backwards-compatible for VN statement callers; coerces non-TT99 regimes to TT133). */
+export function booksOnDate(rows: readonly BooksRow[], date: string): { regime: VnAccountingRegime; version: string } {
   let best: BooksRow | null = null;
   for (const row of rows) if (row.effectiveFrom <= date && (best === null || row.effectiveFrom > best.effectiveFrom)) best = row;
   if (!best) return { regime: 'tt133', version: '2026.1' };
   return { regime: best.regime === 'tt99' ? 'tt99' : 'tt133', version: best.chartVersion };
+}
+
+/** Full AccountingRegime an entity keeps its books under on a date (preserving us_gaap, uk_gaap, ifrs_sme alongside tt133/tt99; falls back to TT133 2026.1 when none). */
+export function accountingBooksOnDate(rows: readonly BooksRow[], date: string): { regime: AccountingRegime; version: string } {
+  let best: BooksRow | null = null;
+  for (const row of rows) if (row.effectiveFrom <= date && (best === null || row.effectiveFrom > best.effectiveFrom)) best = row;
+  if (!best) return { regime: 'tt133', version: '2026.1' };
+  return { regime: isAccountingRegime(best.regime) ? best.regime : 'tt133', version: best.chartVersion };
 }
 
 const chartKey = (books: { regime: string; version: string }) => `${books.regime}@${books.version}`;
@@ -109,12 +156,21 @@ const text = (value: DecimalValue): string => (value.isZero() ? '0' : value.toFi
 export const THRESHOLD_AMOUNT = new Decimal(EXPENSE_VARIANCE_MIN_AMOUNT);
 export const THRESHOLD_PERCENT = new Decimal(EXPENSE_VARIANCE_MIN_PERCENT);
 
+/** Currency-aware minimum variance threshold as an exact Decimal (keeps 5,000,000 for VND). */
+export function expenseVarianceThresholdAmount(bookCurrency = 'VND'): DecimalValue {
+  return new Decimal(expenseVarianceMinAmount(bookCurrency));
+}
+
 /** The change of `amount` against `basis` and whether it crosses both thresholds. The test is exact: |change| * 100 >= percent * |basis|; the percent shown has one decimal. */
-export function compareTo(amount: DecimalValue, basis: DecimalValue): ExpenseVarianceCompare & { change: string; basis: string } {
+export function compareTo(
+  amount: DecimalValue,
+  basis: DecimalValue,
+  minAmount: DecimalValue = THRESHOLD_AMOUNT,
+): ExpenseVarianceCompare & { change: string; basis: string } {
   const diff = amount.minus(basis);
   const size = diff.abs();
   const baseSize = basis.abs();
-  const crossesAmount = size.greaterThanOrEqualTo(THRESHOLD_AMOUNT);
+  const crossesAmount = size.greaterThanOrEqualTo(minAmount);
   const crossesPercent = baseSize.isZero() ? !size.isZero() : size.times(100).greaterThanOrEqualTo(THRESHOLD_PERCENT.times(baseSize));
   return {
     basis: text(basis),
@@ -144,19 +200,20 @@ export function buildExpenseVariance(
   bookCurrency = 'VND',
 ): VarianceResult {
   const basis = basisMonths(month);
-  const here = booksOnDate(books, monthBounds(month).to);
+  const here = accountingBooksOnDate(books, monthBounds(month).to);
   const hereKey = chartKey(here);
-  const sameChart = (m: string) => chartKey(booksOnDate(books, monthBounds(m).to)) === hereKey;
+  const sameChart = (m: string) => chartKey(accountingBooksOnDate(books, monthBounds(m).to)) === hereKey;
   // A basis month that ends before the first entry of the entity is not a month of 0: it is not there, so a comparison that needs it is not made.
   const usable = (m: string) => sameChart(m) && (booksStart === null || monthBounds(m).to >= booksStart);
   const missing = { previous: !usable(basis.previous), average: !basis.average.every(usable) };
+  const minAmount = expenseVarianceThresholdAmount(bookCurrency);
 
   // Net amount per line and month.
   const perMonth = new Map<string, Map<string, DecimalValue>>();
   for (const m of months) {
     const lines = new Map<string, DecimalValue>();
     for (const row of m.rows) {
-      if (!isExpenseAccount(row.accountCode)) continue;
+      if (!isExpenseAccount(row.accountCode, here.regime)) continue;
       const line = varianceLineCode(row.accountCode, here.regime);
       lines.set(line, (lines.get(line) ?? ZERO).plus(row.net));
     }
@@ -169,8 +226,8 @@ export function buildExpenseVariance(
   const flagged: Array<VarianceLine & { size: DecimalValue }> = [];
   for (const code of codes) {
     const amount = amountOf(month, code);
-    const previous = missing.previous ? NONE : compareTo(amount, amountOf(basis.previous, code));
-    const average = missing.average ? NONE : compareTo(amount, averageOf(basis.average.map((m) => amountOf(m, code)), bookCurrency));
+    const previous = missing.previous ? NONE : compareTo(amount, amountOf(basis.previous, code), minAmount);
+    const average = missing.average ? NONE : compareTo(amount, averageOf(basis.average.map((m) => amountOf(m, code)), bookCurrency), minAmount);
     if (!previous.flagged && !average.flagged) continue;
     // The basis whose change is larger decides the direction and what the contributors are measured against; the previous month wins a tie.
     const sizeOf = (c: ExpenseVarianceCompare) => (c.flagged && c.change !== null ? new Decimal(c.change).abs() : new Decimal(-1));

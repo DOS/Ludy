@@ -11,6 +11,8 @@ import { canonical } from './money.ts';
 
 export const WORKING_CAPITAL_WATCHLIST_MAX = 25;
 export const WORKING_CAPITAL_CONCENTRATION_TOP = 3;
+export const WORKING_CAPITAL_TOP_ACTION_MAX = 5;
+export const WORKING_CAPITAL_UPCOMING_DUE_WINDOW_DAYS = 30;
 export const CONCENTRATION_SINGLE_PARTY_HIGH_PCT = '50';
 export const CONCENTRATION_TOP3_HIGH_PCT = '75';
 export const WATCHLIST_OVERDUE_DAYS_THRESHOLD = 30;
@@ -59,10 +61,16 @@ export interface WorkingCapitalAgingSide {
   readonly truncated: boolean;
 }
 
+export interface WorkingCapitalPayableInvoiceInput extends AgingInvoice {
+  readonly dueDate?: string | null | undefined;
+  readonly dueDateEstimated?: boolean | undefined;
+}
+
 export interface WorkingCapitalRatios {
   readonly periodDays: number;
   readonly closingAr: string;
   readonly closingAp: string;
+  readonly closingInventory: string;
   readonly netArMinusAp: string;
   readonly periodRevenue: string;
   readonly periodCogs: string;
@@ -73,8 +81,36 @@ export interface WorkingCapitalRatios {
   readonly dsoDays: string | null;
   /** Days Payable Outstanding: closingAp / dpoDenominator * periodDays (null when dpoDenominator <= 0). */
   readonly dpoDays: string | null;
+  /** Days Inventory Outstanding: closingInventory / periodCogs * periodDays (null when periodCogs <= 0 or closingInventory < 0). */
+  readonly dioDays: string | null;
   /** DSO - DPO (positive = cash funding gap; negative = supplier-funded float; null if either is null). */
   readonly netWorkingCapitalGapDays: string | null;
+  /** Cash Conversion Cycle: DIO + DSO - DPO (or DSO - DPO when DIO is unavailable; null if DSO or DPO is null). */
+  readonly cashConversionCycleDays: string | null;
+  /** True when cashConversionCycleDays includes DIO (inventory days); false for service/non-inventory cycle (DSO - DPO). */
+  readonly cccIncludesInventory: boolean;
+}
+
+export interface SlowPayingCustomerRow {
+  readonly partyId: string;
+  readonly partyName: string | null;
+  readonly totalOpenAr: string;
+  readonly overdueTotal: string;
+  readonly overdueSharePct: string;
+  readonly maxDaysOverdue: number;
+  readonly overdueInvoiceCount: number;
+}
+
+export interface UpcomingSupplierPayableRow {
+  readonly partyId: string;
+  readonly partyName: string | null;
+  readonly totalOpenAp: string;
+  readonly dueSoonAmount: string;
+  readonly overdueAmount: string;
+  readonly earliestDueDate: string | null;
+  readonly daysUntilDue: number | null;
+  readonly openInvoiceCount: number;
+  readonly dueDateEstimated: boolean;
 }
 
 export interface ConcentrationParty {
@@ -145,6 +181,8 @@ export interface WorkingCapitalWorkbench {
   readonly concentration: WorkingCapitalConcentration;
   readonly watchlist: readonly CreditRiskWatchlistRow[];
   readonly watchlistSummary: CreditRiskWatchlistSummary;
+  readonly topSlowPayingCustomers: readonly SlowPayingCustomerRow[];
+  readonly topUpcomingSupplierPayables: readonly UpcomingSupplierPayableRow[];
   readonly truncated: boolean;
 }
 
@@ -164,7 +202,7 @@ export interface BuildWorkingCapitalWorkbenchInput {
   readonly arExactTotalOpen?: string | undefined;
   readonly arExactOpenPartyCount?: number | undefined;
   readonly arTruncated?: boolean | undefined;
-  readonly apInvoices: readonly AgingInvoice[];
+  readonly apInvoices: readonly WorkingCapitalPayableInvoiceInput[];
   readonly apUndatedByParty?: readonly PartyAmountInput[] | undefined;
   readonly apPartylessUndated?: string | undefined;
   readonly apAdvances: string;
@@ -172,6 +210,7 @@ export interface BuildWorkingCapitalWorkbenchInput {
   readonly apExactOpenPartyCount?: number | undefined;
   readonly apEstimatedDueDates?: boolean | undefined;
   readonly apTruncated?: boolean | undefined;
+  readonly closingInventory?: string | undefined;
   readonly periodRevenue: string;
   readonly periodCogs: string;
   readonly periodPurchases: string;
@@ -389,9 +428,21 @@ function buildAgingSide(args: {
   };
 }
 
+export function computeCashConversionCycleDays(
+  dsoDays: string | null,
+  dpoDays: string | null,
+  dioDays: string | null = null,
+): string | null {
+  if (dsoDays === null || dpoDays === null) return null;
+  const gap = money(dsoDays).minus(money(dpoDays));
+  const ccc = dioDays !== null ? gap.plus(money(dioDays)) : gap;
+  return toFixedDecimal(ccc, 1);
+}
+
 export function computeWorkingCapitalRatios(args: {
   closingAr: string;
   closingAp: string;
+  closingInventory?: string | undefined;
   periodRevenue: string;
   periodCogs: string;
   periodPurchases: string;
@@ -401,6 +452,7 @@ export function computeWorkingCapitalRatios(args: {
   const daysDec = money(String(days));
   const ar = money(args.closingAr);
   const ap = money(args.closingAp);
+  const inv = money(args.closingInventory ?? '0');
   const rev = money(args.periodRevenue);
   const cogs = money(args.periodCogs);
   const purchases = money(args.periodPurchases);
@@ -421,15 +473,22 @@ export function computeWorkingCapitalRatios(args: {
   const dpoDays = dpoDenom.gt(ZERO)
     ? toFixedDecimal(Decimal.max(ap, ZERO).div(dpoDenom).times(daysDec), 1)
     : null;
+  const dioDays =
+    cogs.gt(ZERO) && inv.gte(ZERO)
+      ? toFixedDecimal(inv.div(cogs).times(daysDec), 1)
+      : null;
   const netWorkingCapitalGapDays =
     dsoDays !== null && dpoDays !== null
       ? toFixedDecimal(money(dsoDays).minus(money(dpoDays)), 1)
       : null;
+  const cashConversionCycleDays = computeCashConversionCycleDays(dsoDays, dpoDays, dioDays);
+  const cccIncludesInventory = cashConversionCycleDays !== null && dioDays !== null;
 
   return {
     periodDays: days,
     closingAr: canonical(ar),
     closingAp: canonical(ap),
+    closingInventory: canonical(inv),
     netArMinusAp: canonical(ar.minus(ap)),
     periodRevenue: canonical(rev),
     periodCogs: canonical(cogs),
@@ -438,8 +497,203 @@ export function computeWorkingCapitalRatios(args: {
     dpoDenominatorSource: dpoSource,
     dsoDays,
     dpoDays,
+    dioDays,
     netWorkingCapitalGapDays,
+    cashConversionCycleDays,
+    cccIncludesInventory,
   };
+}
+
+export function buildTopSlowPayingCustomers(
+  arInvoices: readonly AgingInvoice[],
+  arUndatedByParty: readonly PartyAmountInput[] = [],
+  limit = WORKING_CAPITAL_TOP_ACTION_MAX,
+): SlowPayingCustomerRow[] {
+  const cappedLimit = Math.max(1, Math.min(WORKING_CAPITAL_TOP_ACTION_MAX, Math.trunc(limit)));
+  const byParty = new Map<
+    string,
+    {
+      partyId: string;
+      partyName: string | null;
+      totalOpenAr: DecimalNum;
+      overdueTotal: DecimalNum;
+      maxDaysOverdue: number;
+      overdueInvoiceCount: number;
+    }
+  >();
+
+  const ensure = (partyId: string, partyName: string | null) => {
+    const existing = byParty.get(partyId);
+    if (existing) {
+      if (existing.partyName === null && partyName !== null) {
+        existing.partyName = sanitizePartyName(partyName);
+      }
+      return existing;
+    }
+    const created = {
+      partyId,
+      partyName: sanitizePartyName(partyName),
+      totalOpenAr: ZERO,
+      overdueTotal: ZERO,
+      maxDaysOverdue: 0,
+      overdueInvoiceCount: 0,
+    };
+    byParty.set(partyId, created);
+    return created;
+  };
+
+  for (const inv of arInvoices) {
+    const amount = money(inv.amountDue);
+    if (amount.lte(ZERO)) continue;
+    const entry = ensure(inv.partyId, inv.partyName);
+    entry.totalOpenAr = entry.totalOpenAr.plus(amount);
+    if (inv.daysOverdue > 0) {
+      entry.overdueTotal = entry.overdueTotal.plus(amount);
+      entry.overdueInvoiceCount += 1;
+      if (inv.daysOverdue > entry.maxDaysOverdue) {
+        entry.maxDaysOverdue = inv.daysOverdue;
+      }
+    }
+  }
+
+  for (const undated of arUndatedByParty) {
+    const amount = money(undated.amount);
+    if (amount.lte(ZERO)) continue;
+    const entry = ensure(undated.partyId, undated.partyName);
+    entry.totalOpenAr = entry.totalOpenAr.plus(amount);
+  }
+
+  return [...byParty.values()]
+    .filter((entry) => entry.overdueTotal.gt(ZERO))
+    .sort(
+      (a, b) =>
+        b.overdueTotal.comparedTo(a.overdueTotal) ||
+        b.maxDaysOverdue - a.maxDaysOverdue ||
+        (a.partyName ?? '').localeCompare(b.partyName ?? '') ||
+        a.partyId.localeCompare(b.partyId),
+    )
+    .slice(0, cappedLimit)
+    .map((entry) => {
+      const sharePct = entry.totalOpenAr.gt(ZERO)
+        ? toFixedDecimal(entry.overdueTotal.div(entry.totalOpenAr).times(HUNDRED), 2)
+        : '0.00';
+      return {
+        partyId: entry.partyId,
+        partyName: entry.partyName,
+        totalOpenAr: canonical(entry.totalOpenAr),
+        overdueTotal: canonical(entry.overdueTotal),
+        overdueSharePct: sharePct,
+        maxDaysOverdue: entry.maxDaysOverdue,
+        overdueInvoiceCount: entry.overdueInvoiceCount,
+      };
+    });
+}
+
+export function buildTopUpcomingSupplierPayables(
+  apInvoices: readonly WorkingCapitalPayableInvoiceInput[],
+  apUndatedByParty: readonly PartyAmountInput[] = [],
+  limit = WORKING_CAPITAL_TOP_ACTION_MAX,
+  dueSoonWindowDays = WORKING_CAPITAL_UPCOMING_DUE_WINDOW_DAYS,
+): UpcomingSupplierPayableRow[] {
+  const cappedLimit = Math.max(1, Math.min(WORKING_CAPITAL_TOP_ACTION_MAX, Math.trunc(limit)));
+  const windowDays = Math.max(0, Math.trunc(dueSoonWindowDays));
+  const byParty = new Map<
+    string,
+    {
+      partyId: string;
+      partyName: string | null;
+      totalOpenAp: DecimalNum;
+      dueSoonAmount: DecimalNum;
+      overdueAmount: DecimalNum;
+      earliestDueDate: string | null;
+      minDaysUntilDue: number | null;
+      openInvoiceCount: number;
+      dueDateEstimated: boolean;
+    }
+  >();
+
+  const ensure = (partyId: string, partyName: string | null) => {
+    const existing = byParty.get(partyId);
+    if (existing) {
+      if (existing.partyName === null && partyName !== null) {
+        existing.partyName = sanitizePartyName(partyName);
+      }
+      return existing;
+    }
+    const created = {
+      partyId,
+      partyName: sanitizePartyName(partyName),
+      totalOpenAp: ZERO,
+      dueSoonAmount: ZERO,
+      overdueAmount: ZERO,
+      earliestDueDate: null as string | null,
+      minDaysUntilDue: null as number | null,
+      openInvoiceCount: 0,
+      dueDateEstimated: false,
+    };
+    byParty.set(partyId, created);
+    return created;
+  };
+
+  for (const inv of apInvoices) {
+    const amount = money(inv.amountDue);
+    if (amount.lte(ZERO)) continue;
+    const entry = ensure(inv.partyId, inv.partyName);
+    entry.totalOpenAp = entry.totalOpenAp.plus(amount);
+    entry.openInvoiceCount += 1;
+    if (inv.dueDate === null) continue;
+    const daysUntilDue = 0 - Math.trunc(inv.daysOverdue);
+    if (daysUntilDue < 0) {
+      entry.overdueAmount = entry.overdueAmount.plus(amount);
+    } else if (daysUntilDue <= windowDays) {
+      entry.dueSoonAmount = entry.dueSoonAmount.plus(amount);
+    }
+    if (entry.minDaysUntilDue === null || daysUntilDue < entry.minDaysUntilDue) {
+      entry.minDaysUntilDue = daysUntilDue;
+    }
+    if (inv.dueDate && (entry.earliestDueDate === null || inv.dueDate < entry.earliestDueDate)) {
+      entry.earliestDueDate = inv.dueDate;
+    }
+    if (inv.dueDateEstimated) {
+      entry.dueDateEstimated = true;
+    }
+  }
+
+  for (const undated of apUndatedByParty) {
+    const amount = money(undated.amount);
+    if (amount.lte(ZERO)) continue;
+    const entry = ensure(undated.partyId, undated.partyName);
+    entry.totalOpenAp = entry.totalOpenAp.plus(amount);
+  }
+
+  return [...byParty.values()]
+    .filter((entry) => entry.totalOpenAp.gt(ZERO))
+    .sort((a, b) => {
+      const aHasDue = a.minDaysUntilDue !== null ? 1 : 0;
+      const bHasDue = b.minDaysUntilDue !== null ? 1 : 0;
+      if (aHasDue !== bHasDue) return bHasDue - aHasDue;
+      if (a.minDaysUntilDue !== null && b.minDaysUntilDue !== null && a.minDaysUntilDue !== b.minDaysUntilDue) {
+        return a.minDaysUntilDue - b.minDaysUntilDue;
+      }
+      const byTotal = b.totalOpenAp.comparedTo(a.totalOpenAp);
+      if (byTotal !== 0) return byTotal;
+      return (
+        (a.partyName ?? '').localeCompare(b.partyName ?? '') ||
+        a.partyId.localeCompare(b.partyId)
+      );
+    })
+    .slice(0, cappedLimit)
+    .map((entry) => ({
+      partyId: entry.partyId,
+      partyName: entry.partyName,
+      totalOpenAp: canonical(entry.totalOpenAp),
+      dueSoonAmount: canonical(entry.dueSoonAmount),
+      overdueAmount: canonical(entry.overdueAmount),
+      earliestDueDate: entry.earliestDueDate,
+      daysUntilDue: entry.minDaysUntilDue,
+      openInvoiceCount: entry.openInvoiceCount,
+      dueDateEstimated: entry.dueDateEstimated,
+    }));
 }
 
 export function buildConcentrationMetric(
@@ -735,6 +989,7 @@ export function buildWorkingCapitalWorkbench(
   const ratios = computeWorkingCapitalRatios({
     closingAr: arBuilt.side.totalOpen,
     closingAp: apBuilt.side.totalOpen,
+    closingInventory: input.closingInventory ?? '0',
     periodRevenue: notStarted ? '0' : input.periodRevenue,
     periodCogs: notStarted ? '0' : input.periodCogs,
     periodPurchases: notStarted ? '0' : input.periodPurchases,
@@ -773,6 +1028,16 @@ export function buildWorkingCapitalWorkbench(
     input.customerCosting ?? [],
     input.watchlistLimit ?? WORKING_CAPITAL_WATCHLIST_MAX,
   );
+  const topSlowPayingCustomers = buildTopSlowPayingCustomers(
+    input.arInvoices,
+    input.arUndatedByParty ?? [],
+    WORKING_CAPITAL_TOP_ACTION_MAX,
+  );
+  const topUpcomingSupplierPayables = buildTopUpcomingSupplierPayables(
+    input.apInvoices,
+    input.apUndatedByParty ?? [],
+    WORKING_CAPITAL_TOP_ACTION_MAX,
+  );
 
   return {
     period: input.period,
@@ -796,6 +1061,261 @@ export function buildWorkingCapitalWorkbench(
     },
     watchlist: watchlistBuilt.rows,
     watchlistSummary: watchlistBuilt.summary,
+    topSlowPayingCustomers,
+    topUpcomingSupplierPayables,
     truncated: arBuilt.side.truncated || apBuilt.side.truncated || watchlistBuilt.summary.truncated,
   };
+}
+
+const EXECUTIVE_CSV_BOM = '\uFEFF';
+const EXECUTIVE_CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const EXECUTIVE_CSV_SAFE_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const EXECUTIVE_CSV_NEG_ZERO_RE = /^-0+(?:\.0+)?$/;
+const EXECUTIVE_CSV_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface WorkingCapitalExecutiveCsvLabels {
+  headers: {
+    section: string;
+    item: string;
+    amount: string;
+    daysOrShare: string;
+    statusOrDue: string;
+    currency: string;
+  };
+  sections: {
+    kpi: string;
+    slowPayers: string;
+    upcomingPayables: string;
+    metadata: string;
+  };
+  kpis: {
+    period: string;
+    asOf: string;
+    openAr: string;
+    openAp: string;
+    netArMinusAp: string;
+    closingInventory: string;
+    dsoDays: string;
+    dpoDays: string;
+    dioDays: string;
+    cccDays: string;
+    arOverdue: string;
+    apOverdue: string;
+  };
+  unnamedCustomer: string;
+  unnamedSupplier: string;
+  notAvailable: string;
+  cccWithInventoryNote: string;
+  cccServiceNote: string;
+  truncatedNote: string;
+  estimatedDueDatesNote: string;
+}
+
+const DEFAULT_EXECUTIVE_CSV_LABELS: WorkingCapitalExecutiveCsvLabels = {
+  headers: {
+    section: 'Section',
+    item: 'Metric / Party',
+    amount: 'Amount',
+    daysOrShare: 'Days / Share (%)',
+    statusOrDue: 'Due date / Notes',
+    currency: 'Currency',
+  },
+  sections: {
+    kpi: 'Executive KPIs',
+    slowPayers: 'Top-5 Slow-Paying Customers',
+    upcomingPayables: 'Top-5 Upcoming Supplier Payables',
+    metadata: 'Data Integrity',
+  },
+  kpis: {
+    period: 'Analysis period',
+    asOf: 'As-of date',
+    openAr: 'Open AR',
+    openAp: 'Open AP',
+    netArMinusAp: 'Net AR - AP',
+    closingInventory: 'Closing inventory',
+    dsoDays: 'DSO (days)',
+    dpoDays: 'DPO (days)',
+    dioDays: 'DIO (days)',
+    cccDays: 'Cash Conversion Cycle (CCC, days)',
+    arOverdue: 'AR overdue total',
+    apOverdue: 'AP overdue total',
+  },
+  unnamedCustomer: 'Unnamed customer',
+  unnamedSupplier: 'Unnamed supplier',
+  notAvailable: 'N/A',
+  cccWithInventoryNote: 'DIO + DSO - DPO',
+  cccServiceNote: 'DSO - DPO (service cycle)',
+  truncatedNote: 'Scan cap reached; totals may be partial.',
+  estimatedDueDatesNote: 'Some open payables use estimated due dates.',
+};
+
+/**
+ * Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r` raw or after leading spaces)
+ * and quotes RFC 4180 cells containing commas, quotes, or newlines.
+ */
+export function sanitizeExecutiveCsvCell(raw: string): string {
+  const needsEscape =
+    EXECUTIVE_CSV_FORMULA_PREFIX.test(raw) || EXECUTIVE_CSV_FORMULA_PREFIX.test(raw.trimStart());
+  const safe = needsEscape ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+function formatExecutiveCsvDecimal(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined) return '';
+  const trimmed = raw.trim();
+  if (trimmed === '') return '';
+  if (EXECUTIVE_CSV_SAFE_DECIMAL_RE.test(trimmed)) {
+    return EXECUTIVE_CSV_NEG_ZERO_RE.test(trimmed) ? trimmed.slice(1) : trimmed;
+  }
+  return sanitizeExecutiveCsvCell(raw);
+}
+
+function resolveExecutivePartyName(name: string | null | undefined, fallback: string): string {
+  const raw = name ?? '';
+  const trimmed = raw.trim();
+  if (!trimmed || EXECUTIVE_CSV_UUID_RE.test(trimmed)) return fallback;
+  if (EXECUTIVE_CSV_FORMULA_PREFIX.test(raw) || EXECUTIVE_CSV_FORMULA_PREFIX.test(trimmed)) {
+    return raw;
+  }
+  return trimmed;
+}
+
+/**
+ * Pure formula-safe UTF-8 BOM RFC 4180 executive/banker Working Capital CSV builder:
+ * includes KPI summary (Open AR/AP, Inventory, DSO, DPO, DIO, CCC), Top-5 Slow-Paying Customers,
+ * Top-5 Upcoming Supplier Payables, and explicit truncation / estimated-due-date disclosures.
+ */
+export function buildWorkingCapitalExecutiveCsv(
+  data: Pick<
+    WorkingCapitalWorkbench,
+    | 'period'
+    | 'from'
+    | 'flowTo'
+    | 'asOf'
+    | 'arAging'
+    | 'apAging'
+    | 'ratios'
+    | 'topSlowPayingCustomers'
+    | 'topUpcomingSupplierPayables'
+    | 'truncated'
+  >,
+  bookCurrency: string = 'VND',
+  labels: WorkingCapitalExecutiveCsvLabels = DEFAULT_EXECUTIVE_CSV_LABELS,
+): string {
+  const currency = bookCurrency.trim() || 'VND';
+  const lines: string[] = [
+    [
+      labels.headers.section,
+      labels.headers.item,
+      labels.headers.amount,
+      labels.headers.daysOrShare,
+      labels.headers.statusOrDue,
+      labels.headers.currency,
+    ]
+      .map(sanitizeExecutiveCsvCell)
+      .join(','),
+  ];
+
+  const pushRow = (
+    section: string,
+    item: string,
+    amount: string,
+    daysOrShare: string,
+    statusOrDue: string,
+    rowCurrency: string = currency,
+  ): void => {
+    lines.push(
+      [
+        sanitizeExecutiveCsvCell(section),
+        sanitizeExecutiveCsvCell(item),
+        formatExecutiveCsvDecimal(amount),
+        formatExecutiveCsvDecimal(daysOrShare),
+        sanitizeExecutiveCsvCell(statusOrDue),
+        sanitizeExecutiveCsvCell(rowCurrency),
+      ].join(','),
+    );
+  };
+
+  pushRow(labels.sections.kpi, labels.kpis.period, '', String(data.ratios.periodDays), `${data.period} (${data.from}..${data.flowTo})`, '');
+  pushRow(labels.sections.kpi, labels.kpis.asOf, '', '', data.asOf, '');
+  pushRow(labels.sections.kpi, labels.kpis.openAr, data.ratios.closingAr, '', `${data.arAging.openPartyCount}`, currency);
+  pushRow(labels.sections.kpi, labels.kpis.openAp, data.ratios.closingAp, '', `${data.apAging.openPartyCount}`, currency);
+  pushRow(labels.sections.kpi, labels.kpis.netArMinusAp, data.ratios.netArMinusAp, '', '', currency);
+  pushRow(labels.sections.kpi, labels.kpis.closingInventory, data.ratios.closingInventory, '', '', currency);
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dsoDays,
+    data.ratios.periodRevenue,
+    data.ratios.dsoDays ?? '',
+    data.ratios.dsoDays === null ? labels.notAvailable : '',
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dpoDays,
+    data.ratios.dpoDenominator,
+    data.ratios.dpoDays ?? '',
+    data.ratios.dpoDays === null ? labels.notAvailable : data.ratios.dpoDenominatorSource,
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dioDays,
+    data.ratios.periodCogs,
+    data.ratios.dioDays ?? '',
+    data.ratios.dioDays === null ? labels.notAvailable : '',
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.cccDays,
+    '',
+    data.ratios.cashConversionCycleDays ?? '',
+    data.ratios.cashConversionCycleDays === null
+      ? labels.notAvailable
+      : data.ratios.cccIncludesInventory
+        ? labels.cccWithInventoryNote
+        : labels.cccServiceNote,
+    '',
+  );
+  pushRow(labels.sections.kpi, labels.kpis.arOverdue, data.arAging.overdueTotal, data.arAging.overdueSharePct, '', currency);
+  pushRow(labels.sections.kpi, labels.kpis.apOverdue, data.apAging.overdueTotal, data.apAging.overdueSharePct, '', currency);
+
+  for (const row of data.topSlowPayingCustomers) {
+    pushRow(
+      labels.sections.slowPayers,
+      resolveExecutivePartyName(row.partyName, labels.unnamedCustomer),
+      row.overdueTotal,
+      row.overdueSharePct,
+      `${row.maxDaysOverdue}d (${row.overdueInvoiceCount})`,
+      currency,
+    );
+  }
+
+  for (const row of data.topUpcomingSupplierPayables) {
+    const dueNote =
+      row.earliestDueDate !== null
+        ? `${row.earliestDueDate} (${row.daysUntilDue ?? 0}d)`
+        : labels.notAvailable;
+    pushRow(
+      labels.sections.upcomingPayables,
+      resolveExecutivePartyName(row.partyName, labels.unnamedSupplier),
+      row.totalOpenAp,
+      row.daysUntilDue !== null ? String(row.daysUntilDue) : '',
+      dueNote,
+      currency,
+    );
+  }
+
+  if (data.truncated || data.arAging.truncated || data.apAging.truncated) {
+    pushRow(labels.sections.metadata, labels.sections.metadata, '', '', labels.truncatedNote, '');
+  }
+  if (data.arAging.estimatedDueDates || data.apAging.estimatedDueDates) {
+    pushRow(labels.sections.metadata, labels.sections.metadata, '', '', labels.estimatedDueDatesNote, '');
+  }
+
+  return `${EXECUTIVE_CSV_BOM}${lines.join('\r\n')}`;
 }

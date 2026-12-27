@@ -10,6 +10,9 @@ import {
   QUOTE_PRESET_NAME_MAX,
   QUOTE_PRESET_PAGE_SIZE,
   QUOTE_UNIT_MAX,
+  REORDER_CYCLE_MAX_DAYS,
+  REORDER_CYCLE_MIN_DAYS,
+  REORDER_CYCLE_PRESETS,
   type QuotePreset,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
@@ -222,6 +225,7 @@ export function QuotePresetsDialog({
   const [unit, setUnit] = useState('');
   const [unitPrice, setUnitPrice] = useState('');
   const [vatRate, setVatRate] = useState(defaultVat);
+  const [reorderCycleDays, setReorderCycleDays] = useState('');
   const [validationError, setValidationError] = useState(false);
   const [pendingArchiveIds, setPendingArchiveIds] = useState<Record<string, boolean>>({});
 
@@ -239,6 +243,7 @@ export function QuotePresetsDialog({
     setUnit('');
     setUnitPrice('');
     setVatRate(defaultVat);
+    setReorderCycleDays('');
     setValidationError(false);
   };
 
@@ -249,6 +254,7 @@ export function QuotePresetsDialog({
     setUnit('');
     setUnitPrice('');
     setVatRate(defaultVat);
+    setReorderCycleDays('');
     setValidationError(false);
     setFormOpen(true);
   };
@@ -260,24 +266,27 @@ export function QuotePresetsDialog({
     setUnit(preset.unit ?? '');
     setUnitPrice(preset.unitPrice);
     setVatRate(preset.vatRate);
+    setReorderCycleDays(preset.reorderCycleDays != null ? String(preset.reorderCycleDays) : '');
     setValidationError(false);
     setFormOpen(true);
   };
 
   const createPreset = useMutation({
-    mutationFn: (input: { name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }) =>
+    mutationFn: (input: { name: string; description: string; unit: string | null; unitPrice: string; vatRate: string; reorderCycleDays: number | null }) =>
       client.crm.quotes.presets.create(input),
     onSuccess: () => {
       refreshPresets();
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.lifecycle.dueList.key() });
       resetForm();
     },
   });
 
   const updatePreset = useMutation({
-    mutationFn: (input: { presetId: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }) =>
+    mutationFn: (input: { presetId: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string; reorderCycleDays: number | null }) =>
       client.crm.quotes.presets.update(input),
     onSuccess: () => {
       refreshPresets();
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.lifecycle.dueList.key() });
       resetForm();
     },
   });
@@ -331,6 +340,16 @@ export function QuotePresetsDialog({
     e.stopPropagation();
     const cleanName = name.trim();
     const cleanDesc = description.trim();
+    const cycleTrimmed = reorderCycleDays.trim();
+    let parsedCycle: number | null = null;
+    if (cycleTrimmed !== '') {
+      const n = Number(cycleTrimmed);
+      if (!Number.isInteger(n) || n < REORDER_CYCLE_MIN_DAYS || n > REORDER_CYCLE_MAX_DAYS) {
+        setValidationError(true);
+        return;
+      }
+      parsedCycle = n;
+    }
     if (!cleanName || !cleanDesc || !isPositiveDecimal(unitPrice)) {
       setValidationError(true);
       return;
@@ -342,6 +361,7 @@ export function QuotePresetsDialog({
       unit: unit.trim() || null,
       unitPrice: normalizeDecimalInput(unitPrice),
       vatRate,
+      reorderCycleDays: parsedCycle,
     };
     if (editingId) {
       updatePreset.mutate({ presetId: editingId, ...payload });
@@ -439,6 +459,57 @@ export function QuotePresetsDialog({
                     </NativeSelect>
                   )}
                 </Field>
+                <Field label={t('reorderCycleLabel')} className="sm:col-span-2">
+                  {(c) => (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {REORDER_CYCLE_PRESETS.map((days) => {
+                          const selected = reorderCycleDays === String(days);
+                          return (
+                            <Button
+                              key={days}
+                              type="button"
+                              size="xs"
+                              variant={selected ? 'default' : 'outline'}
+                              className="min-h-11 md:min-h-8"
+                              aria-pressed={selected}
+                              data-testid={`quote-preset-reorder-chip-${days}`}
+                              onClick={() => setReorderCycleDays(selected ? '' : String(days))}
+                            >
+                              {t('reorderCycleChip', { days: String(days) })}
+                            </Button>
+                          );
+                        })}
+                        {reorderCycleDays !== '' && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            className="min-h-11 md:min-h-8"
+                            onClick={() => setReorderCycleDays('')}
+                            data-testid="quote-preset-reorder-clear"
+                          >
+                            {t('reorderCycleClear')}
+                          </Button>
+                        )}
+                      </div>
+                      <Input
+                        {...c}
+                        className="min-h-11 md:min-h-8"
+                        inputMode="numeric"
+                        maxLength={3}
+                        placeholder={t('reorderCyclePlaceholder', {
+                          min: String(REORDER_CYCLE_MIN_DAYS),
+                          max: String(REORDER_CYCLE_MAX_DAYS),
+                        })}
+                        value={reorderCycleDays}
+                        onChange={(e) => setReorderCycleDays(e.target.value.replace(/\D/g, ''))}
+                        data-testid="quote-preset-reorder-input"
+                      />
+                      <p className="text-xs text-muted-foreground">{t('reorderCycleHint')}</p>
+                    </div>
+                  )}
+                </Field>
               </div>
               {validationError && <ErrorText>{t('invalidForm')}</ErrorText>}
               <div className="flex flex-wrap gap-2">
@@ -477,6 +548,11 @@ export function QuotePresetsDialog({
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-medium text-foreground">{preset.name}</span>
+                        {preset.reorderCycleDays != null && (
+                          <Badge variant="outline" data-testid="quote-preset-reorder-badge">
+                            {t('reorderCycleBadge', { days: String(preset.reorderCycleDays) })}
+                          </Badge>
+                        )}
                         {!preset.active && <Badge variant="secondary">{t('archivedBadge')}</Badge>}
                       </div>
                       <p className="break-words text-xs text-muted-foreground">{preset.description}</p>

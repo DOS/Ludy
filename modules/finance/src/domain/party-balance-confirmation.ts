@@ -3,11 +3,14 @@
 // All money arithmetic uses decimal.js via @ludy/l10n-vn; nothing here touches the database.
 import { Decimal } from '@ludy/l10n-vn';
 import type {
+  AccountingRegime,
+  LocalizationPack,
   PartyBalanceConfirmationAccount,
   PartyBalanceConfirmationOpenInvoice,
   PartyBalanceConfirmationRole,
   PartyBalanceConfirmationSignatureBlock,
 } from '@ludy/kernel-contract';
+import { accountFor, isInternationalRegime } from './account-map.ts';
 import { allocatePayable, type PayableDocument } from './cash-forecast.ts';
 import { canonical } from './money.ts';
 import { PAYMENT_TERMS_DAYS, allocateReceivable } from './payment-reminder.ts';
@@ -152,12 +155,35 @@ function formatVnDate(isoDate: string): string {
   return `${d}/${m}/${y}`;
 }
 
+export function resolveDisplayAccountCode(
+  accountCode: PartyBalanceConfirmationAccount,
+  options?: {
+    localizationPack?: LocalizationPack | undefined;
+    regime?: AccountingRegime | undefined;
+  },
+): string {
+  const role = accountCode === '131' ? 'accounts_receivable' : 'accounts_payable';
+  // Explicit books regime always takes precedence so a Global org still on TT133/TT99 books
+  // displays the actual queried ledger code (131/331) rather than 1100/2000.
+  if (options?.regime !== undefined) {
+    return isInternationalRegime(options.regime) ? accountFor(options.regime, role) : accountCode;
+  }
+  if (options?.localizationPack === 'global') {
+    return accountFor('us_gaap', role);
+  }
+  return accountCode;
+}
+
 export function buildConfirmationWording(input: {
   accountCode: PartyBalanceConfirmationAccount;
   fromDate: string;
   asOfDate: string;
   entityName: string;
   partyName: string;
+  localizationPack?: LocalizationPack | undefined;
+  regime?: AccountingRegime | undefined;
+  displayAccountCode?: string | undefined;
+  locale?: 'vi' | 'en' | undefined;
 }): {
   signatures: {
     entitySide: PartyBalanceConfirmationSignatureBlock;
@@ -170,6 +196,48 @@ export function buildConfirmationWording(input: {
     practiceNote: string;
   };
 } {
+  const isIntlRegime = input.regime !== undefined && isInternationalRegime(input.regime);
+  const isGlobal = input.localizationPack === 'global' || isIntlRegime;
+  const useEnglish = isGlobal || input.locale === 'en';
+  const resolvedAccountCode =
+    input.displayAccountCode ??
+    resolveDisplayAccountCode(input.accountCode, {
+      localizationPack: input.localizationPack,
+      regime: input.regime,
+    });
+
+  if (useEnglish) {
+    return {
+      signatures: {
+        entitySide: {
+          title: 'ISSUING ENTITY',
+          partyName: input.entityName,
+          roleLabel: 'Authorized Representative / Controller (Signature, printed name, and title)',
+        },
+        counterpartySide: {
+          title: input.accountCode === '131' ? 'CUSTOMER CONFIRMATION' : 'SUPPLIER CONFIRMATION',
+          partyName: input.partyName,
+          roleLabel:
+            input.accountCode === '131'
+              ? 'Authorized Customer Representative (Signature, printed name, and title)'
+              : 'Authorized Supplier Representative (Signature, printed name, and title)',
+        },
+      },
+      wording: {
+        title:
+          input.accountCode === '131'
+            ? 'ACCOUNTS RECEIVABLE BALANCE CONFIRMATION'
+            : 'ACCOUNTS PAYABLE BALANCE CONFIRMATION',
+        subtitle: `Confirmation period: ${input.fromDate} to ${input.asOfDate} (Account ${resolvedAccountCode})`,
+        confirmationStatement:
+          'Please review the period activity and closing balance shown above. If these figures agree with your records, please confirm below. If there is any discrepancy, please provide details within 5 business days of receiving this confirmation letter.',
+        practiceNote: isGlobal
+          ? 'Note: Standard balance confirmation format for periodic closing and audit reconciliation. Figures are compiled directly from ledger entries as of the confirmation date.'
+          : 'Note: Standard commercial balance confirmation format for periodic closing, audit, and reconciliation. Adjust to match specific auditor or internal policy templates if required.',
+      },
+    };
+  }
+
   return {
     signatures: {
       entitySide: {
@@ -188,7 +256,7 @@ export function buildConfirmationWording(input: {
     },
     wording: {
       title: 'BIÊN BẢN ĐỐI CHIẾU CÔNG NỢ',
-      subtitle: `Kỳ đối chiếu: từ ngày ${formatVnDate(input.fromDate)} đến hết ngày ${formatVnDate(input.asOfDate)} (Tài khoản ${input.accountCode})`,
+      subtitle: `Kỳ đối chiếu: từ ngày ${formatVnDate(input.fromDate)} đến hết ngày ${formatVnDate(input.asOfDate)} (Tài khoản ${resolvedAccountCode})`,
       confirmationStatement:
         'Hai bên cùng thống nhất số liệu công nợ phát sinh trong kỳ và số dư công nợ đến hết ngày đối chiếu nêu trên. Nếu có chênh lệch, đề nghị Quý đối tác ghi chú rõ và gửi lại trong vòng 05 ngày làm việc kể từ ngày nhận được biên bản này.',
       practiceNote:

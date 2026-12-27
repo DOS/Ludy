@@ -169,11 +169,28 @@ export function buildSandboxVirtualAccountPayload(params: {
 
 /**
  * Builds the org-scoped inbound payment collection webhook endpoint URL
- * matching `POST /api/payment-collection/:provider/webhook/:orgId` in apps/kernel/src/http.ts.
+ * matching `POST /api/payment-collection/:provider/webhook/:orgId` (offline sandbox dev/tests).
  */
 export function collectionWebhookUrl(origin: string, provider: PaymentCollectionProviderKey, orgId: string): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   return `${cleanOrigin}/api/payment-collection/${provider}/webhook/${orgId}`;
+}
+
+/**
+ * Builds the live per-connection inbound payment collection webhook endpoint URL
+ * matching `POST /api/payment-collection/:provider/webhook/:hookKey` (ADR-0025).
+ */
+export function collectionLiveWebhookUrl(origin: string, provider: PaymentCollectionProviderKey, hookKey: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}/api/payment-collection/${provider}/webhook/${hookKey}`;
+}
+
+export function isIntentDispatchQueued(intent: Pick<PaymentCollectionIntentView, 'dispatchStatus'> | null | undefined): boolean {
+  return intent?.dispatchStatus === 'queued';
+}
+
+export function isVaDispatchQueued(va: Pick<VirtualAccountAssignmentView, 'dispatchStatus'> | null | undefined): boolean {
+  return va?.dispatchStatus === 'queued';
 }
 
 export interface InvoiceCollectionSummary {
@@ -295,7 +312,7 @@ export function buildReminderCollectionSnippet(params: {
   locale: 'vi' | 'en';
   paymentUrl?: string | null;
   paymentProvider?: PaymentCollectionProviderKey | null;
-  va?: Pick<VirtualAccountAssignmentView, 'provider' | 'bankCode' | 'accountNumber' | 'accountName'> | null;
+  va?: Pick<VirtualAccountAssignmentView, 'provider' | 'bankCode' | 'accountNumber' | 'accountName' | 'dispatchStatus'> | null;
 }): string {
   const parts: string[] = [];
   if (params.paymentUrl && params.paymentProvider === 'tingee') {
@@ -305,7 +322,13 @@ export function buildReminderCollectionSnippet(params: {
         : `Quick payment link (QR/Tingee): ${params.paymentUrl}`,
     );
   }
-  if (params.va && params.va.provider === 'tingee') {
+  if (
+    params.va &&
+    params.va.provider === 'tingee' &&
+    params.va.dispatchStatus !== 'queued' &&
+    params.va.dispatchStatus !== 'failed' &&
+    !params.va.accountNumber.startsWith('PENDING-')
+  ) {
     parts.push(
       params.locale === 'vi'
         ? `Hoặc chuyển khoản vào tài khoản định danh (VA): ${params.va.bankCode} - ${params.va.accountNumber} (${params.va.accountName}).`

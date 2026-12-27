@@ -852,6 +852,9 @@ export const whatsappTemplateSend = defineCommand({
       if (order.status === 'cancelled') {
         throw new DomainError('WHATSAPP_TARGET_CANCELLED', 409, 'Không thể gửi thông báo WhatsApp cho đơn hàng đã hủy');
       }
+      if (order.status !== 'confirmed') {
+        throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng chưa được xác nhận nên chưa thể gửi thông báo WhatsApp');
+      }
       if (input.noticeType === 'payment_receipt') {
         // Payment receipts require verified recorded payment in Accounting; never fabricate a receipt from an unpaid order.
         let settlement: SalesOrderSettlement | null = null;
@@ -1121,7 +1124,7 @@ export const whatsappTemplateSendRead = defineQuery({
       if (!row.booking_status || row.booking_status === 'cancelled') return null;
       if (!row.booking_starts_at || new Date(row.booking_starts_at).getTime() <= Date.now()) return null;
     }
-    if (row.order_id && (!row.order_status || row.order_status === 'cancelled')) return null;
+    if (row.order_id && row.order_status !== 'confirmed') return null;
     if (row.notice_type === 'payment_receipt' && (!row.receipt_amount_vnd || !row.receipt_date)) return null;
 
     const party = await resolveCanonicalParty(ctx, row.party_id);

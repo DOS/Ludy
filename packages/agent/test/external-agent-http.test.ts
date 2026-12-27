@@ -17,6 +17,7 @@ import {
   buildClientAssertionJwt,
   createExternalAgentHttpClient,
   parseExternalAgentEnv,
+  parseExternalAgentStreamEvent,
   withAiScope,
   type AiCall,
   type AiMeter,
@@ -429,6 +430,10 @@ describe('createExternalAgentHttpClient', () => {
       const headers = new Headers(init?.headers);
       expect(headers.get('idempotency-key')).toBe('msg-123');
       expect(headers.get('authorization')).toBe('Bearer tok-sse');
+      expect(JSON.parse(String(init?.body ?? ''))).toEqual({
+        type: 'user.message',
+        content: [{ type: 'text', text: 'Hello Vy' }],
+      });
       return sseResponse([
         ': keepalive\n\n',
         'event: session.status_running\ndata: {"session_id":"sess-1","run_id":"run-1"}\n\n',
@@ -806,5 +811,184 @@ describe('createExternalAgentHttpClient', () => {
     expect(err.retryable).toBe(false);
     const streamErr = new ExternalAgentStreamError('BAD', 'bad stream');
     expect(streamErr.code).toBe('BAD');
+  });
+
+  it('matches real DOS.AI App Chat API wire contract (#12851) across createSession, sendMessage, SSE, listEvents, session.error, and readHttpError', async () => {
+    const { privateKey } = makeEcKeyPair();
+    const seenBodies: Record<string, unknown> = {};
+
+    const client = createExternalAgentHttpClient(
+      {
+        gatewayUrl: 'https://gateway.example.test',
+        clientId: 'c1',
+        keyId: 'k1',
+        privateKeyPem: privateKey,
+      },
+      {
+        fetch: async (input, init) => {
+          const url = String(input);
+          if (url.endsWith('/v1/apps/oauth/token')) {
+            return new Response(JSON.stringify({ access_token: 'tok-dosai', expires_in: 300 }), { status: 200 });
+          }
+          if (url.endsWith('/v1/apps/agents/vy/sessions')) {
+            seenBodies.createSession = JSON.parse(String(init?.body ?? ''));
+            return new Response(JSON.stringify({ type: 'session', id: 'ses_dosai_1', agent_id: 'vy' }), { status: 201 });
+          }
+          if (url.endsWith('/v1/apps/agents/vy/sessions/ses_dosai_1/messages')) {
+            seenBodies.sendMessage = JSON.parse(String(init?.body ?? ''));
+            return sseResponse([
+              'event: session.status_running\ndata: {"type":"session.status_running","run_id":"run_42"}\n\n',
+              'event: agent.message_delta\ndata: {"type":"agent.message_delta","delta":"Xin "}\n\n',
+              'event: agent.message\ndata: {"type":"agent.message","content":[{"type":"text","text":"Xin \u202Echao"},{"type":"text","text":""},{"type":"text","text":"hom nay"}],"run_id":"run_42"}\n\n',
+              'event: session.error\ndata: {"type":"session.error","error":{"type":"agent_error"}}\n\n',
+              'event: session.status_idle\ndata: {"type":"session.status_idle","run_id":"run_42"}\n\n',
+            ]);
+          }
+          if (url.endsWith('/v1/apps/agents/vy/sessions/ses_dosai_1/events')) {
+            return new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    type: 'user.message',
+                    content: [{ type: 'text', text: 'Chao \u202EVy' }],
+                    created_at: '2026-12-25T08:00:00Z',
+                  },
+                  {
+                    type: 'agent.message',
+                    content: [
+                      { type: 'text', text: 'Chao ban' },
+                      { type: 'text', text: 'Toi co the giup gi?' },
+                    ],
+                    created_at: '2026-12-25T08:00:02Z',
+                  },
+                ],
+                truncated: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.endsWith('/v1/apps/agents/bad-agent/sessions')) {
+            return new Response(
+              JSON.stringify({ type: 'error', error: { type: 'invalid_request_error' } }),
+              { status: 400, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        },
+      },
+    );
+
+    // 1. createSession sends {} even when title and metadata are passed, and parses { type: 'session', id, agent_id }.
+    const session = await client.createSession({
+      agentId: 'vy',
+      scope: { grantId: 'g1' },
+      title: 'Local thread title',
+      metadata: { org: 'org-1' },
+    });
+    expect(seenBodies.createSession).toEqual({});
+    expect(session).toEqual({
+      sessionId: 'ses_dosai_1',
+      agentId: 'vy',
+      status: 'active',
+    });
+
+    // 2-4, 6. sendMessage sends { type: 'user.message', content: [{ type: 'text', text }] } and parses SSE frames without session_id/message_id, content-part arrays, and nested session.error.
+    const events: ExternalAgentStreamEvent[] = [];
+    await withAiScope({ orgId: 'org-1', meter: UNMETERED }, async () => {
+      for await (const ev of client.sendMessage({
+        agentId: 'vy',
+        sessionId: 'ses_dosai_1',
+        scope: { grantId: 'g1' },
+        text: 'Xin chao Vy',
+        idempotencyKey: 'dosai-msg-1',
+      })) {
+        events.push(ev);
+      }
+    });
+    expect(seenBodies.sendMessage).toEqual({
+      type: 'user.message',
+      content: [{ type: 'text', text: 'Xin chao Vy' }],
+    });
+    expect(events).toEqual([
+      { type: 'session.status_running', sessionId: 'ses_dosai_1', runId: 'run_42' },
+      { type: 'agent.message_delta', sessionId: 'ses_dosai_1', delta: 'Xin ' },
+      {
+        type: 'agent.message',
+        sessionId: 'ses_dosai_1',
+        messageId: 'msg_run_42_3',
+        role: 'assistant',
+        text: 'Xin chao\n\nhom nay',
+        runId: 'run_42',
+      },
+      {
+        type: 'session.error',
+        sessionId: 'ses_dosai_1',
+        code: 'agent_error',
+        message: 'agent_error',
+      },
+      { type: 'session.status_idle', sessionId: 'ses_dosai_1', runId: 'run_42' },
+    ]);
+
+    // 5. listEvents reads { data: [...], truncated: false } with user.message and agent.message content arrays and deterministic hist_<idx> ids.
+    const page = await client.listEvents({ agentId: 'vy', sessionId: 'ses_dosai_1', scope: { grantId: 'g1' } });
+    expect(page).toEqual({
+      events: [
+        {
+          type: 'agent.message',
+          sessionId: 'ses_dosai_1',
+          messageId: 'hist_0',
+          role: 'user',
+          text: 'Chao Vy',
+          createdAt: '2026-12-25T08:00:00Z',
+        },
+        {
+          type: 'agent.message',
+          sessionId: 'ses_dosai_1',
+          messageId: 'hist_1',
+          role: 'assistant',
+          text: 'Chao ban\n\nToi co the giup gi?',
+          createdAt: '2026-12-25T08:00:02Z',
+        },
+      ],
+      nextCursor: null,
+    });
+
+    // 7. readHttpError extracts nested error.type into errorCode.
+    await expect(client.createSession({ agentId: 'bad-agent', scope: { grantId: 'g1' } })).rejects.toMatchObject({
+      name: 'ExternalAgentHttpError',
+      status: 400,
+      errorCode: 'invalid_request_error',
+    });
+
+    // Standalone parseExternalAgentStreamEvent still enforces required session_id and message_id when no fallbacks are given.
+    expect(() => parseExternalAgentStreamEvent({ type: 'session.status_running' })).toThrow(ExternalAgentStreamError);
+    expect(() =>
+      parseExternalAgentStreamEvent({ type: 'agent.message', session_id: 's1', content: [{ type: 'text', text: 'hi' }] }),
+    ).toThrow(ExternalAgentStreamError);
+    // Empty text content part is accepted as '', while array without any text part is rejected.
+    expect(
+      parseExternalAgentStreamEvent(
+        { type: 'agent.message', content: [{ type: 'text', text: '' }] },
+        undefined,
+        undefined,
+        's1',
+        'm1',
+      ),
+    ).toEqual({
+      type: 'agent.message',
+      sessionId: 's1',
+      messageId: 'm1',
+      role: 'assistant',
+      text: '',
+    });
+    expect(() =>
+      parseExternalAgentStreamEvent(
+        { type: 'agent.message', content: [{ type: 'image', url: 'https://example.test/a.png' }] },
+        undefined,
+        undefined,
+        's1',
+        'm1',
+      ),
+    ).toThrow(ExternalAgentStreamError);
   });
 });

@@ -824,4 +824,155 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     );
     expect(Number(leftTplDocs.rows[0]?.count ?? '0')).toBe(0);
   }, 60_000);
+
+  it('sign.template.list reports exact per-signer health counts and child document inspection flags (#12408)', async () => {
+    const o = await setupOrg();
+    const pdf1 = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Health Doc 1']]), 'health1.pdf');
+    const pdf2 = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Health Doc 2']]), 'health2.pdf');
+    const badPdf = await ingestPdfBytes(o.member, o.orgId, new TextEncoder().encode('%PDF-1.4\ncorrupted-bytes'), 'bad.pdf');
+
+    const tpl = await rt.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Mau kiem tra suc khoe', sourceFileId: pdf1.fileId },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    await runSignPdfInspectJob(
+      { workerDb, runtime: workerRt, store, extract: realExtractClient },
+      { orgId: o.orgId, targetKind: 'template', templateId: tpl.templateId },
+    );
+
+    // 2 signers (r1, r2), 1 field-less approver (r3), 1 cc (r4)
+    await rt.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Ben A', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: false },
+          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Ben B', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false },
+          { roleKey: 'r3', signerRole: 'approver', roleLabel: 'Giam doc duyet', routingOrder: 3, deliveryMode: 'link', requireEmailOtp: false },
+          { roleKey: 'r4', signerRole: 'cc', roleLabel: 'Ke toan CC', routingOrder: 4, deliveryMode: 'link', requireEmailOtp: false },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+
+    // r1 has only an optional signature (required: false); r2 has 0 fields; r3/r4 have 0 fields.
+    await rt.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [
+          { roleKey: 'r1', docIndex: 1, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: false },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+
+    type HealthListItem = {
+      id: string;
+      signerRoleCount?: number;
+      signerRolesWithoutFields?: number;
+      signerRolesWithoutSignature?: number;
+      anyDocumentInspectFailed?: boolean;
+      anyDocumentInspectPending?: boolean;
+    };
+
+    const list1 = await rt.query<{ items: HealthListItem[] }>(
+      'sign.template.list',
+      {},
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const row1 = list1.items.find((i) => i.id === tpl.templateId)!;
+    expect(row1.signerRoleCount).toBe(2);
+    expect(row1.signerRolesWithoutFields).toBe(1);
+    expect(row1.signerRolesWithoutSignature).toBe(2);
+    expect(row1.anyDocumentInspectFailed).toBe(false);
+    expect(row1.anyDocumentInspectPending).toBe(false);
+
+    // Give r1 a required signature and r2 a required stamp; approver + CC stay field-less.
+    await rt.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [
+          { roleKey: 'r1', docIndex: 1, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+          { roleKey: 'r2', docIndex: 1, fieldType: 'stamp', pageNumber: 1, xNorm: 0.5, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+
+    // Add a pending child doc -> anyDocumentInspectPending becomes true.
+    const pendingDoc = await rt.execute<{ documentId: string }>(
+      'sign.template.document.add',
+      { templateId: tpl.templateId, sourceFileId: pdf2.fileId, title: 'Phu luc cho duyet' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const list2 = await rt.query<{ items: HealthListItem[] }>(
+      'sign.template.list',
+      {},
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const row2 = list2.items.find((i) => i.id === tpl.templateId)!;
+    expect(row2.signerRoleCount).toBe(2);
+    expect(row2.signerRolesWithoutFields).toBe(0);
+    expect(row2.signerRolesWithoutSignature).toBe(0);
+    expect(row2.anyDocumentInspectPending).toBe(true);
+    expect(row2.anyDocumentInspectFailed).toBe(false);
+
+    // Pass doc 2, add corrupted doc 3 and run inspect -> anyDocumentInspectFailed becomes true.
+    await runSignPdfInspectJob(
+      { workerDb, runtime: workerRt, store, extract: realExtractClient },
+      { orgId: o.orgId, targetKind: 'template_document', templateId: tpl.templateId, documentId: pendingDoc.documentId },
+    );
+    const badDoc = await rt.execute<{ documentId: string }>(
+      'sign.template.document.add',
+      { templateId: tpl.templateId, sourceFileId: badPdf.fileId, title: 'Phu luc loi' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    await runSignPdfInspectJob(
+      { workerDb, runtime: workerRt, store, extract: realExtractClient },
+      { orgId: o.orgId, targetKind: 'template_document', templateId: tpl.templateId, documentId: badDoc.documentId },
+    );
+    const list3 = await rt.query<{ items: HealthListItem[] }>(
+      'sign.template.list',
+      {},
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const row3 = list3.items.find((i) => i.id === tpl.templateId)!;
+    expect(row3.anyDocumentInspectPending).toBe(false);
+    expect(row3.anyDocumentInspectFailed).toBe(true);
+
+    // Approver-only template with 0 fields reports 0 signers and 0 missing fields/signatures.
+    const approverOnlyTpl = await rt.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Mau chi phe duyet', sourceFileId: pdf1.fileId },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    await runSignPdfInspectJob(
+      { workerDb, runtime: workerRt, store, extract: realExtractClient },
+      { orgId: o.orgId, targetKind: 'template', templateId: approverOnlyTpl.templateId },
+    );
+    await rt.execute(
+      'sign.template.roles_set',
+      {
+        templateId: approverOnlyTpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'approver', roleLabel: 'Ke toan truong', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: false },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const list4 = await rt.query<{ items: HealthListItem[] }>(
+      'sign.template.list',
+      {},
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const row4 = list4.items.find((i) => i.id === approverOnlyTpl.templateId)!;
+    expect(row4.signerRoleCount).toBe(0);
+    expect(row4.signerRolesWithoutFields).toBe(0);
+    expect(row4.signerRolesWithoutSignature).toBe(0);
+    expect(row4.anyDocumentInspectFailed).toBe(false);
+    expect(row4.anyDocumentInspectPending).toBe(false);
+  }, 60_000);
 });

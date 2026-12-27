@@ -34,6 +34,10 @@ export interface ConsentViewState {
   suggestedEventId?: string | null;
   /** Optional event preselected when launched from Home's upcoming list (still requires explicit consent). */
   preselectedEventId?: string | null;
+  /** Optional detected active-call PID preselected when launched from a detected-meeting quick-start (#12818). */
+  preselectedPid?: number | null;
+  /** Optional sanitized detected call label for banner feedback in Consent (#12818). */
+  detectedMeetingLabel?: string | null;
   /** Set when the server refused the chosen event: the drop-down goes back to none. */
   clearEventSelection?: boolean;
   /** Optional active projects and recently linked customers (#8723). */
@@ -765,6 +769,7 @@ export function bootConsentUi(): () => void {
 
   const heading = doc.getElementById('heading');
   const form = doc.getElementById('consent-form') as HTMLFormElement | null;
+  const detectedCallBanner = doc.getElementById('detected-call-banner');
   const windowSelect = doc.getElementById('window-select') as HTMLSelectElement | null;
   const agendaWrap = doc.getElementById('agenda-wrap');
   const agendaSelect = doc.getElementById('agenda-select') as HTMLSelectElement | null;
@@ -865,6 +870,7 @@ export function bootConsentUi(): () => void {
   let noticeLang: 'vi' | 'en' = 'vi';
   let lastAudioSource = '';
   let appliedPreselectId: string | null = null;
+  let appliedPreselectedPid: number | null = null;
   let lastAutoFilledTitle: string | null = null;
   let summaryTemplateUserChanged = false;
   let submitting = false;
@@ -1281,6 +1287,16 @@ export function bootConsentUi(): () => void {
       preselectRead.ok && preselectRead.present && typeof preselectRead.value === 'string'
         ? preselectRead.value
         : null;
+    const preselectedPidRead = readOwnSafe(state, 'preselectedPid');
+    const preselectedPid =
+      preselectedPidRead.ok && preselectedPidRead.present && isValidPid(preselectedPidRead.value)
+        ? preselectedPidRead.value
+        : null;
+    const detectedLabelRead = readOwnSafe(state, 'detectedMeetingLabel');
+    const detectedMeetingLabel =
+      detectedLabelRead.ok && detectedLabelRead.present && typeof detectedLabelRead.value === 'string'
+        ? cleanSingleLine(detectedLabelRead.value, CONSENT_TITLE_MAX_CHARS) || null
+        : null;
     const summaryTemplateRead = readOwnSafe(state, 'summaryTemplate');
     const stateSummaryTemplate = normalizeSummaryTemplate(
       summaryTemplateRead.ok && summaryTemplateRead.present ? summaryTemplateRead.value : undefined,
@@ -1308,6 +1324,7 @@ export function bootConsentUi(): () => void {
     if (clearEventSelection) {
       answeredSuggestions.clear();
       appliedPreselectId = null;
+      appliedPreselectedPid = null;
       lastAutoFilledTitle = null;
       copySeq += 1;
       copying = false;
@@ -1337,13 +1354,18 @@ export function bootConsentUi(): () => void {
       const rawTitle = titleRead.present && typeof titleRead.value === 'string' ? titleRead.value : '';
       const appName = cleanSingleLine(rawAppName, CONSENT_TITLE_MAX_CHARS);
       const title = cleanSingleLine(rawTitle, CONSENT_TITLE_MAX_CHARS);
-      const label = appName && title && title !== appName ? `${appName}: ${title}` : appName || title;
+      const clientKind = clientRead.present && typeof clientRead.value === 'string' ? clientRead.value : '';
+      const baseLabel = appName && title && title !== appName ? `${appName}: ${title}` : appName || title;
+      const label =
+        clientKind === 'browser' && baseLabel.length > 0
+          ? `${baseLabel} (toàn bộ âm thanh trình duyệt)`
+          : baseLabel;
       if (label.length === 0) return;
       seenPids.add(pidRead.value);
       normalizedWindows.push({
         hwnd: hwndRead.present && typeof hwndRead.value === 'string' ? hwndRead.value : '',
         pid: pidRead.value,
-        client: clientRead.present && typeof clientRead.value === 'string' ? clientRead.value : '',
+        client: clientKind,
         appName: rawAppName,
         title: rawTitle,
       });
@@ -1356,7 +1378,12 @@ export function bootConsentUi(): () => void {
     micOpt.value = 'mic-only';
     micOpt.textContent = 'Ghi âm trực tiếp (Micro)';
     windowSelect.appendChild(micOpt);
-    if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
+    const preselectWinValue =
+      preselectedPid !== null && preselectedPid !== appliedPreselectedPid ? `pid:${preselectedPid}` : null;
+    if (preselectWinValue && Array.from(windowSelect.options).some((o) => o.value === preselectWinValue)) {
+      windowSelect.value = preselectWinValue;
+      appliedPreselectedPid = preselectedPid;
+    } else if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
       windowSelect.value = prevWin;
     } else if (windowSelect.options.length > 0) {
       const firstOption = windowSelect.options[0];
@@ -1364,6 +1391,30 @@ export function bootConsentUi(): () => void {
         windowSelect.value = firstOption.value;
       }
     }
+    const syncDetectedBanner = (
+      windowsList: readonly OfferedWindowView[],
+      prePid: number | null,
+      detectedLabel: string | null,
+    ) => {
+      if (!detectedCallBanner) return;
+      const selectedWin = windowsList.find((w) => `pid:${w.pid}` === windowSelect.value) ?? null;
+      const isBrowser = selectedWin?.client === 'browser';
+      const isDetectedPreselected = detectedLabel !== null && prePid !== null && windowSelect.value === `pid:${prePid}`;
+      if (isDetectedPreselected) {
+        detectedCallBanner.textContent = isBrowser
+          ? `Đã phát hiện cuộc họp đang diễn ra: ${detectedLabel}. Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác).`
+          : `Đã phát hiện cuộc họp đang diễn ra: ${detectedLabel}`;
+        detectedCallBanner.classList.remove('hidden');
+      } else if (isBrowser) {
+        detectedCallBanner.textContent =
+          'Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác). Hãy tắt âm các tab không liên quan trước khi bắt đầu.';
+        detectedCallBanner.classList.remove('hidden');
+      } else {
+        detectedCallBanner.textContent = '';
+        detectedCallBanner.classList.add('hidden');
+      }
+    };
+    syncDetectedBanner(normalizedWindows, preselectedPid, detectedMeetingLabel);
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
     }
@@ -1473,6 +1524,8 @@ export function bootConsentUi(): () => void {
       agendaEvents: normalizedAgendaEvents,
       suggestedEventId,
       preselectedEventId,
+      ...(preselectedPid !== null ? { preselectedPid } : {}),
+      ...(detectedMeetingLabel !== null ? { detectedMeetingLabel } : {}),
       clearEventSelection,
       ...(normalizedLinkTargets !== undefined ? { linkTargets: normalizedLinkTargets } : {}),
       clearLinkSelection,
@@ -1615,6 +1668,27 @@ export function bootConsentUi(): () => void {
     if (windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
       lastAudioSource = windowSelect.value;
+      if (detectedCallBanner) {
+        const selectedWin = current?.windows.find((w) => `pid:${w.pid}` === windowSelect.value) ?? null;
+        const isBrowser = selectedWin?.client === 'browser';
+        const isDetectedPreselected =
+          Boolean(current?.detectedMeetingLabel) &&
+          typeof current?.preselectedPid === 'number' &&
+          windowSelect.value === `pid:${current.preselectedPid}`;
+        if (isDetectedPreselected) {
+          detectedCallBanner.textContent = isBrowser
+            ? `Đã phát hiện cuộc họp đang diễn ra: ${current!.detectedMeetingLabel}. Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác).`
+            : `Đã phát hiện cuộc họp đang diễn ra: ${current!.detectedMeetingLabel}`;
+          detectedCallBanner.classList.remove('hidden');
+        } else if (isBrowser) {
+          detectedCallBanner.textContent =
+            'Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác). Hãy tắt âm các tab không liên quan trước khi bắt đầu.';
+          detectedCallBanner.classList.remove('hidden');
+        } else {
+          detectedCallBanner.textContent = '';
+          detectedCallBanner.classList.add('hidden');
+        }
+      }
     }
     setFieldInvalid(fallbackConfirm, false);
     if (errorBox.textContent === SYSTEM_FALLBACK_REQUIRED_ERROR) {

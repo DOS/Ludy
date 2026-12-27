@@ -6,6 +6,7 @@
 // exclusion of hr_contract and meeting_minutes envelopes (404 non-existence parity), and
 // draft-only envelope creation (never auto-sends or returns signing tokens).
 import { sql } from 'kysely';
+import { mapBillingQuotaPgError, resolveSoftHardQuota } from '@ludy/kernel';
 import {
   zSignApiKeyScope,
   zSignApiV1FromTemplateInput,
@@ -423,23 +424,56 @@ export async function runSignApiV1FromTemplate(
   const ipHash = signIpHash(meta.ip);
   const userAgent = sanitizeSignUserAgent(meta.userAgent);
 
+  // Commercial monthly eSign envelope hard ceiling (Issue #12738 Slice 1E, Section 4.4), enforced atomically
+  // under ludy.esign_quota:<orgId> inside ludy_sign.enforce_billing_esign_quota_trg on ludy_app's orgless tx.
+  const createQuota = await resolveSoftHardQuota(billing.snapshot, auth.orgId, 'esignEnvelopesPerMonth');
+  const createHardCfg = createQuota && createQuota.hard !== null ? String(createQuota.hard) : '';
+
   const res = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ out: RawSqlActionResult }>`
-      SELECT ludy_sign.api_key_create_draft_from_template(
-        ${auth.keySha256}::text,
-        ${input.templateId}::uuid,
-        ${input.title ?? null}::text,
-        ${input.subject ?? null}::text,
-        ${input.message ?? null}::text,
-        ${input.expiresAt ?? null}::timestamptz,
-        ${input.allowDelegation ?? null}::boolean,
-        ${JSON.stringify(input.recipients)}::jsonb,
-        ${input.textDefaults ? JSON.stringify(input.textDefaults) : null}::jsonb,
-        ${ipHash}::text,
-        ${userAgent}::text
-      ) AS out
-    `.execute(db);
-    return rows[0]?.out;
+    try {
+      if (createHardCfg !== '') {
+        const { rows } = await sql<{ out: RawSqlActionResult }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT pg_catalog.set_config('ludy_billing.esign_quota_hard', ${createHardCfg}, true) AS _h
+          )
+          SELECT ludy_sign.api_key_create_draft_from_template(
+            ${auth.keySha256}::text,
+            ${input.templateId}::uuid,
+            ${input.title ?? null}::text,
+            ${input.subject ?? null}::text,
+            ${input.message ?? null}::text,
+            ${input.expiresAt ?? null}::timestamptz,
+            ${input.allowDelegation ?? null}::boolean,
+            ${JSON.stringify(input.recipients)}::jsonb,
+            ${input.textDefaults ? JSON.stringify(input.textDefaults) : null}::jsonb,
+            ${ipHash}::text,
+            ${userAgent}::text
+          ) AS out
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.out;
+      }
+      const { rows } = await sql<{ out: RawSqlActionResult }>`
+        SELECT ludy_sign.api_key_create_draft_from_template(
+          ${auth.keySha256}::text,
+          ${input.templateId}::uuid,
+          ${input.title ?? null}::text,
+          ${input.subject ?? null}::text,
+          ${input.message ?? null}::text,
+          ${input.expiresAt ?? null}::timestamptz,
+          ${input.allowDelegation ?? null}::boolean,
+          ${JSON.stringify(input.recipients)}::jsonb,
+          ${input.textDefaults ? JSON.stringify(input.textDefaults) : null}::jsonb,
+          ${ipHash}::text,
+          ${userAgent}::text
+        ) AS out
+      `.execute(db);
+      return rows[0]?.out;
+    } catch (err) {
+      const mapped = mapBillingQuotaPgError(err);
+      if (mapped) throw mapped;
+      throw err;
+    }
   });
 
   if (!res || res.status === 'unauthorized') return { status: 'unauthorized' };
@@ -482,17 +516,46 @@ export async function runSignApiV1EnvelopeSend(
   const userAgent = sanitizeSignUserAgent(meta.userAgent);
   const cleanBase = baseAppUrl.replace(/\/+$/, '');
 
+  // Commercial monthly eSign envelope hard/soft ceiling (Issue #12738 Slice 1E, Section 4.4):
+  // enforced atomically under ludy.esign_quota:<orgId> inside ludy_sign.enforce_billing_esign_quota_trg on ludy_app.
+  const sendQuota = await resolveSoftHardQuota(billing.snapshot, auth.orgId, 'esignEnvelopesPerMonth');
+  const sendHardCfg = sendQuota && sendQuota.hard !== null ? String(sendQuota.hard) : '';
+  const sendSoftCfg = sendQuota && sendQuota.soft !== null ? String(sendQuota.soft) : '';
   const res = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ out: RawSqlActionResult }>`
-      SELECT ludy_sign.api_key_send_envelope(
-        ${auth.keySha256}::text,
-        ${envelopeId}::uuid,
-        ${cleanBase}::text,
-        ${ipHash}::text,
-        ${userAgent}::text
-      ) AS out
-    `.execute(db);
-    return rows[0]?.out;
+    try {
+      if (sendHardCfg !== '' || sendSoftCfg !== '') {
+        const { rows } = await sql<{ out: RawSqlActionResult }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy_billing.esign_quota_hard', ${sendHardCfg}, true) AS _h,
+              pg_catalog.set_config('ludy_billing.esign_quota_soft', ${sendSoftCfg}, true) AS _s
+          )
+          SELECT ludy_sign.api_key_send_envelope(
+            ${auth.keySha256}::text,
+            ${envelopeId}::uuid,
+            ${cleanBase}::text,
+            ${ipHash}::text,
+            ${userAgent}::text
+          ) AS out
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.out;
+      }
+      const { rows } = await sql<{ out: RawSqlActionResult }>`
+        SELECT ludy_sign.api_key_send_envelope(
+          ${auth.keySha256}::text,
+          ${envelopeId}::uuid,
+          ${cleanBase}::text,
+          ${ipHash}::text,
+          ${userAgent}::text
+        ) AS out
+      `.execute(db);
+      return rows[0]?.out;
+    } catch (err) {
+      const mapped = mapBillingQuotaPgError(err);
+      if (mapped) throw mapped;
+      throw err;
+    }
   });
 
   if (!res || res.status === 'unauthorized') return { status: 'unauthorized' };

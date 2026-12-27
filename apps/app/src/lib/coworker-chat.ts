@@ -4,8 +4,25 @@
 import type { AiMeter, CoworkerKey } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
+import {
+  stripFramedAttachmentEnvelope,
+  validateVyAttachmentFile,
+  type CoworkerAttachmentDispatchResult,
+  type CoworkerAttachmentExtractionStatus,
+  type CoworkerAttachmentView,
+  type CoworkerAttachmentWorkflowTarget,
+  type MessageAttachmentPill,
+} from './coworker-chat-attachments.ts';
 import { ApiError, apiErrorFromResponse } from './errors.ts';
 import { requestHeaders } from './org-access.ts';
+
+export type {
+  CoworkerAttachmentDispatchResult,
+  CoworkerAttachmentExtractionStatus,
+  CoworkerAttachmentView,
+  CoworkerAttachmentWorkflowTarget,
+  MessageAttachmentPill,
+};
 
 export const CHAT_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
 export type ChatCoworkerKey = Exclude<CoworkerKey, 'system'>;
@@ -35,6 +52,7 @@ export interface CoworkerThreadView {
 
 export interface CoworkerListResponse {
   enabled: boolean;
+  provisioningEnabled?: boolean;
   coworkers: CoworkerEntitlementView[];
 }
 
@@ -114,6 +132,7 @@ export interface CoworkerChatMessage {
   createdAt?: string | undefined;
   runId?: string | undefined;
   tainted: boolean;
+  attachments?: readonly MessageAttachmentPill[] | undefined;
 }
 
 export interface CoworkerChatState {
@@ -416,19 +435,23 @@ export function maskGrantId(value: string | null): string | null {
   return value.length > 8 ? `••••${value.slice(-4)}` : '••••';
 }
 
-/** Turns a coworker on or off for the org (owners and admins; R1). An active entitlement needs both ids. */
+/** Turns a coworker on or off for the org (owners and admins; R1). Omit external ids for 1-click gateway provisioning (#7289). */
 export async function setCoworkerEntitlement(
   opts: ClientRequestOptions & {
     coworkerKey: CoworkerKey;
     status: CoworkerEntitlementStatus;
-    externalAgentId: string | null;
-    externalGrantId: string | null;
+    externalAgentId?: string | null | undefined;
+    externalGrantId?: string | null | undefined;
   },
 ): Promise<{ entitlement: CoworkerEntitlementView }> {
   const response = await authorizedFetch(`/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}`, opts, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ status: opts.status, externalAgentId: opts.externalAgentId, externalGrantId: opts.externalGrantId }),
+    body: JSON.stringify({
+      status: opts.status,
+      ...(opts.externalAgentId !== undefined ? { externalAgentId: opts.externalAgentId } : {}),
+      ...(opts.externalGrantId !== undefined ? { externalGrantId: opts.externalGrantId } : {}),
+    }),
   });
   return (await response.json()) as { entitlement: CoworkerEntitlementView };
 }
@@ -473,10 +496,17 @@ export async function* streamMessage(
     coworkerKey: ChatCoworkerKey;
     threadId: string;
     text: string;
+    attachmentIds?: readonly string[] | undefined;
     idempotencyKey?: string | undefined;
   },
 ): AsyncIterable<CoworkerStreamEvent> {
   const idempotencyKey = opts.idempotencyKey ?? createIdempotencyKey();
+  const attachmentIds = opts.attachmentIds && opts.attachmentIds.length > 0 ? [...opts.attachmentIds] : undefined;
+  const payload: Record<string, unknown> = {
+    ...(opts.text !== '' || !attachmentIds ? { text: opts.text } : {}),
+    ...(attachmentIds ? { attachmentIds } : {}),
+    idempotencyKey,
+  };
   const response = await authorizedFetch(
     `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}/messages`,
     opts,
@@ -486,13 +516,155 @@ export async function* streamMessage(
         accept: 'text/event-stream',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ text: opts.text, idempotencyKey }),
+      body: JSON.stringify(payload),
     },
   );
   if (!response.body) {
     throw new ApiError('EXTERNAL_AGENT_STREAM_ERROR', 503, null);
   }
   yield* parseCoworkerSseStream(response.body, opts.signal);
+}
+
+function parseRetryAfterMs(header: string | null): number {
+  if (!header) return 500;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(5_000, Math.max(200, Math.round(seconds * 1_000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5_000, Math.max(200, dateMs - Date.now()));
+  }
+  return 500;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function uploadCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    file: File;
+  },
+): Promise<{ attachment: CoworkerAttachmentView; accepted: boolean }> {
+  const path = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`;
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+
+  const filename = (opts.file.name || '').trim() || 'attachment';
+  let uploadPart: Blob = opts.file;
+  if (!opts.file.type) {
+    const validated = validateVyAttachmentFile(opts.file);
+    if (validated.ok) {
+      uploadPart =
+        typeof File === 'function'
+          ? new File([opts.file], filename, {
+              type: validated.contentType,
+              lastModified: opts.file.lastModified,
+            })
+          : new Blob([opts.file], { type: validated.contentType });
+    }
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const form = new FormData();
+    form.append('file', uploadPart, filename);
+    const baseHeaders = requestHeaders(await accessToken(), opts.orgSlug ?? null);
+    const response = await fetchFn(apiUrl(path), {
+      method: 'POST',
+      body: form,
+      headers: baseHeaders,
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    });
+    if (response.ok) {
+      const data = (await response.json()) as { attachment: CoworkerAttachmentView };
+      return { attachment: data.attachment, accepted: response.status === 202 };
+    }
+    if (response.status === 429 && attempt === 0) {
+      const delayMs = parseRetryAfterMs(response.headers.get('retry-after'));
+      await waitAbortable(delayMs, opts.signal);
+      continue;
+    }
+    throw await apiErrorFromResponse(response);
+  }
+  throw new ApiError('RATE_LIMITED', 429, null);
+}
+
+export async function listCoworkerAttachments(
+  opts: ClientRequestOptions & {
+    threadId: string;
+  },
+): Promise<{ attachments: CoworkerAttachmentView[] }> {
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`,
+    opts,
+  );
+  const raw = (await response.json().catch(() => null)) as { attachments?: unknown } | null;
+  return {
+    attachments: Array.isArray(raw?.attachments) ? (raw.attachments as CoworkerAttachmentView[]) : [],
+  };
+}
+
+export async function deleteCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    attachmentId: string;
+  },
+): Promise<void> {
+  await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments/${encodeURIComponent(opts.attachmentId)}`,
+    opts,
+    { method: 'DELETE' },
+  );
+}
+
+export async function dispatchCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    attachmentId: string;
+    target: CoworkerAttachmentWorkflowTarget;
+    targetParams?:
+      | {
+          partyId?: string | undefined;
+          dealId?: string | undefined;
+          legalEntityId?: string | undefined;
+          openingId?: string | undefined;
+        }
+      | undefined;
+  },
+): Promise<CoworkerAttachmentDispatchResult> {
+  const body: Record<string, unknown> = { target: opts.target };
+  if (opts.targetParams) {
+    const cleanedParams = Object.fromEntries(
+      Object.entries(opts.targetParams).filter(([, value]) => typeof value === 'string' && value.length > 0),
+    );
+    if (Object.keys(cleanedParams).length > 0) {
+      body['targetParams'] = cleanedParams;
+    }
+  }
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments/${encodeURIComponent(opts.attachmentId)}/dispatch`,
+    opts,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+  return (await response.json()) as CoworkerAttachmentDispatchResult;
 }
 
 export async function listEvents(
@@ -586,13 +758,15 @@ export function applyStreamEventToChatState(
       };
     case 'agent.message': {
       const existingIndex = state.messages.findIndex((m) => m.id === event.messageId);
+      const parsedUser = event.role === 'user' ? stripFramedAttachmentEnvelope(event.text) : null;
       const nextMessage: CoworkerChatMessage = {
         id: event.messageId,
         role: event.role,
-        text: event.text,
+        text: parsedUser ? parsedUser.displayText : event.text,
         ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
         ...(event.runId !== undefined ? { runId: event.runId } : {}),
         tainted: event.role === 'coworker',
+        ...(parsedUser && parsedUser.attachments.length > 0 ? { attachments: parsedUser.attachments } : {}),
       };
       const messages =
         existingIndex >= 0

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Deterministic Vietnamese Offer Letter PDF generator (#5383 Stage 7F).
+// Deterministic Offer Letter PDF generator (#5383 Stage 7F; Global parity #13063 Stage 46 S46-1).
 // Pure function of its input: computes total monthly compensation strictly via decimal.js (`money()` from @ludy/l10n-vn),
-// renders zero em dashes, and includes optional invisible Ludy eSign tags (`{{signature, r1}}` / `{{signature, r2}}`).
-import type { HrContractType } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+// renders zero em dashes, supports Vietnam (`vn`) and Global (`global`) layouts/currencies, and includes optional
+// invisible Ludy eSign tags (`{{signature, r1}}` / `{{signature, r2}}`).
+import type { HrContractType, LocalizationPack } from '@ludy/kernel-contract';
+import { PAYROLL_CURRENCY_MINOR_UNITS, formatPayrollAmount, money } from '@ludy/l10n-vn';
 import {
   sanitizeNoEmDash as sanitizeBaseNoEmDash,
   vnDate,
@@ -36,6 +37,8 @@ export interface JobOfferPdfDocument {
   expiresOn: string | null;
   notes: string | null;
   includeSignTags?: boolean;
+  localizationPack?: LocalizationPack;
+  baseCurrency?: string;
 }
 
 const LEFT = 48;
@@ -72,18 +75,53 @@ export function computeOfferTotalCompensation(offeredBaseWage: string, allowance
   return total.isInteger() ? total.toFixed(0) : total.toFixed(2);
 }
 
-export function jobOfferPdfTitle(candidateName: string, offerNumber: string): string {
+export function jobOfferPdfTitle(
+  candidateName: string,
+  offerNumber: string,
+  localizationPack: LocalizationPack = 'vn',
+): string {
+  if (localizationPack === 'global') {
+    return sanitizeNoEmDash(`Offer Letter ${offerNumber} - ${candidateName}`);
+  }
   return sanitizeNoEmDash(`Thư mời nhận việc ${offerNumber} - ${candidateName}`);
 }
 
-export function jobOfferPdfFilename(candidateName: string, offerNumber: string): string {
+export function jobOfferPdfFilename(
+  candidateName: string,
+  offerNumber: string,
+  localizationPack: LocalizationPack = 'vn',
+): string {
+  if (localizationPack === 'global') {
+    return `offer-letter-${safeSlug(candidateName, 'candidate')}-${safeSlug(offerNumber, 'offer')}.pdf`;
+  }
   return `thu-moi-nhan-viec-${safeSlug(candidateName, 'ung-vien')}-${safeSlug(offerNumber, 'offer')}.pdf`;
+}
+
+function formatGlobalOfferMoney(raw: string, currency: string): string {
+  const code = currency.trim().toUpperCase() || 'USD';
+  const minorUnits = PAYROLL_CURRENCY_MINOR_UNITS[code] ?? 2;
+  const parsed = money(raw);
+  const negative = parsed.isNegative();
+  const absFormatted = formatPayrollAmount(parsed.abs(), minorUnits);
+  const formatted =
+    absFormatted === '0' && minorUnits > 0 ? `0.${'0'.repeat(minorUnits)}` : absFormatted;
+  const [intPart = '0', fracPart] = formatted.split('.');
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const sign = negative ? '-' : '';
+  const numText = fracPart !== undefined ? `${sign}${grouped}.${fracPart}` : `${sign}${grouped}`;
+  return `${code} ${numText}`;
 }
 
 function contractTypeLabelVi(contractType: HrContractType): string {
   if (contractType === 'indefinite') return 'Hợp đồng lao động không xác định thời hạn';
   if (contractType === 'fixed_term') return 'Hợp đồng lao động xác định thời hạn';
   return 'Thỏa thuận làm việc / cộng tác';
+}
+
+function contractTypeLabelEn(contractType: HrContractType): string {
+  if (contractType === 'indefinite') return 'Indefinite-term employment';
+  if (contractType === 'fixed_term') return 'Fixed-term employment';
+  return 'Employment / contractor engagement';
 }
 
 class OfferWriter {
@@ -163,7 +201,12 @@ class OfferWriter {
     this.y -= 16;
   }
 
-  signatureColumns(employerName: string, candidateName: string, includeSignTags: boolean): void {
+  signatureColumns(
+    employerName: string,
+    candidateName: string,
+    includeSignTags: boolean,
+    localizationPack: LocalizationPack = 'vn',
+  ): void {
     this.gap(12);
     this.ensureSpace(156);
     const topY = this.y;
@@ -209,23 +252,122 @@ class OfferWriter {
       return nameLines.length;
     };
 
+    const isGlobal = localizationPack === 'global';
     const leftLines = drawHeader(
       leftX,
-      'ĐẠI DIỆN ĐƠN VỊ TUYỂN DỤNG',
-      '(Ký, ghi rõ họ tên và đóng dấu)',
+      isGlobal ? 'EMPLOYER REPRESENTATIVE' : 'ĐẠI DIỆN ĐƠN VỊ TUYỂN DỤNG',
+      isGlobal ? '(Authorized signature and full name)' : '(Ký, ghi rõ họ tên và đóng dấu)',
       employerName,
       includeSignTags ? '{{signature, r1}}' : null,
     );
     const rightLines = drawHeader(
       rightX,
-      'ỨNG VIÊN XÁC NHẬN',
-      '(Ký, ghi rõ họ tên)',
+      isGlobal ? 'CANDIDATE ACCEPTANCE' : 'ỨNG VIÊN XÁC NHẬN',
+      isGlobal ? '(Signature and full name)' : '(Ký, ghi rõ họ tên)',
       candidateName,
       includeSignTags ? '{{signature, r2}}' : null,
     );
     const maxLines = Math.max(leftLines, rightLines, 1);
     this.y = topY - 122 - (maxLines - 1) * 11;
   }
+}
+
+function renderGlobalJobOfferPdf(
+  doc: JobOfferPdfDocument,
+  fonts: FontSet,
+  totalComp: string,
+  hasAllowances: boolean,
+): Uint8Array {
+  const currency = (doc.baseCurrency?.trim().toUpperCase() || 'USD');
+  const fmtMoney = (raw: string) => formatGlobalOfferMoney(raw, currency);
+
+  const pdf = new PdfDocument(fonts, {
+    title: jobOfferPdfTitle(doc.candidateName, doc.offerNumber, 'global'),
+    author: sanitizeNoEmDash(doc.legalEntityName),
+    subject: sanitizeNoEmDash(`Offer Letter ${doc.offerNumber}`),
+  });
+  const w = new OfferWriter(pdf, fonts);
+
+  w.centered('OFFER OF EMPLOYMENT', { weight: 'bold', size: 14, color: INK }, 18);
+  w.centered(sanitizeNoEmDash(doc.legalEntityName), { weight: 'bold', size: 10.5, color: INK }, 15);
+  w.centered(`Reference: ${sanitizeNoEmDash(doc.offerNumber)}`, { weight: 'bold', size: 9.5, color: MUTED }, 14);
+  w.gap(2);
+  w.rule(0.8);
+  w.gap(6);
+
+  w.sectionHeading('1. Employer');
+  w.keyValue('Company Name:', doc.legalEntityName);
+  if (doc.legalEntityTaxCode) {
+    w.keyValue('Tax / Registration ID:', doc.legalEntityTaxCode);
+  }
+  if (doc.legalEntityAddress) {
+    w.keyValue('Address:', doc.legalEntityAddress);
+  }
+
+  w.sectionHeading('2. Candidate');
+  w.keyValue('Full Name:', doc.candidateName);
+  if (doc.candidateEmail) {
+    w.keyValue('Email:', doc.candidateEmail);
+  }
+  if (doc.candidatePhone) {
+    w.keyValue('Phone:', doc.candidatePhone);
+  }
+
+  w.sectionHeading('3. Role and Proposed Terms');
+  w.paragraph(
+    `We are pleased to offer ${doc.candidateName} the position below at ${doc.legalEntityName}, subject to the following terms:`,
+  );
+  w.gap(3);
+  w.keyValue('Job Title:', doc.jobTitle);
+  if (doc.departmentName) {
+    w.keyValue('Department:', doc.departmentName);
+  }
+  if (doc.workLocation) {
+    w.keyValue('Work Location:', doc.workLocation);
+  }
+  w.keyValue('Employment Type:', contractTypeLabelEn(doc.contractType));
+  w.keyValue('Expected Start Date:', doc.startOn);
+  if (doc.probationMonths !== null && doc.probationMonths > 0) {
+    const unit = doc.probationMonths === 1 ? 'month' : 'months';
+    w.keyValue('Probation Period:', `${doc.probationMonths} ${unit}`);
+  }
+
+  w.sectionHeading(`4. Monthly Compensation (Gross, ${currency})`);
+  w.keyValue('Base Salary:', `${fmtMoney(doc.offeredBaseWage)} / month`);
+  if (hasAllowances) {
+    w.keyValue('Fixed Monthly Allowances:', `${fmtMoney(doc.allowancesWage)} / month`);
+  }
+  w.keyValue('Total Monthly Gross Compensation:', `${fmtMoney(totalComp)} / month`);
+  if (doc.probationWage !== null) {
+    w.keyValue('Probation Compensation:', `${fmtMoney(doc.probationWage)} / month`);
+  }
+  w.paragraph(
+    'Statutory taxes, payroll withholdings, and benefits apply in accordance with the governing employment agreement and applicable local law.',
+    SUBTLE,
+  );
+
+  if (doc.notes && doc.notes.trim().length > 0) {
+    w.sectionHeading('5. Additional Notes and Terms');
+    w.paragraph(doc.notes.trim());
+  }
+
+  const confirmHeading =
+    doc.notes && doc.notes.trim().length > 0
+      ? '6. Response Deadline and Acceptance'
+      : '5. Response Deadline and Acceptance';
+  w.sectionHeading(confirmHeading);
+  if (doc.expiresOn) {
+    w.paragraph(
+      `This offer remains valid through ${doc.expiresOn}. Upon your written acceptance, both parties will execute the formal employment agreement.`,
+    );
+  } else {
+    w.paragraph(
+      'Upon your written acceptance of this offer letter, both parties will execute the formal employment agreement.',
+    );
+  }
+
+  w.signatureColumns(doc.legalEntityName, doc.candidateName, doc.includeSignTags === true, 'global');
+  return pdf.toBytes();
 }
 
 export function renderJobOfferPdf(
@@ -235,8 +377,12 @@ export function renderJobOfferPdf(
   const totalComp = computeOfferTotalCompensation(doc.offeredBaseWage, doc.allowancesWage);
   const hasAllowances = money(doc.allowancesWage).greaterThan(0);
 
+  if (doc.localizationPack === 'global') {
+    return renderGlobalJobOfferPdf(doc, fonts, totalComp, hasAllowances);
+  }
+
   const pdf = new PdfDocument(fonts, {
-    title: jobOfferPdfTitle(doc.candidateName, doc.offerNumber),
+    title: jobOfferPdfTitle(doc.candidateName, doc.offerNumber, 'vn'),
     author: sanitizeNoEmDash(doc.legalEntityName),
     subject: sanitizeNoEmDash(`Thư mời nhận việc số ${doc.offerNumber}`),
   });

@@ -37,23 +37,42 @@ function Candidate({ slug, line, bankAccount, candidate }: { slug: string; line:
   return (
     <li className="mt-2 rounded-md border border-border p-2 text-xs" data-testid={`bank-payroll-${candidate.kind}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-foreground">{t('candidate', { kind, month: candidate.month, amount: f.money(candidate.amount, 'VND') })}</span>
+        <span className="font-medium text-foreground">{t('candidate', { kind, month: candidate.month, amount: f.money(candidate.amount) })}</span>
         <Badge variant="secondary">{t(`reason.${candidate.reason}`)}</Badge>
       </div>
       {ask.data ? (
         <p className="mt-2 text-foreground" data-testid="bank-payroll-asked">
           {t('asked')}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: ask.data.proposalId }} className="text-link underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: ask.data.proposalId }}
+            className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11"
+          >
             {t('openProposal')}
           </Link>
         </p>
       ) : (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" loading={explain.isPending} onClick={() => explain.mutate()} data-testid="bank-payroll-why">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            loading={explain.isPending}
+            onClick={() => explain.mutate()}
+            data-testid="bank-payroll-why"
+          >
             {t('why')}
           </Button>
           {!open && (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)} data-testid="bank-payroll-open">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setOpen(true)}
+              data-testid="bank-payroll-open"
+            >
               {t('ask')}
             </Button>
           )}
@@ -81,10 +100,22 @@ function Candidate({ slug, line, bankAccount, candidate }: { slug: string; line:
         >
           <p className="text-foreground">{t('confirm', { date: f.date(line.date), account: bankAccount })}</p>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" loading={ask.isPending} data-testid="bank-payroll-send">
+            <Button
+              type="submit"
+              size="sm"
+              className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              loading={ask.isPending}
+              data-testid="bank-payroll-send"
+            >
               {t('send')}
             </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setOpen(false)}
+            >
               {t('cancel')}
             </Button>
           </div>

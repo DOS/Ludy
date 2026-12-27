@@ -18,12 +18,14 @@ import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { normalizeChannelNameKey } from '../../lib/messenger.ts';
 import { toast } from '../../lib/toast.ts';
 
 export interface CreateChannelDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (channel: MessengerChannelView) => void;
+  existingChannels?: readonly MessengerChannelView[] | undefined;
   objectType?: MessengerObjectType | undefined;
   objectId?: string | undefined;
 }
@@ -32,6 +34,7 @@ export function CreateChannelDialog({
   open,
   onOpenChange,
   onCreated,
+  existingChannels = [],
   objectType,
   objectId,
 }: CreateChannelDialogProps) {
@@ -39,11 +42,15 @@ export function CreateChannelDialog({
   const nameId = useId();
   const descId = useId();
   const [name, setName] = useState('');
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
   const privateOnly = objectType === 'hr_leave_request';
   const [kind, setKind] = useState<'public' | 'private'>(privateOnly ? 'private' : 'public');
   useEffect(() => {
     setKind(privateOnly ? 'private' : 'public');
   }, [privateOnly]);
+  useEffect(() => {
+    if (!open) setDuplicateError(null);
+  }, [open]);
   const effectiveKind: 'public' | 'private' = privateOnly ? 'private' : kind;
   const [description, setDescription] = useState('');
 
@@ -52,6 +59,7 @@ export function CreateChannelDialog({
       onSuccess: async (created) => {
         toast(t('createdToast', { name: created.name }), 'success');
         setName('');
+        setDuplicateError(null);
         setKind('public');
         setDescription('');
         onOpenChange(false);
@@ -67,6 +75,21 @@ export function CreateChannelDialog({
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed || create.isPending) return;
+    if (!objectType) {
+      const candidateKey = normalizeChannelNameKey(trimmed);
+      const duplicate = existingChannels.find(
+        (ch) =>
+          ch.archivedAt === null &&
+          ch.kind !== 'dm' &&
+          ch.objectType === null &&
+          normalizeChannelNameKey(ch.name) === candidateKey,
+      );
+      if (duplicate) {
+        setDuplicateError(t('duplicateNameError', { name: duplicate.name }));
+        return;
+      }
+    }
+    setDuplicateError(null);
     create.mutate({
       name: trimmed,
       kind: effectiveKind,
@@ -78,6 +101,13 @@ export function CreateChannelDialog({
           : `ch-${Date.now()}`,
     });
   };
+
+  const serverErrorText = create.error
+    ? (create.error as { code?: unknown }).code === 'CONFLICT'
+      ? t('duplicateNameConflict')
+      : errorMessage(create.error)
+    : null;
+  const visibleError = duplicateError ?? serverErrorText;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -93,7 +123,11 @@ export function CreateChannelDialog({
             <Input
               id={nameId}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (duplicateError) setDuplicateError(null);
+                if (create.error) create.reset();
+              }}
               placeholder={t('namePlaceholder')}
               maxLength={120}
               required
@@ -143,7 +177,7 @@ export function CreateChannelDialog({
             />
           </div>
 
-          {create.error ? <ErrorText>{errorMessage(create.error)}</ErrorText> : null}
+          {visibleError ? <ErrorText>{visibleError}</ErrorText> : null}
 
           <DialogFooter>
             <Button

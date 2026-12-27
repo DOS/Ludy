@@ -400,6 +400,8 @@ export async function buildVoucherProposal(
     account: l.account,
     amount: l.amount,
     ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+    // Preserve explicit null so a line can opt out of the voucher-level costObject default.
+    ...(l.costObject !== undefined ? { costObject: l.costObject } : {}),
     ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
   }));
   const invoiceAllocations = input.invoiceAllocations?.map((a) => ({ documentId: a.documentId, amount: a.amount }));
@@ -445,6 +447,7 @@ export async function buildVoucherProposal(
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
     ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
+    ...(input.costObject ? { costObject: input.costObject } : {}),
     ...(matchedBy ? { matchedBy } : {}),
     ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
@@ -648,6 +651,54 @@ export async function recordVoucherPayload(
     ];
   });
 
+  let disbursementItem:
+    | { supplier_payment_id: string; amount: string; legal_entity_id: string; status: string; provider_code: string | null }
+    | undefined;
+  if (ctx.proposalId && !supplierPaymentId) {
+    // Wave 26-1 (#12946) + #13071: look up any linked disbursement_batch_item regardless of status so
+    // an item flagged ambiguous / AMOUNT_MISMATCH after proposal creation cannot be approved as an ordinary voucher.
+    disbursementItem = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select(['supplier_payment_id', 'amount', 'legal_entity_id', 'status', 'provider_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('voucher_proposal_id', '=', ctx.proposalId)
+      .executeTakeFirst();
+    if (disbursementItem) {
+      if (disbursementItem.status !== 'succeeded' || disbursementItem.provider_code === 'AMOUNT_MISMATCH') {
+        throw new DomainError(
+          'DISBURSEMENT_SETTLEMENT_BLOCKED',
+          409,
+          'Khoản chi hộ này đang ở trạng thái cần đối chiếu hoặc sai lệch số tiền; không thể duyệt phiếu chi tự động',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+      if (!money(total).eq(money(disbursementItem.amount)) || disbursementItem.legal_entity_id !== legalEntityId) {
+        throw new DomainError(
+          'SUPPLIER_PAYMENT_SETTLE_MISMATCH',
+          409,
+          'Số tiền hoặc pháp nhân của phiếu chi không khớp với khoản chi hộ đã thanh toán',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+    }
+  }
+
+  const lineCostObjects = payload.lines.map((l) => (l.costObject !== undefined ? l.costObject : (payload.costObject ?? null)));
+  const firstTag = lineCostObjects[0] ?? null;
+  const firstCode = firstTag ? firstTag.code.trim().toUpperCase() : null;
+  const sharedTag =
+    firstTag !== null &&
+    firstCode !== null &&
+    lineCostObjects.every(
+      (t) =>
+        t !== null &&
+        t.kind === firstTag.kind &&
+        t.code.trim().toUpperCase() === firstCode &&
+        (t.id ?? null) === (firstTag.id ?? null),
+    )
+      ? { ...firstTag, code: firstCode }
+      : null;
+
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
     .values({
@@ -663,6 +714,13 @@ export async function recordVoucherPayload(
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
       counter_bank_line_id: payload.counterBankLineId ?? null,
+      ...(sharedTag
+        ? {
+            cost_object_kind: sharedTag.kind,
+            cost_object_code: sharedTag.code.trim().toUpperCase(),
+            cost_object_id: sharedTag.id ?? null,
+          }
+        : {}),
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
@@ -693,16 +751,23 @@ export async function recordVoucherPayload(
     legalEntityId,
     // A voucher made from a bank statement line has the line's date; any other voucher's date is the user's.
     beforeOpening: payload.bankLineId ? 'fixed' : 'later_date',
-    lines: journal.map((j) => ({
-      lineNo: j.lineNo,
-      accountCode: j.accountCode,
-      debit: j.debit,
-      credit: j.credit,
-      // Every line but the cash line, auto-generated FX gain/loss lines (515/635), and net-of-fee bank fee lines
-      // names the party, so 131 and 331 per party (and an advance per employee on 141) follow the voucher.
-      partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff && !j.isFeeLine ? party.id : null,
-      memo: j.memo,
-    })),
+    lines: journal.map((j) => {
+      const lineTag =
+        j.voucherLineNo !== undefined && !j.isFxDiff
+          ? (lineCostObjects[j.voucherLineNo - 1] ?? null)
+          : null;
+      return {
+        lineNo: j.lineNo,
+        accountCode: j.accountCode,
+        debit: j.debit,
+        credit: j.credit,
+        // Every line but the cash line, auto-generated FX gain/loss lines (515/635), and net-of-fee bank fee lines
+        // names the party, so 131 and 331 per party (and an advance per employee on 141) follow the voucher.
+        partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff && !j.isFeeLine ? party.id : null,
+        memo: j.memo,
+        ...(lineTag ? { costObject: lineTag } : {}),
+      };
+    }),
   });
   // The person chose the party themselves for a bank line: the line's words now point at it (#2402).
   const learned = taughtBy !== null && party ? await learnFromVoucher(ctx, { voucherId: voucher.id, partyId: party.id, legalEntityId, ...taughtBy }) : null;
@@ -727,6 +792,41 @@ export async function recordVoucherPayload(
   const bankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
   if (bankLineIds.length > 0) {
     await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
+  }
+
+  if (disbursementItem) {
+    // Atomically mark the linked supplier_payment paid; if RLS refuses a non-owner/admin chief accountant
+    // or the payment status changed concurrently, roll back the entire voucher transaction cleanly.
+    const moved = await ctx.trx
+      .updateTable('ludy_finance.supplier_payment')
+      .set({ status: 'paid' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', disbursementItem.supplier_payment_id)
+      .where('status', '=', 'approved')
+      .returning('id')
+      .executeTakeFirst();
+    if (!moved) {
+      const current = await ctx.trx
+        .selectFrom('ludy_finance.supplier_payment')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', disbursementItem.supplier_payment_id)
+        .executeTakeFirst();
+      if (current?.status === 'approved') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới duyệt phiếu chi tất toán khoản chi hộ này',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+      throw new DomainError(
+        'SUPPLIER_PAYMENT_NOT_APPROVED',
+        409,
+        'Khoản chi hộ này không còn ở trạng thái đã duyệt',
+        { paymentId: disbursementItem.supplier_payment_id },
+      );
+    }
   }
 
   ctx.audit({

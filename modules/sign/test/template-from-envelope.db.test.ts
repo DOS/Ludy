@@ -898,4 +898,411 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       ),
     ).rejects.toMatchObject({ code: 'SIGN_FORBIDDEN', status: 403 });
   });
+
+  it('strips 2-char (An, Lý) and non-Latin (李明) signer names without corrupting longer words and keeps stripped-condition templates in draft (#12234)', async () => {
+    const pdf = await ingestPdf(ownerA, orgA, 'short-nonlatin-pii');
+    const env = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Hop dong cua An, Ly va 李明',
+        sourceKind: 'standalone',
+        sourceFileId: pdf.fileId,
+        routingMode: 'sequential',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: env.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        pages: [{ page: 1, text: 'Trang 1 hop dong' }],
+      },
+      { actor: asWorker, orgId: orgA },
+    );
+
+    const signerAn = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: env.envelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        roleLabel: 'An',
+        name: 'An',
+        email: 'an@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const signerLy = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: env.envelopeId,
+        routingOrder: 2,
+        signerRole: 'signer',
+        roleLabel: 'Lý',
+        name: 'Lý',
+        email: 'ly@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const signerCjk = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: env.envelopeId,
+        routingOrder: 3,
+        signerRole: 'signer',
+        roleLabel: '李 明',
+        name: '李 明',
+        email: 'liming@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const signerJohn = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: env.envelopeId,
+        routingOrder: 4,
+        signerRole: 'signer',
+        roleLabel: 'John Smith',
+        name: 'John Smith',
+        email: 'john@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: env.envelopeId,
+        fields: [
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'signature',
+            fieldKey: 'chu_ky_an',
+            label: 'Chữ ký An',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.7,
+            wNorm: 0.2,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerLy.signerId,
+            fieldType: 'signature',
+            fieldKey: 'chu_ky_ly',
+            label: 'Chữ ký Lý',
+            pageNumber: 1,
+            xNorm: 0.35,
+            yNorm: 0.7,
+            wNorm: 0.2,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerCjk.signerId,
+            fieldType: 'signature',
+            fieldKey: 'party_c_sig',
+            label: '李明签名',
+            pageNumber: 1,
+            xNorm: 0.6,
+            yNorm: 0.7,
+            wNorm: 0.2,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerJohn.signerId,
+            fieldType: 'signature',
+            fieldKey: 'party_d_sig',
+            label: 'John Smith签名',
+            pageNumber: 1,
+            xNorm: 0.6,
+            yNorm: 0.8,
+            wNorm: 0.2,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerJohn.signerId,
+            fieldType: 'text',
+            fieldKey: 'contact_ref',
+            label: 'john@example.com签名',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.8,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'text',
+            fieldKey: 'payment_note',
+            label: 'Thanh toán định kỳ',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.3,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            validation: { preset: 'none', minLength: 1, maxLength: 100, hint: 'Annual monthly fee' },
+          },
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'dropdown',
+            fieldKey: 'plan_choice',
+            label: 'Gói dịch vụ',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.4,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: true,
+            proposedByAi: false,
+            options: ['Bản tiêu chuẩn', 'Gói An', 'Gói Lý', 'Gói 李明'],
+          },
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'text',
+            fieldKey: 'vip_clause',
+            label: 'Điều khoản bổ sung',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.5,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [{ fieldKey: 'payment_note', op: 'equals', value: 'An' }],
+            },
+          },
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'text',
+            fieldKey: 'partial_cond_clause',
+            label: 'Điều khoản lọc một phần',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.6,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [
+                { fieldKey: 'plan_choice', op: 'equals', value: 'Bản tiêu chuẩn' },
+                { fieldKey: 'payment_note', op: 'equals', value: 'An' },
+              ],
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const created = await runtime.execute<{
+      templateId: string;
+      status: string;
+      strippedPii: true;
+    }>(
+      'sign.template.create_from_envelope',
+      { envelopeId: env.envelopeId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Stripped signer-specific visibility condition keeps template in draft.
+    expect(created.status).toBe('draft');
+    expect(created.strippedPii).toBe(true);
+
+    const detail = await runtime.query<{
+      template: { id: string; status: string };
+      fields: Array<{
+        fieldKey: string | null;
+        label: string | null;
+        options?: string[] | null;
+        condition?: { mode: string; rules: Array<{ fieldKey: string; op: string; value?: string }> } | null;
+        validation?: { hint?: string } | null;
+      }>;
+    }>('sign.template.get', { templateId: created.templateId }, { actor: asUser(ownerA), orgId: orgA });
+
+    expect(detail.template.status).toBe('draft');
+
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain('Chữ ký An');
+    expect(serialized).not.toContain('chu_ky_an');
+    expect(serialized).not.toContain('Chữ ký Lý');
+    expect(serialized).not.toContain('chu_ky_ly');
+    expect(serialized).not.toContain('李明');
+    expect(serialized).not.toContain('John Smith');
+    expect(serialized).not.toContain('john@example.com');
+    expect(serialized).not.toContain('Gói An');
+    expect(serialized).not.toContain('Gói Lý');
+
+    // Unrelated longer words containing 'an' or 'ly' remain intact.
+    const paymentField = detail.fields.find((f) => f.fieldKey === 'payment_note');
+    expect(paymentField?.label).toBe('Thanh toán định kỳ');
+    expect(paymentField?.validation?.hint).toBe('Annual monthly fee');
+
+    const planField = detail.fields.find((f) => f.fieldKey === 'plan_choice');
+    expect(planField?.options).toEqual(['Bản tiêu chuẩn', 'Lựa chọn 1', 'Lựa chọn 2', 'Lựa chọn 3']);
+
+    const vipField = detail.fields.find((f) => f.fieldKey === 'vip_clause');
+    expect(vipField?.condition ?? null).toBeNull();
+
+    const partialCondField = detail.fields.find((f) => f.fieldKey === 'partial_cond_clause');
+    expect(partialCondField?.condition).toEqual({
+      mode: 'all',
+      rules: [{ fieldKey: 'plan_choice', op: 'equals', value: 'Bản tiêu chuẩn' }],
+    });
+
+    // Also verify partial-only condition stripping (without any fully-stripped condition) keeps template in draft.
+    const partialEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Partial condition draft test',
+        sourceKind: 'standalone',
+        sourceFileId: pdf.fileId,
+        routingMode: 'parallel',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: partialEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        pages: [{ page: 1, text: 'Trang 1' }],
+      },
+      { actor: asWorker, orgId: orgA },
+    );
+    const partialSigner = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: partialEnv.envelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        roleLabel: 'An',
+        name: 'An',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: partialEnv.envelopeId,
+        fields: [
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'dropdown',
+            fieldKey: 'tier',
+            label: 'Gói',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.2,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: true,
+            proposedByAi: false,
+            options: ['VIP', 'Standard'],
+          },
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'text',
+            fieldKey: 'signer_alias',
+            label: 'Ghi chú',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.3,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+          },
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'text',
+            fieldKey: 'scoped_clause',
+            label: 'Điều khoản VIP',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.4,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [
+                { fieldKey: 'tier', op: 'equals', value: 'VIP' },
+                { fieldKey: 'signer_alias', op: 'equals', value: 'An' },
+              ],
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const partialTpl = await runtime.execute<{ templateId: string; status: string }>(
+      'sign.template.create_from_envelope',
+      { envelopeId: partialEnv.envelopeId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(partialTpl.status).toBe('draft');
+  });
+
+  it('fails closed when envelope ancestor lineage exceeds the 8-level inspection depth (#12234)', async () => {
+    const pdf = await ingestPdf(ownerA, orgA, 'deep-lineage-chain');
+    const chainIds: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const parentId = i === 0 ? null : chainIds[i - 1]!;
+      const res = await adminPool!.query<{ id: string }>(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
+           source_file_id, source_storage_key, source_generation, source_sha256,
+           inspect_status, created_by
+         )
+         VALUES (
+           $1::uuid, $2, 'draft', 'parallel', 'standalone', $3::uuid,
+           CASE WHEN $3::uuid IS NULL THEN NULL ELSE 'renewal' END,
+           $4::uuid, $5, $6, $7,
+           'passed', $8::uuid
+         )
+         RETURNING id`,
+        [orgA, `Lineage Node ${i}`, parentId, pdf.fileId, pdf.storageKey, pdf.generation, pdf.sha256, ownerA],
+      );
+      chainIds.push(res.rows[0]!.id);
+    }
+
+    const leafEnvelopeId = chainIds[chainIds.length - 1]!;
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: leafEnvelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_LINEAGE_DEPTH_EXCEEDED', status: 409 });
+  });
 });

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ludy/agent": "workspace:*",
+    "@ludy/bank-feed": "workspace:*",
     "@ludy/db": "workspace:*",
     "@ludy/einvoice": "workspace:*",
     "@ludy/extract-contract": "workspace:*",

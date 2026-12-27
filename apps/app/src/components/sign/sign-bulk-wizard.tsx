@@ -41,6 +41,21 @@ import {
   type SignTemplateSummary,
 } from '../../lib/sign-api.ts';
 import {
+  analyzeBulkPreflight,
+  buildPreflightErrorRowsCsv,
+  cleanBulkDraftRows,
+  cleanBulkParsedTable,
+  cleanSingleLineBulkCell,
+} from '../../features/sign/bulk-csv-preflight.ts';
+import {
+  buildTeamBulkDraftRows,
+  filterTeamMembers,
+  normalizeTeamMembers,
+  selectTeamRosterIds,
+  type BulkTeamMemberCandidate,
+  type BulkTeamRoleFilter,
+} from '../../features/sign/bulk-team-roster.ts';
+import {
   BulkFileParseError,
   applyServerHeaderSuggestions,
   buildMappedBulkDraftRows,
@@ -56,6 +71,9 @@ import {
 } from '../../lib/sign-bulk-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
+import { SignBulkPreflightPanel, formatPreflightRowIssue } from './SignBulkPreflightPanel.tsx';
+import { SignBulkTeamPicker } from './SignBulkTeamPicker.tsx';
 import { VyInviteComposer } from './vy-invite-composer.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
@@ -73,8 +91,48 @@ function isRpcErrorCode(error: unknown, code: string): boolean {
   return (error as { code?: unknown } | null)?.code === code;
 }
 
+const BULK_MST_VAR_RE = /^(?:(?:party[_-]?[ab]|ben[_-]?[ab]|company|counterparty|org)[_-]?)?(?:mst|tax[_-]?code|taxcode|ma[_-]?so[_-]?thue)(?:[_-]?(?:a|b))?$/i;
+const BULK_COMPANY_NAME_BASE_RE = /^(?:company[_-]?name|ten[_-]?cong[_-]?ty|legal[_-]?name|organization|company|ten[_-]?doanh[_-]?nghiep|name)$/i;
+const BULK_ADDRESS_BASE_RE = /^(?:address|dia[_-]?chi|invoice[_-]?address|company[_-]?address|dia[_-]?chi[_-]?hoa[_-]?don)$/i;
+
+function extractBulkPartyTag(variableName: string): 'a' | 'b' | null {
+  const lower = variableName.trim().toLowerCase();
+  if (/^(?:party[_-]?a|ben[_-]?a)[_-]/.test(lower) || /[_-](?:party[_-]?a|ben[_-]?a|a)$/.test(lower)) return 'a';
+  if (/^(?:party[_-]?b|ben[_-]?b)[_-]/.test(lower) || /[_-](?:party[_-]?b|ben[_-]?b|b)$/.test(lower)) return 'b';
+  return null;
+}
+
+function stripBulkPartyTag(variableName: string): string {
+  return variableName
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:party[_-]?[ab]|ben[_-]?[ab]|counterparty)[_-]+/, '')
+    .replace(/[_-]+(?:party[_-]?[ab]|ben[_-]?[ab]|[ab])$/, '');
+}
+
+function isBulkMstVariable(variableName: string): boolean {
+  return BULK_MST_VAR_RE.test(variableName.trim());
+}
+
+function findPairedBulkMergeVariable(
+  mstVariable: string,
+  allVariables: readonly string[],
+  kind: 'company_name' | 'address',
+): string | undefined {
+  const mstTag = extractBulkPartyTag(mstVariable);
+  const baseRe = kind === 'company_name' ? BULK_COMPANY_NAME_BASE_RE : BULK_ADDRESS_BASE_RE;
+  return allVariables.find((candidate) => {
+    if (candidate === mstVariable) return false;
+    const candTag = extractBulkPartyTag(candidate);
+    if (mstTag !== candTag) return false;
+    const stripped = stripBulkPartyTag(candidate);
+    if (kind === 'company_name' && stripped === 'name' && mstTag === null) return false;
+    return baseRe.test(stripped);
+  });
+}
+
 type WizardStep = 1 | 2 | 3 | 4 | 5;
-type SourceMode = 'file' | 'crm';
+type SourceMode = 'file' | 'crm' | 'team';
 
 interface CrmContactCandidate {
   id: string;
@@ -94,6 +152,7 @@ export interface SignBulkWizardProps {
   templateDetailLoading: boolean;
   templateDetailError: unknown;
   onRetryTemplateDetail: () => void;
+  teamMembers?: readonly BulkTeamMemberCandidate[] | undefined;
   onCancel?: (() => void) | undefined;
   onBatchCreated: (bulkSendId: string) => void;
 }
@@ -109,28 +168,40 @@ export function SignBulkWizard({
   templateDetailLoading,
   templateDetailError,
   onRetryTemplateDetail,
+  teamMembers: propTeamMembers,
   onCancel,
   onBatchCreated,
 }: SignBulkWizardProps) {
   const t = useTranslations('sign.bulk');
+  const preflightT = useTranslations('sign.bulk.preflight');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [step, setStep] = useState<WizardStep>(1);
   const [sourceMode, setSourceMode] = useState<SourceMode>('file');
   const [parsedFile, setParsedFile] = useState<{
+    sourceSeq: number;
     name: string;
     kind: 'csv' | 'xlsx';
     table: ParsedCsv;
   } | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [columnMapping, setColumnMapping] = useState<(BulkTargetField | null)[]>([]);
+  const [lastCleanSummary, setLastCleanSummary] = useState<string | null>(null);
 
   const [crmSearch, setCrmSearch] = useState('');
   const [debouncedCrmSearch, setDebouncedCrmSearch] = useState('');
   const [previewPage, setPreviewPage] = useState(0);
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
   const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
+  const [crmTrimmedIds, setCrmTrimmedIds] = useState<string[]>([]);
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
+
+  const [teamSearch, setTeamSearch] = useState('');
+  const [teamRoleFilter, setTeamRoleFilter] = useState<BulkTeamRoleFilter>('all');
+  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
+  const [teamTrimmedIds, setTeamTrimmedIds] = useState<string[]>([]);
+  const [teamMergeOverrides, setTeamMergeOverrides] = useState<Record<string, Record<string, string>>>({});
+  const [teamCapHit, setTeamCapHit] = useState(false);
 
   const [batchTitle, setBatchTitle] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('email');
@@ -153,6 +224,7 @@ export function SignBulkWizard({
   const [vyCheckedFingerprint, setVyCheckedFingerprint] = useState<string | null>(null);
 
   const initializedTplRef = useRef<string | null>(null);
+  const lastGuessedKeyRef = useRef<string | null>(null);
   const pendingCreateRef = useRef<{ fingerprint: string; payload: SignBulkCreateInput } | null>(null);
   const fileReadSeqRef = useRef(0);
   const checkSeqRef = useRef(0);
@@ -201,6 +273,7 @@ export function SignBulkWizard({
       setRequireEmailOtp(eligibility.targetRole.requireEmailOtp);
     }
     setConfirmedFingerprint(null);
+    setLastCleanSummary(null);
     setSubmitError(null);
     stepUpTokenRef.current += 1;
     setStepUpToken(null);
@@ -211,10 +284,18 @@ export function SignBulkWizard({
     setVyCheckedFingerprint(null);
   }, [templateDetail, eligibility]);
 
-  // Re-guess mappings whenever template merge variables change on an already loaded spreadsheet.
+  // Re-guess mappings only when a new spreadsheet loads or template merge variables change
+  // (in-place pre-flight row cleanup preserves sourceSeq and keeps user/Vy column mappings intact).
   useEffect(() => {
-    if (!parsedFile) return;
+    if (!parsedFile) {
+      lastGuessedKeyRef.current = null;
+      return;
+    }
+    const guessKey = `${parsedFile.sourceSeq}|${mergeVariables.join('|')}`;
+    if (lastGuessedKeyRef.current === guessKey) return;
+    lastGuessedKeyRef.current = guessKey;
     setColumnMapping(guessBulkColumnMapping(parsedFile.table.header, mergeVariables));
+    setLastCleanSummary(null);
     checkSeqRef.current += 1;
     setVyCheckState(null);
     setVyCheckDismissed(false);
@@ -299,29 +380,78 @@ export function SignBulkWizard({
 
   const selectedCrmRows = useMemo<BulkDraftRowInput[]>(() => {
     const byId = new Map(crmContacts.map((c) => [c.id, c]));
+    const trimmedSet = new Set(crmTrimmedIds);
     return selectedCrmIds
       .map((id, idx): BulkDraftRowInput | null => {
         const contact = byId.get(id) ?? selectedCrmContactsMap[id];
         if (!contact) return null;
+        const shouldTrim = trimmedSet.has(id);
         return {
           rowIndex: idx + 1,
-          name: contact.name,
-          email: contact.email ?? '',
-          phone: contact.phone ?? '',
+          name: shouldTrim ? cleanSingleLineBulkCell(contact.name) : contact.name,
+          email: shouldTrim ? cleanSingleLineBulkCell(contact.email ?? '') : (contact.email ?? ''),
+          phone: shouldTrim ? cleanSingleLineBulkCell(contact.phone ?? '') : (contact.phone ?? ''),
           crmPartyId: contact.id,
           mergeValues: crmMergeOverrides[contact.id] ?? {},
           rawCells: {},
         };
       })
       .filter((r): r is BulkDraftRowInput => r !== null);
-  }, [crmContacts, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
+  }, [crmContacts, crmTrimmedIds, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
+
+  const hasOrgQuery = Boolean(
+    (orpc as { org?: { get?: { queryOptions?: () => unknown } } }).org?.get?.queryOptions,
+  );
+  const orgMembersQuery = useQuery(
+    hasOrgQuery
+      ? {
+          ...orpc.org.get.queryOptions(),
+          enabled: step >= 2 && sourceMode === 'team' && propTeamMembers === undefined,
+          retry: false,
+        }
+      : {
+          queryKey: ['org', 'get', 'bulk-team-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+
+  const normalizedTeamRoster = useMemo(
+    () => normalizeTeamMembers(propTeamMembers ?? orgMembersQuery.data?.members ?? []),
+    [propTeamMembers, orgMembersQuery.data?.members],
+  );
+  const teamMembers = normalizedTeamRoster.members;
+  const filteredTeamMembers = useMemo(
+    () => filterTeamMembers(teamMembers, { role: teamRoleFilter, search: teamSearch }),
+    [teamMembers, teamRoleFilter, teamSearch],
+  );
+
+  const selectedTeamBundle = useMemo(
+    () =>
+      buildTeamBulkDraftRows({
+        members: teamMembers,
+        selectedIds: selectedTeamIds,
+        mergeOverrides: teamMergeOverrides,
+        trimmedIds: teamTrimmedIds,
+      }),
+    [teamMembers, selectedTeamIds, teamMergeOverrides, teamTrimmedIds],
+  );
+  const selectedTeamRows = selectedTeamBundle.rows;
+  const selectedTeamUserIdByRowIndex = useMemo(() => {
+    const map = new Map<number, string>();
+    selectedTeamBundle.rowUserIds.forEach((userId, idx) => {
+      map.set(idx + 1, userId);
+    });
+    return map;
+  }, [selectedTeamBundle.rowUserIds]);
 
   const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
     if (!parsedFile) return [];
     return buildMappedBulkDraftRows(parsedFile.table, columnMapping, mergeVariables);
   }, [parsedFile, columnMapping, mergeVariables]);
 
-  const activeDraftRows = sourceMode === 'file' ? fileDraftRows : selectedCrmRows;
+  const activeDraftRows =
+    sourceMode === 'file' ? fileDraftRows : sourceMode === 'crm' ? selectedCrmRows : selectedTeamRows;
   const validation = useMemo(
     () =>
       validateBulkDraftRows(activeDraftRows, {
@@ -331,6 +461,29 @@ export function SignBulkWizard({
         requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
       }),
     [activeDraftRows, deliveryMode, requireEmailOtp, mergeVariables, eligibility?.hasSourceDocx],
+  );
+
+  const preflightReport = useMemo(
+    () =>
+      analyzeBulkPreflight({
+        rows: activeDraftRows,
+        rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
+        columnMapping: sourceMode === 'file' ? columnMapping : undefined,
+        deliveryMode,
+        requireEmailOtp,
+        mergeVariables,
+        requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
+      }),
+    [
+      activeDraftRows,
+      sourceMode,
+      parsedFile?.table,
+      columnMapping,
+      deliveryMode,
+      requireEmailOtp,
+      mergeVariables,
+      eligibility?.hasSourceDocx,
+    ],
   );
 
   const recipientsFingerprint = useMemo(
@@ -455,11 +608,13 @@ export function SignBulkWizard({
     const seq = ++fileReadSeqRef.current;
     checkSeqRef.current += 1;
     setFileError(null);
+    setLastCleanSummary(null);
     setVyCheckState(null);
     setVyCheckDismissed(false);
     setVyCheckedFingerprint(null);
     if (!file) {
       setIsParsingFile(false);
+      lastGuessedKeyRef.current = null;
       setParsedFile(null);
       setColumnMapping([]);
       return;
@@ -469,11 +624,13 @@ export function SignBulkWizard({
       const table = await parseBulkSpreadsheetFile(file);
       if (seq !== fileReadSeqRef.current) return;
       const kind: 'csv' | 'xlsx' = isBulkSpreadsheetXlsx(file) ? 'xlsx' : 'csv';
-      setParsedFile({ name: file.name, kind, table });
+      lastGuessedKeyRef.current = `${seq}|${mergeVariables.join('|')}`;
+      setParsedFile({ sourceSeq: seq, name: file.name, kind, table });
       setColumnMapping(guessBulkColumnMapping(table.header, mergeVariables));
       setSourceMode('file');
     } catch (error) {
       if (seq !== fileReadSeqRef.current) return;
+      lastGuessedKeyRef.current = null;
       setParsedFile(null);
       setColumnMapping([]);
       if (error instanceof BulkFileParseError) {
@@ -488,14 +645,176 @@ export function SignBulkWizard({
     }
   };
 
+  const handlePreflightAutoClean = () => {
+    const buildSummary = (trimmedRows: number, removedDuplicates: number): string => {
+      if (trimmedRows > 0 && removedDuplicates > 0) {
+        return preflightT('cleanSummaryBoth', {
+          trimmedRows: String(trimmedRows),
+          removedDuplicates: String(removedDuplicates),
+        });
+      }
+      if (trimmedRows > 0) {
+        return preflightT('cleanSummaryTrimOnly', { trimmedRows: String(trimmedRows) });
+      }
+      if (removedDuplicates > 0) {
+        return preflightT('cleanSummaryDedupeOnly', { removedDuplicates: String(removedDuplicates) });
+      }
+      return preflightT('cleanNothingToFix');
+    };
+
+    const cleanOptions = {
+      mergeVariables,
+      requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
+    };
+
+    if (sourceMode === 'file' && parsedFile) {
+      const cleaned = cleanBulkParsedTable(parsedFile.table, columnMapping, cleanOptions);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      setParsedFile((prev) => (prev ? { ...prev, table: cleaned.table } : prev));
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
+      return;
+    }
+
+    if (sourceMode === 'crm') {
+      const cleaned = cleanBulkDraftRows(selectedCrmRows, cleanOptions);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      if (cleaned.removedCrmPartyIds.length > 0) {
+        const dropSet = new Set(cleaned.removedCrmPartyIds);
+        setSelectedCrmIds((prev) => prev.filter((id) => !dropSet.has(id)));
+        setSelectedCrmContactsMap((prev) => {
+          const next = { ...prev };
+          for (const id of cleaned.removedCrmPartyIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+      setCrmTrimmedIds((prev) => {
+        const nextSet = new Set(prev);
+        for (const id of cleaned.removedCrmPartyIds) {
+          nextSet.delete(id);
+        }
+        for (const row of cleaned.rows) {
+          if (row.crmPartyId) {
+            nextSet.add(row.crmPartyId);
+          }
+        }
+        return [...nextSet];
+      });
+      setCrmMergeOverrides((prev) => {
+        const next: Record<string, Record<string, string>> = { ...prev };
+        for (const id of cleaned.removedCrmPartyIds) {
+          delete next[id];
+        }
+        for (const row of cleaned.rows) {
+          if (row.crmPartyId && Object.keys(row.mergeValues).length > 0) {
+            next[row.crmPartyId] = { ...row.mergeValues };
+          }
+        }
+        return next;
+      });
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
+      return;
+    }
+
+    if (sourceMode === 'team') {
+      const cleaned = cleanBulkDraftRows(selectedTeamRows, cleanOptions);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      // buildTeamBulkDraftRows already deduplicates by normalized email, so cleaned.rows preserves 1:1 order with rowUserIds.
+      const keptUserIds = selectedTeamBundle.rowUserIds;
+      const keptUserIdSet = new Set(keptUserIds);
+      if (cleaned.removedDuplicateRows > 0) {
+        setSelectedTeamIds((prev) => prev.filter((id) => keptUserIdSet.has(id)));
+      }
+      setTeamTrimmedIds((prev) => {
+        const nextSet = new Set(prev.filter((id) => keptUserIdSet.has(id)));
+        for (const id of keptUserIds) {
+          nextSet.add(id);
+        }
+        return [...nextSet];
+      });
+      setTeamMergeOverrides((prev) => {
+        const next: Record<string, Record<string, string>> = {};
+        for (const [id, vals] of Object.entries(prev)) {
+          if (keptUserIdSet.has(id)) {
+            next[id] = vals;
+          }
+        }
+        cleaned.rows.forEach((row, idx) => {
+          const userId = keptUserIds[idx];
+          if (userId && Object.keys(row.mergeValues).length > 0) {
+            next[userId] = { ...row.mergeValues };
+          }
+        });
+        return next;
+      });
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
+    }
+  };
+
+  const handleDownloadPreflightErrorsCsv = () => {
+    if (preflightReport.errorRows === 0) return;
+    const csv = buildPreflightErrorRowsCsv({
+      report: preflightReport,
+      locale,
+      formatIssue: (issue) => formatPreflightRowIssue(issue, preflightT),
+      rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
+      columnMapping: sourceMode === 'file' ? columnMapping : undefined,
+      mergeVariables,
+    });
+    const baseName =
+      sourceMode === 'file' && parsedFile?.name
+        ? parsedFile.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48)
+        : 'bulk-send';
+    downloadBulkCsvFile(`${baseName || 'bulk-send'}-error-rows.csv`, csv);
+    toast(preflightT('downloadedErrorsToast', { count: String(preflightReport.errorRows) }));
+  };
+
   const handleDownloadSample = () => {
     const csv = buildSampleBulkCsv(mergeVariables, locale);
     downloadBulkCsvFile('ludy-bulk-send-sample.csv', csv);
   };
 
   const toggleCrmContact = (contact: CrmContactCandidate) => {
+    setLastCleanSummary(null);
     setSelectedCrmIds((prev) => {
-      if (prev.includes(contact.id)) return prev.filter((item) => item !== contact.id);
+      if (prev.includes(contact.id)) {
+        setCrmTrimmedIds((curr) => curr.filter((item) => item !== contact.id));
+        return prev.filter((item) => item !== contact.id);
+      }
       if (prev.length >= SIGN_BULK_MAX_RECIPIENTS) return prev;
       setSelectedCrmContactsMap((curr) => ({ ...curr, [contact.id]: contact }));
       return [...prev, contact.id];
@@ -503,6 +822,7 @@ export function SignBulkWizard({
   };
 
   const handleSelectAllVisibleCrm = () => {
+    setLastCleanSummary(null);
     setSelectedCrmIds((prev) => {
       const merged = [...prev];
       const added: Record<string, CrmContactCandidate> = {};
@@ -517,6 +837,27 @@ export function SignBulkWizard({
       }
       return merged;
     });
+  };
+
+  const applyTeamSelection = (
+    action: 'select_all_active' | 'select_filtered' | 'clear_all' | 'toggle',
+    targetUserId?: string,
+  ) => {
+    setLastCleanSummary(null);
+    const result = selectTeamRosterIds({
+      allMembers: teamMembers,
+      filteredMembers: filteredTeamMembers,
+      selectedIds: selectedTeamIds,
+      action,
+      targetUserId,
+    });
+    setSelectedTeamIds(result.selectedIds);
+    setTeamCapHit(result.capped);
+    if (action === 'clear_all') {
+      setTeamTrimmedIds([]);
+    } else if (action === 'toggle' && targetUserId && !result.selectedIds.includes(targetUserId)) {
+      setTeamTrimmedIds((prev) => prev.filter((id) => id !== targetUserId));
+    }
   };
 
   const handleRunVyCheck = async () => {
@@ -601,6 +942,7 @@ export function SignBulkWizard({
   const handleApplyVySuggestions = () => {
     if (!vyCheckResult || !parsedFile) return;
     checkSeqRef.current += 1;
+    setLastCleanSummary(null);
     setColumnMapping((prev) =>
       applyServerHeaderSuggestions(parsedFile.table.header, prev, vyCheckResult.headerMappings, mergeVariables),
     );
@@ -663,7 +1005,13 @@ export function SignBulkWizard({
       }
 
       const sourceKind: SignBulkSourceKind =
-        sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
+        sourceMode === 'crm'
+          ? 'crm'
+          : sourceMode === 'team'
+            ? 'manual'
+            : parsedFile?.kind === 'xlsx'
+              ? 'xlsx'
+              : 'csv';
 
       const reused = pendingCreateRef.current;
       const payload: SignBulkCreateInput =
@@ -718,10 +1066,10 @@ export function SignBulkWizard({
     }
   };
 
-  const hasNameMapping = sourceMode === 'crm' || columnMapping.includes('name');
+  const hasNameMapping = sourceMode !== 'file' || columnMapping.includes('name');
   const canProceedStep1 = Boolean(templateDetail && eligibility?.eligible);
   const canProceedStep2 =
-    (sourceMode === 'crm' || !isParsingFile) &&
+    (sourceMode !== 'file' || !isParsingFile) &&
     activeDraftRows.length >= 1 &&
     activeDraftRows.length <= SIGN_BULK_MAX_RECIPIENTS;
   const canProceedStep3 =
@@ -927,7 +1275,10 @@ export function SignBulkWizard({
                   aria-selected={sourceMode === 'file'}
                   variant={sourceMode === 'file' ? 'default' : 'outline'}
                   className="min-h-11"
-                  onClick={() => setSourceMode('file')}
+                  onClick={() => {
+                    setLastCleanSummary(null);
+                    setSourceMode('file');
+                  }}
                   data-testid="sign-bulk-source-tab-file"
                 >
                   {t('sourceTabFile')}
@@ -943,11 +1294,30 @@ export function SignBulkWizard({
                       fileReadSeqRef.current += 1;
                       setIsParsingFile(false);
                     }
+                    setLastCleanSummary(null);
                     setSourceMode('crm');
                   }}
                   data-testid="sign-bulk-source-tab-crm"
                 >
                   {t('sourceTabCrm')}
+                </Button>
+                <Button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceMode === 'team'}
+                  variant={sourceMode === 'team' ? 'default' : 'outline'}
+                  className="min-h-11"
+                  onClick={() => {
+                    if (isParsingFile) {
+                      fileReadSeqRef.current += 1;
+                      setIsParsingFile(false);
+                    }
+                    setLastCleanSummary(null);
+                    setSourceMode('team');
+                  }}
+                  data-testid="sign-bulk-source-tab-team"
+                >
+                  {t('sourceTabTeam')}
                 </Button>
               </div>
               <Button
@@ -983,16 +1353,27 @@ export function SignBulkWizard({
                   </ErrorText>
                 ) : null}
                 {parsedFile ? (
-                  <p className="text-xs font-medium text-foreground" aria-live="polite" data-testid="sign-bulk-file-loaded">
-                    {t('selectedFileInfo', {
-                      name: parsedFile.name,
-                      rows: String(parsedFile.table.rows.length),
-                      cols: String(parsedFile.table.header.length),
-                    })}
-                  </p>
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-foreground" aria-live="polite" data-testid="sign-bulk-file-loaded">
+                      {t('selectedFileInfo', {
+                        name: parsedFile.name,
+                        rows: String(parsedFile.table.rows.length),
+                        cols: String(parsedFile.table.header.length),
+                      })}
+                    </p>
+                    {preflightReport.errorRows > 0 || preflightReport.extraWhitespaceRows > 0 ? (
+                      <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="sign-bulk-step2-preflight-hint">
+                        {preflightT('step2PreviewHint', {
+                          errors: String(preflightReport.errorRows),
+                          duplicates: String(preflightReport.duplicateEmailRows),
+                          whitespace: String(preflightReport.extraWhitespaceRows),
+                        })}
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
-            ) : (
+            ) : sourceMode === 'crm' ? (
               <div className="space-y-3 border-t border-border pt-4" data-testid="sign-bulk-crm-picker">
                 {!crmEnabled ? (
                   <Alert>
@@ -1039,8 +1420,10 @@ export function SignBulkWizard({
                           variant="ghost"
                           className="min-h-11"
                           onClick={() => {
+                            setLastCleanSummary(null);
                             setSelectedCrmIds([]);
                             setSelectedCrmContactsMap({});
+                            setCrmTrimmedIds([]);
                           }}
                           data-testid="sign-bulk-crm-clear"
                         >
@@ -1105,6 +1488,34 @@ export function SignBulkWizard({
                   </>
                 )}
               </div>
+            ) : propTeamMembers === undefined && orgMembersQuery.isLoading ? (
+              <div className="border-t border-border pt-4" data-testid="sign-bulk-team-picker">
+                <ListSkeleton rows={3} />
+              </div>
+            ) : propTeamMembers === undefined && orgMembersQuery.error ? (
+              <div className="border-t border-border pt-4" data-testid="sign-bulk-team-picker">
+                <LoadError
+                  error={orgMembersQuery.error}
+                  refetch={() => void orgMembersQuery.refetch()}
+                  isFetching={orgMembersQuery.isFetching}
+                />
+              </div>
+            ) : (
+              <SignBulkTeamPicker
+                members={teamMembers}
+                skippedDuplicateEmails={normalizedTeamRoster.skippedDuplicateEmails}
+                selectedIds={selectedTeamIds}
+                roleFilter={teamRoleFilter}
+                onRoleFilterChange={setTeamRoleFilter}
+                search={teamSearch}
+                onSearchChange={setTeamSearch}
+                onSelectAllActive={() => applyTeamSelection('select_all_active')}
+                onSelectFiltered={() => applyTeamSelection('select_filtered')}
+                onClearSelection={() => applyTeamSelection('clear_all')}
+                onToggleMember={(userId) => applyTeamSelection('toggle', userId)}
+                capHit={teamCapHit}
+                hasMergeVariables={mergeVariables.length > 0}
+              />
             )}
           </div>
         ) : null}
@@ -1123,7 +1534,10 @@ export function SignBulkWizard({
                   id="sign-bulk-delivery-mode"
                   className="min-h-11"
                   value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  onChange={(e) => {
+                    setLastCleanSummary(null);
+                    setDeliveryMode(e.target.value as SignDeliveryMode);
+                  }}
                   data-testid="sign-bulk-delivery-mode-select"
                 >
                   <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
@@ -1134,7 +1548,10 @@ export function SignBulkWizard({
                 <Checkbox
                   id="sign-bulk-require-otp"
                   checked={requireEmailOtp}
-                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                  onCheckedChange={(checked) => {
+                    setLastCleanSummary(null);
+                    setRequireEmailOtp(checked === true);
+                  }}
                 />
                 <span>{t('requireOtpLabel')}</span>
               </label>
@@ -1158,6 +1575,7 @@ export function SignBulkWizard({
                           value={current}
                           onChange={(e) => {
                             const val = e.target.value as BulkTargetField | '';
+                            setLastCleanSummary(null);
                             setColumnMapping((prev) => {
                               const next = [...prev];
                               if (val) {
@@ -1192,6 +1610,13 @@ export function SignBulkWizard({
                 ) : null}
               </div>
             ) : null}
+
+            <SignBulkPreflightPanel
+              report={preflightReport}
+              onAutoClean={handlePreflightAutoClean}
+              onDownloadErrorCsv={handleDownloadPreflightErrorsCsv}
+              lastCleanSummary={lastCleanSummary}
+            />
 
             <div className="space-y-3 border-t border-border pt-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1414,33 +1839,132 @@ export function SignBulkWizard({
                       <TableCell data-label={t('colMergeValues')} className="space-y-1 text-xs">
                         {sourceMode === 'crm' && row.crmPartyId ? (
                           <div className="grid grid-cols-1 gap-1.5">
-                            {mergeVariables.map((v) => (
-                              <Input
-                                key={v}
-                                className="min-h-11 text-xs"
-                                aria-label={`${row.sanitizedName} - ${v}`}
-                                placeholder={v}
-                                value={crmMergeOverrides[row.crmPartyId!]?.[v] ?? ''}
-                                onChange={(e) => {
-                                  const partyId = row.crmPartyId!;
-                                  const val = e.target.value;
-                                  setCrmMergeOverrides((prev) => ({
-                                    ...prev,
-                                    [partyId]: {
-                                      ...prev[partyId],
-                                      [v]: val,
-                                    },
-                                  }));
-                                }}
-                              />
-                            ))}
+                            {mergeVariables.map((v) => {
+                              const partyId = row.crmPartyId!;
+                              const val = crmMergeOverrides[partyId]?.[v] ?? '';
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
+                              return (
+                                <div key={v} className="space-y-1">
+                                  <Input
+                                    className="min-h-11 text-xs"
+                                    aria-label={`${row.sanitizedName} - ${v}`}
+                                    placeholder={v}
+                                    value={val}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setLastCleanSummary(null);
+                                      setCrmMergeOverrides((prev) => ({
+                                        ...prev,
+                                        [partyId]: {
+                                          ...prev[partyId],
+                                          [v]: nextVal,
+                                        },
+                                      }));
+                                    }}
+                                  />
+                                  {isBulkMstVariable(v) ? (
+                                    <MstLookupChip
+                                      compact
+                                      taxCode={val}
+                                      currentName={companyVar ? (crmMergeOverrides[partyId]?.[companyVar] ?? '') : undefined}
+                                      currentAddress={addressVar ? (crmMergeOverrides[partyId]?.[addressVar] ?? '') : undefined}
+                                      testIdPrefix={`bulk-crm-mst-${row.rowIndex}-${v}`}
+                                      onApply={(fields) => {
+                                        setLastCleanSummary(null);
+                                        setCrmMergeOverrides((prev) => ({
+                                          ...prev,
+                                          [partyId]: {
+                                            ...prev[partyId],
+                                            [v]: fields.normalizedTaxCode,
+                                            ...(companyVar && fields.legalName !== undefined ? { [companyVar]: fields.legalName } : {}),
+                                            ...(addressVar && fields.address !== undefined ? { [addressVar]: fields.address } : {}),
+                                          },
+                                        }));
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : sourceMode === 'team' && selectedTeamUserIdByRowIndex.has(row.rowIndex) ? (
+                          <div className="grid grid-cols-1 gap-1.5">
+                            {mergeVariables.map((v) => {
+                              const teamUserId = selectedTeamUserIdByRowIndex.get(row.rowIndex)!;
+                              const val = teamMergeOverrides[teamUserId]?.[v] ?? '';
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
+                              return (
+                                <div key={v} className="space-y-1">
+                                  <Input
+                                    className="min-h-11 text-xs"
+                                    aria-label={`${row.sanitizedName} - ${v}`}
+                                    placeholder={v}
+                                    value={val}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setLastCleanSummary(null);
+                                      setTeamMergeOverrides((prev) => ({
+                                        ...prev,
+                                        [teamUserId]: {
+                                          ...prev[teamUserId],
+                                          [v]: nextVal,
+                                        },
+                                      }));
+                                    }}
+                                  />
+                                  {isBulkMstVariable(v) ? (
+                                    <MstLookupChip
+                                      compact
+                                      taxCode={val}
+                                      currentName={companyVar ? (teamMergeOverrides[teamUserId]?.[companyVar] ?? '') : undefined}
+                                      currentAddress={addressVar ? (teamMergeOverrides[teamUserId]?.[addressVar] ?? '') : undefined}
+                                      testIdPrefix={`bulk-team-mst-${row.rowIndex}-${v}`}
+                                      onApply={(fields) => {
+                                        setLastCleanSummary(null);
+                                        setTeamMergeOverrides((prev) => ({
+                                          ...prev,
+                                          [teamUserId]: {
+                                            ...prev[teamUserId],
+                                            [v]: fields.normalizedTaxCode,
+                                            ...(companyVar && fields.legalName !== undefined ? { [companyVar]: fields.legalName } : {}),
+                                            ...(addressVar && fields.address !== undefined ? { [addressVar]: fields.address } : {}),
+                                          },
+                                        }));
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
+                              );
+                            })}
                           </div>
                         ) : (
-                          mergeVariables.map((v) => (
-                            <div key={v} className="truncate text-muted-foreground">
-                              <span className="font-mono">{v}:</span> {row.sanitizedMergeValues[v] ?? '-'}
-                            </div>
-                          ))
+                          mergeVariables.map((v) => {
+                            const cellVal = row.sanitizedMergeValues[v] ?? '';
+                            return (
+                              <div key={v} className="space-y-1">
+                                <div className="truncate text-muted-foreground">
+                                  <span className="font-mono">{v}:</span> {cellVal || '-'}
+                                </div>
+                                {isBulkMstVariable(v) && cellVal ? (
+                                  <MstLookupChip
+                                    compact
+                                    taxCode={cellVal}
+                                    testIdPrefix={`bulk-file-mst-${row.rowIndex}-${v}`}
+                                  />
+                                ) : null}
+                              </div>
+                            );
+                          })
                         )}
                       </TableCell>
                     ) : null}
@@ -1500,7 +2024,10 @@ export function SignBulkWizard({
                   id="sign-bulk-delivery-mode"
                   className="min-h-11"
                   value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  onChange={(e) => {
+                    setLastCleanSummary(null);
+                    setDeliveryMode(e.target.value as SignDeliveryMode);
+                  }}
                   data-testid="sign-bulk-delivery-mode-select"
                 >
                   <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
@@ -1563,7 +2090,10 @@ export function SignBulkWizard({
                 <Checkbox
                   id="sign-bulk-require-otp"
                   checked={requireEmailOtp}
-                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                  onCheckedChange={(checked) => {
+                    setLastCleanSummary(null);
+                    setRequireEmailOtp(checked === true);
+                  }}
                 />
                 <span>{t('requireOtpLabel')}</span>
               </label>

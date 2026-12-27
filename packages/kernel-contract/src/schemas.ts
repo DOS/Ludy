@@ -184,6 +184,33 @@ export const zCategorizationRule = z.object({
 });
 export type CategorizationRule = z.infer<typeof zCategorizationRule>;
 
+// Optional costing dimension tag attached to ledger lines, vouchers, expense claim lines, and invoice lines (#13187).
+export const COST_OBJECT_KINDS = ['project', 'contract', 'department'] as const;
+export const zCostObjectKind = z.enum(COST_OBJECT_KINDS);
+export type CostObjectKind = z.infer<typeof zCostObjectKind>;
+
+export const zCostObjectCode = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((s) => {
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) return false;
+    }
+    return true;
+  }, 'no control characters')
+  .transform((s) => s.toUpperCase())
+  .refine((s) => s !== 'UNASSIGNED' && s !== 'OTHER_ASSIGNED', 'reserved cost object code');
+
+export const zCostObjectTag = z.strictObject({
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  id: zId.nullable().optional(),
+});
+export type CostObjectTag = z.infer<typeof zCostObjectTag>;
+
 const zProposedLineFields = z.object({
   lineNo: z.number().int().positive(),
   description: z.string().max(2000),
@@ -197,6 +224,8 @@ const zProposedLineFields = z.object({
   // the vendor's/customer's own or every vendor's/customer's), the vendor's default account, the built-in keyword list,
   // or a user who picked it on a revision. Absent on proposals made before #1399.
   accountRule: zAccountRule.optional(),
+  // Optional costing dimension tag for project/contract/department P&L (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 type ProposedLineOutput = z.infer<typeof zProposedLineFields> & { account: string };
 
@@ -233,8 +262,8 @@ export const zProposedLine = zProposedLineFields
 // `account` and accepts legacy `debitAccount` for backward compatibility, refusing mismatched values.
 export const zLineAccount = z
   .union([
-    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional() }),
-    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode }),
+    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional(), costObject: zCostObjectTag.nullable().optional() }),
+    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode, costObject: zCostObjectTag.nullable().optional() }),
   ])
   .superRefine((line, ctx) => {
     if (line.account !== undefined && line.debitAccount !== undefined && line.account !== line.debitAccount) {
@@ -248,6 +277,7 @@ export const zLineAccount = z
   .transform((line) => ({
     lineNo: line.lineNo,
     account: (line.account ?? line.debitAccount) as string,
+    ...(line.costObject !== undefined ? { costObject: line.costObject } : {}),
   }));
 export type LineAccountInput = z.input<typeof zLineAccount>;
 export type LineAccount = z.infer<typeof zLineAccount>;
@@ -635,6 +665,9 @@ export const zOAuthSelectionCandidate = z.object({
   alreadyConnected: z.boolean(),
   hasPaymentMethod: z.boolean().optional(),
   billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
+  // The platform gave a picture for this account: the picker loads it from the same-origin selection avatar route (#12694). The
+  // platform's own address never leaves the server.
+  hasAvatar: z.boolean().optional(),
 });
 export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
@@ -909,6 +942,8 @@ export const zVoucherLine = z.object({
   amount: zVoucherAmount,
   // Diễn giải of the line; the voucher's reason when empty.
   memo: z.string().trim().max(300).optional(),
+  // Optional costing dimension tag overriding voucher-level costObject (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type VoucherLine = z.infer<typeof zVoucherLine>;
 
@@ -1025,6 +1060,8 @@ export const zCashVoucherProposal = z.object({
   legalEntityId: zId.optional(),
   // The posted ad invoice (#9174): written by prepare, checked at approval.
   adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
+  // Optional voucher-level costing dimension tag (#13187), inherited by lines without their own tag.
+  costObject: zCostObjectTag.nullable().optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -1046,6 +1083,8 @@ export const zJournalVoucherLine = z.object({
   debit: zJournalAmount,
   credit: zJournalAmount,
   memo: z.string().max(300).optional(),
+  // Optional costing dimension tag for project/contract/department P&L (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type JournalVoucherLine = z.infer<typeof zJournalVoucherLine>;
 
@@ -1079,6 +1118,8 @@ export const zJournalVoucherProposal = z.object({
   fixedAssetEnd: zFixedAssetEndTag.optional(),
   // The posted ad invoice (#9174): written by prepare, checked at approval.
   adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
+  // Optional voucher-level costing dimension tag (#13187), inherited by lines without their own tag.
+  costObject: zCostObjectTag.nullable().optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -1188,8 +1229,26 @@ export const zEngageProposalAbout = z.object({
     'zaloBroadcastCost',
     'zaloBroadcastCap',
     'zaloBroadcastCooldown',
+    'giftCard',
+    'giftCardBalance',
+    'giftCardExpiresAt',
+    'affiliatePartner',
+    'statementMonth',
+    'lifecycleKind',
+    'dueOn',
+    'product',
+    'promoCode',
+    'checkoutPath',
+    'restockItem',
+    'restockPage',
+    'restockWaitlistStatus',
+    'conversionDestination',
+    'conversionPlatform',
+    'conversionStatus',
+    'conversionFailures',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',
@@ -1207,6 +1266,22 @@ export const zEngageProposalAbout = z.object({
     'orderItems',
     'orderTotal',
     'orderStockLinks',
+    'paymentStatus',
+    'paymentCode',
+    'customFieldTarget',
+    'customFieldUpdates',
+    'retainerTitle',
+    'retainerCadence',
+    'renewalDate',
+    'renewalDeal',
+    'renewalLines',
+    'renewalCheckin',
+    'servicePack',
+    'servicePackRemaining',
+    'servicePackExpiresAt',
+    'groupSession',
+    'groupSessionStartsAt',
+    'groupSessionCapacity',
   ]),
   value: z.string(),
 });
@@ -3052,6 +3127,7 @@ export const zSocialBioPage = z.object({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean(),
+  webChatEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -3064,6 +3140,7 @@ export const zSocialBioSave = z.strictObject({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean().optional(),
+  webChatEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

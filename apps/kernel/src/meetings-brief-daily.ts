@@ -14,6 +14,7 @@ import type { Db } from '@ludy/db';
 import { MEMBER_VY_RUN_ERROR_CODES, type MemberVyRunErrorCode } from '@ludy/kernel';
 import { MORNING_BRIEFING_CAPS, briefLines, type BriefFacts, type DailyBriefFacts, type DailyBriefItem } from '@ludy/kernel-contract';
 import { DomainError, memberVyRuntime, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
+import type { BillingSnapshotPort } from '@ludy/kernel';
 import { memberVyRunMeter, type AiPrice } from './ai-meter.ts';
 
 export const MEETINGS_BRIEF_DAILY_CRON = '*/5 * * * *';
@@ -48,6 +49,7 @@ export interface BriefDailySweepDeps {
   workerDb: Db;
   writer?: MeetingsBriefWriter | null | undefined;
   price?: AiPrice | undefined;
+  billingSnapshot?: BillingSnapshotPort | undefined;
   perPass?: number | undefined;
   orgId?: string | undefined;
   userId?: string | undefined;
@@ -181,7 +183,7 @@ export async function purgeExpiredMorningBriefLines(workerDb: Db, limit = 500): 
 
 /** Prepares and stores daily morning briefing Vy prep lines for one due member, closing ai_run in finally. */
 export async function runMeetingsBriefDailyForMember(
-  deps: { runtime: Runtime; workerDb: Db; writer: MeetingsBriefWriter; price?: AiPrice | undefined },
+  deps: { runtime: Runtime; workerDb: Db; writer: MeetingsBriefWriter; price?: AiPrice | undefined; billingSnapshot?: BillingSnapshotPort | undefined },
   row: BriefDailyDueRow,
 ): Promise<BriefDailyMemberOutcome> {
   if (!(await deps.runtime.appOn(row.org_id, 'meetings').catch(() => false))) {
@@ -234,6 +236,7 @@ export async function runMeetingsBriefDailyForMember(
         orgId: row.org_id,
         agentId: started.agentId,
         price: deps.price,
+        billingSnapshot: deps.billingSnapshot,
       }),
     };
 
@@ -403,7 +406,7 @@ export async function runMeetingsBriefDailySweep(deps: BriefDailySweepDeps): Pro
     done.found += 1;
     try {
       const outcome = await runMeetingsBriefDailyForMember(
-        { runtime: deps.runtime, workerDb: deps.workerDb, writer: deps.writer, price: deps.price },
+        { runtime: deps.runtime, workerDb: deps.workerDb, writer: deps.writer, price: deps.price, billingSnapshot: deps.billingSnapshot },
         row,
       );
       if (outcome.status === 'prepared') done.prepared += 1;

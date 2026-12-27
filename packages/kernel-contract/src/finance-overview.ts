@@ -2,7 +2,60 @@
 // The Tổng quan of the Kế toán app (#2631): the money picture of one legal entity for a period, against the period before. The finance module decides every
 // figure (the four cards read the same B01 and B02 lines the statements do); the screen shows them. Amounts are decimal strings in the book currency.
 import { z } from 'zod';
-import { zId, zLocalDate, zMoney } from './schemas.ts';
+import { zAccountingRegime } from './accounting-standards.ts';
+import { zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
+
+// Accounting basis for dual P&L and Financial Overview (#12903): accrual (default) vs cash basis.
+export const ACCOUNTING_BASES = ['accrual', 'cash'] as const;
+export const zAccountingBasis = z.enum(ACCOUNTING_BASES);
+export type AccountingBasis = z.infer<typeof zAccountingBasis>;
+
+export const zCashBasisPnlLine = z.object({
+  code: z.string(),
+  labelEn: z.string(),
+  labelVi: z.string(),
+  amount: zMoney,
+  total: z.boolean(),
+});
+export type CashBasisPnlLine = z.infer<typeof zCashBasisPnlLine>;
+
+// Deterministic Accrual-to-Cash Bridge reconciling accrual profit before tax to cash net operating profit (#12903).
+// Identity: accrualNetProfit + deltaAr + deltaAp + nonCashDepreciation + otherOperatingAdjustments === cashNetOperatingProfit.
+export const zAccrualToCashBridge = z.object({
+  accrualNetProfit: zMoney,
+  deltaAr: zMoney,
+  deltaAp: zMoney,
+  nonCashDepreciation: zMoney,
+  otherOperatingAdjustments: zMoney,
+  cashNetOperatingProfit: zMoney,
+  arAccountCode: z.string(),
+  apAccountCode: z.string(),
+  depreciationAccountCode: z.string(),
+});
+export type AccrualToCashBridge = z.infer<typeof zAccrualToCashBridge>;
+
+export const zCashBasisPnlInput = z.object({
+  period: zLedgerPeriod,
+  legalEntityId: zId.optional(),
+});
+export type CashBasisPnlInput = z.infer<typeof zCashBasisPnlInput>;
+
+export const zCashBasisPnl = z.object({
+  period: z.string(),
+  from: zLocalDate,
+  to: zLocalDate,
+  regime: zAccountingRegime,
+  currency: z.string(),
+  cashRevenue: zMoney,
+  cashCogsSuppliers: zMoney,
+  cashOpex: zMoney,
+  cashTaxInterest: zMoney,
+  cashNetOperatingProfit: zMoney,
+  lines: z.array(zCashBasisPnlLine),
+  bridge: zAccrualToCashBridge,
+  mixedCharts: z.boolean().optional(),
+});
+export type CashBasisPnl = z.infer<typeof zCashBasisPnl>;
 
 // The period picker: the last 30 days (the default), this month, last month, this quarter and this year (the calendar year).
 export const OVERVIEW_RANGES = ['last_30_days', 'this_month', 'last_month', 'this_quarter', 'this_year'] as const;
@@ -23,7 +76,12 @@ export const zOverviewExpenseGroup = z.enum(OVERVIEW_EXPENSE_GROUPS);
 export const OVERVIEW_MONTHS = 6;
 
 // asOf is the day the period is counted from (the database's today, in Vietnam, when left out); the screen leaves it out.
-export const zFinanceOverviewInput = z.object({ range: zOverviewRange, asOf: zLocalDate.optional(), legalEntityId: zId.optional() });
+export const zFinanceOverviewInput = z.object({
+  range: zOverviewRange,
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  basis: zAccountingBasis.optional(),
+});
 export type FinanceOverviewInput = z.infer<typeof zFinanceOverviewInput>;
 
 // One card: the figure now, the same figure for the period before, their difference and the difference in percent of the earlier figure's size (one
@@ -61,6 +119,9 @@ export const zFinanceOverview = z.object({
   unmapped: z.number().int().nonnegative(),
   // True when the period, the comparison period or the six-month chart spans a change of chart of accounts (TT133 and TT99; #5214).
   mixedCharts: z.boolean().optional(),
+  // Optional accounting basis and deterministic Accrual-to-Cash Bridge (#12903). Present when `basis` is requested.
+  basis: zAccountingBasis.optional(),
+  cashBridge: zAccrualToCashBridge.optional(),
 });
 export type FinanceOverview = z.infer<typeof zFinanceOverview>;
 

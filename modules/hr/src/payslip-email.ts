@@ -20,7 +20,7 @@ import {
   type HrPayslipEmailNoticeKind,
   type HrPayslipEmailSendResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { MANAGERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { runNotFound } from './payroll-run.ts';
@@ -113,7 +113,7 @@ function syncDeliveryStatusFromMail(
   };
 }
 
-async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
+export async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
   const payrollRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'legal_entity_id', 'month', 'status'])
@@ -272,6 +272,284 @@ export const payslipEmailList = defineQuery({
   },
 });
 
+export async function sendPayslipEmailsCore(
+  ctx: CommandContext,
+  input: {
+    runId: string;
+    noticeKind: HrPayslipEmailNoticeKind;
+    employeeIds?: readonly string[] | undefined;
+    resendFailed?: boolean | undefined;
+  },
+): Promise<HrPayslipEmailSendResult & { legalEntityId: string; month: string }> {
+  const callerUserId = userOf(ctx.actor);
+  const run = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'legal_entity_id', 'month', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.runId)
+    .forShare()
+    .executeTakeFirst();
+  if (!run) throw runNotFound();
+  if (run.status === 'draft') {
+    throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
+  }
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext(${ctx.orgId} || ':' || ${run.id} || ':payslip_email')
+    )
+  `.execute(ctx.trx);
+
+  const [tenant, legalEntity] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', run.legal_entity_id)
+      .executeTakeFirst(),
+  ]);
+  const orgSlug = tenant?.slug;
+  if (!orgSlug) {
+    throw new DomainError('HR_ORG_SLUG_REQUIRED', 422, 'Tổ chức chưa có đường dẫn hợp lệ để tạo liên kết phiếu lương');
+  }
+  const orgName = (legalEntity?.name || tenant?.name || 'Doanh nghiệp').trim();
+
+  let linesQuery = ctx.trx
+    .selectFrom('ludy_hr.payroll_line as l')
+    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+      j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
+    )
+    .select(['l.employee_id', 'e.legal_entity_id', 'e.user_id'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.run_id', '=', run.id)
+    .where('l.kind', '=', 'pay')
+    .where('l.status', '=', 'calculated')
+    .where('e.erased_at', 'is', null);
+
+  const filterIds = input.employeeIds?.length ? [...new Set(input.employeeIds)] : null;
+  if (filterIds) {
+    linesQuery = linesQuery.where('l.employee_id', 'in', filterIds);
+  }
+  const eligibleLines = await linesQuery.execute();
+
+  const existingRows = await ctx.trx
+    .selectFrom('ludy_hr.payslip_email_delivery')
+    .select(['id', 'employee_id', 'status', 'mail_message_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', run.id)
+    .forUpdate()
+    .execute();
+  const existingByEmp = new Map(existingRows.map((r) => [r.employee_id, r]));
+
+  const existingMailIds = existingRows.map((r) => r.mail_message_id).filter((id): id is string => id !== null);
+  const mailRows =
+    existingMailIds.length > 0
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.mail_message')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', existingMailIds)
+          .execute()
+      : [];
+  const mailStatusById = new Map(mailRows.map((m) => [m.id, m.status]));
+
+  const userIds = [...new Set(eligibleLines.map((l) => l.user_id).filter((id): id is string => id !== null))];
+  const [profiles, members] = await Promise.all([
+    userIds.length > 0 ? memberProfiles(ctx.trx, userIds) : Promise.resolve(new Map()),
+    userIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select(['user_id', 'role'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', userIds)
+          .execute()
+      : Promise.resolve([]),
+  ]);
+  const activeMemberSet = new Set(members.filter((m) => m.role !== 'viewer').map((m) => m.user_id));
+
+  let queuedCount = 0;
+  let skippedAlreadySentCount = 0;
+  let skippedInFlightCount = 0;
+  let skippedFailedCount = 0;
+  let skippedNoEmailCount = 0;
+  let suppressedCount = 0;
+
+  const payload = zHrPayslipEmailPayload.parse({
+    orgSlug,
+    orgName,
+    month: run.month,
+    runId: run.id,
+    noticeKind: input.noticeKind,
+  });
+  const subject = payslipNotificationSubject({
+    orgName: payload.orgName,
+    month: payload.month,
+    noticeKind: payload.noticeKind,
+  });
+
+  for (const line of eligibleLines) {
+    const existing = existingByEmp.get(line.employee_id);
+    const liveMailStatus = existing?.mail_message_id ? mailStatusById.get(existing.mail_message_id) : undefined;
+    const isAlreadySent =
+      existing?.status === 'sent' || liveMailStatus === 'sent' || liveMailStatus === 'delivered';
+    if (isAlreadySent) {
+      skippedAlreadySentCount += 1;
+      continue;
+    }
+    const isInFlight =
+      existing?.status === 'queued' && (liveMailStatus === 'queued' || liveMailStatus === 'sending');
+    if (isInFlight) {
+      skippedInFlightCount += 1;
+      continue;
+    }
+    const isFailed =
+      existing?.status === 'failed' ||
+      liveMailStatus === 'failed' ||
+      liveMailStatus === 'bounced' ||
+      liveMailStatus === 'complained' ||
+      liveMailStatus === 'suppressed' ||
+      liveMailStatus === 'ambiguous';
+    if (isFailed && !input.resendFailed) {
+      skippedFailedCount += 1;
+      continue;
+    }
+
+    const rawEmail =
+      line.user_id && activeMemberSet.has(line.user_id)
+        ? (profiles.get(line.user_id)?.email?.trim().toLowerCase() ?? '')
+        : '';
+    const validEmail = rawEmail.length > 0 && isMailAddress(rawEmail) ? rawEmail : null;
+
+    if (!validEmail) {
+      skippedNoEmailCount += 1;
+      if (!existing) {
+        await ctx.trx
+          .insertInto('ludy_hr.payslip_email_delivery')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: line.legal_entity_id,
+            run_id: run.id,
+            employee_id: line.employee_id,
+            notice_kind: input.noticeKind,
+            status: 'skipped_no_email',
+            mail_message_id: null,
+            recipient_hint: null,
+            provider_message_id: null,
+            error_code: 'MISSING_EMAIL',
+            queued_at: null,
+            sent_at: null,
+            failed_at: null,
+            sent_by: callerUserId,
+            created_by: callerUserId,
+            updated_at: ctx.now,
+          })
+          .execute();
+      } else if (existing.status !== 'skipped_no_email') {
+        await ctx.trx
+          .updateTable('ludy_hr.payslip_email_delivery')
+          .set({
+            notice_kind: input.noticeKind,
+            status: 'skipped_no_email',
+            mail_message_id: null,
+            recipient_hint: null,
+            provider_message_id: null,
+            error_code: 'MISSING_EMAIL',
+            queued_at: null,
+            sent_at: null,
+            failed_at: null,
+            sent_by: callerUserId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+      }
+      continue;
+    }
+
+    const hint = maskRecipientEmail(validEmail);
+    const mail = await createMailMessage(ctx, {
+      stream: 'transactional',
+      source: HR_PAYSLIP_EMAIL_SOURCE,
+      sourceId: run.id,
+      templateKey: HR_PAYSLIP_EMAIL_TEMPLATE,
+      to: validEmail,
+      subject,
+      payload,
+      status: 'queued',
+    });
+
+    const suppressed = mail.status === 'suppressed';
+    if (suppressed) {
+      suppressedCount += 1;
+    } else {
+      queuedCount += 1;
+    }
+
+    const nextStatus: HrPayslipEmailDeliveryStatus = suppressed ? 'failed' : 'queued';
+    const nextError = suppressed ? 'MAIL_SUPPRESSED' : null;
+    if (!existing) {
+      await ctx.trx
+        .insertInto('ludy_hr.payslip_email_delivery')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: line.legal_entity_id,
+          run_id: run.id,
+          employee_id: line.employee_id,
+          notice_kind: input.noticeKind,
+          status: nextStatus,
+          mail_message_id: mail.id,
+          recipient_hint: hint,
+          provider_message_id: null,
+          error_code: nextError,
+          queued_at: suppressed ? null : ctx.now,
+          sent_at: null,
+          failed_at: suppressed ? ctx.now : null,
+          sent_by: callerUserId,
+          created_by: callerUserId,
+          updated_at: ctx.now,
+        })
+        .execute();
+    } else {
+      await ctx.trx
+        .updateTable('ludy_hr.payslip_email_delivery')
+        .set({
+          notice_kind: input.noticeKind,
+          status: nextStatus,
+          mail_message_id: mail.id,
+          recipient_hint: hint,
+          provider_message_id: null,
+          error_code: nextError,
+          queued_at: suppressed ? null : ctx.now,
+          sent_at: null,
+          failed_at: suppressed ? ctx.now : null,
+          sent_by: callerUserId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    }
+  }
+
+  return {
+    legalEntityId: run.legal_entity_id,
+    month: run.month,
+    runId: run.id,
+    noticeKind: input.noticeKind,
+    queuedCount,
+    skippedAlreadySentCount,
+    skippedInFlightCount,
+    skippedFailedCount,
+    skippedNoEmailCount,
+    suppressedCount,
+  };
+}
+
 export const payslipEmailSend = defineCommand({
   name: 'hr.payslip.email.send',
   input: zHrPayslipEmailSend,
@@ -314,282 +592,27 @@ export const payslipEmailSend = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrPayslipEmailSendResult> => {
-    const callerUserId = userOf(ctx.actor);
-    const run = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.runId)
-      .forShare()
-      .executeTakeFirst();
-    if (!run) throw runNotFound();
-    if (run.status === 'draft') {
-      throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
-    }
-    await sql`
-      SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtext(${ctx.orgId} || ':' || ${run.id} || ':payslip_email')
-      )
-    `.execute(ctx.trx);
-
-    const [tenant, legalEntity] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.tenant')
-        .select(['slug', 'name'])
-        .where('org_id', '=', ctx.orgId)
-        .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_kernel.legal_entity')
-        .select(['name'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', run.legal_entity_id)
-        .executeTakeFirst(),
-    ]);
-    const orgSlug = tenant?.slug;
-    if (!orgSlug) {
-      throw new DomainError('HR_ORG_SLUG_REQUIRED', 422, 'Tổ chức chưa có đường dẫn hợp lệ để tạo liên kết phiếu lương');
-    }
-    const orgName = (legalEntity?.name || tenant?.name || 'Doanh nghiệp').trim();
-
-    let linesQuery = ctx.trx
-      .selectFrom('ludy_hr.payroll_line as l')
-      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-        j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
-      )
-      .select(['l.employee_id', 'e.legal_entity_id', 'e.user_id'])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('l.run_id', '=', run.id)
-      .where('l.kind', '=', 'pay')
-      .where('l.status', '=', 'calculated')
-      .where('e.erased_at', 'is', null);
-
-    const filterIds = input.employeeIds?.length ? [...new Set(input.employeeIds)] : null;
-    if (filterIds) {
-      linesQuery = linesQuery.where('l.employee_id', 'in', filterIds);
-    }
-    const eligibleLines = await linesQuery.execute();
-
-    const existingRows = await ctx.trx
-      .selectFrom('ludy_hr.payslip_email_delivery')
-      .select(['id', 'employee_id', 'status', 'mail_message_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('run_id', '=', run.id)
-      .forUpdate()
-      .execute();
-    const existingByEmp = new Map(existingRows.map((r) => [r.employee_id, r]));
-
-    const existingMailIds = existingRows.map((r) => r.mail_message_id).filter((id): id is string => id !== null);
-    const mailRows =
-      existingMailIds.length > 0
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.mail_message')
-            .select(['id', 'status'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', 'in', existingMailIds)
-            .execute()
-        : [];
-    const mailStatusById = new Map(mailRows.map((m) => [m.id, m.status]));
-
-    const userIds = [...new Set(eligibleLines.map((l) => l.user_id).filter((id): id is string => id !== null))];
-    const [profiles, members] = await Promise.all([
-      userIds.length > 0 ? memberProfiles(ctx.trx, userIds) : Promise.resolve(new Map()),
-      userIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_kernel.tenant_member')
-            .select(['user_id', 'role'])
-            .where('org_id', '=', ctx.orgId)
-            .where('user_id', 'in', userIds)
-            .execute()
-        : Promise.resolve([]),
-    ]);
-    const activeMemberSet = new Set(members.filter((m) => m.role !== 'viewer').map((m) => m.user_id));
-
-    let queuedCount = 0;
-    let skippedAlreadySentCount = 0;
-    let skippedInFlightCount = 0;
-    let skippedFailedCount = 0;
-    let skippedNoEmailCount = 0;
-    let suppressedCount = 0;
-
-    const payload = zHrPayslipEmailPayload.parse({
-      orgSlug,
-      orgName,
-      month: run.month,
-      runId: run.id,
-      noticeKind: input.noticeKind,
-    });
-    const subject = payslipNotificationSubject({
-      orgName: payload.orgName,
-      month: payload.month,
-      noticeKind: payload.noticeKind,
-    });
-
-    for (const line of eligibleLines) {
-      const existing = existingByEmp.get(line.employee_id);
-      const liveMailStatus = existing?.mail_message_id ? mailStatusById.get(existing.mail_message_id) : undefined;
-      const isAlreadySent =
-        existing?.status === 'sent' || liveMailStatus === 'sent' || liveMailStatus === 'delivered';
-      if (isAlreadySent) {
-        skippedAlreadySentCount += 1;
-        continue;
-      }
-      const isInFlight =
-        existing?.status === 'queued' && (liveMailStatus === 'queued' || liveMailStatus === 'sending');
-      if (isInFlight) {
-        skippedInFlightCount += 1;
-        continue;
-      }
-      const isFailed =
-        existing?.status === 'failed' ||
-        liveMailStatus === 'failed' ||
-        liveMailStatus === 'bounced' ||
-        liveMailStatus === 'complained' ||
-        liveMailStatus === 'suppressed' ||
-        liveMailStatus === 'ambiguous';
-      if (isFailed && !input.resendFailed) {
-        skippedFailedCount += 1;
-        continue;
-      }
-
-      const rawEmail =
-        line.user_id && activeMemberSet.has(line.user_id)
-          ? (profiles.get(line.user_id)?.email?.trim().toLowerCase() ?? '')
-          : '';
-      const validEmail = rawEmail.length > 0 && isMailAddress(rawEmail) ? rawEmail : null;
-
-      if (!validEmail) {
-        skippedNoEmailCount += 1;
-        if (!existing) {
-          await ctx.trx
-            .insertInto('ludy_hr.payslip_email_delivery')
-            .values({
-              org_id: ctx.orgId,
-              legal_entity_id: line.legal_entity_id,
-              run_id: run.id,
-              employee_id: line.employee_id,
-              notice_kind: input.noticeKind,
-              status: 'skipped_no_email',
-              mail_message_id: null,
-              recipient_hint: null,
-              provider_message_id: null,
-              error_code: 'MISSING_EMAIL',
-              queued_at: null,
-              sent_at: null,
-              failed_at: null,
-              sent_by: callerUserId,
-              created_by: callerUserId,
-              updated_at: ctx.now,
-            })
-            .execute();
-        } else if (existing.status !== 'skipped_no_email') {
-          await ctx.trx
-            .updateTable('ludy_hr.payslip_email_delivery')
-            .set({
-              notice_kind: input.noticeKind,
-              status: 'skipped_no_email',
-              mail_message_id: null,
-              recipient_hint: null,
-              provider_message_id: null,
-              error_code: 'MISSING_EMAIL',
-              queued_at: null,
-              sent_at: null,
-              failed_at: null,
-              sent_by: callerUserId,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.id)
-            .execute();
-        }
-        continue;
-      }
-
-      const hint = maskRecipientEmail(validEmail);
-      const mail = await createMailMessage(ctx, {
-        stream: 'transactional',
-        source: HR_PAYSLIP_EMAIL_SOURCE,
-        sourceId: run.id,
-        templateKey: HR_PAYSLIP_EMAIL_TEMPLATE,
-        to: validEmail,
-        subject,
-        payload,
-        status: 'queued',
-      });
-
-      const suppressed = mail.status === 'suppressed';
-      if (suppressed) {
-        suppressedCount += 1;
-      } else {
-        queuedCount += 1;
-      }
-
-      const nextStatus: HrPayslipEmailDeliveryStatus = suppressed ? 'failed' : 'queued';
-      const nextError = suppressed ? 'MAIL_SUPPRESSED' : null;
-      if (!existing) {
-        await ctx.trx
-          .insertInto('ludy_hr.payslip_email_delivery')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: line.legal_entity_id,
-            run_id: run.id,
-            employee_id: line.employee_id,
-            notice_kind: input.noticeKind,
-            status: nextStatus,
-            mail_message_id: mail.id,
-            recipient_hint: hint,
-            provider_message_id: null,
-            error_code: nextError,
-            queued_at: suppressed ? null : ctx.now,
-            sent_at: null,
-            failed_at: suppressed ? ctx.now : null,
-            sent_by: callerUserId,
-            created_by: callerUserId,
-            updated_at: ctx.now,
-          })
-          .execute();
-      } else {
-        await ctx.trx
-          .updateTable('ludy_hr.payslip_email_delivery')
-          .set({
-            notice_kind: input.noticeKind,
-            status: nextStatus,
-            mail_message_id: mail.id,
-            recipient_hint: hint,
-            provider_message_id: null,
-            error_code: nextError,
-            queued_at: suppressed ? null : ctx.now,
-            sent_at: null,
-            failed_at: suppressed ? ctx.now : null,
-            sent_by: callerUserId,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.id)
-          .execute();
-      }
-    }
-
+    const out = await sendPayslipEmailsCore(ctx, input);
     ctx.audit({
-      runId: run.id,
-      legalEntityId: run.legal_entity_id,
-      noticeKind: input.noticeKind,
-      queuedCount,
-      skippedAlreadySentCount,
-      skippedInFlightCount,
-      skippedFailedCount,
-      skippedNoEmailCount,
-      suppressedCount,
+      runId: out.runId,
+      legalEntityId: out.legalEntityId,
+      noticeKind: out.noticeKind,
+      queuedCount: out.queuedCount,
+      skippedAlreadySentCount: out.skippedAlreadySentCount,
+      skippedInFlightCount: out.skippedInFlightCount,
+      skippedFailedCount: out.skippedFailedCount,
+      skippedNoEmailCount: out.skippedNoEmailCount,
+      suppressedCount: out.suppressedCount,
     });
-
     return {
-      runId: run.id,
-      noticeKind: input.noticeKind,
-      queuedCount,
-      skippedAlreadySentCount,
-      skippedInFlightCount,
-      skippedFailedCount,
-      skippedNoEmailCount,
-      suppressedCount,
+      runId: out.runId,
+      noticeKind: out.noticeKind,
+      queuedCount: out.queuedCount,
+      skippedAlreadySentCount: out.skippedAlreadySentCount,
+      skippedInFlightCount: out.skippedInFlightCount,
+      skippedFailedCount: out.skippedFailedCount,
+      skippedNoEmailCount: out.skippedNoEmailCount,
+      suppressedCount: out.suppressedCount,
     };
   },
 });

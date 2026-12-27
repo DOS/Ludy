@@ -4,9 +4,11 @@
 import {
   HR_SME_JD_TEMPLATES,
   buildHrDeepLinkPath,
+  isGlobalPack,
+  localDateInTimeZone,
+  resolveOrgTimezone,
   tableWrite,
   validateHrChatSummaryMeta,
-  vietnamToday,
   zHrRecruitingFollowUpQueueQuery,
   zHrRecruitingRemindersSend,
   zHrSmeJdTemplatesAsk,
@@ -16,6 +18,7 @@ import {
   type HrRecruitingReminderDispatchItem,
   type HrRecruitingRemindersResult,
   type HrSmeJdTemplatesResult,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
@@ -35,7 +38,8 @@ interface EvaluatedFollowUpQueueItem {
 }
 
 interface RecruitingFollowUpQueueBundle {
-  dateVn: string;
+  dateLocal: string;
+  isGlobal: boolean;
   view: HrRecruitingFollowUpQueueView;
   evaluatedItems: EvaluatedFollowUpQueueItem[];
   orgAdminChannelId: string | null;
@@ -49,10 +53,16 @@ function toIsoStringOrNull(value: Date | string | null | undefined): string | nu
 
 function buildRecruitingReminderMeta(
   item: HrRecruitingFollowUpQueueItem,
-  dateVn: string,
+  dateLocal: string,
+  globalPack: boolean,
 ): Record<string, string | number | null> {
-  const title =
-    item.milestone === 'scorecard_overdue'
+  const title = globalPack
+    ? item.milestone === 'scorecard_overdue'
+      ? `Ludy HR: Interview scorecard overdue (${item.candidateCode})`
+      : item.milestone === 'offer_ready_to_hire'
+        ? `Ludy HR: Candidate ready to hire (${item.candidateCode})`
+        : `Ludy HR: Upcoming candidate interview (${item.candidateCode})`
+    : item.milestone === 'scorecard_overdue'
       ? `Ludy HR: Qua han cham phieu phong van (${item.candidateCode})`
       : item.milestone === 'offer_ready_to_hire'
         ? `Ludy HR: Ung vien san sang nhan viec (${item.candidateCode})`
@@ -66,7 +76,7 @@ function buildRecruitingReminderMeta(
   const checked = validateHrChatSummaryMeta({
     event: 'recruiting_follow_up_reminder',
     kind: item.milestone,
-    date: dateVn,
+    date: dateLocal,
     title,
     count: 1,
     status,
@@ -101,7 +111,6 @@ async function loadRecruitingFollowUpQueue(
     await assertLegalEntityAllowed(ctx, entity.id);
   }
 
-  const dateVn = vietnamToday(args.now);
   const nowMs = args.now.getTime();
   const horizonEndMs = nowMs + args.horizonDays * 24 * 60 * 60 * 1000;
   const overdueCutoffMs = nowMs - 24 * 60 * 60 * 1000;
@@ -151,7 +160,7 @@ async function loadRecruitingFollowUpQueue(
   const [tenantRow, candidates, chatChannels] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['slug'])
+      .select(['slug', 'localization_pack', 'country_code'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
     candQuery.execute(),
@@ -164,6 +173,15 @@ async function loadRecruitingFollowUpQueue(
       .orderBy('id', 'asc')
       .execute(),
   ]);
+
+  const localizationPack: LocalizationPack =
+    tenantRow?.localization_pack === 'global' ? 'global' : 'vn';
+  const globalPack = isGlobalPack(localizationPack);
+  const orgTimezone = resolveOrgTimezone({
+    localizationPack,
+    countryCode: tenantRow?.country_code ?? null,
+  });
+  const dateLocal = localDateInTimeZone(args.now, orgTimezone);
 
   const candidateIds = candidates.map((c) => c.id);
   const managerUserIds = candidates
@@ -403,7 +421,7 @@ async function loadRecruitingFollowUpQueue(
     const atB = b.item.milestoneAt ?? '9999-12-31T23:59:59.999Z';
     const atDiff = atA.localeCompare(atB);
     if (atDiff !== 0) return atDiff;
-    const nameDiff = a.item.displayName.localeCompare(b.item.displayName, 'vi');
+    const nameDiff = a.item.displayName.localeCompare(b.item.displayName, globalPack ? 'en' : 'vi');
     if (nameDiff !== 0) return nameDiff;
     return a.item.candidateId.localeCompare(b.item.candidateId);
   });
@@ -415,7 +433,8 @@ async function loadRecruitingFollowUpQueue(
   const bounded = filtered.slice(0, FOLLOWUP_QUEUE_MAX);
 
   return {
-    dateVn,
+    dateLocal,
+    isGlobal: globalPack,
     tenantSlug: tenantRow?.slug ?? null,
     orgAdminChannelId: orgAdminChannel?.id ?? null,
     evaluatedItems: args.includeAllEvaluated ? filtered : bounded,
@@ -508,7 +527,7 @@ export const recruitingRemindersSend = defineCommand({
     for (const entry of bundle.evaluatedItems) {
       if (entry.managerChannelId ?? bundle.orgAdminChannelId) {
         candidateKeys.push(
-          `rec_rem:${entry.item.candidateId}:${entry.item.milestone}:${bundle.dateVn}`,
+          `rec_rem:${entry.item.candidateId}:${entry.item.milestone}:${bundle.dateLocal}`,
         );
       }
     }
@@ -549,7 +568,7 @@ export const recruitingRemindersSend = defineCommand({
         continue;
       }
 
-      const dedupeKey = `rec_rem:${item.candidateId}:${item.milestone}:${bundle.dateVn}`;
+      const dedupeKey = `rec_rem:${item.candidateId}:${item.milestone}:${bundle.dateLocal}`;
       if (existingKeys.has(dedupeKey)) {
         deduplicatedItems.push({
           candidateId: item.candidateId,
@@ -580,7 +599,7 @@ export const recruitingRemindersSend = defineCommand({
         throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
       }
 
-      const summaryMeta = buildRecruitingReminderMeta(item, bundle.dateVn);
+      const summaryMeta = buildRecruitingReminderMeta(item, bundle.dateLocal, bundle.isGlobal);
       planned.push({
         candidateId: item.candidateId,
         milestone: item.milestone,
@@ -651,7 +670,7 @@ export const recruitingRemindersSend = defineCommand({
     });
 
     ctx.audit({
-      dateVn: bundle.dateVn,
+      dateVn: bundle.dateLocal,
       dryRun: parsed.dryRun,
       horizonDays: parsed.horizonDays,
       ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
@@ -664,7 +683,7 @@ export const recruitingRemindersSend = defineCommand({
 
     return {
       dryRun: parsed.dryRun,
-      dateVn: bundle.dateVn,
+      dateVn: bundle.dateLocal,
       candidatesCount: bundle.evaluatedItems.length,
       queuedCount,
       deduplicatedCount,

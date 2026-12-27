@@ -31,8 +31,13 @@ export interface ExpenseVarianceNoteContributor {
   vouchers: 'none' | 'single' | 'several';
 }
 
+export type ExpenseVarianceNoteRegime = 'tt133' | 'tt99' | 'us_gaap' | 'uk_gaap' | 'ifrs_sme';
+
+const isInternationalRegime = (regime?: string): boolean =>
+  regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
+
 export interface ExpenseVarianceNoteLine {
-  // The three-digit group that picks the expense kind's label ("641" selling, "642" administration); it is never sent as a number.
+  // The regime group that picks the expense kind's label ("641"/"642" on VN, "5000"/"6100"/"6200"/"6300"/"7100"/"7900" on Global); it is never sent as a number.
   expenseKind: string;
   direction: 'up' | 'down';
   against: 'previous' | 'average';
@@ -43,6 +48,7 @@ export interface ExpenseVarianceNoteLine {
 export interface ExpenseVarianceNoteFacts {
   language: Language;
   lines: readonly ExpenseVarianceNoteLine[];
+  regime?: ExpenseVarianceNoteRegime | undefined;
 }
 
 export interface ExpenseVarianceNote {
@@ -70,6 +76,14 @@ const GROUP_LABEL: Record<Language, Record<string, string>> = {
     '642': 'chi phí quản lý',
     '811': 'chi phí khác',
     '821': 'thuế thu nhập doanh nghiệp',
+    '5000': 'giá vốn hàng bán',
+    '6100': 'chi phí bán hàng',
+    '6200': 'chi phí quản lý',
+    '6300': 'chi phí vận hành khác',
+    '7100': 'chi phí tài chính',
+    '7150': 'lỗ chênh lệch tỷ giá',
+    '7900': 'chi phí khác',
+    '8000': 'thuế thu nhập doanh nghiệp',
   },
   en: {
     '611': 'purchases',
@@ -84,6 +98,14 @@ const GROUP_LABEL: Record<Language, Record<string, string>> = {
     '642': 'administrative expenses',
     '811': 'other expenses',
     '821': 'corporate income tax',
+    '5000': 'cost of goods sold',
+    '6100': 'selling expenses',
+    '6200': 'administrative expenses',
+    '6300': 'other operating expenses',
+    '7100': 'finance expenses',
+    '7150': 'foreign exchange losses',
+    '7900': 'other expenses',
+    '8000': 'income tax expense',
   },
 };
 const GROUP_DEFAULT: Record<Language, string> = { vi: 'một khoản chi phí', en: 'an expense line' };
@@ -222,6 +244,14 @@ export function checkExpenseVarianceNotes(facts: ExpenseVarianceNoteFacts, outpu
     if (!OPENS_HEDGE.test(folded) || hasUnknownName(read)) continue;
     if (CLAIMED_EXTRA.test(folded) || marketplaceLineClaimsDone(read)) continue;
     if (DATES.test(folded) || DATES_VI.test(read) || CERTAINTY.test(folded) || FUTURE.test(folded) || ADVICE_EN.test(folded) || ADVICE_VI.test(read)) continue;
+    if (
+      isInternationalRegime(facts.regime) &&
+      (/(?<![\p{L}])(?:vnd|vnđ|dong)(?![\p{L}])|₫/iu.test(read) ||
+        (facts.language === 'en' && /(?<![\p{L}])đồng(?![\p{L}])/iu.test(read)) ||
+        (facts.language === 'vi' && /(?<![\p{L}])(?:tiền|đơn\s+vị|bằng|tính\s+bằng|tính\s+theo|loại\s+tiền)\s+đồng(?![\p{L}])/iu.test(read)))
+    ) {
+      continue;
+    }
     const up = SAYS_UP.test(folded) || SAYS_UP_VI.test(read);
     const down = SAYS_DOWN.test(folded) || SAYS_DOWN_VI.test(read);
     if ((line.direction === 'up' && down) || (line.direction === 'down' && up)) continue;

@@ -401,6 +401,35 @@ describe('the Page and Instagram webhook with an Instagram app of its own', () =
       code: 'WEBHOOK_SIGNATURE',
     });
   });
+
+  it('does not park Instagram notices signed only by the Pages secret or Page notices signed only by the Instagram secret (#12845)', async () => {
+    const igCommentBody = new TextEncoder().encode(
+      JSON.stringify({
+        object: 'instagram',
+        entry: [{ id: 'ig-1', changes: [{ field: 'comments', value: { id: 'cmt-1', text: 'ib' } }] }],
+      }),
+    );
+    const pageCommentBody = new TextEncoder().encode(
+      JSON.stringify({
+        object: 'page',
+        entry: [{ id: 'page-1', changes: [{ field: 'feed', value: { item: 'comment', comment_id: 'cmt-2', message: 'ib' } }] }],
+      }),
+    );
+    const signBuf = (secret: string, buf: Uint8Array) => `sha256=${createHmac('sha256', secret).update(buf).digest('hex')}`;
+    // Valid HMAC under the other product's secret returns 200 without reaching the DB (`never`) or parking notices.
+    expect(
+      await acceptFacebookWebhook(never, config, {
+        signature: signBuf(PAGES.CHANNEL_META_APP_SECRET, igCommentBody),
+        body: igCommentBody,
+      }),
+    ).toEqual({ status: 200, parked: false });
+    expect(
+      await acceptFacebookWebhook(never, config, {
+        signature: signBuf(INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET, pageCommentBody),
+        body: pageCommentBody,
+      }),
+    ).toEqual({ status: 200, parked: false });
+  });
 });
 
 describe('Meta’s data deletion callback with an Instagram app of its own', () => {

@@ -39,10 +39,16 @@ export const fxForeign = (text: string): string | null => {
   return FOREIGN.test(value) ? value : null;
 };
 
+// ISO 4217 minor units for a book currency: defaults to VND (0) when omitted, uses CURRENCY_MINOR_UNITS via Object.hasOwn, and falls back to 2 decimals for unlisted codes.
+export function fxMinorUnits(bookCurrency?: string | null): number {
+  const code = typeof bookCurrency === 'string' ? bookCurrency.trim().toUpperCase() : '';
+  if (!code) return 0;
+  return Object.hasOwn(CURRENCY_MINOR_UNITS, code) ? CURRENCY_MINOR_UNITS[code]! : 2;
+}
+
 /** A typed book value in the org's book currency: whole units strip grouping dots/commas (VND); decimal currencies require a dot decimal and reject commas (matching fxRate/fxForeign). Empty stays null (the ledger's balance is then used). */
 export const fxBook = (text: string, bookCurrency?: string | null): string | null => {
-  const key = typeof bookCurrency === 'string' && bookCurrency.trim() !== '' ? bookCurrency.trim().toUpperCase() : 'VND';
-  const units = CURRENCY_MINOR_UNITS[key] ?? 0;
+  const units = fxMinorUnits(bookCurrency);
   if (units === 0) {
     const value = text.replace(/[\s.,]/g, '');
     return value !== '' && WHOLE.test(value) ? value : null;

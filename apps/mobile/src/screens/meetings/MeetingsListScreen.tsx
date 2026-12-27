@@ -42,12 +42,15 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
+  acceptOpenActionItem,
   listMeetings,
   loadAgendaPrep,
   loadMeetingsTodayFacts,
+  loadOpenActionItems,
   loadUpcomingAgenda,
   searchMeetingTranscripts,
   type LoadedAgendaPrep,
+  type LoadedOpenActionItems,
   type LoadedUpcomingAgenda,
   type MeetingActionFailureReason,
 } from './actions.ts';
@@ -72,6 +75,7 @@ import {
   formatMeetingDateTime,
   formatMeetingDuration,
   formatSearchHitQuotePlainText,
+  formatTodayEventTimeRange,
   formatTranscriptClock,
   groupSearchHitsByMeeting,
   MEETING_SEARCH_DEBOUNCE_MS,
@@ -80,6 +84,7 @@ import {
   MEETING_SEARCH_MIN,
   MEETING_SEARCH_PAGE_LIMIT,
   MEETINGS_PAGE_LIMIT,
+  OPEN_ACTIONS_PAGE_LIMIT,
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   mergeMeetingPages,
@@ -89,6 +94,7 @@ import {
   nextUpcomingExpiryDelayMs,
   normalizeMeetingSearchQuery,
   resolveMeetingsListAccessState,
+  safeAgendaJoinUrl,
   safeMeetingErrorKey,
   splitMatchedSnippetParts,
   type MeetingListItem,
@@ -97,17 +103,63 @@ import {
   type MeetingSearchStageFilter,
   type MeetingsListSubTab,
   type MeetingsTodayFacts,
+  type OpenActionItemRow,
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { canViewMeetingHighlights } from './highlights.ts';
+import {
+  buildMobileDailyRitual,
+  getMobileDailyRitualCopy,
+  vietnamDayOfMs,
+} from './daily-ritual-model.ts';
+import {
+  buildMobileMeetingListRows,
+  computeMobileSmartChipCounts,
+  filterMeetingsByMobileSmartChip,
+  getMobileHubSmartViewsCopy,
+  MOBILE_MEETING_GROUP_MODES,
+  MOBILE_MEETING_SMART_CHIPS,
+  type MobileMeetingGroupBy,
+  type MobileMeetingListRow,
+  type MobileMeetingSmartChip,
+} from './hub-smart-views-model.ts';
 import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
 import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { HighlightReelModal } from './HighlightReelModal.tsx';
+import { QuickKnowledgeSearchModal } from './QuickKnowledgeSearchModal.tsx';
+import { reelText } from './i18n-reel-export.ts';
 import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
+import { PreMeetingBriefSheet } from './PreMeetingBriefSheet.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
 import { TodayMeetingsHubCard } from './TodayMeetingsHubCard.tsx';
+import {
+  toggleMobileActionTaskStatus,
+  type ToggleMobileActionTaskStatusFailureReason,
+} from './today-checklist-actions.ts';
+import {
+  getRegisteredTodayChecklistCache,
+  type CachedTodayChecklistSnapshot,
+} from './today-checklist-cache.ts';
+import { getRegisteredMomentsSearchCache } from './moments-search-cache.ts';
+import {
+  buildTodayChecklistMeetings,
+  getTodayChecklistCopy,
+  mergeRetainedCompletedRows,
+  nextOptimisticTaskStatusMap,
+  reconcileOptimisticCompletedAfterFetch,
+  resolveChecklistMinePreviewRows,
+  revertOptimisticTaskStatusMap,
+  type AcceptedTaskRecord,
+  type MobileActionTaskToggleStatus,
+  type OptimisticTaskStatusMap,
+  type RetainedCompletedRowsMap,
+  type TodayChecklistQuickFilter,
+} from './today-checklist-model.ts';
+import { TodayActionChecklistCard } from './TodayActionChecklistCard.tsx';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
 import { WeeklyDigestView } from './WeeklyDigestView.tsx';
@@ -122,6 +174,7 @@ interface MeetingsListScreenProps {
   locale: Locale;
   canSwitchOrg: boolean;
   onSwitchOrg: () => void;
+  onOpenApprovals?: () => void;
   isActiveTab?: boolean;
   isReadOnly?: boolean;
   initialMeetingId?: string | null;
@@ -304,6 +357,10 @@ export function matchesOfflineMeetingTitle(title: string, query: string): boolea
   return foldMeetingTitleForOfflineSearch(title).includes(foldedQuery);
 }
 
+function extractMeetingListRowKey(row: MobileMeetingListRow | MeetingListItem): string {
+  return 'kind' in row ? row.key : row.id;
+}
+
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
 }
@@ -319,6 +376,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     locale,
     canSwitchOrg,
     onSwitchOrg,
+    onOpenApprovals,
     isActiveTab = true,
     isReadOnly = false,
     initialMeetingId,
@@ -327,6 +385,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const todayChecklistCache = getRegisteredTodayChecklistCache();
+  const momentsSearchCache = getRegisteredMomentsSearchCache();
+  const todayChecklistCopy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
   const sharePort = useMemo<SharePort>(
     () =>
       createSharePort({
@@ -352,12 +413,39 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [selectedMeetingSummary, setSelectedMeetingSummary] = useState<MeetingListItem | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedSearchQuery, setSelectedSearchQuery] = useState<string | null>(null);
+  const [selectedSeekSeconds, setSelectedSeekSeconds] = useState<number | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
+  const [cachedTodayChecklist, setCachedTodayChecklist] =
+    useState<CachedTodayChecklistSnapshot | null>(null);
+  const [checklistOptimisticStatus, setChecklistOptimisticStatus] =
+    useState<OptimisticTaskStatusMap>({});
+  const [checklistRetainedCompleted, setChecklistRetainedCompleted] =
+    useState<RetainedCompletedRowsMap>({});
+  const [checklistAcceptedMap, setChecklistAcceptedMap] = useState<
+    Readonly<Record<string, AcceptedTaskRecord | boolean>>
+  >({});
+  const [checklistBusyItemId, setChecklistBusyItemId] = useState<string | null>(null);
+  const [checklistBusyMode, setChecklistBusyMode] = useState<'toggle' | 'accept' | null>(null);
+  const [checklistQuickFilter, setChecklistQuickFilter] =
+    useState<TodayChecklistQuickFilter>('all');
+  const [joiningChecklistAgendaId, setJoiningChecklistAgendaId] = useState<string | null>(null);
+  const [checklistFeedbackByItem, setChecklistFeedbackByItem] = useState<
+    Readonly<Record<string, { tone: 'info' | 'danger'; text: string }>>
+  >({});
+  const [checklistBannerFeedback, setChecklistBannerFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
   const [openingWeb, setOpeningWeb] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [orgAdminOpen, setOrgAdminOpen] = useState(false);
+  const [reelOpen, setReelOpen] = useState(false);
+  const [knowledgeSearchOpen, setKnowledgeSearchOpen] = useState(false);
+  const [smartChip, setSmartChip] = useState<MobileMeetingSmartChip>('all');
+  const [groupBy, setGroupBy] = useState<MobileMeetingGroupBy>('none');
+  const [briefSheetEvent, setBriefSheetEvent] = useState<UpcomingAgendaEvent | null>(null);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -376,6 +464,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const openingWebRef = useRef(false);
   const quoteShareSeqRef = useRef(0);
   const copyingQuoteRef = useRef(false);
+  const checklistActionSeqRef = useRef(0);
+  const checklistActionBusyRef = useRef(false);
+  const checklistConfirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
+  const checklistLastToggleAtMsRef = useRef(0);
+  const joinChecklistSeqRef = useRef(0);
+  const joiningChecklistRef = useRef(false);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const prevScopeRef = useRef<string | null>(null);
@@ -392,6 +486,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       openingWebRef.current = false;
       quoteShareSeqRef.current += 1;
       copyingQuoteRef.current = false;
+      checklistActionSeqRef.current += 1;
+      checklistActionBusyRef.current = false;
+      joinChecklistSeqRef.current += 1;
+      joiningChecklistRef.current = false;
       debouncer.cancel();
     };
   }, []);
@@ -411,6 +509,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
     setRecordPrefill(null);
     setPendingAgendaIds(new Set());
@@ -418,12 +517,32 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setAgendaClockMs(Date.now());
     setCachedSnapshot(null);
     setCacheLoaded(false);
+    setCachedTodayChecklist(null);
+    checklistActionSeqRef.current += 1;
+    checklistActionBusyRef.current = false;
+    checklistConfirmedDroppedRef.current = new Set();
+    joinChecklistSeqRef.current += 1;
+    joiningChecklistRef.current = false;
+    setChecklistOptimisticStatus({});
+    setChecklistRetainedCompleted({});
+    setChecklistAcceptedMap({});
+    setChecklistBusyItemId(null);
+    setChecklistBusyMode(null);
+    setChecklistQuickFilter('all');
+    setJoiningChecklistAgendaId(null);
+    setChecklistFeedbackByItem({});
+    setChecklistBannerFeedback(null);
     openWebSeqRef.current += 1;
     openingWebRef.current = false;
     setOpeningWeb(false);
     setWebFeedback(null);
     setPersonalSettingsOpen(false);
     setOrgAdminOpen(false);
+    setReelOpen(false);
+    setKnowledgeSearchOpen(false);
+    setSmartChip('all');
+    setGroupBy('none');
+    setBriefSheetEvent(null);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -456,6 +575,27 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         }
       });
 
+    if (todayChecklistCache && role !== 'viewer') {
+      const checklistStartEpoch = todayChecklistCache.epoch();
+      void todayChecklistCache
+        .load(serverUrl, orgSlug, userId)
+        .then((snap) => {
+          if (
+            !cancelled &&
+            mountedRef.current &&
+            scopeRef.current === nextScope &&
+            todayChecklistCache.epoch() === checklistStartEpoch
+          ) {
+            setCachedTodayChecklist(snap);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && mountedRef.current && scopeRef.current === nextScope) {
+            setCachedTodayChecklist(null);
+          }
+        });
+    }
+
     return () => {
       cancelled = true;
     };
@@ -476,6 +616,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(null);
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     onInitialMeetingConsumed?.();
   }, [initialMeetingId, onInitialMeetingConsumed]);
 
@@ -483,10 +624,23 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (typeof session.subscribe !== 'function') return;
     return session.subscribe(() => {
       if (mountedRef.current) {
+        const st = session.state();
+        if (st.status !== 'active') {
+          setBriefSheetEvent(null);
+          setKnowledgeSearchOpen(false);
+          setCachedTodayChecklist(null);
+        } else if (
+          st.serverUrl !== serverUrl ||
+          st.orgSlug !== orgSlug ||
+          !isStrictlyBoundUser(session.boundUserId(), userId)
+        ) {
+          setKnowledgeSearchOpen(false);
+          setCachedTodayChecklist(null);
+        }
         setSessionBindingTick((n) => n + 1);
       }
     });
-  }, []);
+  }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -704,6 +858,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           (!pageParam && outcome.reason === 'not-found');
         if (isScopeRevocation) {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
           clearRevokedMeetingsQueries(qc, {
             serverUrl,
             orgSlug,
@@ -711,6 +868,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           });
           if (mountedRef.current && scopeRef.current === activeScope) {
             setCachedSnapshot(null);
+            setCachedTodayChecklist(null);
             setOpenActionsTotal(null);
           }
         }
@@ -763,6 +921,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     queryKey: todayQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const checklistStartEpoch = todayChecklistCache?.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
       if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
@@ -783,17 +942,40 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
           clearRevokedMeetingsQueries(qc, {
             serverUrl,
             orgSlug,
           });
           if (mountedRef.current && scopeRef.current === activeScope) {
             setCachedSnapshot(null);
+            setCachedTodayChecklist(null);
             setOpenActionsTotal(null);
             setChildRevocationReason(outcome.reason);
           }
         }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      if (userId && todayChecklistCache) {
+        void todayChecklistCache
+          .upsertToday({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            today: outcome.value,
+            ...(checklistStartEpoch !== undefined ? { expectedEpoch: checklistStartEpoch } : {}),
+            signal,
+            isSessionStillActive: () => isSessionBoundToScope(),
+          })
+          .then((saved) => {
+            if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+              setCachedTodayChecklist(saved);
+            }
+          })
+          .catch(() => undefined);
       }
       return outcome.value;
     },
@@ -802,6 +984,209 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+
+  const openActionsPreviewQueryKey = useMemo(
+    () => ['meetings', 'open-actions', serverUrl, orgSlug, userId ?? '', 'checklist-preview'] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const openActionsPreviewQuery = useQuery<
+    LoadedOpenActionItems,
+    Error & { reason?: MeetingActionFailureReason }
+  >({
+    queryKey: openActionsPreviewQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const checklistStartEpoch = todayChecklistCache?.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadOpenActionItems(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
+        },
+        {
+          role,
+          limit: OPEN_ACTIONS_PAGE_LIMIT,
+        },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setCachedTodayChecklist(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        setOpenActionsTotal(outcome.value.result.totalOpen);
+      }
+
+      if (userId && todayChecklistCache) {
+        void todayChecklistCache
+          .upsertOpenActions({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            rows: outcome.value.result.rows,
+            totalOpen: outcome.value.result.totalOpen,
+            overdueCount: outcome.value.result.overdueCount,
+            ...(checklistStartEpoch !== undefined ? { expectedEpoch: checklistStartEpoch } : {}),
+            signal,
+            isSessionStillActive: () => isSessionBoundToScope(),
+          })
+          .then((saved) => {
+            if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+              setCachedTodayChecklist(saved);
+            }
+          })
+          .catch(() => undefined);
+      }
+
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && role !== 'viewer' && !listScopeBlocked && sessionBound,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: openActionsPreviewQueryKey, exact: true });
+    };
+  }, [qc, openActionsPreviewQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: openActionsPreviewQueryKey, exact: true });
+    }
+  }, [qc, openActionsPreviewQueryKey, isReadOnly, listScopeBlocked]);
+
+  const openActionsHasMore = openActionsPreviewQuery?.data?.result?.hasMore === true;
+  const openActionsMinePreviewQueryKey = useMemo(
+    () =>
+      ['meetings', 'open-actions', serverUrl, orgSlug, userId ?? '', 'checklist-preview-mine'] as const,
+    [serverUrl, orgSlug, userId],
+  );
+  const openActionsMinePreviewQuery = useQuery<
+    LoadedOpenActionItems,
+    Error & { reason?: MeetingActionFailureReason }
+  >({
+    queryKey: openActionsMinePreviewQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadOpenActionItems(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
+        },
+        {
+          role,
+          ownerScope: 'mine',
+          limit: OPEN_ACTIONS_PAGE_LIMIT,
+        },
+      );
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setCachedTodayChecklist(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActiveTab &&
+      subTab === 'meetings' &&
+      role !== 'viewer' &&
+      !listScopeBlocked &&
+      sessionBound &&
+      checklistQuickFilter === 'mine' &&
+      openActionsHasMore,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: openActionsMinePreviewQueryKey, exact: true });
+    };
+  }, [qc, openActionsMinePreviewQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked || !openActionsHasMore) {
+      qc.removeQueries({ queryKey: openActionsMinePreviewQueryKey, exact: true });
+    }
+  }, [qc, openActionsMinePreviewQueryKey, isReadOnly, listScopeBlocked, openActionsHasMore]);
+
+  const fetchedChecklistPreviewRows = openActionsPreviewQuery?.data?.result?.rows ?? null;
+  const fetchedChecklistPreviewUpdatedAt = openActionsPreviewQuery?.dataUpdatedAt ?? 0;
+  const fetchedChecklistPreviewIsFetching = openActionsPreviewQuery?.isFetching === true;
+  useEffect(() => {
+    if (!fetchedChecklistPreviewRows || fetchedChecklistPreviewIsFetching) return;
+    if (fetchedChecklistPreviewUpdatedAt < checklistLastToggleAtMsRef.current) return;
+    const reconciled = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: checklistOptimisticStatus,
+      retainedMap: checklistRetainedCompleted,
+      confirmedDroppedIds: checklistConfirmedDroppedRef.current,
+      fetchedRows: fetchedChecklistPreviewRows,
+    });
+    if (!reconciled.changed) return;
+    checklistConfirmedDroppedRef.current = reconciled.confirmedDroppedIds;
+    if (reconciled.optimisticMap !== checklistOptimisticStatus) {
+      setChecklistOptimisticStatus(reconciled.optimisticMap);
+    }
+    if (reconciled.retainedMap !== checklistRetainedCompleted) {
+      setChecklistRetainedCompleted(reconciled.retainedMap);
+    }
+  }, [
+    fetchedChecklistPreviewRows,
+    fetchedChecklistPreviewUpdatedAt,
+    fetchedChecklistPreviewIsFetching,
+    checklistOptimisticStatus,
+    checklistRetainedCompleted,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -933,6 +1318,92 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }, delayMs);
     return () => clearTimeout(timer);
   }, [upcomingEventsForExpiry]);
+
+  const hasLiveDailyRitualAgenda =
+    !isReadOnly &&
+    !listScopeBlocked &&
+    isActiveTab &&
+    subTab === 'meetings' &&
+    debouncedQuery === '' &&
+    !recordingOpen &&
+    !selectedMeetingId &&
+    ((todayQuery.data?.enabled === true && todayQuery.data.items.length > 0) ||
+      upcomingEventsForExpiry.length > 0);
+
+  const dailyRitualVnDayRef = useRef<string>(vietnamDayOfMs(Date.now()));
+  const todayRefetchRef = useRef(todayQuery.refetch);
+  todayRefetchRef.current = todayQuery.refetch;
+  const upcomingRefetchRef = useRef(upcomingAgendaQuery.refetch);
+  upcomingRefetchRef.current = upcomingAgendaQuery.refetch;
+
+  useEffect(() => {
+    if (!hasLiveDailyRitualAgenda) return;
+    const checkDayRollover = (nextMs: number) => {
+      const nextDay = vietnamDayOfMs(nextMs);
+      if (nextDay !== dailyRitualVnDayRef.current) {
+        dailyRitualVnDayRef.current = nextDay;
+        setAgendaClockMs(nextMs);
+        void upcomingRefetchRef.current();
+        if (canUsePersonalSettings) {
+          void todayRefetchRef.current();
+        }
+      }
+    };
+    checkDayRollover(Date.now());
+    const timer = setInterval(() => {
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      checkDayRollover(nextMs);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [hasLiveDailyRitualAgenda, canUsePersonalSettings]);
+
+  // Keep offline Today checklist clock & midnight rollover fresh without making network calls.
+  const hasOfflineChecklistView =
+    isReadOnly &&
+    !listScopeBlocked &&
+    isActiveTab &&
+    subTab === 'meetings' &&
+    debouncedQuery === '' &&
+    !recordingOpen &&
+    !selectedMeetingId &&
+    cachedTodayChecklist !== null;
+
+  useEffect(() => {
+    if (!hasOfflineChecklistView) return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+    const tickOfflineClock = () => {
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      const nextDay = vietnamDayOfMs(nextMs);
+      if (nextDay !== dailyRitualVnDayRef.current) {
+        dailyRitualVnDayRef.current = nextDay;
+        if (todayChecklistCache && userId && role !== 'viewer') {
+          const checklistStartEpoch = todayChecklistCache.epoch();
+          void todayChecklistCache
+            .load(serverUrl, orgSlug, userId, { now: nextMs })
+            .then((snap) => {
+              if (
+                !cancelled &&
+                mountedRef.current &&
+                scopeRef.current === expectedScope &&
+                todayChecklistCache.epoch() === checklistStartEpoch
+              ) {
+                setCachedTodayChecklist(snap);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+    };
+    tickOfflineClock();
+    const timer = setInterval(tickOfflineClock, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hasOfflineChecklistView, todayChecklistCache, serverUrl, orgSlug, userId, role]);
 
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
@@ -1118,6 +1589,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(matched);
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     setSelectedMeetingId(targetMeetingId);
   }
 
@@ -1126,7 +1598,37 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(matched);
     setSelectedSegmentId(hit.segmentId);
     setSelectedSearchQuery(debouncedQuery || null);
+    setSelectedSeekSeconds(null);
     setSelectedMeetingId(hit.meetingId);
+  }
+
+  function handleOpenKnowledgeHit(
+    targetMeetingId: string,
+    targetSegmentId?: string | null,
+    targetSearchQuery?: string | null,
+    targetSeekSeconds?: number | null,
+  ) {
+    if (!isValidUuid(targetMeetingId)) return;
+    const targetLower = targetMeetingId.toLowerCase();
+    const matched =
+      displayedItems.find((item) => item.id.toLowerCase() === targetLower) ??
+      cachedSnapshot?.meetings.find((item) => item.id.toLowerCase() === targetLower) ??
+      null;
+    setSelectedMeetingSummary(matched);
+    setSelectedSegmentId(
+      targetSegmentId && isValidUuid(targetSegmentId) ? targetSegmentId : null,
+    );
+    setSelectedSearchQuery(
+      targetSearchQuery && targetSearchQuery.trim() !== '' ? targetSearchQuery.trim() : null,
+    );
+    setSelectedSeekSeconds(
+      typeof targetSeekSeconds === 'number' &&
+        Number.isFinite(targetSeekSeconds) &&
+        targetSeekSeconds >= 0
+        ? targetSeekSeconds
+        : null,
+    );
+    setSelectedMeetingId(matched?.id ?? targetMeetingId);
   }
 
   async function handleCopySearchQuote(hit: MeetingSearchHit) {
@@ -1186,20 +1688,112 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   useEffect(() => {
     if (isBlocked) {
+      if (todayChecklistCache) {
+        void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
+      if (momentsSearchCache) {
+        void momentsSearchCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
+      setCachedTodayChecklist(null);
+      checklistActionSeqRef.current += 1;
+      checklistActionBusyRef.current = false;
+      checklistConfirmedDroppedRef.current = new Set();
+      joinChecklistSeqRef.current += 1;
+      joiningChecklistRef.current = false;
+      setChecklistOptimisticStatus({});
+      setChecklistRetainedCompleted({});
+      setChecklistAcceptedMap({});
+      setChecklistBusyItemId(null);
+      setChecklistBusyMode(null);
+      setJoiningChecklistAgendaId(null);
+      setChecklistFeedbackByItem({});
+      setChecklistBannerFeedback(null);
       setOpenActionsTotal(null);
       setPersonalSettingsOpen(false);
       setOrgAdminOpen(false);
+      setKnowledgeSearchOpen(false);
+      setBriefSheetEvent(null);
       setSelectedMeetingId(null);
       setSelectedMeetingSummary(null);
       setSelectedSegmentId(null);
       setSelectedSearchQuery(null);
+      setSelectedSeekSeconds(null);
     }
-  }, [isBlocked]);
+  }, [isBlocked, todayChecklistCache, momentsSearchCache, serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    if (role === 'viewer') {
+      setKnowledgeSearchOpen(false);
+      setCachedTodayChecklist(null);
+      if (todayChecklistCache) {
+        void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
+      if (momentsSearchCache) {
+        void momentsSearchCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
+    }
+  }, [role, todayChecklistCache, momentsSearchCache, serverUrl, orgSlug, userId]);
+
+  // Re-hydrate the persisted Today checklist when returning from sub-tabs (e.g. OpenActionsView
+  // where items may have been completed or dismissed) or when entering offline mode.
+  useEffect(() => {
+    if (!todayChecklistCache || !userId || role === 'viewer' || isBlocked) return;
+    if (!isActiveTab || subTab !== 'meetings') return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+    const checklistStartEpoch = todayChecklistCache.epoch();
+    void todayChecklistCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          scopeRef.current === expectedScope &&
+          todayChecklistCache.epoch() === checklistStartEpoch
+        ) {
+          setCachedTodayChecklist(snap);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [todayChecklistCache, serverUrl, orgSlug, userId, role, isBlocked, isActiveTab, subTab, isOffline]);
+
+  useEffect(() => {
+    if (!userId || !knowledgeSearchOpen) return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+    const startEpoch = meetingsCache.epoch();
+    void meetingsCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          scopeRef.current === expectedScope &&
+          meetingsCache.epoch() === startEpoch
+        ) {
+          setCachedSnapshot(snap);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [knowledgeSearchOpen, serverUrl, orgSlug, userId]);
 
   function handleRefreshMeetings() {
     setAgendaClockMs(Date.now());
     if (isReadOnly || !isSessionBoundToScope()) return;
     setChildRevocationReason(null);
+    if (!checklistActionBusyRef.current) {
+      checklistConfirmedDroppedRef.current = new Set();
+      setChecklistOptimisticStatus({});
+      setChecklistRetainedCompleted({});
+    }
+    setChecklistFeedbackByItem({});
+    setChecklistBannerFeedback(null);
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
       void upcomingAgendaQuery.refetch();
@@ -1209,9 +1803,361 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
     if (role !== 'viewer' && !isBlocked) {
       void prepQuery.refetch();
+      void openActionsPreviewQuery?.refetch?.();
+      if (checklistQuickFilter === 'mine' && openActionsHasMore) {
+        void openActionsMinePreviewQuery?.refetch?.();
+      }
     }
     if (transcriptSearchEnabled) {
       void transcriptSearchQuery.refetch();
+    }
+  }
+
+  async function handleJoinChecklistMeeting(agendaId: string, rawJoinUrl: string) {
+    if (isOffline || isBlocked || joiningChecklistRef.current) return;
+    const safeUrl = safeAgendaJoinUrl(rawJoinUrl);
+    if (!safeUrl) {
+      setChecklistBannerFeedback({ tone: 'danger', text: todayChecklistCopy.joinError });
+      return;
+    }
+
+    joiningChecklistRef.current = true;
+    const seq = ++joinChecklistSeqRef.current;
+    const activeScope = scopeRef.current;
+    setJoiningChecklistAgendaId(agendaId);
+    setChecklistBannerFeedback(null);
+    try {
+      let ok = false;
+      try {
+        ok = await externalBrowser.openWeb(safeUrl, new URL(safeUrl).origin);
+      } catch {
+        ok = false;
+      }
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        joinChecklistSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (!ok) {
+        setChecklistBannerFeedback({ tone: 'danger', text: todayChecklistCopy.joinError });
+      }
+    } finally {
+      if (joinChecklistSeqRef.current === seq) {
+        joiningChecklistRef.current = false;
+      }
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        joinChecklistSeqRef.current === seq
+      ) {
+        setJoiningChecklistAgendaId(null);
+      }
+    }
+  }
+
+  function mapChecklistToggleError(
+    reason: ToggleMobileActionTaskStatusFailureReason,
+    retryAfterSeconds?: number | null,
+  ): string {
+    if (reason === 'offline') return todayChecklistCopy.offlineMutationHint;
+    if (reason === 'viewer') return todayChecklistCopy.viewerMutationHint;
+    if (reason === 'task-hidden') return todayChecklistCopy.taskHiddenError;
+    if (reason === 'task-not-found' || reason === 'unassigned') {
+      return todayChecklistCopy.taskNotFoundError;
+    }
+    if (reason === 'rate-limited') {
+      const wait = safeRetryAfterSeconds(retryAfterSeconds);
+      return wait !== null
+        ? t('meetings.detail.error.rateLimitedWait', { seconds: String(wait) })
+        : t(safeMeetingErrorKey('rate-limited'));
+    }
+    if (reason === 'kernel-step-up') return t(safeMeetingErrorKey('kernel-step-up'));
+    return todayChecklistCopy.updateFailedError;
+  }
+
+  function invalidateChecklistQueries(meetingId: string) {
+    if (!userId) return;
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug, userId] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug, userId] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug, userId] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug, userId] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug, userId, meetingId] }),
+    ]);
+  }
+
+  async function handleToggleChecklistTaskStatus(
+    row: OpenActionItemRow,
+    nextStatus: MobileActionTaskToggleStatus,
+  ) {
+    if (isOffline || role === 'viewer' || isBlocked || !isSessionBoundToScope()) return;
+    if (checklistActionBusyRef.current) return;
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    const seq = ++checklistActionSeqRef.current;
+    const previousOptimistic = Object.prototype.hasOwnProperty.call(checklistOptimisticStatus, row.id)
+      ? checklistOptimisticStatus[row.id]
+      : undefined;
+    const acceptedEntry = Object.prototype.hasOwnProperty.call(checklistAcceptedMap, row.id)
+      ? checklistAcceptedMap[row.id]
+      : undefined;
+    const knownTaskId =
+      acceptedEntry && typeof acceptedEntry === 'object' ? acceptedEntry.taskId ?? null : null;
+    const rowWithKnownTaskId: OpenActionItemRow & { taskId?: string | null } = knownTaskId
+      ? { ...row, assigned: true, taskId: knownTaskId }
+      : acceptedEntry
+        ? { ...row, assigned: true }
+        : row;
+
+    checklistActionBusyRef.current = true;
+    setChecklistBusyItemId(row.id);
+    setChecklistBusyMode('toggle');
+    setChecklistBannerFeedback(null);
+    setChecklistFeedbackByItem((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, row.id)) return prev;
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+    setChecklistOptimisticStatus((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
+
+    try {
+      const outcome = await toggleMobileActionTaskStatus({
+        client,
+        isOffline,
+        role,
+        row: rowWithKnownTaskId,
+        nextStatus,
+        isStillValid: () =>
+          checklistActionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch),
+        onKernelError: (err) => {
+          if (
+            checklistActionSeqRef.current === seq &&
+            isSameTenantEpoch(activeScope, startEpoch)
+          ) {
+            void session.reportKernelError(err);
+          }
+        },
+      });
+
+      if (
+        checklistActionSeqRef.current !== seq ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        setChecklistOptimisticStatus((prev) =>
+          revertOptimisticTaskStatusMap(prev, row.id, previousOptimistic),
+        );
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setCachedSnapshot(null);
+          setCachedTodayChecklist(null);
+          setOpenActionsTotal(null);
+          setChildRevocationReason(outcome.reason);
+          return;
+        }
+        const msg = mapChecklistToggleError(outcome.reason, outcome.retryAfterSeconds);
+        setChecklistFeedbackByItem((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'danger', text: msg },
+        }));
+        if (
+          outcome.reason === 'offline' ||
+          outcome.reason === 'rate-limited' ||
+          outcome.reason === 'kernel-step-up'
+        ) {
+          setChecklistBannerFeedback({ tone: 'danger', text: msg });
+        }
+        return;
+      }
+
+      setChecklistOptimisticStatus((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
+      setChecklistAcceptedMap((prev) => ({
+        ...prev,
+        [row.id]: { taskId: outcome.taskId },
+      }));
+      checklistLastToggleAtMsRef.current = Date.now();
+      const nextDropped = new Set(checklistConfirmedDroppedRef.current);
+      nextDropped.delete(row.id);
+      checklistConfirmedDroppedRef.current = nextDropped;
+      if (nextStatus === 'done') {
+        setChecklistRetainedCompleted((prev) => ({
+          ...prev,
+          [row.id]: { ...rowWithKnownTaskId, assigned: true, taskId: outcome.taskId },
+        }));
+        if (userId && todayChecklistCache) {
+          const checklistEpoch = todayChecklistCache.epoch();
+          void todayChecklistCache
+            .removeOpenAction({
+              serverUrl,
+              orgSlug,
+              userId,
+              itemId: row.id,
+              savedAt: Date.now(),
+              expectedEpoch: checklistEpoch,
+              isSessionStillActive: () => isSessionBoundToScope(),
+            })
+            .then((saved) => {
+              if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                setCachedTodayChecklist(saved);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+      setChecklistFeedbackByItem((prev) => ({
+        ...prev,
+        [row.id]: {
+          tone: 'info',
+          text:
+            nextStatus === 'done'
+              ? todayChecklistCopy.completedFeedback
+              : todayChecklistCopy.reopenedFeedback,
+        },
+      }));
+      invalidateChecklistQueries(row.meetingId);
+    } finally {
+      if (checklistActionSeqRef.current === seq) {
+        checklistActionBusyRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setChecklistBusyItemId(null);
+          setChecklistBusyMode(null);
+        }
+      }
+    }
+  }
+
+  async function handleAcceptCleanChecklistItem(row: OpenActionItemRow) {
+    if (isOffline || role === 'viewer' || isBlocked || !isSessionBoundToScope()) return;
+    if (row.assigned || row.taskHidden === true || row.clean !== true) return;
+    const singleSeatId =
+      Array.isArray(row.positions) &&
+      row.positions.length === 1 &&
+      typeof row.positions[0]?.id === 'string' &&
+      isValidUuid(row.positions[0].id)
+        ? row.positions[0].id
+        : null;
+    if (!singleSeatId) return;
+    if (checklistActionBusyRef.current) return;
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    const seq = ++checklistActionSeqRef.current;
+
+    checklistActionBusyRef.current = true;
+    setChecklistBusyItemId(row.id);
+    setChecklistBusyMode('accept');
+    setChecklistBannerFeedback(null);
+    setChecklistFeedbackByItem((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, row.id)) return prev;
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+
+    try {
+      const outcome = await acceptOpenActionItem(
+        {
+          client,
+          isOffline,
+          onKernelError: (err) => {
+            if (
+              checklistActionSeqRef.current === seq &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
+        },
+        {
+          row,
+          role,
+          confirmed: true,
+          positionId: singleSeatId,
+        },
+      );
+
+      if (
+        checklistActionSeqRef.current !== seq ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          if (todayChecklistCache) {
+            void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setCachedSnapshot(null);
+          setCachedTodayChecklist(null);
+          setOpenActionsTotal(null);
+          setChildRevocationReason(outcome.reason);
+          return;
+        }
+        const msg =
+          outcome.reason === 'rate-limited' && safeRetryAfterSeconds(outcome.retryAfterSeconds) !== null
+            ? t('meetings.detail.error.rateLimitedWait', {
+                seconds: String(safeRetryAfterSeconds(outcome.retryAfterSeconds)),
+              })
+            : t(safeMeetingErrorKey(outcome.reason));
+        setChecklistFeedbackByItem((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'danger', text: msg },
+        }));
+        if (
+          outcome.reason === 'already-accepted' ||
+          outcome.reason === 'already-dismissed' ||
+          outcome.reason === 'stale'
+        ) {
+          invalidateChecklistQueries(row.meetingId);
+        }
+        return;
+      }
+
+      if (userId && typeof meetingsCache.markActionItemAccepted === 'function') {
+        void meetingsCache
+          .markActionItemAccepted({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            meetingId: row.meetingId,
+            itemId: row.id,
+            taskId: outcome.value.taskId,
+            expectedEpoch: startEpoch,
+          })
+          .catch(() => undefined);
+      }
+      setChecklistAcceptedMap((prev) => ({
+        ...prev,
+        [row.id]: { taskId: outcome.value.taskId },
+      }));
+      setChecklistFeedbackByItem((prev) => ({
+        ...prev,
+        [row.id]: { tone: 'info', text: todayChecklistCopy.createdTaskFeedback },
+      }));
+      invalidateChecklistQueries(row.meetingId);
+    } finally {
+      if (checklistActionSeqRef.current === seq) {
+        checklistActionBusyRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setChecklistBusyItemId(null);
+          setChecklistBusyMode(null);
+        }
+      }
     }
   }
 
@@ -1234,17 +2180,19 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
     if (role === 'viewer' || isReadOnly || isBlocked) return;
     if (activeRecordingStore.get() !== null) return;
-    if (event.meetingId) {
-      handleOpenMeetingById(event.meetingId);
+    const latestEvents = upcomingAgendaQuery.data?.enabled ? upcomingAgendaQuery.data.events : [];
+    const liveEvent = latestEvents.find((item) => item.id === event.id) ?? event;
+    if (liveEvent.meetingId) {
+      handleOpenMeetingById(liveEvent.meetingId);
       return;
     }
-    const endMs = Date.parse(event.endsAt);
+    const endMs = Date.parse(liveEvent.endsAt);
     if (!Number.isNaN(endMs) && endMs <= Date.now()) {
       setAgendaClockMs(Date.now());
       return;
     }
-    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
-    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    if (pendingAgendaIds.has(liveEvent.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(liveEvent));
     setRecordingOpen(true);
   }
 
@@ -1267,6 +2215,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setRecordPrefill(null);
         }}
         onRecordingUploaded={handleRecordingUploaded}
+        onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
         onOpenMeeting={(meetingId) => {
           if (!isValidUuid(meetingId)) return;
           setRecordingOpen(false);
@@ -1274,6 +2232,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          setSelectedSeekSeconds(null);
           setSelectedMeetingId(meetingId.toLowerCase());
         }}
       />
@@ -1288,6 +2247,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         initialMeeting={selectedMeetingSummary}
         initialSegmentId={selectedSegmentId}
         initialSearchQuery={selectedSearchQuery}
+        initialSeekSeconds={selectedSeekSeconds}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -1300,8 +2260,26 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          setSelectedSeekSeconds(null);
+          if (userId) {
+            const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+            const startEpoch = meetingsCache.epoch();
+            void meetingsCache
+              .load(serverUrl, orgSlug, userId)
+              .then((snap) => {
+                if (
+                  mountedRef.current &&
+                  scopeRef.current === expectedScope &&
+                  meetingsCache.epoch() === startEpoch
+                ) {
+                  setCachedSnapshot(snap);
+                }
+              })
+              .catch(() => undefined);
+          }
         }}
         onOpenMeeting={handleOpenMeetingById}
+        onOpenApprovals={onOpenApprovals}
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
@@ -1535,12 +2513,112 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const activeUpcomingEvents = upcomingAgendaData
     ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, agendaClockMs)
     : [];
+  const latestUpcomingEvents = upcomingAgendaQuery.data?.enabled
+    ? upcomingAgendaQuery.data.events
+    : [];
+  const resolvedBriefSheetEvent = briefSheetEvent
+    ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
+    : null;
+
+  const hubNowMs = agendaClockMs;
+  const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
+  const dailyRitualCopy = getMobileDailyRitualCopy(locale);
+  const currentSessionState = session.state();
+  const isSameTenantActiveForOfflineCache =
+    currentSessionState.status === 'active' &&
+    currentSessionState.serverUrl === serverUrl &&
+    currentSessionState.orgSlug === orgSlug &&
+    isStrictlyBoundUser(session.boundUserId(), userId);
+  const checklistTodayData =
+    isBlocked || !canUsePersonalSettings
+      ? null
+      : isOffline
+        ? isSameTenantActiveForOfflineCache
+          ? (cachedTodayChecklist?.today ?? null)
+          : null
+        : (todayQuery.data ?? null);
+  const rawChecklistFetchedOpenActions: readonly OpenActionItemRow[] =
+    isBlocked || role === 'viewer'
+      ? []
+      : isOffline
+        ? isSameTenantActiveForOfflineCache
+          ? (cachedTodayChecklist?.openActions ?? [])
+          : []
+        : (openActionsPreviewQuery?.data?.result?.rows ?? []);
+  const checklistOpenActions: readonly OpenActionItemRow[] =
+    isBlocked || role === 'viewer'
+      ? []
+      : isOffline
+        ? rawChecklistFetchedOpenActions
+        : mergeRetainedCompletedRows(
+            rawChecklistFetchedOpenActions,
+            checklistRetainedCompleted,
+            checklistOptimisticStatus,
+          );
+  const rawChecklistFetchedMineActions: readonly OpenActionItemRow[] | null =
+    !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore
+      ? (openActionsMinePreviewQuery?.data?.result?.rows ?? null)
+      : null;
+  const checklistMineOpenActions: readonly OpenActionItemRow[] | null =
+    resolveChecklistMinePreviewRows({
+      hasMore: !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore,
+      mineFetchedRows: rawChecklistFetchedMineActions,
+      retainedCompleted: checklistRetainedCompleted,
+      optimisticStatus: checklistOptimisticStatus,
+      userId,
+    });
+  const checklistMineTotalOpenCount =
+    !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore
+      ? (openActionsMinePreviewQuery?.data?.result?.totalOpen ?? null)
+      : null;
+  const checklistTotalOpenCount = isOffline
+    ? (cachedTodayChecklist?.totalOpen ?? null)
+    : (openActionsPreviewQuery?.data?.result?.totalOpen ?? null);
+  const checklistServerOverdueCount = isOffline
+    ? (cachedTodayChecklist?.overdueCount ?? null)
+    : (openActionsPreviewQuery?.data?.result?.overdueCount ?? null);
+  const checklistHasMoreOpenActions = isOffline
+    ? (cachedTodayChecklist ? cachedTodayChecklist.totalOpen > cachedTodayChecklist.openActions.length : false)
+    : openActionsHasMore;
+  const checklistTodayPreview = buildTodayChecklistMeetings({
+    today: checklistTodayData,
+    pendingAgendaIds,
+    isOffline,
+    isBlocked,
+    isRecordingActive,
+    role,
+    nowMs: hubNowMs,
+  });
+  const hasChecklistTodayMeetings = checklistTodayPreview.rows.length > 0;
+  const showTodayChecklistCard =
+    !isBlocked &&
+    debouncedQuery === '' &&
+    (hasChecklistTodayMeetings || checklistOpenActions.length > 0);
+  const dailyRitual = buildMobileDailyRitual({
+    today: todayQuery.data ?? null,
+    upcomingEvents: activeUpcomingEvents,
+    openActionsTotal,
+    displayedItems,
+    role,
+    isOffline,
+    isBlocked,
+    isRecordingActive,
+    hasMoreMeetings: meetingsQuery.hasNextPage === true,
+    pendingAgendaIds,
+    searchQuery: debouncedQuery,
+    nowMs: hubNowMs,
+  });
+  const smartChipCounts = computeMobileSmartChipCounts(displayedItems, hubNowMs);
+  const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs);
+  const listRows: MobileMeetingListRow[] = isBlocked
+    ? []
+    : buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale, hubNowMs);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={isBlocked ? [] : displayedItems}
-        keyExtractor={(item) => item.id}
+        data={listRows}
+        keyExtractor={extractMeetingListRowKey}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -1586,6 +2664,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     label={t('meetings.refresh')}
                     busy={meetingsQuery.isFetching && !meetingsQuery.isPending}
                     onPress={handleRefreshMeetings}
+                  />
+                ) : null}
+                {!isReadOnly && !isBlocked && canViewMeetingHighlights({ role }) ? (
+                  <SecondaryButton label={reelText(locale, 'reelOpen')} onPress={() => setReelOpen(true)} />
+                ) : null}
+                {!isBlocked && role !== 'viewer' ? (
+                  <SecondaryButton
+                    label={hubViewsCopy.openQuickSearch}
+                    accessibilityLabel={hubViewsCopy.openQuickSearchA11y}
+                    onPress={() => setKnowledgeSearchOpen(true)}
                   />
                 ) : null}
                 {!isBlocked && canUsePersonalSettings ? (
@@ -1647,7 +2735,184 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               </Banner>
             ) : null}
 
-            {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
+            {showTodayChecklistCard ? (
+              <TodayActionChecklistCard
+                today={checklistTodayData}
+                openActions={checklistOpenActions}
+                fetchedOpenActions={rawChecklistFetchedOpenActions}
+                mineOpenActions={checklistMineOpenActions}
+                fetchedMineOpenActions={rawChecklistFetchedMineActions}
+                mineTotalOpenCount={checklistMineTotalOpenCount}
+                mineLoading={
+                  !isOffline &&
+                  checklistQuickFilter === 'mine' &&
+                  openActionsHasMore &&
+                  openActionsMinePreviewQuery?.isPending === true
+                }
+                totalOpenCount={checklistTotalOpenCount}
+                serverOverdueCount={checklistServerOverdueCount}
+                hasMoreOpenActions={checklistHasMoreOpenActions}
+                quickFilter={checklistQuickFilter}
+                onQuickFilterChange={setChecklistQuickFilter}
+                role={role}
+                userId={userId}
+                locale={locale}
+                isOffline={isOffline}
+                isBlocked={isBlocked}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                nowMs={hubNowMs}
+                optimisticStatuses={checklistOptimisticStatus}
+                acceptedMap={checklistAcceptedMap}
+                busyItemId={checklistBusyItemId}
+                busyMode={checklistBusyMode}
+                feedbackByItemId={checklistFeedbackByItem}
+                bannerFeedback={checklistBannerFeedback}
+                canOpenActionsTab={access.showSubTabs && role !== 'viewer'}
+                joiningAgendaId={joiningChecklistAgendaId}
+                onJoinMeeting={(agendaId, joinUrl) =>
+                  void handleJoinChecklistMeeting(agendaId, joinUrl)
+                }
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordTodayEvent}
+                onOpenBrief={(event) => setBriefSheetEvent(event)}
+                onToggleTaskStatus={(row, nextStatus) =>
+                  void handleToggleChecklistTaskStatus(row, nextStatus)
+                }
+                onAcceptCleanItem={(row) => void handleAcceptCleanChecklistItem(row)}
+                onViewAllActions={() => setSubTab('actions')}
+              />
+            ) : dailyRitual.visible ? (
+              <View
+                testID="mobile-meetings-daily-ritual"
+                style={[
+                  styles.card,
+                  {
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <SectionHeading>{dailyRitualCopy.heading}</SectionHeading>
+
+                <View style={styles.actionsRow}>
+                  {dailyRitual.todayRemainingUnrecordedCount > 0 ? (
+                    <Badge
+                      label={dailyRitualCopy.remainingUnrecorded(
+                        dailyRitual.todayRemainingUnrecordedCount,
+                      )}
+                      tone="info"
+                    />
+                  ) : null}
+                  {dailyRitual.followUpCount > 0 ? (
+                    <Badge
+                      label={
+                        dailyRitual.followUpSource === 'offline-cache'
+                          ? dailyRitualCopy.followUpOfflinePill(dailyRitual.followUpCount)
+                          : dailyRitual.followUpSource === 'loaded'
+                            ? dailyRitualCopy.followUpLoadedPill(
+                                dailyRitual.followUpCount,
+                                dailyRitual.hasMoreFollowUpPages,
+                              )
+                            : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
+                      }
+                      tone="warn"
+                    />
+                  ) : null}
+                </View>
+
+                {dailyRitual.nextMeeting ? (() => {
+                  const nextMeeting = dailyRitual.nextMeeting;
+                  const nextTitle = nextMeeting.title || dailyRitualCopy.untitledMeeting;
+                  const timeRange = formatTodayEventTimeRange(
+                    nextMeeting.startsAt,
+                    nextMeeting.endsAt,
+                  );
+                  const briefCue = dailyRitualCopy.briefCue(
+                    nextMeeting.briefDecisionsCount,
+                    nextMeeting.briefOpenItemsCount,
+                    nextMeeting.briefDealsCount,
+                  );
+                  return (
+                    <View
+                      style={{
+                        borderTopWidth: 1,
+                        borderTopColor: palette.border,
+                        paddingTop: 8,
+                        gap: 6,
+                      }}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          label={dailyRitualCopy.statusLabels[nextMeeting.status]}
+                          tone={
+                            nextMeeting.status === 'in_progress'
+                              ? 'success'
+                              : nextMeeting.status === 'starting_soon'
+                                ? 'warn'
+                                : 'info'
+                          }
+                        />
+                        {timeRange ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>{timeRange}</Text>
+                        ) : null}
+                        {nextMeeting.isPendingUpload ? (
+                          <Badge label={dailyRitualCopy.pendingUploadBadge} tone="warn" />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>{nextTitle}</Text>
+                      {briefCue ? (
+                        <Text style={[styles.meta, { color: palette.muted }]}>{briefCue}</Text>
+                      ) : null}
+                      <View style={styles.actionsRow}>
+                        {nextMeeting.recordedMeetingId ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.openMeeting}
+                            accessibilityLabel={dailyRitualCopy.openMeetingA11y(nextTitle)}
+                            onPress={() => handleOpenMeetingById(nextMeeting.recordedMeetingId!)}
+                          />
+                        ) : nextMeeting.canRecordNow ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.recordNow}
+                            accessibilityLabel={dailyRitualCopy.recordNowA11y(nextTitle)}
+                            onPress={() => handleRecordTodayEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                        {nextMeeting.canOpenBrief ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.viewBrief}
+                            accessibilityLabel={dailyRitualCopy.viewBriefA11y(nextTitle)}
+                            onPress={() => setBriefSheetEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })() : null}
+
+                {dailyRitual.followUpCount > 0 ? (
+                  <View style={styles.actionsRow}>
+                    {dailyRitual.canOpenActionsTab ? (
+                      <ChoiceChip
+                        label={dailyRitualCopy.openActionsTab}
+                        selected={subTab === 'actions'}
+                        onPress={() => setSubTab('actions')}
+                      />
+                    ) : null}
+                    <ChoiceChip
+                      label={dailyRitualCopy.filterNeedsAction}
+                      selected={smartChip === 'needs_action'}
+                      onPress={() =>
+                        setSmartChip(smartChip === 'needs_action' ? 'all' : 'needs_action')
+                      }
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {!hasChecklistTodayMeetings && !isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
               <TodayMeetingsHubCard
                 key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
                 today={todayQuery.data ?? null}
@@ -1677,6 +2942,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 nowMs={agendaClockMs}
                 onOpenMeeting={handleOpenMeetingById}
                 onRecordEvent={handleRecordUpcomingEvent}
+                onOpenBrief={(event) => setBriefSheetEvent(event)}
               />
             ) : null}
 
@@ -2025,6 +3291,37 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 </View>
               )
             ) : null}
+
+            {!isBlocked && (displayedItems.length > 0 || smartChip !== 'all' || groupBy !== 'none') ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.chipsHeading}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_SMART_CHIPS.map((chip) => (
+                    <ChoiceChip
+                      key={chip}
+                      label={`${hubViewsCopy.chips[chip]} (${smartChipCounts[chip]})`}
+                      selected={smartChip === chip}
+                      onPress={() => setSmartChip(chip)}
+                    />
+                  ))}
+                </View>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.groupByLabel}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_GROUP_MODES.map((mode) => (
+                    <ChoiceChip
+                      key={mode}
+                      label={hubViewsCopy.groupModes[mode]}
+                      selected={groupBy === mode}
+                      onPress={() => setGroupBy(mode)}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
@@ -2032,6 +3329,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.loading')} />
               <Body tone="muted">{t('meetings.loading')}</Body>
+            </View>
+          ) : !isBlocked && smartChip !== 'all' && displayedItems.length > 0 && filteredDisplayedItems.length === 0 ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="info">
+                <Body tone="muted">{hubViewsCopy.emptyFiltered}</Body>
+              </Banner>
+              <SecondaryButton
+                label={hubViewsCopy.resetFilter}
+                onPress={() => setSmartChip('all')}
+              />
             </View>
           ) : !isModuleDisabled &&
             !isForbidden &&
@@ -2062,17 +3369,29 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           ) : undefined
         }
         renderItem={({ item }) => {
-          const dateLabel = formatMeetingDateTime(item, locale);
-          const durationLabel = formatMeetingDuration(item.lengthSeconds, locale);
+          const maybeRow = item as MobileMeetingListRow | MeetingListItem;
+          if ('kind' in maybeRow && maybeRow.kind === 'header') {
+            return (
+              <View accessibilityRole="header" style={styles.row}>
+                <SectionHeading>{maybeRow.title}</SectionHeading>
+                <Badge label={String(maybeRow.count)} tone="info" />
+              </View>
+            );
+          }
+          const meeting =
+            'kind' in maybeRow && maybeRow.kind === 'meeting' ? maybeRow.item : (maybeRow as MeetingListItem);
+          const dateLabel = formatMeetingDateTime(meeting, locale);
+          const durationLabel = formatMeetingDuration(meeting.lengthSeconds, locale);
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${item.title}${dateLabel ? `, ${dateLabel}` : ''}`}
+              accessibilityLabel={`${meeting.title}${dateLabel ? `, ${dateLabel}` : ''}`}
               onPress={() => {
-                setSelectedMeetingSummary(item);
+                setSelectedMeetingSummary(meeting);
                 setSelectedSegmentId(null);
                 setSelectedSearchQuery(null);
-                setSelectedMeetingId(item.id);
+                setSelectedSeekSeconds(null);
+                setSelectedMeetingId(meeting.id);
               }}
               style={[
                 styles.card,
@@ -2083,25 +3402,93 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 },
               ]}
             >
-              <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{meeting.title}</Text>
               <View style={styles.actionsRow}>
-                <Badge label={t(meetingVisibilityLabelKey(item.visibility))} tone="info" />
+                <Badge label={t(meetingVisibilityLabelKey(meeting.visibility))} tone="info" />
                 <Badge
-                  label={t(meetingStatusLabelKey(item.status))}
-                  tone={item.status === 'error' ? 'danger' : item.status === 'completed' ? 'success' : 'info'}
+                  label={t(meetingStatusLabelKey(meeting.status))}
+                  tone={meeting.status === 'error' ? 'danger' : meeting.status === 'completed' ? 'success' : 'info'}
                 />
-                {item.labels.map((label, idx) => (
-                  <Badge key={`${item.id}-lbl-${idx}`} label={label} tone="info" />
+                {meeting.labels.map((label, idx) => (
+                  <Badge key={`${meeting.id}-lbl-${idx}`} label={label} tone="info" />
                 ))}
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {durationLabel ? `${dateLabel} · ${durationLabel}` : dateLabel}
               </Text>
-              {item.place ? (
-                <Text style={[styles.meta, { color: palette.muted }]}>{item.place}</Text>
+              {meeting.place ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>{meeting.place}</Text>
               ) : null}
             </Pressable>
           );
+        }}
+      />
+      {!isBlocked && role !== 'viewer' ? (
+        <QuickKnowledgeSearchModal
+          key={`knowledge-search:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          visible={knowledgeSearchOpen}
+          serverUrl={serverUrl}
+          orgId={resolvedOrgId}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          isBlocked={isBlocked}
+          meetings={liveItems}
+          cachedSnapshot={cachedSnapshot}
+          onClose={() => setKnowledgeSearchOpen(false)}
+          onOpenMeeting={handleOpenKnowledgeHit}
+          onScopeRevoked={(reason) => {
+            void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+            clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+            setKnowledgeSearchOpen(false);
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+          }}
+        />
+      ) : null}
+      {reelOpen && !isBlocked && !isReadOnly && sessionBound ? (
+        <HighlightReelModal
+          key={`reel:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          meetings={liveItems}
+          onClose={() => setReelOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+        />
+      ) : null}
+      <PreMeetingBriefSheet
+        key={`pre-brief-sheet:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        visible={resolvedBriefSheetEvent !== null && !isBlocked}
+        event={resolvedBriefSheetEvent}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isRecordingActive={isRecordingActive}
+        isPendingUpload={
+          resolvedBriefSheetEvent !== null &&
+          pendingAgendaIds.has(resolvedBriefSheetEvent.id.trim().toLowerCase())
+        }
+        cachedSnapshot={cachedSnapshot}
+        onClose={() => setBriefSheetEvent(null)}
+        onRecordNow={(event) => {
+          setBriefSheetEvent(null);
+          handleRecordUpcomingEvent(event);
+        }}
+        onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
         }}
       />
       <MeetingsPersonalSettingsModal

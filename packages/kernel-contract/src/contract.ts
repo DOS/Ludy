@@ -20,9 +20,11 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 export type ContractRouter = {
   financeDocumentRequests: typeof financeContractParts.documentRequests;
   financeBalanceConfirmations: typeof financeContractParts.balanceConfirmations;
+  financePeriodReview: typeof financeContractParts.periodReview;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
+  navPrefs: typeof coreContractParts.navPrefs;
   org: typeof coreContractParts.org;
   legalEntities: typeof coreContractParts.legalEntities;
   calendar: typeof coreContractParts.calendar;
@@ -61,6 +63,7 @@ export type ContractRouter = {
   household: typeof financeContractParts.household;
   supplierBank: typeof financeContractParts.supplierBank;
   supplierPayment: typeof financeContractParts.supplierPayment;
+  disbursement: typeof financeContractParts.disbursement;
   paymentCollection: typeof financeContractParts.paymentCollection;
   paymentReminders: typeof financeContractParts.paymentReminders;
   einvoice: typeof financeContractParts.einvoice;
@@ -136,6 +139,7 @@ export const contract: ContractRouter = {
   me: coreContractParts.me,
   today: coreContractParts.today,
   overview: coreContractParts.overview,
+  navPrefs: coreContractParts.navPrefs,
   org: coreContractParts.org,
   legalEntities: coreContractParts.legalEntities,
   calendar: coreContractParts.calendar,
@@ -163,6 +167,7 @@ export const contract: ContractRouter = {
   search: inboxContractParts.search,
   financeDocumentRequests: financeContractParts.documentRequests,
   financeBalanceConfirmations: financeContractParts.balanceConfirmations,
+  financePeriodReview: financeContractParts.periodReview,
   adInvoicePosting: financeContractParts.adInvoicePosting,
   journalVoucher: financeContractParts.journalVoucher,
   journal: financeContractParts.journal,
@@ -176,6 +181,7 @@ export const contract: ContractRouter = {
   household: financeContractParts.household,
   supplierBank: financeContractParts.supplierBank,
   supplierPayment: financeContractParts.supplierPayment,
+  disbursement: financeContractParts.disbursement,
   paymentCollection: financeContractParts.paymentCollection,
   paymentReminders: financeContractParts.paymentReminders,
   einvoice: financeContractParts.einvoice,

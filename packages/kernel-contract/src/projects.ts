@@ -6142,7 +6142,7 @@ export const zProjectHandoverEmailContact = z.strictObject({
   email: z.string().nullable(),
   erased: z.boolean(),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.string().nullable(),
 });
 export type ProjectHandoverEmailContact = z.infer<typeof zProjectHandoverEmailContact>;
