@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vy Workspace v2 structured activity timeline helpers (#13278, Refs #13271; docs/plan/vy-workspace-v2.md section 3.3).
-// Every write to ludy_kernel.vy_activity_step locks its parent row first on the caller's command transaction (trx):
+// Every write to ludy_kernel.vy_activity_step locks its parent first on the caller's command transaction (trx):
 //   - task and proposal: SELECT ... FOR UPDATE under caller RLS;
-//   - external_mcp_action: SELECT ... FOR KEY SHARE under caller SELECT RLS (allowing member proposers while blocking
-//     concurrent parent DELETE) plus a transaction-scoped advisory lock serializing step_order allocation.
+//   - external_mcp_action: transaction-scoped advisory lock (synchronized with the AFTER DELETE cleanup trigger
+//     under READ COMMITTED) followed by plain SELECT under caller SELECT RLS so ordinary member proposers can
+//     append steps without loosening external_mcp_action_proposal_update RLS and without orphan races.
+// Note: apply_tenant_rls installs agent_write_guard on vy_activity_step, so org-chart agent contexts cannot write
+// directly; steps with actor_type = 'agent' are recorded by worker/system contexts on the agent's behalf.
 import { sql } from 'kysely';
 import type {
   VyActivityActorType,
@@ -20,10 +23,9 @@ export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
 
 const VY_ACTIVITY_DETAIL_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const VY_ACTIVITY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VY_ACTIVITY_ISO_TS_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/;
 // IDs, codes, enum tokens, and ISO timestamps only: no whitespace, '@', or free-text prose.
 const VY_ACTIVITY_DETAIL_CODE_RE = /^[A-Za-z0-9_.:/-]{1,80}$/;
-// Reject 10+ consecutive digits (Vietnamese phones, CCCD, bank accounts) in non-UUID strings.
-const VY_ACTIVITY_DETAIL_LONG_DIGITS_RE = /\d{10,}/;
 
 export interface AppendVyActivityStepInput {
   orgId: string;
@@ -79,8 +81,9 @@ function assertSafeVyActivityDetail(detail: Record<string, unknown>): void {
       continue;
     }
     if (typeof value === 'string') {
-      if (VY_ACTIVITY_UUID_RE.test(value)) continue;
-      if (!VY_ACTIVITY_DETAIL_CODE_RE.test(value) || VY_ACTIVITY_DETAIL_LONG_DIGITS_RE.test(value)) {
+      if (VY_ACTIVITY_UUID_RE.test(value) || VY_ACTIVITY_ISO_TS_RE.test(value)) continue;
+      const digitCount = value.replace(/[^0-9]/g, '').length;
+      if (!VY_ACTIVITY_DETAIL_CODE_RE.test(value) || digitCount >= 10) {
         throw new DomainError(
           'INVALID_INPUT',
           400,
@@ -118,18 +121,25 @@ export async function lockVyActivityParent(
     return rows.length === 1;
   }
   if (subjectType === 'external_mcp_action') {
-    // FOR KEY SHARE uses SELECT RLS (letting member proposers append steps while blocking concurrent parent DELETE),
-    // and the transaction-scoped advisory lock serializes monotonic step_order allocation.
-    const { rows } = await sql<{ id: string }>`
-      SELECT id FROM ludy_kernel.external_mcp_action_proposal
-       WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid
-       FOR KEY SHARE`.execute(trx);
-    if (rows.length !== 1) return false;
+    // PostgreSQL applies UPDATE RLS to SELECT ... FOR [KEY] SHARE, which would exclude ordinary member proposers
+    // under external_mcp_action_proposal_update. Instead, serialize via the canonical per-subject advisory lock
+    // paired with vy_activity_step_cleanup_on_parent_delete() under READ COMMITTED, then verify parent visibility
+    // with plain SELECT (enforcing external_mcp_action_proposal_select RLS).
+    const { rows: isoRows } = await sql<{ iso: string }>`SELECT pg_catalog.current_setting('transaction_isolation') AS iso`.execute(trx);
+    const iso = isoRows[0]?.iso;
+    if (iso !== 'read committed') {
+      throw new DomainError('CONFLICT', 409, 'Giao dịch cần ở mức READ COMMITTED để ghi bước hoạt động MCP ngoài', {
+        isolation: iso ?? 'unknown',
+      });
+    }
     await acquireAdvisoryXactLock(
       trx,
       advisoryLockKey('ludy.vy_activity', orgId.toLowerCase(), 'external_mcp_action', subjectId.toLowerCase()),
     );
-    return true;
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM ludy_kernel.external_mcp_action_proposal
+       WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid`.execute(trx);
+    return rows.length === 1;
   }
   throw new DomainError('INVALID_INPUT', 400, 'Loại đối tượng bước hoạt động không hợp lệ');
 }

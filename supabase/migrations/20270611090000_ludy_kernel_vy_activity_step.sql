@@ -208,6 +208,9 @@ CREATE POLICY vy_activity_step_parent_visibility ON ludy_kernel.vy_activity_step
 
 -- Cascade cleanup when a polymorphic parent (task, proposal, or external_mcp_action_proposal) is deleted,
 -- so vy_activity_step rows never become invisible orphans hidden from PDPL erasure or tenant queries.
+-- For external_mcp_action, acquire the same transaction-scoped advisory lock as lockVyActivityParent so
+-- member-initiated step appends (which use plain SELECT + advisory lock rather than FOR KEY SHARE) serialize
+-- cleanly against parent or external_mcp_server deletion under READ COMMITTED without leaving orphans.
 CREATE OR REPLACE FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -219,6 +222,15 @@ DECLARE
 BEGIN
   IF v_subject_type NOT IN ('task', 'proposal', 'external_mcp_action') THEN
     RAISE EXCEPTION 'INVALID_VY_ACTIVITY_SUBJECT_TYPE' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_subject_type = 'external_mcp_action' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(
+        'ludy.vy_activity:' || pg_catalog.lower(OLD.org_id::text) || ':external_mcp_action:' || pg_catalog.lower(OLD.id::text),
+        0
+      )
+    );
   END IF;
 
   DELETE FROM ludy_kernel.vy_activity_step

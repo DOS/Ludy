@@ -18,7 +18,7 @@
 //      cascading external_mcp_server deletion) leaving zero orphaned vy_activity_step rows, plus pg_proc pinning.
 //   5. Parent-first locking helper (lockVyActivityParent / appendVyActivityStep):
 //      - concurrent writers on task and external_mcp_action serialize with strictly monotonic step_order
-//        (including ordinary member proposer on external_mcp_action via FOR KEY SHARE + advisory lock);
+//        (including ordinary member proposer on external_mcp_action via READ COMMITTED advisory lock + plain SELECT);
 //      - strict detail validation rejects PII/free-text/nested objects with INVALID_INPUT (400);
 //      - unauthorized or missing parent fails closed with NOT_FOUND (404).
 //   6. PDPL personal-data find/erase redaction on vy_activity_step.summary (parent-locked; 10+ digit
@@ -414,7 +414,7 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
           `SELECT p.proname,
                   p.prosecdef,
                   p.proconfig,
-                  pg_catalog.has_function_privilege('PUBLIC', p.oid, 'EXECUTE') AS pub_exec,
+                  pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
                   pg_catalog.has_function_privilege($1, p.oid, 'EXECUTE') AS app_exec,
                   pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS worker_exec,
                   pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS tenant_exec
@@ -541,6 +541,23 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
         `SELECT id FROM ludy_kernel.vy_activity_step WHERE subject_type = 'external_mcp_action'`,
       );
       expect(agentExtMcp.rows).toHaveLength(0);
+
+      // Direct writes from an org-chart agent context are refused by agent_write_guard (worker/system writes on agent's behalf).
+      await agentClient.query('SAVEPOINT sp_agent_write');
+      let agentWriteErr: { code?: string; message?: string } | null = null;
+      try {
+        await agentClient.query(
+          `INSERT INTO ludy_kernel.vy_activity_step
+             (org_id, subject_type, subject_id, step_order, kind, status, actor_type, summary)
+           VALUES ($1, 'task', $2, 99, 'checkpoint', 'done', 'agent', 'Direct agent write refused')`,
+          [orgA, orgTaskId],
+        );
+      } catch (err: unknown) {
+        agentWriteErr = err as { code?: string; message?: string };
+        await agentClient.query('ROLLBACK TO SAVEPOINT sp_agent_write');
+      }
+      expect(agentWriteErr?.code).toBe('42501');
+
       await agentClient.query('ROLLBACK');
     } finally {
       await agentClient.end();
@@ -849,7 +866,7 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
     ]);
     expect(results.map((r) => r.stepOrder).sort((a, b) => a - b)).toEqual([1, 2, 3]);
 
-    // Concurrent external_mcp_action appends from ordinary member proposer serialize cleanly (FOR KEY SHARE + advisory lock).
+    // Concurrent external_mcp_action appends from ordinary member proposer serialize cleanly via READ COMMITTED advisory lock + plain SELECT.
     const extResults = await Promise.all([
       appRt.execute<{ stepOrder: number }>(
         'test.vy_activity.append',
@@ -887,6 +904,7 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
     for (const badDetail of [
       { contact: 'khach@example.com' },
       { phone: '0901234567' },
+      { phone_delimited: '090-123-4567' },
       { note: 'Free text message with spaces' },
       { nested: { a: 1 } },
       { list: ['a', 'b'] },
