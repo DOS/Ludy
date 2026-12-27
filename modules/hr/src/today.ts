@@ -54,6 +54,7 @@ import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadBudgetWatchesForScope } from './payroll-budget.ts';
 import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
 import { loadJobPayChangeTodayWatchSignals } from './job-pay-changes.ts';
+import { loadPerformanceCompTodayWatchSignals } from './performance-comp.ts';
 import { loadLeaveCalendarTodayWatchSignals } from './leave-calendar.ts';
 import { loadAttendanceWorkbenchTodayWatchSignals } from './attendance-workbench.ts';
 import { loadRecruitingPipelineTodayWatchSignals } from './recruiting-pipeline.ts';
@@ -1209,6 +1210,31 @@ export async function hrTodayItemsForManager(
         ? { dueAt: `${changeWatches.scheduledDueSince}${HR_DUE_TIME}` }
         : {}),
       href: '/hr/employees?tab=directory&filter=scheduled_changes',
+    });
+  }
+
+  // Stage 47 S47-2 (#13211): 2 content-free Vy watches for performance-linked compensation proposals and unsigned addenda.
+  const perfCompWatches = await loadPerformanceCompTodayWatchSignals(ctx);
+  if (perfCompWatches.pendingProposalCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-perf-comp-pending-proposal',
+      title: hrTitle('perfCompPendingProposal', { count: perfCompWatches.pendingProposalCount }),
+      count: perfCompWatches.pendingProposalCount,
+      severity: 'warn',
+      href: '/hr/employees?tab=approvals&section=performance_comp',
+    });
+  }
+  if (perfCompWatches.unsignedAddendumCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-perf-comp-unsigned-addendum',
+      title: hrTitle('perfCompUnsignedAddendum', { count: perfCompWatches.unsignedAddendumCount }),
+      count: perfCompWatches.unsignedAddendumCount,
+      severity: 'warn',
+      href: '/hr/employees?tab=approvals&section=performance_comp&filter=unsigned_addendum',
     });
   }
 

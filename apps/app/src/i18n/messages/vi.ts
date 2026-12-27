@@ -1021,6 +1021,8 @@ export const vi = {
         guidedPayrollPayslipsUnpublished: '{count, plural, other {Bảng lương tháng {month} đã duyệt nhưng còn # phiếu lương chưa phát hành}}',
         jobPayChangePendingApproval: '{count, plural, other {# thay đổi công việc hoặc lương đang chờ duyệt}}',
         jobPayChangeScheduledDue: '{count, plural, other {# thay đổi công việc hoặc lương đã đến ngày hiệu lực nhưng chưa áp dụng}}',
+        perfCompPendingProposal: '{count, plural, other {# đề xuất điều chỉnh lương thưởng theo đánh giá đang chờ duyệt}}',
+        perfCompUnsignedAddendum: '{count, plural, other {# phụ lục lương theo đánh giá đang chờ ký điện tử}}',
         leaveOverlapRisk: '{count, plural, other {# phòng ban có nguy cơ giảm độ phủ lịch nghỉ trong 14 ngày tới}}',
         leavePendingOverdue: '{count, plural, other {# đơn nghỉ phép chờ duyệt quá 48 giờ hoặc sắp bắt đầu trong 3 ngày}}',
         attendanceExceptionsPending: '{count, plural, other {# ngoại lệ chấm công hoặc làm thêm giờ đang chờ xử lý}}',

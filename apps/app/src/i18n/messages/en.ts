@@ -991,6 +991,8 @@ export const en = {
         guidedPayrollPayslipsUnpublished: '{count, plural, one {Approved payroll run {month} has # unpublished payslip} other {Approved payroll run {month} has # unpublished payslips}}',
         jobPayChangePendingApproval: '{count, plural, one {# job or pay change is waiting for approval} other {# job or pay changes are waiting for approval}}',
         jobPayChangeScheduledDue: '{count, plural, one {# approved job or pay change has reached its effective date and is not applied yet} other {# approved job or pay changes have reached their effective date and are not applied yet}}',
+        perfCompPendingProposal: '{count, plural, one {# performance-linked compensation proposal is waiting for approval} other {# performance-linked compensation proposals are waiting for approval}}',
+        perfCompUnsignedAddendum: '{count, plural, one {# performance-linked pay addendum is waiting for eSign} other {# performance-linked pay addenda are waiting for eSign}}',
         leaveOverlapRisk: '{count, plural, one {# department has a leave coverage drop risk in the next 14 days} other {# departments have leave coverage drop risks in the next 14 days}}',
         leavePendingOverdue: '{count, plural, one {# pending leave request has waited 48h+ or starts within 3 days} other {# pending leave requests have waited 48h+ or start within 3 days}}',
         attendanceExceptionsPending: '{count, plural, one {# attendance or overtime exception is waiting for review} other {# attendance and overtime exceptions are waiting for review}}',

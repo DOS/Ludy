@@ -4206,6 +4206,7 @@ export type HrKpiCommissionEntryTable = Refine<
     kind: ColumnType<HrKpiCommissionKind, HrKpiCommissionKind, never>;
     status: Generated<HrKpiCommissionStatus>;
     legal_entity_id: LegalEntityColumn;
+    review_participant_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
   },
   'legal_entity_id'
 >;
@@ -4290,6 +4291,19 @@ export const HR_LIFECYCLE_CHANGE_STATUSES = [
   'rejected',
 ] as const;
 export type HrLifecycleChangeStatus = (typeof HR_LIFECYCLE_CHANGE_STATUSES)[number];
+export interface HrLifecycleAllowanceChange {
+  op: 'upsert' | 'deactivate';
+  allowanceId?: string | null;
+  code: HrRecurringAllowanceCode;
+  label?: string;
+  amount?: string;
+  taxExemptAmount?: string | null;
+  namedInContract?: boolean;
+  calcBasis?: HrRecurringAllowanceCalcBasis;
+  prorateCapDays?: string | null;
+  effectiveFrom?: string | null;
+  effectiveTo?: string | null;
+}
 export type HrEmployeeLifecycleChangeTable = Refine<
   G.HrEmployeeLifecycleChangeTable,
   {
@@ -4298,6 +4312,8 @@ export type HrEmployeeLifecycleChangeTable = Refine<
     status: Generated<HrLifecycleChangeStatus>;
     previous_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
     new_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+    review_participant_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    allowance_changes: ColumnType<HrLifecycleAllowanceChange[] | null, string | null | undefined, G.NotGranted>;
   },
   'legal_entity_id'
 >;

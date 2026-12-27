@@ -210,6 +210,16 @@ import {
   zHrJobPayChangeView,
 } from './hr-stage43.ts';
 import {
+  zHrPerformanceCompBriefAsk,
+  zHrPerformanceCompBriefResult,
+  zHrPerformanceCompCycleWorkbenchInput,
+  zHrPerformanceCompCycleWorkbenchResult,
+  zHrPerformanceCompProposeInput,
+  zHrPerformanceCompProposeResult,
+  zHrPerformanceCompSimulateInput,
+  zHrPerformanceCompSimulateResult,
+} from './hr-stage47-perf-comp.ts';
+import {
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedAiStatusResult,
   zHrPayrollGuidedBriefAsk,
@@ -2833,6 +2843,12 @@ export const hrContract = {
     applyDue: oc.input(zHrJobPayChangeApplyDueInput).output(zHrJobPayChangeApplyDueResult),
     list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
     brief: oc.input(zHrJobPayChangeBriefAsk).output(zHrJobPayChangeBriefResult),
+  },
+  performanceComp: {
+    cycleWorkbench: oc.input(zHrPerformanceCompCycleWorkbenchInput).output(zHrPerformanceCompCycleWorkbenchResult),
+    simulate: oc.input(zHrPerformanceCompSimulateInput).output(zHrPerformanceCompSimulateResult),
+    propose: oc.input(zHrPerformanceCompProposeInput).output(zHrPerformanceCompProposeResult),
+    brief: oc.input(zHrPerformanceCompBriefAsk).output(zHrPerformanceCompBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

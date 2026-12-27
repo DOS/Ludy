@@ -20,6 +20,7 @@ import {
   zHrJobPayChangeListInput,
   zHrJobPayChangePreviewInput,
   zHrJobPayChangeRejectInput,
+  zHrPerformanceCompAllowanceChangeList,
   type HrJobPayChangeApplyDueItem,
   type HrJobPayChangeApplyDueResult,
   type HrJobPayChangeKind,
@@ -30,6 +31,7 @@ import {
   type HrJobPayChangeSnapshotFigure,
   type HrJobPayChangeStatus,
   type HrJobPayChangeView,
+  type HrPerformanceCompAllowanceChange,
   type HrProbationRoleTier,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
@@ -79,6 +81,7 @@ import {
   isoTimestamp,
   requireStage6bRole,
 } from './stage6b-shared.ts';
+import { resolveValidatedAllowanceSplit } from './stage8c-compensation.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -125,12 +128,12 @@ export function resolvePayrollEffectiveMonth(effectiveOn: string): {
   };
 }
 
-function normalizeDecimalNullable(value: string | null | undefined, minorUnits: number): string | null {
+export function normalizeDecimalNullable(value: string | null | undefined, minorUnits: number): string | null {
   if (value === null || value === undefined) return null;
   return formatPayrollAmount(money(value), minorUnits);
 }
 
-function assertCurrencyPrecision(value: string | null | undefined, currency: string, fieldLabel: string): void {
+export function assertCurrencyPrecision(value: string | null | undefined, currency: string, fieldLabel: string): void {
   if (value === null || value === undefined) return;
   const minorUnits = payrollCurrencyMinorUnits(currency);
   const dec = money(value);
@@ -143,7 +146,7 @@ function assertCurrencyPrecision(value: string | null | undefined, currency: str
   }
 }
 
-function assertPositiveBasisRate(
+export function assertPositiveBasisRate(
   payBasis: HrJobPayChangePayBasis,
   hourlyRate: string | null,
   pieceRate: string | null,
@@ -164,12 +167,12 @@ function assertPositiveBasisRate(
   }
 }
 
-function normalizeAddendumPayRate(value: string | null | undefined): string | null {
+export function normalizeAddendumPayRate(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   return money(value).toDecimalPlaces(2).toFixed(2);
 }
 
-interface RawLifecycleChangeRow {
+export interface RawLifecycleChangeRow {
   id: string;
   org_id: string;
   legal_entity_id: string;
@@ -198,6 +201,8 @@ interface RawLifecycleChangeRow {
   note: string | null;
   decision_note: string | null;
   contract_addendum_id: string | null;
+  review_participant_id: string | null;
+  allowance_changes: unknown | null;
   applied_employment_id: string | null;
   approved_by: string | null;
   approved_at: Date | string | null;
@@ -212,7 +217,7 @@ interface RawLifecycleChangeRow {
   updated_at: Date | string;
 }
 
-function mapLifecycleChangeView(row: RawLifecycleChangeRow): HrJobPayChangeView {
+export function mapLifecycleChangeView(row: RawLifecycleChangeRow): HrJobPayChangeView {
   const minorUnits = payrollCurrencyMinorUnits(row.currency);
   return {
     id: row.id,
@@ -257,7 +262,7 @@ function mapLifecycleChangeView(row: RawLifecycleChangeRow): HrJobPayChangeView 
   };
 }
 
-async function readOrgLocaleAndCurrency(
+export async function readOrgLocaleAndCurrency(
   trx: Trx,
   orgId: string,
 ): Promise<{ baseCurrency: string; localizationPack: LocalizationPack }> {
@@ -272,7 +277,7 @@ async function readOrgLocaleAndCurrency(
   };
 }
 
-interface CurrentEmploymentRow {
+export interface CurrentEmploymentRow {
   id: string;
   legal_entity_id: string;
   effective_from: Date | string;
@@ -294,7 +299,7 @@ interface CurrentEmploymentRow {
   tax_resident: boolean;
 }
 
-async function loadBaselineEmployment(
+export async function loadBaselineEmployment(
   trx: Trx,
   orgId: string,
   legalEntityId: string,
@@ -350,13 +355,13 @@ async function loadBaselineEmployment(
   return { allRows: rows, baseline };
 }
 
-function moneyEqualNullable(a: string | null | undefined, b: string | null | undefined): boolean {
+export function moneyEqualNullable(a: string | null | undefined, b: string | null | undefined): boolean {
   if (a === null || a === undefined) return b === null || b === undefined;
   if (b === null || b === undefined) return false;
   return money(a).equals(money(b));
 }
 
-function hasPayDiff(spec: {
+export function hasPayDiff(spec: {
   previousPayBasis: HrJobPayChangePayBasis;
   newPayBasis: HrJobPayChangePayBasis;
   previousBaseWage: string;
@@ -523,7 +528,337 @@ function mapSnapshotFromCalculation(
   };
 }
 
-async function computePreviewWithCalculations(
+export function rowHasAllowanceChanges(row: Pick<RawLifecycleChangeRow, 'allowance_changes'>): boolean {
+  return Array.isArray(row.allowance_changes) && row.allowance_changes.length > 0;
+}
+
+function parseStoredAllowanceChanges(raw: unknown): HrPerformanceCompAllowanceChange[] {
+  const parsed = zHrPerformanceCompAllowanceChangeList.safeParse(raw);
+  if (!parsed.success) {
+    throw new DomainError(
+      'HR_LIFECYCLE_CHANGE_ALLOWANCE_INVALID',
+      422,
+      'Danh sách thay đổi phụ cấp định kỳ không hợp lệ',
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Validates recurring allowance revisions against org currency, VN statutory tax-exempt caps
+ * (skipped on Global pack where 0 <= taxExemptAmount <= amount still holds), and non-`other`
+ * active code uniqueness. Returns normalized decimal strings ready for jsonb persistence or apply.
+ */
+export async function validateAllowanceChangesForOrg(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  employeeId: string,
+  effectiveOn: string,
+  currency: string,
+  localizationPack: LocalizationPack,
+  items: readonly HrPerformanceCompAllowanceChange[],
+): Promise<HrPerformanceCompAllowanceChange[]> {
+  const seenUpsertCodes = new Set<string>();
+  const deactivatingIds = new Set<string>();
+  const deactivatingCodes = new Set<string>();
+  const normalized: HrPerformanceCompAllowanceChange[] = [];
+
+  for (const item of items) {
+    if (item.op === 'deactivate') {
+      if (item.allowanceId) {
+        const existing = await trx
+          .selectFrom('ludy_hr.recurring_allowance')
+          .select(['id', 'code', 'legal_entity_id', 'employee_id'])
+          .where('org_id', '=', orgId)
+          .where('id', '=', item.allowanceId)
+          .executeTakeFirst();
+        if (
+          !existing ||
+          existing.legal_entity_id !== legalEntityId ||
+          existing.employee_id !== employeeId ||
+          existing.code !== item.code
+        ) {
+          throw new DomainError(
+            'HR_RECURRING_ALLOWANCE_NOT_FOUND',
+            404,
+            'Không tìm thấy khoản phụ cấp định kỳ cần ngưng hiệu lực',
+          );
+        }
+        deactivatingIds.add(existing.id);
+      } else {
+        deactivatingCodes.add(item.code);
+      }
+      normalized.push({
+        op: 'deactivate',
+        allowanceId: item.allowanceId ?? null,
+        code: item.code,
+        effectiveTo: item.effectiveTo ?? null,
+      });
+    }
+  }
+
+  for (const item of items) {
+    if (item.op !== 'upsert') continue;
+    if (item.code !== 'other') {
+      if (seenUpsertCodes.has(item.code)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_DUPLICATE_ACTIVE',
+          422,
+          'Không thể cập nhật trùng hai khoản phụ cấp định kỳ cùng loại trong một đề xuất',
+        );
+      }
+      seenUpsertCodes.add(item.code);
+    }
+
+    assertCurrencyPrecision(item.amount, currency, `Phụ cấp ${item.code}`);
+    if (item.taxExemptAmount !== undefined && item.taxExemptAmount !== null) {
+      assertCurrencyPrecision(item.taxExemptAmount, currency, `Phần miễn thuế phụ cấp ${item.code}`);
+    }
+
+    const effFrom = item.effectiveFrom ?? effectiveOn;
+    const effTo = item.effectiveTo ?? null;
+    if (effTo !== null && effTo < effFrom) {
+      throw new DomainError(
+        'HR_ALLOWANCE_DATES_INVALID',
+        422,
+        'Ngày kết thúc phụ cấp phải bằng hoặc sau ngày bắt đầu hiệu lực',
+      );
+    }
+
+    const refMonth = effFrom.slice(0, 7);
+    let amountStr: string;
+    let exemptStr: string;
+    if (localizationPack === 'vn') {
+      const split = resolveValidatedAllowanceSplit(
+        item.code,
+        item.amount,
+        item.taxExemptAmount ?? undefined,
+        refMonth,
+      );
+      amountStr = money(split.amount).toDecimalPlaces(2).toFixed(2);
+      exemptStr = money(split.taxExemptAmount).toDecimalPlaces(2).toFixed(2);
+    } else {
+      const amountDec = money(item.amount).toDecimalPlaces(2);
+      if (!amountDec.greaterThan(0)) {
+        throw new DomainError('HR_ALLOWANCE_AMOUNT_INVALID', 422, 'Số tiền phụ cấp phải lớn hơn 0');
+      }
+      const exemptDec =
+        item.taxExemptAmount !== undefined && item.taxExemptAmount !== null
+          ? money(item.taxExemptAmount).toDecimalPlaces(2)
+          : money('0');
+      if (exemptDec.isNegative() || exemptDec.greaterThan(amountDec)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_EXEMPT_EXCEEDS_AMOUNT',
+          422,
+          'Phần miễn thuế không được âm hoặc lớn hơn tổng mức phụ cấp',
+        );
+      }
+      amountStr = amountDec.toFixed(2);
+      exemptStr = exemptDec.toFixed(2);
+    }
+
+    if (item.allowanceId) {
+      if (deactivatingIds.has(item.allowanceId)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_CONFLICT',
+          422,
+          'Không thể vừa cập nhật vừa ngưng hiệu lực cùng một khoản phụ cấp',
+        );
+      }
+      const existing = await trx
+        .selectFrom('ludy_hr.recurring_allowance')
+        .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', item.allowanceId)
+        .executeTakeFirst();
+      if (
+        !existing ||
+        existing.legal_entity_id !== legalEntityId ||
+        existing.employee_id !== employeeId ||
+        existing.code !== item.code
+      ) {
+        throw new DomainError(
+          'HR_RECURRING_ALLOWANCE_NOT_FOUND',
+          404,
+          'Không tìm thấy khoản phụ cấp định kỳ cần cập nhật',
+        );
+      }
+      if (!existing.active && item.code !== 'other' && !deactivatingCodes.has(item.code)) {
+        const activeOther = await trx
+          .selectFrom('ludy_hr.recurring_allowance')
+          .select('id')
+          .where('org_id', '=', orgId)
+          .where('employee_id', '=', employeeId)
+          .where('code', '=', item.code)
+          .where('active', '=', true)
+          .where('id', '!=', existing.id)
+          .executeTakeFirst();
+        if (activeOther && !deactivatingIds.has(activeOther.id)) {
+          throw new DomainError(
+            'HR_ALLOWANCE_DUPLICATE_ACTIVE',
+            409,
+            'Nhân viên đã có khoản phụ cấp cùng loại đang hiệu lực',
+          );
+        }
+      }
+    }
+
+    normalized.push({
+      op: 'upsert',
+      allowanceId: item.allowanceId ?? null,
+      code: item.code,
+      label: item.label.trim(),
+      amount: amountStr,
+      taxExemptAmount: exemptStr,
+      namedInContract: item.namedInContract,
+      calcBasis: item.calcBasis,
+      prorateCapDays:
+        item.calcBasis === 'per_worked_day' ? (item.prorateCapDays ?? null) : null,
+      effectiveFrom: effFrom,
+      effectiveTo: effTo,
+    });
+  }
+
+  return normalized;
+}
+
+/**
+ * Atomically applies `employee_lifecycle_change.allowance_changes` to `ludy_hr.recurring_allowance`.
+ * Deactivations run before upserts so replacing a non-`other` active allowance code never collides
+ * with `recurring_allowance_active_code_uq`.
+ */
+export async function applyAllowanceChangesLocked(
+  ctx: CommandContext,
+  callerUserId: string,
+  spec: {
+    legalEntityId: string;
+    employeeId: string;
+    effectiveOn: string;
+    currency: string;
+    localizationPack: LocalizationPack;
+    rawAllowanceChanges: unknown;
+  },
+): Promise<number> {
+  const parsed = parseStoredAllowanceChanges(spec.rawAllowanceChanges);
+  const validated = await validateAllowanceChangesForOrg(
+    ctx.trx,
+    ctx.orgId,
+    spec.legalEntityId,
+    spec.employeeId,
+    spec.effectiveOn,
+    spec.currency,
+    spec.localizationPack,
+    parsed,
+  );
+
+  let applied = 0;
+
+  for (const item of validated) {
+    if (item.op !== 'deactivate') continue;
+    let targetQuery = ctx.trx
+      .selectFrom('ludy_hr.recurring_allowance')
+      .select(['id', 'effective_from'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', spec.legalEntityId)
+      .where('employee_id', '=', spec.employeeId)
+      .where('code', '=', item.code);
+    if (item.allowanceId) {
+      targetQuery = targetQuery.where('id', '=', item.allowanceId);
+    } else {
+      targetQuery = targetQuery.where('active', '=', true);
+    }
+    const existing = await targetQuery.forUpdate().executeTakeFirst();
+    if (!existing) continue;
+    const rawEffTo = item.effectiveTo ?? spec.effectiveOn;
+    const clampedEffTo =
+      existing.effective_from !== null && iso(existing.effective_from) > rawEffTo
+        ? iso(existing.effective_from)
+        : rawEffTo;
+    await ctx.trx
+      .updateTable('ludy_hr.recurring_allowance')
+      .set({
+        active: false,
+        effective_to: clampedEffTo,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+    applied += 1;
+  }
+
+  for (const item of validated) {
+    if (item.op !== 'upsert') continue;
+    const effFrom = item.effectiveFrom ?? spec.effectiveOn;
+    const effTo = item.effectiveTo ?? null;
+    const taxExempt = item.taxExemptAmount ?? '0.00';
+
+    let targetId: string | null = item.allowanceId ?? null;
+    if (targetId === null && item.code !== 'other') {
+      const existingActive = await ctx.trx
+        .selectFrom('ludy_hr.recurring_allowance')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', spec.legalEntityId)
+        .where('employee_id', '=', spec.employeeId)
+        .where('code', '=', item.code)
+        .where('active', '=', true)
+        .forUpdate()
+        .executeTakeFirst();
+      targetId = existingActive?.id ?? null;
+    }
+
+    if (targetId !== null) {
+      await ctx.trx
+        .updateTable('ludy_hr.recurring_allowance')
+        .set({
+          label: item.label,
+          amount: item.amount,
+          tax_exempt_amount: taxExempt,
+          named_in_contract: item.namedInContract,
+          calc_basis: item.calcBasis,
+          prorate_cap_days: item.prorateCapDays ?? null,
+          active: true,
+          effective_from: effFrom,
+          effective_to: effTo,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', spec.legalEntityId)
+        .where('employee_id', '=', spec.employeeId)
+        .where('id', '=', targetId)
+        .execute();
+    } else {
+      await ctx.trx
+        .insertInto('ludy_hr.recurring_allowance')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: spec.legalEntityId,
+          employee_id: spec.employeeId,
+          code: item.code,
+          label: item.label,
+          amount: item.amount,
+          tax_exempt_amount: taxExempt,
+          named_in_contract: item.namedInContract,
+          calc_basis: item.calcBasis,
+          prorate_cap_days: item.prorateCapDays ?? null,
+          active: true,
+          effective_from: effFrom,
+          effective_to: effTo,
+          created_by: callerUserId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .execute();
+    }
+    applied += 1;
+  }
+
+  return applied;
+}
+
+export async function computePreviewWithCalculations(
   trx: Trx,
   orgId: string,
   employee: {
@@ -956,6 +1291,12 @@ async function applyLifecycleChangeLocked(
   }
 
   const hasPay = rowHasPayChange(change);
+  const hasAllowances = rowHasAllowanceChanges(change);
+
+  if (hasAllowances && !hasPay) {
+    const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, change.legal_entity_id, payrollEffectiveMonth);
+  }
 
   let lockedAddendum: {
     id: string;
@@ -1212,6 +1553,18 @@ async function applyLifecycleChangeLocked(
         .where('id', '=', change.employee_id)
         .execute();
     }
+  }
+
+  if (hasAllowances) {
+    const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+    await applyAllowanceChangesLocked(ctx, callerUserId, {
+      legalEntityId: change.legal_entity_id,
+      employeeId: change.employee_id,
+      effectiveOn,
+      currency: change.currency,
+      localizationPack: locale.localizationPack,
+      rawAllowanceChanges: change.allowance_changes,
+    });
   }
 
   const updated = await ctx.trx
@@ -1606,6 +1959,24 @@ export const jobPayChangeApprove = defineCommand({
       'synced_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'code',
+      'label',
+      'amount',
+      'tax_exempt_amount',
+      'named_in_contract',
+      'calc_basis',
+      'prorate_cap_days',
+      'active',
+      'effective_from',
+      'effective_to',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<HrJobPayChangeView> => {
     const callerUserId = userOf(ctx.actor);
@@ -1660,7 +2031,8 @@ export const jobPayChangeApprove = defineCommand({
 
     const effectiveOn = iso(locked.effective_on);
     const hasPay = rowHasPayChange(locked);
-    if (hasPay) {
+    const hasAllowances = rowHasAllowanceChanges(locked);
+    if (hasPay || hasAllowances) {
       const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
       await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, locked.legal_entity_id, payrollEffectiveMonth);
     }
@@ -1929,6 +2301,24 @@ export const jobPayChangeApplyDue = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', [
       'synced_employment_id',
       'synced_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'code',
+      'label',
+      'amount',
+      'tax_exempt_amount',
+      'named_in_contract',
+      'calc_basis',
+      'prorate_cap_days',
+      'active',
+      'effective_from',
+      'effective_to',
+      'created_by',
+      'created_at',
       'updated_at',
     ]),
   ],
