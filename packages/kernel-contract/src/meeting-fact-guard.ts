@@ -154,6 +154,39 @@ export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, e
 // A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
 const wholeOf = (text: string): string => factFlat(text, Number.MAX_SAFE_INTEGER).normalize('NFKC');
 
+/**
+ * A text without the characters that print as nothing or as a space at either end (trailing whitespace, control characters, format/BiDi characters, variation selectors, invisible fillers, Unicode Tags, lone surrogates).
+ * Two facts are sent on separate lines whatever their ends are, so the join of two facts that is read as one text ("congty." and "vn/gia", glued) must not depend on them: `["Xem congty. ", "vn/gia"]` reads as
+ * `["Xem congty.", "vn/gia"]` (#9138). Scans by code point from each end using the Hermes-safe `isFactSeparatorOrInvisible` helper (taking astral characters whole, never half of a surrogate pair), linear.
+ */
+export function trimFactEdges(text: string): string {
+  if (typeof text !== 'string') return '';
+  let start = 0;
+  let end = text.length;
+  while (start < end) {
+    const code = text.codePointAt(start) as number;
+    const width = code > 0xffff ? 2 : 1;
+    if (!isFactSeparatorOrInvisible(code)) break;
+    start += width;
+  }
+  while (end > start) {
+    const last = text.charCodeAt(end - 1);
+    let code = last;
+    let width = 1;
+    if (last >= 0xdc00 && last <= 0xdfff && end - 2 >= start) {
+      const prev = text.charCodeAt(end - 2);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        code = ((prev - 0xd800) << 10) + (last - 0xdc00) + 0x10000;
+        width = 2;
+      }
+    }
+    if (!isFactSeparatorOrInvisible(code)) break;
+    end -= width;
+  }
+  if (start === 0 && end === text.length) return text;
+  return text.slice(start, end);
+}
+
 // A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored, flattened, and in NFKC (a full-width digit, "…" as
 // "...") are all read, whole and uncut.
 const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(value.normalize('NFKC')) || holdsContactDetail(wholeOf(value));
@@ -248,6 +281,9 @@ function opensSentence(read: string): boolean {
   return true;
 }
 
+// One run of the neighbour rules. `raw`: glued joins read from stored facts (the pre-#9138 floor). `trimmed`: glued joins read from facts without their invisible/space edges. `spaced`: only the join with a space is read, never the glued join (the floor of a list whose facts all end in a space).
+type ReadVariant = 'raw' | 'trimmed' | 'spaced';
+
 /**
  * Which of a list of facts (one meeting's facts, in the order read) must not be given because of a contact detail, read fact by fact AND across neighbours. A fact is held back when it holds one alone (or a bare
  * link, by `hold.holdsLink`); when two neighbours hold one read together (joined by a space, and joined with nothing, as a number broken in the middle of its digits), and when three do and no pair inside them
@@ -261,94 +297,158 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const safeOptions = options !== null && typeof options === 'object' ? options : {};
   const link = typeof safeHold.holdsLink === 'function' ? safeHold.holdsLink : undefined;
   const shown = typeof safeOptions.shown === 'function' ? safeOptions.shown : (value: string): string => factFlat(value);
+  // Three runs of the same neighbour rules, and the result holds what any of them holds. The floor (`raw`) is the guard as it was before #9138, so that a fact it held is never released. The glued joins of the floor
+  // are read from the facts as stored, so a space or control/invisible character at the end of a fact changes what it holds: a run reads them from the facts without the characters at their ends (`trimmed`, which is
+  // what the model is sent: the facts go on separate lines), and a run reads no glued join at all (`spaced`, which is how the floor reads a list whose facts all end in a space: only the join with a space is read).
+  // A list thus holds the same facts whether or not its facts end in a space, and a fact the floor held is held. A fact held by a join is taken out of the neighbours in every run, as in the floor, so a fact is never
+  // held for a join with a fact that is held.
+  const cache = new Map<string, boolean>();
+  const contact = (value: string): boolean => {
+    let found = cache.get(`c${value}`);
+    if (found === undefined) {
+      found = holdsContact(value);
+      cache.set(`c${value}`, found);
+    }
+    return found;
+  };
+  const linkOf = (value: string): boolean => {
+    if (link === undefined) return false;
+    let found = cache.get(`l${value}`);
+    if (found === undefined) {
+      found = link(wholeOf(value));
+      cache.set(`l${value}`, found);
+    }
+    return found;
+  };
   // The form of each fact that is sent, flat and in NFKC. Non-string entries fail closed.
   const count = texts.length;
-  const safeTexts: Array<string | null> = [];
+  const safeTexts: string[] = [];
+  const trimmedTexts: string[] = [];
   const reads: string[] = [];
-  const held: boolean[] = [];
+  const alone: boolean[] = [];
+  let anyTrimmed = false;
   for (let index = 0; index < count; index += 1) {
     const raw = texts[index];
     if (typeof raw !== 'string') {
-      safeTexts.push(null);
+      safeTexts.push('');
+      trimmedTexts.push('');
       reads.push('');
-      held.push(true);
+      alone.push(true);
       continue;
     }
     safeTexts.push(raw);
+    const trimmed = trimFactEdges(raw);
+    if (trimmed !== raw) anyTrimmed = true;
+    trimmedTexts.push(trimmed);
     const rawShown = shown(raw);
     const read = typeof rawShown === 'string' ? rawShown.normalize('NFKC') : '';
     reads.push(read);
-    held.push(!factEligible(raw, shown) || (link !== undefined && link(read)));
+    alone.push(!factEligible(raw, shown) || (link !== undefined && link(read)));
   }
-  // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
-  const alone = held.slice();
+  // Whether each fact opens like a sentence (same for stored and trimmed forms, since wholeOf strips edges; only needed when holdsLink is given).
+  const opens = link !== undefined ? safeTexts.map((text) => opensSentence(wholeOf(text))) : undefined;
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
   const order = reads.flatMap((read, index) => (read === '' ? [] : [index]));
-  // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
-  // are run again until a pass holds nothing new. The loop stops after MAX_PASSES passes and not at a fixed point, on purpose: the first pass is what the features did before this module existed and later passes only
-  // add, so the result is never weaker than before, and a fixed point could cost O(n^2) on a long summary (each pass is linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
-  const pass = (): boolean => {
-    const heldBefore = held.reduce((sum, value) => sum + (value ? 1 : 0), 0);
-    // The facts the model could be given, in order: a fact held back, or blank, is not one of them.
-    const live: number[] = [];
-    reads.forEach((read, index) => {
-      if (!held[index] && read !== '') live.push(index);
-    });
-    const together = (from: number, to: number): boolean => {
-      const parts = live.slice(from, to + 1).map((index) => safeTexts[index] ?? '');
-      const spaced = parts.join(' ');
-      const glued = parts.join('');
-      // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
-      const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
-      // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
-      return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(wholeOf(spaced)) || link(wholeOf(linkGlued))));
+
+  const runVariant = (variant: ReadVariant): boolean[] => {
+    const edges = variant === 'trimmed' ? trimmedTexts : safeTexts;
+    const held = alone.slice();
+    // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
+    // are run again until a pass holds nothing new. The loop stops after MAX_PASSES passes and not at a fixed point, on purpose: the first pass is what the features did before this module existed and later passes only
+    // add, so the result is never weaker than before, and a fixed point could cost O(n^2) on a long summary (each pass is linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
+    const pass = (): boolean => {
+      const heldBefore = held.reduce((sum, value) => sum + (value ? 1 : 0), 0);
+      // The facts the model could be given, in order: a fact held back, or blank, is not one of them.
+      const live: number[] = [];
+      reads.forEach((read, index) => {
+        if (!held[index] && read !== '') live.push(index);
+      });
+      const together = (from: number, to: number): boolean => {
+        // What the rules say of a run of facts depends only on which facts they are, not on the pass or the run: it is worked out once for each run of facts (the cache is shared across passes and runs; when no part
+        // of the run has anything to trim, the floor and trimmed runs read the exact same forms and share the `jp` entry; the spaced run uses `js`).
+        const members = live.slice(from, to + 1);
+        const plain = members.every((index) => edges[index] === safeTexts[index]);
+        const key = `j${variant === 'spaced' ? 's' : plain ? 'p' : 'w'}${members.join(',')}`;
+        const known = cache.get(key);
+        if (known !== undefined) return known;
+        const parts = members.map((index) => safeTexts[index] as string);
+        const spaced = parts.join(' ');
+        let result: boolean;
+        if (variant === 'spaced') {
+          result = contact(spaced) || (link !== undefined && linkOf(spaced));
+        } else {
+          // The facts are sent on separate lines, so a space, a control character or an invisible character at the end of one does not keep it from reading as joined to the next (#9138): the glued forms in the trimmed
+          // run are read from the facts without their edges, in the form as stored, in NFKC and flat (`holdsContact` reads all three).
+          const edged = members.map((index) => edges[index] as string);
+          const glued = edged.join('');
+          // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
+          result = contact(spaced) || contact(glued);
+          if (!result && link !== undefined) {
+            // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
+            const linkGlued = members.reduce((joined, index, at) => {
+              const part = edges[index] as string;
+              return at === 0 || (opens !== undefined && opens[index]) ? `${joined} ${part}` : `${joined}${part}`;
+            }, '');
+            result = linkOf(spaced) || linkOf(linkGlued);
+          }
+        }
+        cache.set(key, result);
+        return result;
+      };
+      const pairs: number[] = [];
+      for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
+      const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
+      const triples: number[] = [];
+      for (let i = 0; i + 2 < live.length; i += 1) {
+        // A triple counts only when no pair inside it does.
+        if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
+        if (together(i, i + 2)) triples.push(i);
+      }
+      const holdLive = (i: number): void => {
+        held[live[i] as number] = true;
+      };
+      for (const i of pairs) {
+        holdLive(i);
+        holdLive(i + 1);
+      }
+      for (const i of triples) {
+        holdLive(i);
+        holdLive(i + 1);
+        holdLive(i + 2);
+      }
+      // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go.
+      for (let k = 0; k < order.length; k += 1) {
+        const read = reads[order[k] as number] as string;
+        if (read.endsWith('@') && k + 1 < order.length) {
+          held[order[k] as number] = true;
+          held[order[k + 1] as number] = true;
+        }
+        if (read.startsWith('@') && k > 0) {
+          held[order[k] as number] = true;
+          held[order[k - 1] as number] = true;
+        }
+      }
+      // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too.
+      for (let k = 0; k + 1 < order.length; k += 1) {
+        const left = order[k] as number;
+        const right = order[k + 1] as number;
+        if (held[left] === held[right]) continue;
+        if (/\d$/u.test(reads[left] as string) && /^\d/u.test(reads[right] as string)) {
+          held[left] = true;
+          held[right] = true;
+        }
+      }
+      return held.reduce((sum, value) => sum + (value ? 1 : 0), 0) !== heldBefore;
     };
-    const pairs: number[] = [];
-    for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
-    const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
-    const triples: number[] = [];
-    for (let i = 0; i + 2 < live.length; i += 1) {
-      // A triple counts only when no pair inside it does.
-      if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
-      if (together(i, i + 2)) triples.push(i);
-    }
-    const holdLive = (i: number): void => {
-      held[live[i] as number] = true;
-    };
-    for (const i of pairs) {
-      holdLive(i);
-      holdLive(i + 1);
-    }
-    for (const i of triples) {
-      holdLive(i);
-      holdLive(i + 1);
-      holdLive(i + 2);
-    }
-    // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go.
-    for (let k = 0; k < order.length; k += 1) {
-      const read = reads[order[k] as number] as string;
-      if (read.endsWith('@') && k + 1 < order.length) {
-        held[order[k] as number] = true;
-        held[order[k + 1] as number] = true;
-      }
-      if (read.startsWith('@') && k > 0) {
-        held[order[k] as number] = true;
-        held[order[k - 1] as number] = true;
-      }
-    }
-    // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too.
-    for (let k = 0; k + 1 < order.length; k += 1) {
-      const left = order[k] as number;
-      const right = order[k + 1] as number;
-      if (held[left] === held[right]) continue;
-      if (/\d$/u.test(reads[left] as string) && /^\d/u.test(reads[right] as string)) {
-        held[left] = true;
-        held[right] = true;
-      }
-    }
-    return held.reduce((sum, value) => sum + (value ? 1 : 0), 0) !== heldBefore;
+    for (let round = 0; round < MAX_PASSES; round += 1) if (!pass()) break;
+    return held;
   };
-  for (let round = 0; round < MAX_PASSES; round += 1) if (!pass()) break;
+
+  const floor = runVariant('raw');
+  const trimmed = anyTrimmed ? runVariant('trimmed') : floor;
+  const spaced = runVariant('spaced');
+  const held = floor.map((value, index) => value || (trimmed[index] as boolean) || (spaced[index] as boolean));
+
   // The fail-closed option: a marked fact next to a marked fact that holds a contact detail alone.
   const marked = Array.isArray(safeOptions.failClosedNeighbours) ? safeOptions.failClosedNeighbours : undefined;
   if (marked !== undefined) {
@@ -372,8 +472,8 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     }
     for (const list of members.values()) {
       if (list.length < 2) continue;
-      const parts = list.map((index) => safeTexts[index] ?? '');
-      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(wholeOf(parts.join(' '))))) {
+      const parts = list.map((index) => safeTexts[index] as string);
+      if (contact(parts.join('')) || contact(parts.join(' ')) || (link !== undefined && linkOf(parts.join(' ')))) {
         for (const index of list) held[index] = true;
       }
     }
