@@ -33349,7 +33349,9 @@ export const en = {
         step_failed: 'the previous attempt stopped unexpectedly',
         page_required: 'a Facebook Page is required',
         link_url_required: 'a destination https link is required',
+        link_url_invalid: 'the destination link is not a valid https URL without credentials',
         objective_unsupported: 'the campaign objective is not supported',
+        call_to_action_unsupported: 'the call-to-action button is not supported for this campaign objective',
         currency_unsupported: 'the ad account currency is not supported',
         media_unsupported: 'an ad image could not be used',
         flight_over: 'the campaign dates have already ended',
@@ -56233,8 +56235,8 @@ export const en = {
     oauthError: {
       codeLabel: 'OAuth error code',
       remediationTitle: 'OAuth callback checklist',
-      remediationDirect: 'Direct self-hosted mode: verify Valid OAuth Redirect URIs on the platform app matches <APP_URL>{path} exactly.',
-      remediationHub: 'OAuth Hub mode: the platform app must register <HUB_URL>{hubPath}, and the Hub must allow returning to <APP_URL>{appPath}.',
+      remediationDirect: 'Direct self-hosted mode: verify Valid OAuth Redirect URIs on the platform app matches {appOrigin}{path} exactly.',
+      remediationHub: 'OAuth Hub mode: the platform app must register {hubOrigin}{hubPath}, and the Hub must allow returning to {appOrigin}{appPath}.',
       category: {
         redirect_uri_mismatch: {
           title: 'OAuth redirect URI is blocked or mismatched',

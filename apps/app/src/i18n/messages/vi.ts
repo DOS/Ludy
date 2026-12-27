@@ -33378,7 +33378,9 @@ export const vi = {
         step_failed: 'lần thử trước bị dừng giữa chừng',
         page_required: 'cần có Trang Facebook',
         link_url_required: 'cần có đường dẫn đích https',
+        link_url_invalid: 'đường dẫn đích không hợp lệ (cần https và không chứa thông tin đăng nhập)',
         objective_unsupported: 'mục tiêu chiến dịch không được hỗ trợ',
+        call_to_action_unsupported: 'nút kêu gọi hành động không tương thích với mục tiêu chiến dịch',
         currency_unsupported: 'đồng tiền của tài khoản quảng cáo không được hỗ trợ',
         media_unsupported: 'hình ảnh quảng cáo không dùng được',
         flight_over: 'ngày chạy của chiến dịch đã qua',
@@ -56266,8 +56268,8 @@ export const vi = {
     oauthError: {
       codeLabel: 'Mã lỗi OAuth',
       remediationTitle: 'Gợi ý kiểm tra cấu hình callback OAuth',
-      remediationDirect: 'Chế độ tự host trực tiếp: kiểm tra Valid OAuth Redirect URIs trên ứng dụng nền tảng có khớp chính xác <APP_URL>{path}.',
-      remediationHub: 'Chế độ qua OAuth Hub: ứng dụng nền tảng cần đăng ký <HUB_URL>{hubPath}, và Hub cần cho phép trả về <APP_URL>{appPath}.',
+      remediationDirect: 'Chế độ tự host trực tiếp: kiểm tra Valid OAuth Redirect URIs trên ứng dụng nền tảng có khớp chính xác {appOrigin}{path}.',
+      remediationHub: 'Chế độ qua OAuth Hub: ứng dụng nền tảng cần đăng ký {hubOrigin}{hubPath}, và Hub cần cho phép trả về {appOrigin}{appPath}.',
       category: {
         redirect_uri_mismatch: {
           title: 'Địa chỉ chuyển hướng OAuth chưa khớp hoặc bị chặn',

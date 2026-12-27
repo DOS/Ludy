@@ -19,7 +19,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { adProviderRequiresFacebookPage, zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
+import { adProviderRequiresFacebookPage, isSafeAdsHttpsUrl, zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
 import { planHash } from './campaign-plan.ts';
 import { todayIn } from './domain.ts';
 import { contextBase, draftPlanOf } from './campaign-draft.ts';
@@ -305,15 +305,21 @@ export const adsLaunchBegin = defineCommand({
         ? 'page_required'
         : !requiresPage && !explicitLinkUrl
           ? 'link_url_required'
-          : !writer.objectives.includes(plan.objective)
-            ? 'objective_unsupported'
-            : writer.currencies !== null && !writer.currencies.includes(launch.currency)
-              ? 'currency_unsupported'
-              : plan.mediaFileId !== null && !writer.media
-                ? 'media_unsupported'
-                : launch.end_text < todayIn(account.time_zone as string, ctx.now)
-                  ? 'flight_over'
-                  : null;
+          : explicitLinkUrl !== null && !isSafeAdsHttpsUrl(explicitLinkUrl)
+            ? 'link_url_invalid'
+            : !writer.objectives.includes(plan.objective)
+              ? 'objective_unsupported'
+              : connection.provider === 'metawrite_ads' &&
+                  plan.objective === 'messenger' &&
+                  plan.variants.some((v) => v.callToAction !== 'send_message')
+                ? 'call_to_action_unsupported'
+                : writer.currencies !== null && !writer.currencies.includes(launch.currency)
+                  ? 'currency_unsupported'
+                  : plan.mediaFileId !== null && !writer.media
+                    ? 'media_unsupported'
+                    : launch.end_text < todayIn(account.time_zone as string, ctx.now)
+                      ? 'flight_over'
+                      : null;
       if (defect) {
         await setLaunch(ctx, launch.id, { state: 'launching' });
         await failLaunch(ctx, launch.id, defect);

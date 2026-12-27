@@ -89,6 +89,11 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
     stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&error_reason=user_denied&state=st-cancel-2`);
     rememberOAuthAttempt('st-cancel-2', 'acme');
     expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
+
+    // Meta includes error_code=200 & error_description=Permissions error even on user Cancel with error_reason=user_denied
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&error_code=200&error_description=Permissions+error&error_reason=user_denied&state=st-cancel-3`);
+    rememberOAuthAttempt('st-cancel-3', 'acme');
+    expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
   });
 
   it('preserves sanitized structured diagnostics for non-cancellation OAuth callback errors without leaking raw descriptions (#13206)', () => {
@@ -131,8 +136,8 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
       callbackError: { category: 'access_denied', code: 'access_denied' },
     });
 
-    // Unsafe characters in error / error_code are sanitized instead of echoed
-    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=${encodeURIComponent('<script>alert(1)</script>')}&error_code=${encodeURIComponent('bad code!')}&state=st-err-5`);
+    // Unrecognized error strings (hostnames, phishing text, non-numeric error_code) are collapsed to oauth_error and never reflected
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=${encodeURIComponent('internal.private.local')}&error_code=${encodeURIComponent('SECRET_TOKEN_123')}&state=st-err-5`);
     rememberOAuthAttempt('st-err-5', 'acme');
     const sanitized = readCallback('meta_ads');
     expect(sanitized).toEqual({
@@ -140,7 +145,8 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
       slug: 'acme',
       callbackError: { category: 'unknown', code: 'oauth_error' },
     });
-    expect(JSON.stringify(sanitized)).not.toContain('<script>');
+    expect(JSON.stringify(sanitized)).not.toContain('internal.private.local');
+    expect(JSON.stringify(sanitized)).not.toContain('SECRET_TOKEN_123');
   });
 
   it('accepts connection_id callbacks across all 9 Social providers (#9255)', () => {

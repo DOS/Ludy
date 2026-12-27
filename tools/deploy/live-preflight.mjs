@@ -62,6 +62,7 @@ const META_ADS_OAUTH_PROVIDERS = Object.freeze([
   },
 ]);
 const META_OAUTH_HOSTS = new Set(['www.facebook.com', 'facebook.com', 'm.facebook.com']);
+const META_OAUTH_DIALOG_PATH_RE = /^(?:\/v\d+\.\d+)?\/dialog\/oauth$/;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const NUMERIC_APP_ID_RE = /^\d{1,32}$/;
 const DEFAULT_OAUTH_HUB_APP_ID = 'ludy';
@@ -1029,8 +1030,29 @@ export async function auditMetaAdsOAuthCallbacks(params) {
       });
       continue;
     }
-    const appBase = trimTrailingSlashes(validatedAppBase.url.toString());
+    const appBase = validatedAppBase.url;
+    const appBaseIsLoopback = LOOPBACK_HOSTS.has(new URL(appBase).hostname.toLowerCase());
     const appCallback = `${appBase}/channels/oauth/${spec.provider}/callback`;
+
+    // Kernel startup (config.ts) always validates direct Meta App ID/Secret pairs when either var is set, even in hybrid hub mode.
+    if (directConfigured) {
+      if (directId === '' || directSecret === '') {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=${inHub ? 'hub' : 'direct'}; set both ${spec.appIdEnv} and ${spec.appSecretEnv}`,
+        });
+        continue;
+      }
+      if (!NUMERIC_APP_ID_RE.test(directId)) {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=${inHub ? 'hub' : 'direct'}; ${spec.appIdEnv} must be numeric digits`,
+        });
+        continue;
+      }
+    }
 
     if (inHub) {
       if (hubUrl === '') {
@@ -1050,6 +1072,15 @@ export async function auditMetaAdsOAuthCallbacks(params) {
         });
         continue;
       }
+      const hubBase = validatedHubUrl.url;
+      if (!appBaseIsLoopback && LOOPBACK_HOSTS.has(new URL(hubBase).hostname.toLowerCase())) {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: 'mode=hub; CHANNEL_OAUTH_HUB_URL must not target a loopback host on a public deployment',
+        });
+        continue;
+      }
       if (hubApiKey === '') {
         results.push({
           id,
@@ -1066,7 +1097,6 @@ export async function auditMetaAdsOAuthCallbacks(params) {
         });
         continue;
       }
-      const hubBase = trimTrailingSlashes(validatedHubUrl.url.toString());
       const hubCallback = `${hubBase}/oauth/${spec.hubSlug}/callback`;
       const connectUrl = new URL(`${hubBase}/oauth/${spec.hubSlug}/connect`);
       connectUrl.searchParams.set('app_id', hubAppId);
@@ -1111,14 +1141,16 @@ export async function auditMetaAdsOAuthCallbacks(params) {
         }
         if (
           locationUrl.protocol !== 'https:' ||
+          locationUrl.port !== '' ||
           locationUrl.username !== '' ||
           locationUrl.password !== '' ||
-          !META_OAUTH_HOSTS.has(locationUrl.hostname.toLowerCase())
+          !META_OAUTH_HOSTS.has(locationUrl.hostname.toLowerCase()) ||
+          !META_OAUTH_DIALOG_PATH_RE.test(locationUrl.pathname)
         ) {
           results.push({
             id,
             status: 'FAIL',
-            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect Location host not allowed (${sanitizeUrlForDetail(location)})`,
+            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect Location target not allowed (${sanitizeUrlForDetail(location)})`,
           });
           continue;
         }
@@ -1148,22 +1180,6 @@ export async function auditMetaAdsOAuthCallbacks(params) {
     }
 
     // Direct self-hosted mode (ADR-0027): no OAuth Hub dependency required.
-    if (directId === '' || directSecret === '') {
-      results.push({
-        id,
-        status: 'FAIL',
-        detail: `mode=direct; set both ${spec.appIdEnv} and ${spec.appSecretEnv}`,
-      });
-      continue;
-    }
-    if (!NUMERIC_APP_ID_RE.test(directId)) {
-      results.push({
-        id,
-        status: 'FAIL',
-        detail: `mode=direct; ${spec.appIdEnv} must be numeric digits`,
-      });
-      continue;
-    }
     results.push({
       id,
       status: 'PASS',

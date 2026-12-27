@@ -139,8 +139,32 @@ export interface OAuthCallbackError {
   providerCode?: string;
 }
 
-const SAFE_OAUTH_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
-const SAFE_OAUTH_PROVIDER_CODE = /^[A-Za-z0-9_.-]{1,32}$/;
+const KNOWN_OAUTH_ERROR_CODES = new Set([
+  'access_denied',
+  'denied',
+  'redirect_uri_mismatch',
+  'invalid_redirect_uri',
+  'url_blocked',
+  'invalid_scope',
+  'insufficient_scope',
+  'permission_denied',
+  'unauthorized_client',
+  'invalid_client',
+  'app_not_active',
+  'unsupported_response_type',
+  'invalid_request',
+  'server_error',
+  'temporarily_unavailable',
+  'hub_error',
+  'provider_error',
+  'oauth_error',
+  'login_required',
+  'interaction_required',
+  'consent_required',
+  'temporarily_blocked',
+]);
+const SAFE_OAUTH_REASON = /^[a-z0-9_-]{1,64}$/;
+const SAFE_OAUTH_PROVIDER_CODE = /^\d{1,10}$/;
 
 const OAUTH_HUB_SLUGS: Readonly<Record<string, string>> = {
   meta_ads: 'meta-ads',
@@ -168,17 +192,17 @@ export function oauthHubSlugForProvider(provider: string): string | null {
 }
 
 // Classifies OAuth callback query errors into safe, structured diagnostics without ever retaining raw
-// provider descriptions, tokens, secrets, or internal host URLs (#13206).
+// provider descriptions, tokens, secrets, arbitrary query text, or internal host URLs (#13206).
 export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallbackError | null {
   const rawError = params.get('error')?.trim() ?? '';
   const rawErrorCode = params.get('error_code')?.trim() ?? '';
   if (rawError === '' && rawErrorCode === '') return null;
 
   const lowerError = rawError.toLowerCase();
-  const code = SAFE_OAUTH_ERROR_CODE.test(lowerError) ? lowerError : 'oauth_error';
+  const code = KNOWN_OAUTH_ERROR_CODES.has(lowerError) ? lowerError : 'oauth_error';
   const providerCode = SAFE_OAUTH_PROVIDER_CODE.test(rawErrorCode) ? rawErrorCode : undefined;
   const rawReason = params.get('error_reason')?.trim().toLowerCase() ?? '';
-  const reason = SAFE_OAUTH_ERROR_CODE.test(rawReason) ? rawReason : '';
+  const reason = SAFE_OAUTH_REASON.test(rawReason) ? rawReason : '';
   // Inspect only a bounded lowercase snippet locally for category hints; never store or render raw description text.
   const hint = `${params.get('error_description') ?? ''} ${params.get('error_message') ?? ''}`.slice(0, 512).toLowerCase();
 
@@ -193,6 +217,9 @@ export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallba
     /redirect_uri|url blocked|can't load url|cannot load url|domain of this url isn't included|valid oauth redirect/.test(hint)
   ) {
     category = 'redirect_uri_mismatch';
+  } else if (code === 'access_denied' && reason === 'user_denied') {
+    // Meta sends error=access_denied&error_code=200&error_reason=user_denied&error_description=Permissions+error when a user clicks Cancel.
+    category = 'access_denied';
   } else if (
     code === 'invalid_scope' ||
     code === 'insufficient_scope' ||
@@ -227,11 +254,12 @@ export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallba
 
 // Distinguishes a person clicking Cancel in the provider dialog from an authorization or configuration error.
 export function isOAuthUserCancellation(params: URLSearchParams, classified: OAuthCallbackError): boolean {
-  if (classified.category !== 'access_denied' || classified.code !== 'access_denied' || classified.providerCode !== undefined) {
+  if (classified.category !== 'access_denied' || classified.code !== 'access_denied') {
     return false;
   }
   const rawReason = params.get('error_reason')?.trim().toLowerCase() ?? '';
-  return rawReason === '' || rawReason === 'user_denied';
+  if (rawReason === 'user_denied') return true;
+  return rawReason === '' && classified.providerCode === undefined;
 }
 
 export type OAuthOutcome =

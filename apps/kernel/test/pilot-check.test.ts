@@ -1520,7 +1520,7 @@ describe('Meta Ads OAuth callback audit in pilot-check (#13206)', () => {
     expect(items[1]?.message).toContain('https://app.ludy.example/channels/oauth/metawrite_ads/callback');
     expect(JSON.stringify(items)).not.toContain(hubKey);
 
-    // Fails when hub URL or API key is missing or non-https on a public deployment
+    // Fails when hub URL or API key is missing, non-https, loopback on public deploy, carries query params, has sample key, bad app_id, or broken hybrid direct pair
     expect(metaItems({ ...READY, CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map((r) => r.status)).toEqual(['fail']);
     expect(
       metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example', CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map((r) => r.status),
@@ -1529,6 +1529,38 @@ describe('Meta Ads OAuth callback audit in pilot-check (#13206)', () => {
       metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'http://hub.ludy.example', CHANNEL_OAUTH_HUB_API_KEY: hubKey, CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map(
         (r) => r.status,
       ),
+    ).toEqual(['fail']);
+    expect(
+      metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'https://localhost:8443', CHANNEL_OAUTH_HUB_API_KEY: hubKey, CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map(
+        (r) => r.status,
+      ),
+    ).toEqual(['fail']);
+    const queryLeak = metaItems({
+      ...READY,
+      CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example?token=secret_query_leak',
+      CHANNEL_OAUTH_HUB_API_KEY: hubKey,
+      CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+    });
+    expect(queryLeak.map((r) => r.status)).toEqual(['fail']);
+    expect(JSON.stringify(queryLeak)).not.toContain('secret_query_leak');
+    expect(
+      metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example', CHANNEL_OAUTH_HUB_API_KEY: 'change-me', CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map(
+        (r) => r.status,
+      ),
+    ).toEqual(['fail']);
+    expect(
+      metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example', CHANNEL_OAUTH_HUB_API_KEY: hubKey, CHANNEL_OAUTH_HUB_APP_ID: 'BAD APP!', CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map(
+        (r) => r.status,
+      ),
+    ).toEqual(['fail']);
+    expect(
+      metaItems({
+        ...READY,
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example',
+        CHANNEL_OAUTH_HUB_API_KEY: hubKey,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+        CHANNEL_META_ADS_APP_SECRET: fake('orphan-direct-secret'),
+      }).map((r) => r.status),
     ).toEqual(['fail']);
   });
 });

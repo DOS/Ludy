@@ -136,6 +136,7 @@ describe('local validation of a plan', () => {
     expect(codes({ ...plan, variants: [long] })).toEqual(['warning:headline_long', 'warning:primary_text_long']);
     expect(codes({ ...plan, targeting: { ...(plan.targeting as NonNullable<typeof plan.targeting>), interests: ['Cà phê', 'cà phê'] } })).toEqual(['warning:interests_repeated']);
     expect(codes({ ...plan, objective: 'messenger', linkUrl: null, pageConnectionId: '0190c4a1-0000-7000-8000-0000000000aa' }, { pageOk: true })).toEqual(['warning:messenger_call_to_action']);
+    expect(codes({ ...plan, objective: 'messenger', linkUrl: 'http://shop.example', pageConnectionId: '0190c4a1-0000-7000-8000-0000000000aa' }, { pageOk: true })).toContain('error:link_unsafe');
     expect(codes({ ...plan, objective: 'messenger', linkUrl: null, pageConnectionId: '0190c4a1-0000-7000-8000-0000000000aa' }, { pageOk: false })).toContain('error:page_not_found');
   });
 });

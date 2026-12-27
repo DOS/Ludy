@@ -102,7 +102,7 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   if (!rules.supportsMedia && draft.mediaFileId) {
     error('media_unsupported', 'mediaFileId', { provider: rules.platform });
   }
-  if ((rules.requiresLinkUrlAlways || draft.objective !== 'messenger') && rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
+  if (rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
     error('link_unsafe', 'linkUrl');
   }
 

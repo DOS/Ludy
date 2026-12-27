@@ -306,6 +306,26 @@ const META_ADS_OAUTH_SPECS = [
   { provider: 'metawrite_ads', hubSlug: 'metawrite-ads', appId: 'CHANNEL_META_ADS_WRITE_APP_ID', appSecret: 'CHANNEL_META_ADS_WRITE_APP_SECRET' },
 ] as const;
 const META_APP_ID_SHAPE = /^\d{1,32}$/;
+const OAUTH_HUB_APP_ID_SHAPE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+// Validates and normalizes an http(s) base URL with no credentials, query, or hash for OAuth callback audit output.
+function safeOAuthBaseUrl(raw: string | undefined, requirePublicHttps: boolean): string | null {
+  if (raw === undefined) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '' || raw.includes('#')) {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const local = isLocalHost(parsed.hostname);
+  if (requirePublicHttps && (parsed.protocol !== 'https:' || local)) return null;
+  if (!requirePublicHttps && parsed.protocol !== 'https:' && !local) return null;
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
 
 const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
 
@@ -459,26 +479,49 @@ export function checkIntegrations(env: Env): CheckResult[] {
 
   // Meta Ads OAuth callback audit (#13206): outputs the exact effective Meta App Dashboard Valid OAuth Redirect URI
   // for `meta_ads` and `metawrite_ads` in either direct self-hosted mode (ADR-0027) or external OAuth Hub mode,
-  // without ever printing any app secret or hub API key.
+  // matching config.ts startup rules without ever printing any app secret, query parameter, or hub API key.
   const hubUrlRaw = value(env, 'CHANNEL_OAUTH_HUB_URL');
   const hubApiKey = value(env, 'CHANNEL_OAUTH_HUB_API_KEY');
+  const hubAppIdRaw = value(env, 'CHANNEL_OAUTH_HUB_APP_ID');
   const hubProviders = new Set(list(value(env, 'CHANNEL_OAUTH_HUB_PROVIDERS')?.toLowerCase(), /,/));
+  const safeAppBase = safeOAuthBaseUrl(value(env, 'APP_URL') ?? value(env, 'PUBLIC_URL'), publicDeployment);
   for (const spec of META_ADS_OAUTH_SPECS) {
     const inHub = hubProviders.has(spec.provider);
     const directId = value(env, spec.appId);
     const directSecret = value(env, spec.appSecret);
-    if (!inHub && directId === undefined && directSecret === undefined) continue;
+    const directConfigured = directId !== undefined || directSecret !== undefined;
+    if (!inHub && !directConfigured) continue;
 
     const item = `Meta Ads OAuth (${spec.provider})`;
-    if (appBase === null) {
+    if (safeAppBase === null) {
       results.push({
         item,
         status: 'fail',
-        message: `APP_URL and PUBLIC_URL are unset or not a URL: cannot build /channels/oauth/${spec.provider}/callback. Cần làm: đặt APP_URL (hoặc PUBLIC_URL) là địa chỉ https của Ludy.`,
+        message: `APP_URL/PUBLIC_URL is missing or not a clean http(s) base URL (no credentials, query, or fragment): cannot build /channels/oauth/${spec.provider}/callback. Cần làm: đặt APP_URL (hoặc PUBLIC_URL) là địa chỉ https sạch của Ludy.`,
       });
       continue;
     }
-    const appCallback = `${appBase}/channels/oauth/${spec.provider}/callback`;
+    const appCallback = `${safeAppBase}/channels/oauth/${spec.provider}/callback`;
+
+    // config.ts always validates direct Meta App ID/Secret pairs when either var is set, even in hybrid hub mode.
+    if (directConfigured) {
+      if ((directId === undefined) !== (directSecret === undefined)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `set both ${spec.appId} and ${spec.appSecret}, or neither (the server refuses to start with half a pair). Cần làm: đặt đủ cả hai biến hoặc bỏ cả hai.`,
+        });
+        continue;
+      }
+      if (directId !== undefined && !META_APP_ID_SHAPE.test(directId)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `${spec.appId} must be numeric digits (the server refuses to start). Cần làm: nhập lại App ID dạng chữ số từ Meta App Dashboard.`,
+        });
+        continue;
+      }
+    }
 
     if (inHub) {
       if (hubUrlRaw === undefined) {
@@ -489,22 +532,13 @@ export function checkIntegrations(env: Env): CheckResult[] {
         });
         continue;
       }
-      let hubParsed: URL | null = null;
-      try {
-        hubParsed = new URL(hubUrlRaw);
-      } catch {
-        hubParsed = null;
-      }
-      if (
-        hubParsed === null ||
-        (hubParsed.protocol !== 'https:' && (publicDeployment || !isLocalHost(hubParsed.hostname) || hubParsed.protocol !== 'http:')) ||
-        hubParsed.username !== '' ||
-        hubParsed.password !== ''
-      ) {
+      const hubBase = safeOAuthBaseUrl(hubUrlRaw, publicDeployment);
+      if (hubBase === null) {
         results.push({
           item,
           status: 'fail',
-          message: 'CHANNEL_OAUTH_HUB_URL is not a valid https URL without credentials (http is allowed on localhost only). Cần làm: sửa CHANNEL_OAUTH_HUB_URL về địa chỉ https hợp lệ của OAuth Hub.',
+          message:
+            'CHANNEL_OAUTH_HUB_URL must be a valid https base URL without credentials, query, fragment, or loopback host on a public deployment (the server refuses to start). Cần làm: sửa CHANNEL_OAUTH_HUB_URL về địa chỉ https hợp lệ của OAuth Hub.',
         });
         continue;
       }
@@ -516,12 +550,26 @@ export function checkIntegrations(env: Env): CheckResult[] {
         });
         continue;
       }
-      const hubBase = hubUrlRaw.replace(/\/+$/, '');
+      if (publicDeployment && (KNOWN_DEFAULTS.has(hubApiKey) || /change-?me/i.test(hubApiKey))) {
+        results.push({
+          item,
+          status: 'fail',
+          message: 'CHANNEL_OAUTH_HUB_API_KEY still has a placeholder/sample value on a public deployment (the server refuses to start). Cần làm: thay CHANNEL_OAUTH_HUB_API_KEY bằng khóa thật qua quy trình bí mật.',
+        });
+        continue;
+      }
+      if (hubAppIdRaw !== undefined && !OAUTH_HUB_APP_ID_SHAPE.test(hubAppIdRaw)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: 'CHANNEL_OAUTH_HUB_APP_ID has an invalid format (the server refuses to start). Cần làm: sửa CHANNEL_OAUTH_HUB_APP_ID chỉ gồm chữ thường, chữ số, dấu gạch ngang hoặc gạch dưới.',
+        });
+        continue;
+      }
       const hubCallback = `${hubBase}/oauth/${spec.hubSlug}/callback`;
-      const hybridNote =
-        directId !== undefined || directSecret !== undefined
-          ? ` Direct env vars (${spec.appId}/${spec.appSecret}) are also set; OAuth Hub takes precedence.`
-          : '';
+      const hybridNote = directConfigured
+        ? ` Direct env vars (${spec.appId}/${spec.appSecret}) are also set; OAuth Hub takes precedence.`
+        : '';
       results.push({
         item,
         status: 'manual',
@@ -531,22 +579,6 @@ export function checkIntegrations(env: Env): CheckResult[] {
     }
 
     // Direct self-hosted mode (ADR-0027): no OAuth Hub required.
-    if ((directId === undefined) !== (directSecret === undefined)) {
-      results.push({
-        item,
-        status: 'fail',
-        message: `set both ${spec.appId} and ${spec.appSecret}, or neither (the server refuses to start with half a pair). Cần làm: đặt đủ cả hai biến hoặc bỏ cả hai.`,
-      });
-      continue;
-    }
-    if (directId !== undefined && !META_APP_ID_SHAPE.test(directId)) {
-      results.push({
-        item,
-        status: 'fail',
-        message: `${spec.appId} must be numeric digits (the server refuses to start). Cần làm: nhập lại App ID dạng chữ số từ Meta App Dashboard.`,
-      });
-      continue;
-    }
     results.push({
       item,
       status: 'manual',
