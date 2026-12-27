@@ -24289,6 +24289,7 @@ export const vi = {
       },
       pageTitle: 'Hộp thư',
       pageSubtitle: 'Bình luận và tin nhắn khách hàng từ mọi kênh trong một nơi.',
+      crmNavLabel: 'Điều hướng CRM',
       listeningUrgentTitle: 'Phản hồi khẩn cấp cần kiểm tra',
       listeningUrgentAction: 'Mở Lắng nghe',
       listeningUrgentBody: 'Có {count, plural, other {# phản hồi khẩn cấp}} đang chờ xử lý trong mục Lắng nghe và Đánh giá.',
@@ -24366,7 +24367,6 @@ export const vi = {
         channelAll: 'Mọi kênh',
         unreadBadge: '{count} chưa đọc',
         openBadge: '{count} đang mở',
-        crmLinks: 'CRM',
       },
       bulk: {
         selectItem: 'Chọn hội thoại với {name}',

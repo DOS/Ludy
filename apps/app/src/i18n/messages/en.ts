@@ -24260,6 +24260,7 @@ export const en = {
       },
       pageTitle: 'Inbox',
       pageSubtitle: 'Customer comments and messages from every channel in one place.',
+      crmNavLabel: 'CRM navigation',
       listeningUrgentTitle: 'Urgent complaints need review',
       listeningUrgentAction: 'Open Listening',
       listeningUrgentBody: '{count, plural, one {# urgent complaint is} other {# urgent complaints are}} waiting in Social Listening.',
@@ -24337,7 +24338,6 @@ export const en = {
         channelAll: 'All channels',
         unreadBadge: '{count} unread',
         openBadge: '{count} open',
-        crmLinks: 'CRM',
       },
       bulk: {
         selectItem: 'Select conversation with {name}',
