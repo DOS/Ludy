@@ -81,6 +81,7 @@ import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
 import {
   getVyDockSuggestions,
+  isVyDockCompactPath,
   isVyDockHiddenPath,
   useIsVyDockSuppressed,
   type VyBackgroundRunStatus,
@@ -431,6 +432,7 @@ export function OrgLayout() {
     menuOpen ||
     vyDockSuppressed ||
     isVyDockHiddenPath(pathname);
+  const vyDockCompact = isVyDockCompactPath(pathname);
   const vyDockAiAvailable =
     orgDetail.isSuccess &&
     canUseVy &&
@@ -1091,10 +1093,12 @@ export function OrgLayout() {
             id="main-content"
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
+            data-vy-dock-compact={showVyDock && vyDockCompact ? 'true' : undefined}
             className={cn(
-              'relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+              'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
+              showVyDock && vyDockCompact && 'md:pb-16 xl:pb-0',
             )}
           >
             {isRoutePending && (
@@ -1117,6 +1121,7 @@ export function OrgLayout() {
           </main>
           <VyFloatingDock
             hidden={!showVyDock}
+            compact={vyDockCompact}
             gmName={gmName}
             suggestions={vyDockSuggestions}
             running={vyBgStatus.running}
