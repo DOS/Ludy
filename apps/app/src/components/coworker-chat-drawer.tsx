@@ -520,6 +520,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       setChatState(createInitialChatState());
       return;
     }
+    if (eventsQuery.isError && minEventsUpdateCountRef.current?.threadId === activeThreadId) {
+      // Do not keep the post-send resync gate wedged if the resync fetch fails so retries can hydrate (#13280).
+      minEventsUpdateCountRef.current = null;
+      return;
+    }
     if (eventsQuery.isSuccess && hydratedThreadRef.current !== activeThreadId) {
       const state = queryClient.getQueryState<CoworkerEventsPage>([
         'coworker-chat',
@@ -553,6 +558,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   }, [
     activeThreadId,
+    eventsQuery.isError,
     eventsQuery.isSuccess,
     eventsQuery.isFetchedAfterMount,
     eventsQuery.isFetching,

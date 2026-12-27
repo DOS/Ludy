@@ -14,6 +14,11 @@ const cacheMocks = vi.hoisted(() => ({
   wipeQueryCache: vi.fn(),
 }));
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiUrl: (path: string) => path,
+  serverOrigin: () => 'http://localhost:8080',
+}));
+
 vi.mock('../src/lib/auth.ts', () => ({
   accessToken: vi.fn(async () => null),
   afterMfaRefusal: vi.fn(async () => undefined),

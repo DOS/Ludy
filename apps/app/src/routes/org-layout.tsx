@@ -164,7 +164,6 @@ export function OrgLayout() {
     const activeUserId = me.data?.userId;
     if (activeUserId) {
       reconcileShellCacheUser(activeUserId, {
-        skipQueryCacheWipe: true,
         onUserSwitch: () => {
           clearRecentItems();
           clearAppRailPins();
@@ -1122,7 +1121,13 @@ export function OrgLayout() {
               </div>
             )}
             <OrgLeftNotice />
-            {me.isSuccess && !org ? (
+            {me.isSuccess &&
+            !org &&
+            !(
+              me.isFetching &&
+              me.dataUpdatedAt > 0 &&
+              me.dataUpdatedAt === getHydratedQueryUpdatedAt(activeQueryClient, orpc.me.get.queryOptions().queryKey)
+            ) ? (
               <p className="text-sm text-destructive">{t('notMember')}</p>
             ) : (
               <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>

@@ -735,9 +735,10 @@ async function drainPendingWipeMarker(
     }
     return cleared;
   }
+  const activeFingerprint = readAuthSessionFingerprint(deps);
   let allCleared = true;
   for (const orgId of marker.orgIds) {
-    const cleared = await clearIndexedDbEntries(db, orgId);
+    const cleared = await clearIndexedDbEntries(db, orgId, activeFingerprint);
     if (cleared && wipeGeneration === startGeneration) {
       clearPendingWipeMarker(orgId, deps);
     } else if (!cleared) {
@@ -785,13 +786,14 @@ async function touchEntriesLastAccessed(db: IDBDatabase, ids: readonly string[],
     const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
     const txDone = idbTransactionComplete(tx);
     const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
-    const allRaw = await idbRequestToPromise(store.getAll());
-    const idSet = new Set(ids);
-    const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
-    for (const item of all) {
-      if (idSet.has(item.id)) {
-        store.put({ ...item, lastAccessedAt: now });
-      }
+    for (const id of ids) {
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const existing = req.result as PersistedQueryEntry | undefined;
+        if (existing) {
+          store.put({ ...existing, lastAccessedAt: now });
+        }
+      };
     }
     await txDone;
   } catch {
@@ -966,7 +968,11 @@ async function putScopeBatchAndEnforceBounds(
   }
 }
 
-async function clearIndexedDbEntries(db: IDBDatabase, orgId?: string): Promise<boolean> {
+async function clearIndexedDbEntries(
+  db: IDBDatabase,
+  orgId?: string,
+  userFingerprint?: string | null,
+): Promise<boolean> {
   try {
     const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
     const txDone = idbTransactionComplete(tx);
@@ -977,9 +983,11 @@ async function clearIndexedDbEntries(db: IDBDatabase, orgId?: string): Promise<b
       const allRaw = await idbRequestToPromise(store.getAll());
       const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
       for (const item of all) {
-        // On org_revoked, also delete USER_CACHE_SCOPE (me.get) so org membership refreshes from the server
-        // instead of redirecting back into the revoked org from a stale cached org list (#13280).
-        if (item.orgScope === orgId || item.orgScope === USER_CACHE_SCOPE) {
+        // On org_revoked, also delete USER_CACHE_SCOPE (me.get) for the active user so org membership
+        // refreshes from the server instead of redirecting back into the revoked org (#13280).
+        const isActiveUserScope =
+          item.orgScope === USER_CACHE_SCOPE && (!userFingerprint || item.userFingerprint === userFingerprint);
+        if (item.orgScope === orgId || isActiveUserScope) {
           store.delete(item.id);
         }
       }
@@ -1205,8 +1213,8 @@ export async function hydrateQueryCacheForBoot(options: {
     async (isCancelled): Promise<HydrateBootResult> => {
       const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
       if (pendingWipe && pendingWipe.orgIds.length > 0) {
-        await drainPendingWipeMarker(pendingWipe, startGeneration, runtimeDeps);
-        if (aborted()) {
+        const drained = await drainPendingWipeMarker(pendingWipe, startGeneration, runtimeDeps);
+        if (!drained || aborted()) {
           return { userFingerprint, orgSlug, orgId: null, hydratedCount: 0, timedOut: false };
         }
       }
@@ -1308,8 +1316,8 @@ export async function hydrateOrgQueryCache(options: {
     async (isCancelled): Promise<number> => {
       const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
       if (pendingWipe && pendingWipe.orgIds.length > 0) {
-        await drainPendingWipeMarker(pendingWipe, startGeneration, options.deps);
-        if (aborted()) return 0;
+        const drained = await drainPendingWipeMarker(pendingWipe, startGeneration, options.deps);
+        if (!drained || aborted()) return 0;
       }
       const db = await openCacheDatabase(options.deps);
       if (!db || aborted()) return 0;
@@ -1658,11 +1666,12 @@ export async function wipeQueryCache(options: {
     }
 
     const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
+    const activeFingerprint = options.orgId ? readAuthSessionFingerprint(options.deps) : null;
     const wipeWork = (async () => {
       try {
         const db = await openCacheDatabase(options.deps);
         if (db) {
-          const cleared = await clearIndexedDbEntries(db, options.orgId);
+          const cleared = await clearIndexedDbEntries(db, options.orgId, activeFingerprint);
           if (cleared && wipeGeneration === startGeneration) {
             clearPendingWipeMarker(options.orgId, options.deps);
           }
@@ -1754,11 +1763,12 @@ export function startQueryCacheSync(options: {
     }
 
     options.onRemoteWipe?.(message);
+    const activeFingerprint = message.orgId ? readAuthSessionFingerprint(options.deps) : null;
     void (async () => {
       try {
         const db = await openCacheDatabase(options.deps);
         if (db) {
-          const cleared = await clearIndexedDbEntries(db, message.orgId);
+          const cleared = await clearIndexedDbEntries(db, message.orgId, activeFingerprint);
           if (cleared && wipeGeneration === startGeneration) {
             clearPendingWipeMarker(message.orgId, options.deps);
           }

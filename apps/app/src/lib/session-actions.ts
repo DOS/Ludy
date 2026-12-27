@@ -107,7 +107,7 @@ export async function signOut(
   clearAppRailPins();
   clearAllMeetingHubSavedViews();
   clearAllMeetingPlaybooks();
-  clearShellChromeCache(undefined, { skipQueryCacheWipe: true });
+  clearShellChromeCache();
   if (!isolated) {
     void wipeQueryCache({ reason: 'logout', queryClient });
   }

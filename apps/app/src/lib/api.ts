@@ -80,6 +80,9 @@ const onError = createSessionErrorHandler({
     const goHome = () => {
       if (navigated) return;
       navigated = true;
+      setTimeout(() => {
+        leavingOrg = false;
+      }, 5_000);
       window.location.assign('/');
     };
     const fallbackTimer = setTimeout(goHome, 150);

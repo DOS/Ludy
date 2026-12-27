@@ -46,7 +46,7 @@ function defaultSignedOutCleanup(): void {
   clearRecentItems();
   clearAllMeetingHubSavedViews();
   clearAllMeetingPlaybooks();
-  clearShellChromeCache(undefined, { skipQueryCacheWipe: true });
+  clearShellChromeCache();
   clearAllCreatedDocxWarnings();
   clearAllSignerContactBooks();
   // Nor are this browser's push notices (#1238); the session is gone, so only the browser's subscription ends.

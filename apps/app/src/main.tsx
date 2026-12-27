@@ -60,7 +60,7 @@ async function start() {
           message.reason === 'session_expired' ||
           message.reason === 'user_switch'
         ) {
-          clearShellChromeCache(undefined, { skipQueryCacheWipe: true });
+          clearShellChromeCache();
         }
       },
     });

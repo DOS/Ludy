@@ -1597,7 +1597,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
   it('refetches recent turns on remount after sending a message despite 24h persisted gcTime (#13280)', async () => {
     const serverEvents: Array<Record<string, unknown>> = [
       {
-        type: 'user.message',
+        type: 'agent.message',
         sessionId: 'sess-remount',
         messageId: 'm-u1',
         role: 'user',
@@ -1644,7 +1644,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       }
       if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
         serverEvents.push(
-          { type: 'user.message', sessionId: 'sess-remount', messageId: 'm-u2', role: 'user', text: 'Tin nhan luot 2' },
+          { type: 'agent.message', sessionId: 'sess-remount', messageId: 'm-u2', role: 'user', text: 'Tin nhan luot 2' },
           { type: 'agent.message', sessionId: 'sess-remount', messageId: 'm-a2', role: 'assistant', text: 'Phan hoi luot 2' },
         );
         const encoder = new TextEncoder();
@@ -1717,7 +1717,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     // Pre-seed stale IndexedDB-like snapshot (turn 1 only) and mark invalidated like hydrateQueryCacheForBoot.
     apiState.queryClient.setQueryData(eventsKey, {
       events: [
-        { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
+        { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
         { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 tu cache' },
       ],
       nextCursor: null,
@@ -1725,9 +1725,9 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     await apiState.queryClient.invalidateQueries({ queryKey: eventsKey, exact: true, refetchType: 'none' });
 
     const serverHistory: Array<Record<string, unknown>> = [
-      { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
+      { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
       { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 tu cache' },
-      { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu trong cache' },
+      { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu trong cache' },
       { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 tu may chu' },
     ];
 
@@ -1784,7 +1784,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       }
       if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
         serverHistory.push(
-          { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u3', role: 'user', text: 'Luot 3 gui som' },
+          { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-u3', role: 'user', text: 'Luot 3 gui som' },
           { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a3', role: 'assistant', text: 'Tra loi 3 live' },
         );
         const encoder = new TextEncoder();
@@ -1851,7 +1851,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       apiState.queryClient.clear();
       apiState.queryClient.setQueryData(eventsKey, {
         events: [
-          { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+          { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
           { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
         ],
         nextCursor: null,
@@ -1862,9 +1862,9 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     // Case A: Pressing Stop during a turn sent while initial revalidation is in flight.
     await seedStaleSnapshot();
     const stopServerHistory: Array<Record<string, unknown>> = [
-      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
       { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
-      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu' },
       { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 sau Stop' },
     ];
     let stopEventsCalls = 0;
@@ -1981,9 +1981,9 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     });
     await seedStaleSnapshot();
     const errorServerHistory: Array<Record<string, unknown>> = [
-      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
       { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
-      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 sau loi' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 sau loi' },
       { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 sau loi mang' },
     ];
     let errEventsCalls = 0;

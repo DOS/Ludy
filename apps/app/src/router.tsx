@@ -1550,7 +1550,7 @@ const socialPlanPrintRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   validateSearch: parsePlanSearch,
   component: SocialPlanPrintPage,
@@ -1989,7 +1989,7 @@ const meetingMinutesRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   component: lazyPage(['core', 'crm', 'meetings', 'notes'], () => import('./routes/meeting-minutes.tsx'), 'MeetingMinutesPage'),
 });
