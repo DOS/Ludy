@@ -36,12 +36,12 @@ const SIDEBAR_TAB_TESTID: Record<string, string> = {
 
 
 // A menu item of the first group, by the name the menu gives it.
-// On the 3-column Customer Inbox (>= 1280px, #12162), the CRM secondary sidebar is replaced by `inbox-facets`,
-// which holds the compact CRM quick links (Liên hệ, Deals, Lịch hẹn).
+// On the 3-column Customer Inbox (>= 1280px, #12162, #13245), the CRM secondary sidebar is replaced by Col 1 `inbox-facets`
+// and CRM section links (Hộp thư, Liên hệ, Deals, Lịch hẹn) sit in the top header bar (`crm-inbox-top-nav`).
 export async function openMenu(page: Page, name: string): Promise<void> {
   const navLink = page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true });
-  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
-  const target = navLink.or(facetLink).first();
+  const crmTopLink = page.getByTestId('crm-inbox-top-nav').getByRole('link', { name, exact: true });
+  const target = navLink.or(crmTopLink).first();
   await expect(target).toBeVisible();
   await target.click();
 }
@@ -52,10 +52,10 @@ export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const navLink = nav.getByRole('link', { name, exact: true });
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
-  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
-  await expect(navLink.or(toggle).or(facetLink).first()).toBeVisible();
-  if ((await facetLink.count()) > 0 && (await facetLink.isVisible())) {
-    await facetLink.click();
+  const crmTopLink = page.getByTestId('crm-inbox-top-nav').getByRole('link', { name, exact: true });
+  await expect(navLink.or(toggle).or(crmTopLink).first()).toBeVisible();
+  if ((await crmTopLink.count()) > 0 && (await crmTopLink.isVisible())) {
+    await crmTopLink.click();
     return;
   }
   if ((await toggle.count()) > 0 && (await toggle.isVisible())) {

@@ -1059,12 +1059,6 @@ BEGIN
   DELETE FROM ludy_finance.einvoice_draft d WHERE d.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft', v_n);
-  DELETE FROM ludy_hr.review_participant rp WHERE rp.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_participant', v_n);
-  DELETE FROM ludy_hr.review_cycle rc WHERE rc.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_cycle', v_n);
   DELETE FROM ludy_hr.candidate_email_delivery ced WHERE ced.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.candidate_email_delivery', v_n);
@@ -1176,6 +1170,12 @@ BEGIN
   DELETE FROM ludy_hr.employee_lifecycle_change elc WHERE elc.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_lifecycle_change', v_n);
+  DELETE FROM ludy_hr.review_participant rp WHERE rp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_participant', v_n);
+  DELETE FROM ludy_hr.review_cycle rc WHERE rc.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_cycle', v_n);
   DELETE FROM ludy_hr.contract_addendum ca WHERE ca.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.contract_addendum', v_n);

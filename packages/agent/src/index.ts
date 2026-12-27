@@ -192,6 +192,7 @@ export * from './hr-budget-coworker.ts';
 export * from './hr-global-payroll-coworker.ts';
 export * from './hr-guided-payroll-coworker.ts';
 export * from './hr-job-pay-change-coworker.ts';
+export * from './hr-performance-comp-coworker.ts';
 export * from './hr-leave-calendar-coworker.ts';
 export * from './hr-attendance-workbench-coworker.ts';
 export * from './hr-recruiting-pipeline-coworker.ts';

@@ -567,6 +567,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_rep_mailbox_sync.sql',
       // #13207 (Wave K2 AI Creative Asset Studio): org_purge restates the full table list adding ludy_ads.ad_creative_request and ludy_ads.ad_creative_asset ahead of ad_style_profile, preserving the meetings translation policy intact.
       'ludy_ads_creative_assets.sql',
+      // #13211 (Stage 47 S47-2 performance-linked compensation): org_purge restates the full table list moving ludy_hr.review_participant and review_cycle after employee_lifecycle_change and kpi_commission_entry, preserving the meetings translation policy intact.
+      'ludy_hr_stage47_performance_comp.sql',
       // #13209 (Wave K4 Uy Autopilot): org_purge restates the full table list adding ludy_ads.ad_autopilot_action and ad_autopilot_policy ahead of ad_manage_change/ad_account, preserving the meetings translation policy intact.
       'ludy_ads_autopilot.sql',
     ]);

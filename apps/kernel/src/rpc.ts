@@ -323,6 +323,11 @@ import {
   type HrJobPayChangeBriefPorts,
 } from './hr-job-pay-change-ai.ts';
 import {
+  generateHrPerformanceCompBrief,
+  hrPerformanceCompAi,
+  type HrPerformanceCompBriefPorts,
+} from './hr-performance-comp-ai.ts';
+import {
   generateHrLeaveCalendarBrief,
   hrLeaveCalendarAi,
   type HrLeaveCalendarBriefPorts,
@@ -540,6 +545,7 @@ import type {
   HrGlobalPayrollBriefSourceData,
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
+  HrPerformanceCompBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
   HrAttendanceWorkbenchBriefSourceData,
   HrRecruitingPipelineBriefSourceData,
@@ -2065,6 +2071,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const performanceCompAi = hrPerformanceCompAi(
+    conversationReader?.hrPerformanceCompBrief
+      ? { hrPerformanceCompBrief: conversationReader.hrPerformanceCompBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const leaveCalendarAi = hrLeaveCalendarAi(
     conversationReader?.hrLeaveCalendarBrief
       ? { hrLeaveCalendarBrief: conversationReader.hrLeaveCalendarBrief.bind(conversationReader) }
@@ -3443,6 +3455,14 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.payroll.guided.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.job_pay_change.brief_audit', input, { actor, orgId }),
+  });
+  const hrPerformanceCompPorts = (orgId: string, actor: UserActor): HrPerformanceCompBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrPerformanceCompBriefSourceData>('hr.performance_comp.brief_read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.payroll.guided.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.performance_comp.brief_audit', input, { actor, orgId }),
   });
   const hrLeaveCalendarPorts = (orgId: string, actor: UserActor): HrLeaveCalendarBriefPorts => ({
     read: (input) =>
@@ -5149,6 +5169,25 @@ export function createRpcHandler(
             generateHrJobPayChangeBrief(
               jobPayChangeAi,
               hrJobPayChangePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      performanceComp: {
+        cycleWorkbench: os.hr.performanceComp.cycleWorkbench.handler(hrQuery('hr.performance_comp.cycle_workbench')),
+        simulate: os.hr.performanceComp.simulate.handler(hrQuery('hr.performance_comp.simulate')),
+        propose: os.hr.performanceComp.propose.handler(hrCommand('hr.performance_comp.propose')),
+        brief: os.hr.performanceComp.brief.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrPerformanceCompBrief(
+              performanceCompAi,
+              hrPerformanceCompPorts(orgId, actor),
               runtime,
               orgId,
               actor,
