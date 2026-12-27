@@ -29,6 +29,31 @@ export function isLaunchDelivering(objs: readonly ManagedObject[], changes: read
   return adObjs.some((a) => objectStatusOf(a.slot, changes).status === 'active');
 }
 
+// Conservative delivery check for a paired loser launch backing a winner budget_raise:
+// unlike objectStatusOf (which treats an unclear pause/archive as still active so the owner can
+// retry stopping spend), here any applied, queued, or unclear pause/archive removes future
+// commitment on that slot until a newer applied resume confirms delivery restarted.
+export function isLoserStillDelivering(objs: readonly ManagedObject[], changes: readonly ChangeRecord[]): boolean {
+  const conservativeActive = (slot: ManagedObject['slot']): boolean => {
+    const mine = changes
+      .filter((c) => c.slot === slot && (c.kind === 'pause' || c.kind === 'resume' || c.kind === 'archive'))
+      .sort((a, b) => a.seq - b.seq);
+    let status: 'active' | 'paused' | 'archived' = 'active';
+    for (const c of mine) {
+      if (status === 'archived') break;
+      if (c.state === 'applied') {
+        status = c.kind === 'archive' ? 'archived' : c.kind === 'pause' ? 'paused' : 'active';
+      } else if ((c.state === 'queued' || c.state === 'unclear') && (c.kind === 'pause' || c.kind === 'archive')) {
+        status = c.kind === 'archive' ? 'archived' : 'paused';
+      }
+    }
+    return status === 'active';
+  };
+  if (!conservativeActive('campaign') || !conservativeActive('ad_set')) return false;
+  const adObjs = objs.filter((o) => o.level === 'ad');
+  return adObjs.some((a) => conservativeActive(a.slot));
+}
+
 export interface AuthoritativeAccountSpend {
   // Rolling 7-day spend ([today - 6, today]) using per-day GREATEST(account_spend, campaign_spend).
   weeklySpend: Decimal;
@@ -48,6 +73,7 @@ export interface AuthoritativeAccountSpend {
 export async function loadAuthoritativeAccountSpend(
   ctx: Db,
   adAccountId: string,
+  legalEntityId: string,
   today: string,
 ): Promise<AuthoritativeAccountSpend> {
   const weekStart = addDays(today, -6);
@@ -75,6 +101,7 @@ export async function loadAuthoritativeAccountSpend(
       FROM ludy_ads.ad_spend_day
       WHERE org_id = ${ctx.orgId}::uuid
         AND ad_account_id = ${adAccountId}::uuid
+        AND legal_entity_id = ${legalEntityId}::uuid
         AND day >= ${minStart}::date
         AND day <= ${today}::date
       GROUP BY day
@@ -170,10 +197,19 @@ export function computeLivePreservedLoserSavings(input: LoserSavingsInput): Lose
   const livePreservedDailySavings = Decimal.min(confirmedLowered, savingsByCurrentHeld, savingsByRaiseHistory);
 
   // Conservative loser remaining days: ignore unconfirmed extensions (use confirmedEndOn) and
-  // immediately reflect any queued schedule_shorten that shrinks remaining days.
+  // immediately reflect any post-applied queued or unclear schedule_shorten that may shrink remaining days.
+  const appliedEndSeq = input.loserChanges
+    .filter((c) => (c.kind === 'schedule_shorten' || c.kind === 'schedule_extend') && c.state === 'applied')
+    .reduce((max, c) => Math.max(max, c.seq), 0);
   let effectiveLoserEndOn = loserHeld.confirmedEndOn;
   for (const c of input.loserChanges) {
-    if (c.kind === 'schedule_shorten' && c.state === 'queued' && c.toEndOn !== null && c.toEndOn < effectiveLoserEndOn) {
+    if (
+      c.kind === 'schedule_shorten' &&
+      (c.state === 'queued' || c.state === 'unclear') &&
+      c.seq > appliedEndSeq &&
+      c.toEndOn !== null &&
+      c.toEndOn < effectiveLoserEndOn
+    ) {
       effectiveLoserEndOn = c.toEndOn;
     }
   }
@@ -236,7 +272,7 @@ export async function verifyAutopilotRaiseBackedByLoser(
     launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst(),
     launchSelect(ctx).where('id', '=', params.winnerLaunchId).executeTakeFirst(),
   ]);
-  if (!loserLaunch || !winnerLaunch || winnerLaunch.state !== 'live') return false;
+  if (!loserLaunch || loserLaunch.state !== 'live' || !winnerLaunch || winnerLaunch.state !== 'live') return false;
 
   const [loserObjects, loserChanges, winnerObjects, winnerChanges] = await Promise.all([
     objectsOf(ctx, loserLaunch.id),
@@ -247,6 +283,7 @@ export async function verifyAutopilotRaiseBackedByLoser(
 
   const loserSeq = Number(loserChange.seq);
   if (!isLaunchDelivering(loserObjects, loserChanges.filter((c) => c.seq < loserSeq))) return false;
+  if (!isLoserStillDelivering(loserObjects, loserChanges)) return false;
   if (!isLaunchDelivering(winnerObjects, winnerChanges)) return false;
 
   const winnerHeld = heldValues({ dailyBudget: winnerLaunch.daily_budget, endOn: winnerLaunch.end_text }, winnerChanges);

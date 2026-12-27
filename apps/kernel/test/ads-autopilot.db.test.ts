@@ -24,6 +24,7 @@ import type {
   EngageWakeAdsAutopilot,
 } from '@ludy/kernel-contract';
 import { CredentialVault, mintContextToken, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
 import { addDays, adsCommands, adsQueries, autopilotPolicyHash, todayIn, type ManageBegin } from '@ludy/mod-ads';
 import { runAdsAutopilotForOrg } from '../src/ads-autopilot.ts';
 import { adsAutopilotItems } from '../src/mcp-wake-engage.ts';
@@ -89,15 +90,16 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     const entityId = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true', [orgId]))[0]
       ?.id as string;
     const connectionId = randomUUID();
+    const writeConnectionId = randomUUID();
     const accountId = randomUUID();
     const externalAccountId = `act-${randomUUID().slice(0, 8)}`;
     await rows(
-      "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo Autopilot', $4)",
-      [orgId, connectionId, externalAccountId, owner],
+      "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $4, 'Quảng cáo Autopilot', $5), ($1, $3, 'sandboxwrite_ads', $4, 'Quảng cáo Autopilot Ghi', $5)",
+      [orgId, connectionId, writeConnectionId, externalAccountId, owner],
     );
     const today = todayIn('Asia/Ho_Chi_Minh', new Date());
     await rows(
-      "INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind) VALUES ($1, $2, $3, $4, $4, 'sandbox_ads', $5, 'Tài khoản Autopilot', '2026-01-01', $6::date, 'VND', 'Asia/Ho_Chi_Minh', 'purchase')",
+      "INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind) VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tài khoản Autopilot', '2026-01-01', $6::date, 'VND', 'Asia/Ho_Chi_Minh', 'purchase')",
       [orgId, accountId, entityId, connectionId, externalAccountId, today],
     );
     await rows(
@@ -106,13 +108,24 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     );
     await admin(async (c) => {
       await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
-      await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
-      await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
-      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [orgId, accountId]);
-      await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
-      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
-      await c.query('COMMIT');
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+        await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
+        await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true, write_connection_id = $3 WHERE org_id = $1 AND id = $2', [
+          orgId,
+          accountId,
+          writeConnectionId,
+        ]);
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
     });
     return { orgId, entityId, owner, admin: adm, member, accountId, externalAccountId };
   }
@@ -137,7 +150,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     const startOn = addDays(today, startOffset);
     const endOn = addDays(today, endOffset);
     const totalDays = Math.max(1, endOffset - startOffset + 1);
-    const totalAmount = String(Number(params.dailyBudget) * totalDays);
+    const totalAmount = new Decimal(params.dailyBudget).mul(totalDays).toFixed();
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
@@ -1099,7 +1112,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await seedAccountSpendDay(oExecCap, { spend: '980000' });
     const beginOverCap = await worker.execute<ManageBegin>(
       'ads.manage.begin',
-      { changeId: winnerChangeId, providers: ['sandbox_ads'] },
+      { changeId: winnerChangeId, providers: ['sandboxwrite_ads'] },
       { actor: { type: 'system', component: 'ads.manage' }, orgId: oExecCap.orgId },
     );
     expect(beginOverCap).toEqual({ action: 'none', reason: 'autopilot_cap_reached' });
@@ -1158,7 +1171,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await rows("DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND level = 'account'", [oBeginMissing.orgId]);
     const beginMissing = await worker.execute<ManageBegin>(
       'ads.manage.begin',
-      { changeId: bmWinnerChangeId, providers: ['sandbox_ads'] },
+      { changeId: bmWinnerChangeId, providers: ['sandboxwrite_ads'] },
       { actor: { type: 'system', component: 'ads.manage' }, orgId: oBeginMissing.orgId },
     );
     expect(beginMissing).toEqual({ action: 'none', reason: 'autopilot_spend_missing' });
@@ -1237,12 +1250,12 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       'SELECT from_budget::text, to_budget::text FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2',
       [oPartial.orgId, prWinnerChangeId],
     );
-    expect(Number(prWinnerChange?.from_budget)).toBe(150000);
-    expect(Number(prWinnerChange?.to_budget)).toBe(165000);
+    expect(new Decimal(prWinnerChange!.from_budget).eq('150000')).toBe(true);
+    expect(new Decimal(prWinnerChange!.to_budget).eq('165000')).toBe(true);
     // Positive control: ads.manage.begin allows dispatching the 15k capped winner raise when 15k savings are still preserved.
     const prBeginOk = await worker.execute<ManageBegin>(
       'ads.manage.begin',
-      { changeId: prWinnerChangeId, providers: ['sandbox_ads'] },
+      { changeId: prWinnerChangeId, providers: ['sandboxwrite_ads'] },
       { actor: { type: 'system', component: 'ads.manage' }, orgId: oPartial.orgId },
     );
     expect(prBeginOk.action).toBe('call');
@@ -1271,7 +1284,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
 
     const blockedBegin = await worker.execute<ManageBegin>(
       'ads.manage.begin',
-      { changeId: pqWinnerChangeId, providers: ['sandbox_ads'] },
+      { changeId: pqWinnerChangeId, providers: ['sandboxwrite_ads'] },
       { actor: { type: 'system', component: 'ads.manage' }, orgId: oPostQueue.orgId },
     );
     expect(blockedBegin).toEqual({ action: 'none', reason: 'autopilot_loser_restored' });
@@ -1290,6 +1303,48 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPostQueue.orgId);
     const pqActions3 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oPostQueue.owner), orgId: oPostQueue.orgId });
     expect(pqActions3[0]?.state).toBe('partial_lower_only');
+
+    // 4. Loser paused after Phase 2 queued winner raise -> execution guard blocks winner raise too.
+    const oPausedLoser = await createTestOrg();
+    await activatePolicy(oPausedLoser, { targetCpa: '100000', autoPauseEnabled: false, autoRebalanceEnabled: true, maxShiftPct: '20' });
+    const pausedLoser = await seedLiveLaunch(oPausedLoser, { dailyBudget: '200000', campaignExtId: 'camp_pl_loser', adSetExtId: 'adset_pl_loser', campaignName: 'PL Loser' });
+    await seedLiveLaunch(oPausedLoser, { dailyBudget: '150000', campaignExtId: 'camp_pl_win', adSetExtId: 'adset_pl_win', campaignName: 'PL Winner' });
+    await seedSpendDay(oPausedLoser, { externalObjectId: 'camp_pl_loser', objectName: 'PL Loser', spend: '280000', purchases: '2' });
+    await seedSpendDay(oPausedLoser, { externalObjectId: 'camp_pl_win', objectName: 'PL Winner', spend: '200000', purchases: '4' });
+
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPausedLoser.orgId);
+    const plActions1 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oPausedLoser.owner), orgId: oPausedLoser.orgId });
+    await withTenantContext(oPausedLoser, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oPausedLoser.orgId, plActions1[0]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPausedLoser.orgId);
+    const plActions2 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oPausedLoser.owner), orgId: oPausedLoser.orgId });
+    const plWinnerChangeId = plActions2[0]!.manageChangeIds[1]!;
+
+    // Owner pauses loser campaign before ads.manage.begin runs on the winner raise.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+        await c.query(
+          `INSERT INTO ludy_ads.ad_manage_change
+             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, settled_at, requested_by)
+           VALUES ($1, $2, $3, $4, $5, 'pause', 'campaign', 'campaign', $6, 'applied', pg_catalog.now(), $7)`,
+          [oPausedLoser.orgId, randomUUID(), oPausedLoser.accountId, oPausedLoser.entityId, pausedLoser.launchId, pausedLoser.campaignExtId, oPausedLoser.owner],
+        );
+        await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    });
+    const pausedLoserBegin = await worker.execute<ManageBegin>(
+      'ads.manage.begin',
+      { changeId: plWinnerChangeId, providers: ['sandboxwrite_ads'] },
+      { actor: { type: 'system', component: 'ads.manage' }, orgId: oPausedLoser.orgId },
+    );
+    expect(pausedLoserBegin).toEqual({ action: 'none', reason: 'autopilot_loser_restored' });
   });
 
   it('paginates active autopilot policies cleanly past 50 via keyset cursor (#13261)', async () => {
@@ -1312,52 +1367,65 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     const today = todayIn('Asia/Ho_Chi_Minh', new Date());
     await admin(async (c) => {
       await c.query('BEGIN');
-      await c.query('SET LOCAL session_replication_role = replica');
-      for (let i = 1; i <= 54; i++) {
-        const suffix = String(i).padStart(12, '0');
-        const policyId = `00000000-0000-4000-8000-${suffix}`;
-        const accId = `00000000-0000-4001-8000-${suffix}`;
-        const connId = `00000000-0000-4002-8000-${suffix}`;
-        const propId = `00000000-0000-4003-8000-${suffix}`;
-        const extId = `act-page-${i}`;
-        const hash = autopilotPolicyHash({
-          adAccountId: accId,
-          currency: 'VND',
-          resultKind: 'purchase',
-          weeklyCap: '5000000',
-          monthlyCap: '15000000',
-          targetCpa: '100000',
-          targetRoas: null,
-          maxZeroResultSpend: '300000',
-          autoPauseEnabled: true,
-          autoRebalanceEnabled: false,
-          maxShiftPct: '20',
-          expiresAt: null,
-        });
-        await c.query(
-          `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
-           VALUES ($1, $2, 'sandbox_ads', $3, $4, $5)`,
-          [o.orgId, connId, extId, `Conn ${i}`, o.owner],
-        );
-        await c.query(
-          `INSERT INTO ludy_ads.ad_account
-             (org_id, id, legal_entity_id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind, write_enabled)
-           VALUES ($1, $2, $3, $4, $4, 'sandbox_ads', $5, $6, '2026-01-01', $7::date, 'VND', 'Asia/Ho_Chi_Minh', 'purchase', true)`,
-          [o.orgId, accId, o.entityId, connId, extId, `Account ${i}`, today],
-        );
-        await c.query(
-          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, legal_entity_id, decided_by, decided_at)
-           VALUES ($1, $2, 'ads.autopilot_policy_activate', 'ads.autopilot.policy_activate', 'executed', $3, $4::jsonb, $5, $6, pg_catalog.now())`,
-          [o.orgId, propId, `Policy ${i}`, JSON.stringify({ policyHash: hash, monthlyCap: '15000000', adAccountId: accId }), o.entityId, o.admin],
-        );
-        await c.query(
-          `INSERT INTO ludy_ads.ad_autopilot_policy
-             (org_id, id, ad_account_id, legal_entity_id, weekly_cap, monthly_cap, currency, result_kind, target_cpa, max_zero_result_spend, auto_pause_enabled, auto_rebalance_enabled, max_shift_pct, status, policy_hash, proposal_id, approved_by, approved_at)
-           VALUES ($1, $2, $3, $4, '5000000', '15000000', 'VND', 'purchase', '100000', '300000', true, false, '20', 'active', $5, $6, $7, pg_catalog.now())`,
-          [o.orgId, policyId, accId, o.entityId, hash, propId, o.admin],
-        );
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+        await c.query('ALTER TABLE ludy_kernel.proposal DISABLE TRIGGER proposal_status_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_autopilot_policy DISABLE TRIGGER autopilot_policy_guard');
+        for (let i = 1; i <= 54; i++) {
+          const suffix = String(i).padStart(12, '0');
+          const policyId = `00000000-0000-4000-8000-${suffix}`;
+          const accId = `00000000-0000-4001-8000-${suffix}`;
+          const connId = `00000000-0000-4002-8000-${suffix}`;
+          const writeConnId = `00000000-0000-4004-8000-${suffix}`;
+          const propId = `00000000-0000-4003-8000-${suffix}`;
+          const extId = `act-page-${i}`;
+          const hash = autopilotPolicyHash({
+            adAccountId: accId,
+            currency: 'VND',
+            resultKind: 'purchase',
+            weeklyCap: '5000000',
+            monthlyCap: '15000000',
+            targetCpa: '100000',
+            targetRoas: null,
+            maxZeroResultSpend: '300000',
+            autoPauseEnabled: true,
+            autoRebalanceEnabled: false,
+            maxShiftPct: '20',
+            expiresAt: null,
+          });
+          await c.query(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+             VALUES ($1, $2, 'sandbox_ads', $4, $5, $6), ($1, $3, 'sandboxwrite_ads', $4, $5, $6)`,
+            [o.orgId, connId, writeConnId, extId, `Conn ${i}`, o.owner],
+          );
+          await c.query(
+            `INSERT INTO ludy_ads.ad_account
+               (org_id, id, legal_entity_id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind, write_enabled)
+             VALUES ($1, $2, $3, $4, $5, 'sandbox_ads', $6, $7, '2026-01-01', $8::date, 'VND', 'Asia/Ho_Chi_Minh', 'purchase', true)`,
+            [o.orgId, accId, o.entityId, connId, writeConnId, extId, `Account ${i}`, today],
+          );
+          await c.query(
+            `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, legal_entity_id, decided_by, decided_at)
+             VALUES ($1, $2, 'ads.autopilot_policy_activate', 'ads.autopilot.policy_activate', 'executed', $3, $4::jsonb, $5, $6, pg_catalog.now())`,
+            [o.orgId, propId, `Policy ${i}`, JSON.stringify({ policyHash: hash, monthlyCap: '15000000', adAccountId: accId }), o.entityId, o.admin],
+          );
+          await c.query(
+            `INSERT INTO ludy_ads.ad_autopilot_policy
+               (org_id, id, ad_account_id, legal_entity_id, weekly_cap, monthly_cap, currency, result_kind, target_cpa, max_zero_result_spend, auto_pause_enabled, auto_rebalance_enabled, max_shift_pct, status, policy_hash, proposal_id, approved_by, approved_at)
+             VALUES ($1, $2, $3, $4, '5000000', '15000000', 'VND', 'purchase', '100000', '300000', true, false, '20', 'active', $5, $6, $7, pg_catalog.now())`,
+            [o.orgId, policyId, accId, o.entityId, hash, propId, o.admin],
+          );
+        }
+        await c.query('ALTER TABLE ludy_ads.ad_autopilot_policy ENABLE ALWAYS TRIGGER autopilot_policy_guard');
+        await c.query('ALTER TABLE ludy_kernel.proposal ENABLE ALWAYS TRIGGER proposal_status_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
       }
-      await c.query('COMMIT');
     });
 
     const tally = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);

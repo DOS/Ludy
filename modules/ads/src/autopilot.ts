@@ -35,7 +35,12 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { autopilotPolicyHash, evaluateAutopilotAccount, type AutopilotLaunchMetric } from './autopilot-rules.ts';
-import { computeLivePreservedLoserSavings, isLaunchDelivering, loadAuthoritativeAccountSpend } from './autopilot-safety.ts';
+import {
+  computeLivePreservedLoserSavings,
+  isLaunchDelivering,
+  isLoserStillDelivering,
+  loadAuthoritativeAccountSpend,
+} from './autopilot-safety.ts';
 import { accountOf } from './campaign-draft.ts';
 import { addDays, currencyDecimals, todayIn } from './domain.ts';
 import { launchAccountOf, launchSelect } from './launch-run.ts';
@@ -710,7 +715,7 @@ export const adsAutopilotRun = defineCommand({
         }
         const winnerHeld = heldValues({ dailyBudget: winnerLaunch.daily_budget, endOn: winnerLaunch.end_text }, winnerChanges);
         const loserLaunch = await launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst();
-        if (!loserLaunch) {
+        if (!loserLaunch || loserLaunch.state !== 'live') {
           await settlePartialOnly();
           continue;
         }
@@ -719,7 +724,10 @@ export const adsAutopilotRun = defineCommand({
           changesOf(ctx, loserLaunch.id),
         ]);
         const loserSeq = Number(loserChange.seq);
-        if (!isLaunchDelivering(loserObjects, loserChanges.filter((c) => c.seq < loserSeq))) {
+        if (
+          !isLaunchDelivering(loserObjects, loserChanges.filter((c) => c.seq < loserSeq)) ||
+          !isLoserStillDelivering(loserObjects, loserChanges)
+        ) {
           await settlePartialOnly();
           continue;
         }
@@ -748,7 +756,7 @@ export const adsAutopilotRun = defineCommand({
 
         // Enforce approved policy weeklyCap and monthlyCap using authoritative level='account' spend;
         // fail closed when authoritative account-level spend rows are missing for the active sync window.
-        const accountSpend = await loadAuthoritativeAccountSpend(ctx, action.ad_account_id, today);
+        const accountSpend = await loadAuthoritativeAccountSpend(ctx, action.ad_account_id, action.legal_entity_id, today);
         if (
           !accountSpend.hasAuthoritativeAccountRows ||
           accountSpend.weeklySpend.plus(actualShift).gt(activePolicy.weekly_cap) ||
@@ -806,7 +814,11 @@ export const adsAutopilotRun = defineCommand({
         }
         const winnerChange = await ctx.trx
           .selectFrom('ludy_ads.ad_manage_change')
-          .select(['state'])
+          .select([
+            'state',
+            sql<string | null>`from_budget::text`.as('from_budget'),
+            sql<string | null>`to_budget::text`.as('to_budget'),
+          ])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', winnerChangeId)
           .executeTakeFirst();
@@ -816,9 +828,47 @@ export const adsAutopilotRun = defineCommand({
         }
 
         if (winnerChange.state === 'applied') {
+          let reconciledSpendDelta: string | null = null;
+          if (winnerChange.from_budget !== null && winnerChange.to_budget !== null) {
+            const appliedRaise = Decimal.max(new Decimal(0), new Decimal(winnerChange.to_budget).minus(winnerChange.from_budget));
+            const loserChange = await ctx.trx
+              .selectFrom('ludy_ads.ad_manage_change')
+              .select([
+                'launch_id',
+                'seq',
+                sql<string | null>`from_budget::text`.as('from_budget'),
+                sql<string | null>`to_budget::text`.as('to_budget'),
+              ])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', loserChangeId)
+              .executeTakeFirst();
+            if (loserChange?.from_budget != null && loserChange?.to_budget != null) {
+              const loserLaunch = await launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst();
+              let livePreserved = Decimal.max(new Decimal(0), new Decimal(loserChange.from_budget).minus(loserChange.to_budget));
+              if (loserLaunch) {
+                const loserChanges = await changesOf(ctx, loserLaunch.id);
+                const savings = computeLivePreservedLoserSavings({
+                  loserLedger: { dailyBudget: loserLaunch.daily_budget, endOn: loserLaunch.end_text },
+                  loserChanges,
+                  loserChangeSeq: Number(loserChange.seq),
+                  loserFromBudget: loserChange.from_budget,
+                  loserToBudget: loserChange.to_budget,
+                  winnerEndOn: loserLaunch.end_text,
+                  today: loserLaunch.end_text,
+                });
+                livePreserved = savings.livePreservedDailySavings;
+              }
+              reconciledSpendDelta = Decimal.min(new Decimal(0), appliedRaise.minus(livePreserved))
+                .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+                .toFixed(2);
+            }
+          }
           await ctx.trx
             .updateTable('ludy_ads.ad_autopilot_action')
-            .set({ state: 'applied' })
+            .set({
+              state: 'applied',
+              ...(reconciledSpendDelta !== null ? { spend_delta: reconciledSpendDelta } : {}),
+            })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', action.id)
             .execute();
@@ -935,7 +985,7 @@ export const adsAutopilotRun = defineCommand({
           // Authoritative account-level spend for weekly/monthly caps (per-day GREATEST(account, campaign)).
           // When authoritative level='account' rows are missing, fail closed on rebalance so Uy never
           // initiates a budget shift assuming zero account spend.
-          const accountSpend = await loadAuthoritativeAccountSpend(ctx, policy.ad_account_id, today);
+          const accountSpend = await loadAuthoritativeAccountSpend(ctx, policy.ad_account_id, policy.legal_entity_id, today);
 
           const metrics: AutopilotLaunchMetric[] = [];
           const launchObjectsById = new Map<string, { campaign: { externalId: string; level: 'campaign' | 'ad_set'; name: string }; adSet: { externalId: string; level: 'campaign' | 'ad_set'; name: string } }>();

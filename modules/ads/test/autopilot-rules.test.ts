@@ -10,8 +10,8 @@ import {
   type AutopilotLaunchMetric,
   type AutopilotPolicyConfig,
 } from '../src/autopilot-rules.ts';
-import { computeLivePreservedLoserSavings } from '../src/autopilot-safety.ts';
-import type { ChangeRecord } from '../src/manage-state.ts';
+import { computeLivePreservedLoserSavings, isLoserStillDelivering } from '../src/autopilot-safety.ts';
+import type { ChangeRecord, ManagedObject } from '../src/manage-state.ts';
 
 const ACC_ID = '00000000-0000-4000-8000-000000000101';
 const POL_ID = '00000000-0000-4000-8000-000000000201';
@@ -519,6 +519,65 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
       });
       expect(unconfirmedExtend.loserDays).toBe(2);
       expect(unconfirmedExtend.maxAllowedWinnerRaise.toFixed()).toBe('10000');
+
+      // An unclear schedule_shorten may already have landed on the platform, so it MUST clamp loserDays too.
+      const unclearShorten = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'schedule_shorten', state: 'unclear', fromEndOn: '2027-06-25', toEndOn: '2027-06-16' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-22',
+        today: '2027-06-15',
+      });
+      expect(unclearShorten.loserDays).toBe(2);
+      expect(unclearShorten.maxAllowedWinnerRaise.toFixed()).toBe('10000');
+
+      // An older unclear schedule_shorten superseded by a newer applied schedule_extend does NOT clamp loserDays.
+      const supersededUnclear = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'schedule_shorten', state: 'unclear', fromEndOn: '2027-06-25', toEndOn: '2027-06-16' }),
+          makeChange({ seq: 3, kind: 'schedule_extend', state: 'applied', fromEndOn: '2027-06-16', toEndOn: '2027-06-22' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-22',
+        today: '2027-06-15',
+      });
+      expect(supersededUnclear.loserDays).toBe(8);
+      expect(supersededUnclear.maxAllowedWinnerRaise.toFixed()).toBe('40000');
+    });
+
+    it('treats applied, queued, or unclear pause/archive on loser as non-delivering until confirmed resume', () => {
+      const objs: ManagedObject[] = [
+        { slot: 'campaign', level: 'campaign', externalId: 'camp_1', name: 'Camp' },
+        { slot: 'ad_set', level: 'ad_set', externalId: 'adset_1', name: 'AdSet' },
+        { slot: 'ad_1', level: 'ad', externalId: 'ad_1', name: 'Ad 1' },
+      ];
+      expect(isLoserStillDelivering(objs, [])).toBe(true);
+      for (const state of ['applied', 'queued', 'unclear'] as const) {
+        expect(isLoserStillDelivering(objs, [makeChange({ seq: 1, slot: 'campaign', kind: 'pause', state })]), `pause:${state}`).toBe(false);
+        expect(isLoserStillDelivering(objs, [makeChange({ seq: 1, slot: 'ad_set', kind: 'archive', state })]), `archive:${state}`).toBe(false);
+      }
+      // Queued/unclear resume does not restore loser commitment, but applied resume does.
+      expect(
+        isLoserStillDelivering(objs, [
+          makeChange({ seq: 1, slot: 'campaign', kind: 'pause', state: 'applied' }),
+          makeChange({ seq: 2, slot: 'campaign', kind: 'resume', state: 'queued' }),
+        ]),
+      ).toBe(false);
+      expect(
+        isLoserStillDelivering(objs, [
+          makeChange({ seq: 1, slot: 'campaign', kind: 'pause', state: 'applied' }),
+          makeChange({ seq: 2, slot: 'campaign', kind: 'resume', state: 'applied' }),
+        ]),
+      ).toBe(true);
     });
   });
 });

@@ -649,12 +649,19 @@ async function autopilotPolicyAllowsChange(
   | { allowed: true }
   | { allowed: false; code: 'autopilot_stopped' | 'autopilot_cap_reached' | 'autopilot_spend_missing' | 'autopilot_loser_restored' }
 > {
-  const { rows } = await sql<{ standing: boolean; weekly_cap: string; monthly_cap: string; synced_through: string | null }>`
+  const { rows } = await sql<{
+    standing: boolean;
+    legal_entity_id: string;
+    weekly_cap: string;
+    monthly_cap: string;
+    synced_through: string | null;
+  }>`
     SELECT (
       ludy_ads.autopilot_standing_now(ap.id)
       AND aa.policy_hash = ap.policy_hash
       AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
     ) AS standing,
+    ap.legal_entity_id::text AS legal_entity_id,
     ap.weekly_cap::text AS weekly_cap,
     ap.monthly_cap::text AS monthly_cap,
     a.synced_through::text AS synced_through
@@ -678,7 +685,7 @@ async function autopilotPolicyAllowsChange(
     const raiseDelta = new Decimal(change.toBudget).minus(change.fromBudget);
     if (raiseDelta.lte(0)) return { allowed: false, code: 'autopilot_stopped' };
 
-    const accountSpend = await loadAuthoritativeAccountSpend(ctx, change.adAccountId, today);
+    const accountSpend = await loadAuthoritativeAccountSpend(ctx, change.adAccountId, policy.legal_entity_id, today);
     if (!accountSpend.hasAuthoritativeAccountRows) {
       return { allowed: false, code: 'autopilot_spend_missing' };
     }
