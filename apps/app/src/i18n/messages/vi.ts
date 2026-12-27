@@ -67415,6 +67415,7 @@ export const vi = {
       images_skipped: 'Hình ảnh trong tệp Word đã được bỏ qua khi tạo bản PDF thuần văn bản.',
       headers_footers_simplified: 'Đầu trang và chân trang đã được đơn giản hóa.',
       footnotes_skipped: 'Một số chú thích cuối trang hoặc cuối tài liệu (footnote/endnote) đã được bỏ qua khi chuyển sang PDF.',
+      unsupported_glyphs_replaced: 'Một số ký tự hiếm hoặc không được hỗ trợ đã được thay thế bằng dấu "?". Vui lòng kiểm tra kỹ nội dung bản PDF trước khi gửi ký.',
     },
     createSubmit: 'Tạo hồ sơ nháp',
     createdToast: 'Đã tạo hồ sơ ký mới.',
