@@ -22,6 +22,7 @@ import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertId
 import type {
   HrAppraisalCycleView,
   HrAppraisalListResult,
+  HrJobPayChangeApplyDueResult,
   HrJobPayChangeView,
   HrPerformanceCompCycleWorkbenchResult,
   HrPerformanceCompProposeResult,
@@ -919,6 +920,146 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       [o.orgId, emp3],
     );
     expect(phoneRows.rows).toHaveLength(3);
+
+    // Scheduled deactivate with allowanceId paired with same-code non-'other' upsert without allowanceId
+    // must reject with HR_ALLOWANCE_SCHEDULED_CONFLICT in both approval orders.
+    const emp4 = await o.addEmployee('Le Van Mixed Conflict', '18000000');
+    const mixedPhone = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp4,
+      code: 'phone',
+      label: 'Phone mixed',
+      amount: '250000',
+      taxExemptAmount: '250000',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpM1 } = await o.createFinalizedReview(emp4, true, '2026-M1');
+    const { participantId: rpM2 } = await o.createFinalizedReview(emp4, true, '2026-M2');
+    const mUpsertNoId = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpM1,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'phone',
+          label: 'Phone new no id',
+          amount: '350000',
+          taxExemptAmount: '350000',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+    });
+    const mDeactWithId = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpM2,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-10-01',
+      allowanceChanges: [
+        {
+          op: 'deactivate',
+          allowanceId: mixedPhone.allowanceId,
+          code: 'phone',
+        },
+      ],
+    });
+    await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: mUpsertNoId.change!.id }, asMfa(o.admin)),
+    );
+    await expect(
+      withVietnamDate('2026-07-15', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: mDeactWithId.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
+
+    // Reverse approval order (deactivate with id approved first, upsert without id approved second):
+    const emp4b = await o.addEmployee('Le Van Mixed Reverse', '18000000');
+    const mixedPhoneB = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp4b,
+      code: 'phone',
+      label: 'Phone mixed B',
+      amount: '250000',
+      taxExemptAmount: '250000',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpMB1 } = await o.createFinalizedReview(emp4b, true, '2026-MB1');
+    const { participantId: rpMB2 } = await o.createFinalizedReview(emp4b, true, '2026-MB2');
+    const mbDeactWithId = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpMB1,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-10-01',
+      allowanceChanges: [{ op: 'deactivate', allowanceId: mixedPhoneB.allowanceId, code: 'phone' }],
+    });
+    const mbUpsertNoId = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpMB2,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'phone',
+          label: 'Phone new B',
+          amount: '350000',
+          taxExemptAmount: '350000',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+    });
+    await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: mbDeactWithId.change!.id }, asMfa(o.admin)),
+    );
+    await expect(
+      withVietnamDate('2026-07-15', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: mbUpsertNoId.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
+
+    // Scheduled deactivate whose target was subsequently deactivated directly (active = false, no successor)
+    // must still complete cleanly in apply_due without getting stuck on HR_ALLOWANCE_SUPERSEDED.
+    const emp5 = await o.addEmployee('Le Van Already Off', '18000000');
+    const offAllow = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp5,
+      code: 'other',
+      label: 'Temp parking',
+      amount: '200000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpOff } = await o.createFinalizedReview(emp5, true, '2026-O1');
+    const pOff = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpOff,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-09-01',
+      allowanceChanges: [
+        {
+          op: 'deactivate',
+          allowanceId: offAllow.allowanceId,
+          code: 'other',
+        },
+      ],
+    });
+    const schedOff = await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pOff.change!.id }, asMfa(o.admin)),
+    );
+    expect(schedOff.status).toBe('scheduled');
+    await o.exec(o.owner, 'hr.payroll.allowance.deactivate', { allowanceId: offAllow.allowanceId });
+    const dueRes = await withVietnamDate('2026-09-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(
+        o.admin,
+        'hr.job_pay_change.apply_due',
+        { asOfDate: '2026-09-01', changeId: pOff.change!.id },
+        asMfa(o.admin),
+      ),
+    );
+    expect(dueRes.items).toEqual([expect.objectContaining({ changeId: pOff.change!.id, outcome: 'applied' })]);
   }, 180_000);
 
   it('aligns computeBudgetImpactForScope fallback with termsInForceForMonth for mid-month term changes (#13246)', async () => {

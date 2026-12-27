@@ -603,6 +603,7 @@ export async function validateAllowanceChangesForOrg(
   currency: string,
   localizationPack: LocalizationPack,
   items: readonly HrPerformanceCompAllowanceChange[],
+  opts?: { allowSatisfiedDeactivate?: boolean },
 ): Promise<HrPerformanceCompAllowanceChange[]> {
   const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
   const payrollBoundary = `${payrollEffectiveMonth}-01`;
@@ -639,11 +640,31 @@ export async function validateAllowanceChangesForOrg(
         }
         const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
         if (!existing.active || (existingTo !== null && existingTo < effTo)) {
-          throw new DomainError(
-            'HR_ALLOWANCE_SUPERSEDED',
-            409,
-            'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
-          );
+          let alreadySatisfied = false;
+          if (opts?.allowSatisfiedDeactivate && !existing.active) {
+            const successor = await trx
+              .selectFrom('ludy_hr.recurring_allowance')
+              .select('id')
+              .where('org_id', '=', orgId)
+              .where('legal_entity_id', '=', legalEntityId)
+              .where('employee_id', '=', employeeId)
+              .where('code', '=', item.code)
+              .where('active', '=', true)
+              .where('effective_from', '<=', dayAfterIso(effTo))
+              .where((eb) =>
+                eb.or([eb('effective_to', 'is', null), eb('effective_to', '>', effTo)]),
+              )
+              .limit(1)
+              .executeTakeFirst();
+            alreadySatisfied = successor === undefined;
+          }
+          if (!alreadySatisfied) {
+            throw new DomainError(
+              'HR_ALLOWANCE_SUPERSEDED',
+              409,
+              'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
+            );
+          }
         }
         if (existingTo !== null && existingTo === effTo) {
           const successorFrom = dayAfterIso(existingTo);
@@ -974,6 +995,7 @@ export async function applyAllowanceChangesLocked(
     spec.currency,
     spec.localizationPack,
     parsed,
+    { allowSatisfiedDeactivate: true },
   );
 
   const affectedMonths = new Set<string>([payrollEffectiveMonth]);
@@ -996,7 +1018,7 @@ export async function applyAllowanceChangesLocked(
       if (item.op !== 'deactivate') continue;
       let targetQuery = ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select(['id', 'effective_from', 'effective_to'])
+        .select(['id', 'active', 'effective_from', 'effective_to'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', spec.legalEntityId)
         .where('employee_id', '=', spec.employeeId)
@@ -1009,6 +1031,9 @@ export async function applyAllowanceChangesLocked(
       const existingRows = await targetQuery.forUpdate().execute();
       const rawEffTo = item.effectiveTo ?? defaultDeactivateTo;
       for (const existing of existingRows) {
+        if (!existing.active) {
+          continue;
+        }
         const existingFrom = existing.effective_from !== null ? iso(existing.effective_from) : null;
         const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
         // Skip historical rows that already ended on or before rawEffTo so we never stretch or collide with newer rows.
@@ -2334,6 +2359,9 @@ async function assertNoConflictingScheduledAllowanceChanges(
           item.allowanceId === other.allowanceId;
         const involvesDeactivate = item.op === 'deactivate' || other.op === 'deactivate';
         if (sameAllowanceId && (item.code === 'other' || involvesDeactivate)) {
+          throw conflictErr();
+        }
+        if (item.code === other.code && item.code !== 'other' && involvesDeactivate && item.op !== other.op) {
           throw conflictErr();
         }
         if (

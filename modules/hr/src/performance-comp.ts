@@ -456,7 +456,6 @@ async function computeBudgetImpactForScope(
 
   // Prefer an exact-month run (matching currency), else the latest locked run on or before targetMonth.
   let committed = ZERO;
-  let hasSubjectInBaseRun = false;
   let subjectBaseLineTotal = ZERO;
   const exactRun = await trx
     .selectFrom('ludy_hr.payroll_run')
@@ -491,9 +490,6 @@ async function computeBudgetImpactForScope(
       .select([
         sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END), 0)::text`.as('total'),
         spec.subjectEmployeeId
-          ? sql<boolean>`COALESCE(bool_or(pl.employee_id = ${spec.subjectEmployeeId}::uuid), false)`.as('has_subject')
-          : sql<boolean>`false`.as('has_subject'),
-        spec.subjectEmployeeId
           ? sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END) FILTER (WHERE pl.employee_id = ${spec.subjectEmployeeId}::uuid), 0)::text`.as('subject_total')
           : sql<string>`'0'`.as('subject_total'),
       ])
@@ -509,7 +505,6 @@ async function computeBudgetImpactForScope(
     }
     const agg = await q.executeTakeFirst();
     committed = money(agg?.total ?? '0');
-    hasSubjectInBaseRun = Boolean(agg?.has_subject);
     subjectBaseLineTotal = money(agg?.subject_total ?? '0');
   } else {
     let empQ = trx
@@ -667,14 +662,9 @@ async function computeBudgetImpactForScope(
   const proposedMonthly = plan.employer_burden_included
     ? spec.proposedMonthlyEmployerCostDelta
     : spec.proposedMonthlyGrossDelta;
-  if (
-    baseRun &&
-    baseRun.month < spec.targetMonth &&
-    hasSubjectInBaseRun &&
-    spec.subjectBeforeForTargetMonth
-  ) {
-    // Reconcile the earlier baseRun's actual subject line to the target-month baseline so
-    // proposedMonthlyIncrease reflects the proposal's true before/after delta for targetMonth.
+  if (baseRun && baseRun.month < spec.targetMonth && spec.subjectBeforeForTargetMonth) {
+    // Reconcile the earlier baseRun's actual subject line (0 when not yet in baseRun) to the
+    // target-month baseline so proposedMonthlyIncrease stays the proposal's true before/after delta.
     committed = committed
       .minus(subjectBaseLineTotal)
       .plus(spec.subjectBeforeForTargetMonth(plan.employer_burden_included));
