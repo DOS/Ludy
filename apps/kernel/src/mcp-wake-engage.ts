@@ -61,9 +61,11 @@ import {
   zEngageWakeServicePacks,
   zEngageWakeSocial,
   zEngageWakeAdsAutoboostRefusals,
+  zEngageWakeAdsAutopilot,
   zAdsFlag,
   type AdsFlag,
   type EngageWakeAdsAutoboostRefusals,
+  type EngageWakeAdsAutopilot,
   type EngageWakeChannels,
   type EngageWakeCommentLeads,
   type EngageWakeContactShares,
@@ -637,6 +639,37 @@ export function adsAutoboostRefusalItems(read: EngageWakeAdsAutoboostRefusals): 
   });
 }
 
+// Uy Autopilot stop-loss pauses and escalation candidates (`ads.wake.autopilot`, #13209, Wave K4):
+// once per (actionId, Vietnam calendar day), strictly UUIDs + closed enums + dates (zero campaign names or notes).
+export function adsAutopilotItems(read: EngageWakeAdsAutopilot): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const p of read.paused) {
+    const pausedOn = vietnamDayOf(p.pausedAt);
+    out.push(
+      item('ads.autopilot_paused', p.actionId, pausedOn, {
+        policy_id: p.policyId,
+        ad_account_id: p.adAccountId,
+        action_id: p.actionId,
+        reason_code: p.reasonCode,
+        paused_on: pausedOn,
+      }),
+    );
+  }
+  for (const e of read.escalations) {
+    const escalatedOn = vietnamDayOf(e.escalatedAt);
+    out.push(
+      item('ads.autopilot_escalation', e.actionId, escalatedOn, {
+        policy_id: e.policyId,
+        ad_account_id: e.adAccountId,
+        action_id: e.actionId,
+        kind: e.kind,
+        escalated_on: escalatedOn,
+      }),
+    );
+  }
+  return out;
+}
+
 // The grant as an actor: the consenting user and the scopes the grant holds, in the worker's own sealed entry (the runtime's `mcpEntry: 'worker'`).
 function grantActor(grant: WakeGrant, plan: McpWakeLinePlan): UserActor {
   return { type: 'user', userId: grant.userId, aal: 'aal1', mcp: { grantId: grant.grantId, clientId: 'wake-up', clientName: 'Wake-up', scopes: plan.scopes } };
@@ -770,7 +803,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.comment_phone_lead', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.customer_lifecycle_due', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.comment_phone_lead', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.customer_lifecycle_due', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused', 'ads.autopilot_paused', 'ads.autopilot_escalation'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -1494,6 +1527,23 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (refusals) out.push(...adsAutoboostRefusalItems(refusals));
+        // Uy Autopilot stop-loss pauses and escalations (#13209, Wave K4): read as the company grant
+        // (ludy.read + owner/admin) just like `ads.wake.autoboost_refusals`.
+        const autopilot = await readPages<EngageWakeAdsAutopilot>(
+          runtime,
+          'ads.wake.autopilot',
+          {},
+          grant,
+          plan,
+          (rawAutopilot) => parsedOrNote('ads.wake.autopilot', grant, zEngageWakeAdsAutopilot, rawAutopilot, tracker),
+          (pages) => ({
+            paused: pages.flatMap((p) => p.paused),
+            escalations: pages.flatMap((p) => p.escalations),
+          }),
+          (p) => p.paused.length >= ENGAGE_WAKE_ROWS_MAX || p.escalations.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (autopilot) out.push(...adsAutopilotItems(autopilot));
       }
       if (typeof runtime.execute === 'function' && (tracker.failed.size > 0 || (tracker.succeeded.size > 0 && !orgFaultClean.has(grant.orgId)))) {
         if (tracker.failed.size > 0) orgFaultClean.delete(grant.orgId);

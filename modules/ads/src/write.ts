@@ -21,6 +21,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   ADS_ACCOUNT_ENABLE_COMMAND,
   ADS_ACCOUNT_ENABLE_KIND,
+  ADS_AUTOPILOT_POLICY_ACTIVATE_KIND,
   ADS_CAMPAIGN_LAUNCH_KIND,
   ADS_CAP_SET_COMMAND,
   ADS_CAP_SET_KIND,
@@ -32,6 +33,7 @@ import {
   ADS_WRITE_ENABLE_COMMAND,
   ADS_WRITE_ENABLE_KIND,
   zAdsAccountEnablePayload,
+  zAdsAutopilotPolicyActivatePayload,
   zAdsBudgetRaisePayload,
   zAdsObjectResumePayload,
   zAdsScheduleExtendPayload,
@@ -92,7 +94,7 @@ export const currentSetting = (ctx: Pick<CommandContext, 'trx' | 'orgId'>) =>
     .executeTakeFirst();
 
 // Whether the org's switches are unchanged since `since`, so an approval refuses when an org-level stop happened in between.
-async function settingUnchanged(ctx: Pick<CommandContext, 'trx' | 'orgId'>, settingId: string, since: string): Promise<boolean> {
+export async function settingUnchanged(ctx: Pick<CommandContext, 'trx' | 'orgId'>, settingId: string, since: string): Promise<boolean> {
   const { rows } = await sql<{ same: boolean }>`SELECT (updated_at = ${since}::timestamptz) AS same FROM ludy_ads.ad_org_setting WHERE org_id = ${ctx.orgId}::uuid AND id = ${settingId}::uuid`.execute(ctx.trx);
   return rows[0]?.same === true;
 }
@@ -398,6 +400,15 @@ export const adsWriteDisable = defineCommand({
     // opening them again is a proposal, on purpose (the stricter way back).
     await ctx.trx.updateTable('ludy_ads.ad_org_setting').set({ write_enabled: false, launches_blocked: true }).where('org_id', '=', ctx.orgId).where('id', '=', setting.id).execute();
     const closed = await ctx.trx.updateTable('ludy_ads.ad_account').set({ write_enabled: false }).where('org_id', '=', ctx.orgId).where('write_enabled', '=', true).returning('id').execute();
+    const autopilotPaused = (
+      await ctx.trx
+        .updateTable('ludy_ads.ad_autopilot_policy')
+        .set({ status: 'paused', paused_reason: 'write_disabled' })
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'active')
+        .returning('id')
+        .execute()
+    ).length;
     // The launches that have not started are cancelled with it, so their commitments are released and nothing queued can start later (W2-2); the launches that have
     // started are stopped (W2-4a: each keeps its commitment to at least today, never cleared) and their objects at the platform are paused from the queue after the commit,
     // before the permission is revoked: the platform is never called in this transaction, so a platform that is down cannot make the switch-off fail.
@@ -410,7 +421,7 @@ export const adsWriteDisable = defineCommand({
     // read or Pages app, every Meta reading connection once running ads was on or the org has made a Meta write connection, since a Meta
     // permission is the person's for the app and a consent at Meta may never have reached Ludy.
     const readConnectionsClosed = await closeSpendCapableReadConnections(ctx, { switchWasOn: setting.write_enabled, ...(input.sharedApp === undefined ? {} : { sharedApp: input.sharedApp }) });
-    ctx.audit({ writeEnabled: false, accountsDisabled: closed.length, connectionsClosed, readConnectionsClosed, launchesCancelled, launchesStopped: launchesStopped.length, wasEnabled: setting.write_enabled });
+    ctx.audit({ writeEnabled: false, accountsDisabled: closed.length, autopilotPaused, connectionsClosed, readConnectionsClosed, launchesCancelled, launchesStopped: launchesStopped.length, wasEnabled: setting.write_enabled });
     return { writeEnabled: false, accountsDisabled: closed.length, connectionsClosed, readConnectionsClosed };
   },
 });
@@ -429,6 +440,16 @@ export const adsAccountDisableWrite = defineCommand({
     if (account.write_enabled) {
       await ctx.trx.updateTable('ludy_ads.ad_account').set({ write_enabled: false, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', account.id).execute();
     }
+    const autopilotPaused = (
+      await ctx.trx
+        .updateTable('ludy_ads.ad_autopilot_policy')
+        .set({ status: 'paused', paused_reason: 'account_disabled' })
+        .where('org_id', '=', ctx.orgId)
+        .where('ad_account_id', '=', account.id)
+        .where('status', '=', 'active')
+        .returning('id')
+        .execute()
+    ).length;
     // This account's write connection goes with its flag: closed, its sealed token dropped (the other accounts keep their own); and the launches of the
     // account that have not started are cancelled (W2-2), their commitments released.
     const connectionsClosed = await closeWriteConnections(ctx, { adAccountId: account.id });
@@ -436,7 +457,7 @@ export const adsAccountDisableWrite = defineCommand({
     // The account's launches that have started are stopped with it and their objects paused afterwards (W2-4a), as the org's switch-off does.
     const launchesStopped = await stopStartedLaunches(ctx, 'account_off', { adAccountId: account.id });
     for (const s of launchesStopped) await ctx.emit('ads.pause.queued', { launchId: s.id, adAccountId: s.adAccountId });
-    ctx.audit({ adAccountId: account.id, writeEnabled: false, connectionsClosed, launchesCancelled, launchesStopped: launchesStopped.length });
+    ctx.audit({ adAccountId: account.id, writeEnabled: false, autopilotPaused, connectionsClosed, launchesCancelled, launchesStopped: launchesStopped.length });
     return { adAccountId: account.id, writeEnabled: false, connectionsClosed };
   },
 });
@@ -454,6 +475,16 @@ export const adsPauseAll = defineCommand({
     if (!setting.launches_blocked) {
       await ctx.trx.updateTable('ludy_ads.ad_org_setting').set({ launches_blocked: true }).where('org_id', '=', ctx.orgId).where('id', '=', setting.id).execute();
     }
+    // Kill switch immediately pauses every active Uy Autopilot policy in the org (#13209).
+    const autopilotPaused = (
+      await ctx.trx
+        .updateTable('ludy_ads.ad_autopilot_policy')
+        .set({ status: 'paused', paused_reason: 'kill_switch' })
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'active')
+        .returning('id')
+        .execute()
+    ).length;
     // The launches that have not started are cancelled (W2-2): launches are blocked, and their commitments would otherwise hold the caps with nothing to release
     // them. The launches that have started are stopped, each keeping its commitment to at least today (W2-4a), and everything they made at the platform is paused from
     // the queue after the commit (the pause job's audit row counts the objects paused and lists any the platform refused, with its reason); `paused` is the number of
@@ -461,7 +492,7 @@ export const adsPauseAll = defineCommand({
     const launchesCancelled = await cancelQueuedLaunches(ctx, 'launches_blocked');
     const launchesStopped = await stopStartedLaunches(ctx, 'launches_blocked');
     for (const s of launchesStopped) await ctx.emit('ads.pause.queued', { launchId: s.id, adAccountId: s.adAccountId });
-    ctx.audit({ launchesBlocked: true, paused: launchesStopped.length, launchesCancelled });
+    ctx.audit({ launchesBlocked: true, paused: launchesStopped.length, launchesCancelled, autopilotPaused });
     return { launchesBlocked: true, paused: launchesStopped.length };
   },
 });
@@ -551,6 +582,27 @@ function changeOf(kind: string, raw: unknown): AdsChange | null {
         ? { change: 'schedule_extend', launchId: p.data.launchId, adAccountId: p.data.adAccountId, adAccountName: p.data.adAccountName, campaignName: p.data.campaignName, currency: p.data.currency, dailyBudget: p.data.dailyBudget, fromEndOn: p.data.fromEndOn, toEndOn: p.data.toEndOn, amount: p.data.amount, previousAmount: p.data.previousAmount }
         : null;
     }
+    case ADS_AUTOPILOT_POLICY_ACTIVATE_KIND: {
+      const p = zAdsAutopilotPolicyActivatePayload.safeParse(raw);
+      return p.success
+        ? {
+            change: 'autopilot_policy',
+            adAccountId: p.data.adAccountId,
+            adAccountName: p.data.adAccountName,
+            currency: p.data.currency,
+            resultKind: p.data.resultKind,
+            weeklyCap: p.data.weeklyCap,
+            monthlyCap: p.data.monthlyCap,
+            targetCpa: p.data.targetCpa,
+            targetRoas: p.data.targetRoas,
+            maxZeroResultSpend: p.data.maxZeroResultSpend,
+            autoPauseEnabled: p.data.autoPauseEnabled,
+            autoRebalanceEnabled: p.data.autoRebalanceEnabled,
+            maxShiftPct: p.data.maxShiftPct,
+            expiresAt: p.data.expiresAt,
+          }
+        : null;
+    }
     default:
       return null;
   }
@@ -579,7 +631,7 @@ async function withPageNames(ctx: QueryContext, changes: readonly (AdsChange | n
   });
 }
 
-const ADS_KINDS = [ADS_WRITE_ENABLE_KIND, ADS_ACCOUNT_ENABLE_KIND, ADS_CAP_SET_KIND, ADS_LAUNCHES_UNBLOCK_KIND, ADS_CAMPAIGN_LAUNCH_KIND, ADS_OBJECT_RESUME_KIND, ADS_BUDGET_RAISE_KIND, ADS_SCHEDULE_EXTEND_KIND];
+const ADS_KINDS = [ADS_WRITE_ENABLE_KIND, ADS_ACCOUNT_ENABLE_KIND, ADS_CAP_SET_KIND, ADS_LAUNCHES_UNBLOCK_KIND, ADS_CAMPAIGN_LAUNCH_KIND, ADS_OBJECT_RESUME_KIND, ADS_BUDGET_RAISE_KIND, ADS_SCHEDULE_EXTEND_KIND, ADS_AUTOPILOT_POLICY_ACTIVATE_KIND];
 
 // What one Inbox item of an ads kind changes (the approval card shows it). Another org's id and a kind that is not an ads one
 // read as nothing.

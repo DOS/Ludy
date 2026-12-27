@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ADS_AUTOPILOT_WAKE_ESCALATION_KINDS,
+  ADS_AUTOPILOT_WAKE_PAUSE_REASONS,
   CATALOG_RESTOCKED_WAKE_TYPE,
   ENGAGE_WAKE_CSAT_LOW_RATINGS,
   ENGAGE_WAKE_RETURN_CLAIM_TYPES,
@@ -196,6 +198,9 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'ads.monthly_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   // Automated Boost actionable post refusal for Uy (#8427; migration 20270525030100): ids, closed refusal reason word (`link_needed` | `missing_field`), and Vietnam calendar day only; zero post text or PII.
   'ads.autoboost_refused': { scope: ADS, fields: { rule_id: 'id', ad_account_id: 'id', post_id: 'id', reason: ADS_AUTOBOOST_ACTIONABLE_REFUSALS, refused_on: 'date' } },
+  // Uy Autopilot autonomous stop-loss pause and escalation signals (#13209, Wave K4; migration 20270611050000): ids, closed enum words, and Vietnam calendar day only; zero campaign names, notes, or PII.
+  'ads.autopilot_paused': { scope: ADS, fields: { policy_id: 'id', ad_account_id: 'id', action_id: 'id', reason_code: ADS_AUTOPILOT_WAKE_PAUSE_REASONS, paused_on: 'date' } },
+  'ads.autopilot_escalation': { scope: ADS, fields: { policy_id: 'id', ad_account_id: 'id', action_id: 'id', kind: ADS_AUTOPILOT_WAKE_ESCALATION_KINDS, escalated_on: 'date' } },
 });
 
 const LINE_TYPE = /^[a-z]+(\.[a-z_]+){1,3}$/;

@@ -187,11 +187,11 @@ export async function draftPlanOf(ctx: Db, draftId: string): Promise<{ plan: Non
 }
 
 export async function accountOf(ctx: Db, adAccountId: string, lock = false) {
-  let q = ctx.trx.selectFrom('ludy_ads.ad_account').select(['id', 'name', 'provider', 'currency', 'time_zone', 'write_enabled', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', adAccountId);
+  let q = ctx.trx.selectFrom('ludy_ads.ad_account').select(['id', 'name', 'provider', 'currency', 'time_zone', 'result_kind', 'write_enabled', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', adAccountId);
   if (lock) q = q.forShare();
   const account = await q.executeTakeFirst();
   if (!account) throw accountMissing();
-  return { id: account.id, name: account.name, provider: account.provider, currency: account.currency, timeZone: account.time_zone, writeEnabled: account.write_enabled, legalEntityId: account.legal_entity_id };
+  return { id: account.id, name: account.name, provider: account.provider, currency: account.currency, timeZone: account.time_zone, resultKind: account.result_kind, writeEnabled: account.write_enabled, legalEntityId: account.legal_entity_id };
 }
 
 // The open request for approval of a draft, if one waits in the Inbox.

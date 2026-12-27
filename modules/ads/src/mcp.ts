@@ -27,6 +27,8 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ADS_AUTOPILOT_WAKE_ESCALATION_KINDS,
+  ADS_AUTOPILOT_WAKE_PAUSE_REASONS,
   ADS_CAMPAIGN_LAUNCH_COMMAND,
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
@@ -39,10 +41,13 @@ import {
   zMcpAdsConversionsHealthInput,
   type AdsAttributionReport,
   type AdsAutoboostActionableRefusal,
+  type AdsAutopilotWakeEscalationKind,
+  type AdsAutopilotWakePauseReason,
   type AdsConversionHealthSummary,
   type AdsFlag,
   type AdsSummary,
   type EngageWakeAdsAutoboostRefusals,
+  type EngageWakeAdsAutopilot,
   type TodayItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
@@ -502,6 +507,70 @@ export const mcpAdsConversionsHealth = defineQuery({
   },
 });
 
+// `ads.wake.autopilot` (#13209, Wave K4): ids-only system wake read for Uy Autopilot autonomous
+// stop-loss pauses and escalation candidates in the last 7 days, invoked by `engageWakeFeed` strictly
+// for company grants holding `ludy.ads.draft`. Zero campaign names, notes, or PII.
+export const wakeAdsAutopilot = defineQuery({
+  name: 'ads.wake.autopilot',
+  input: zEngageWakeOffsetInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeAdsAutopilot> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const { rows: pauseRows } = await sql<{
+      policy_id: string;
+      ad_account_id: string;
+      id: string;
+      reason_code: string;
+      updated_at: Date | string;
+    }>`
+      SELECT policy_id, ad_account_id, id, reason_code, updated_at
+      FROM ludy_ads.ad_autopilot_action
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND action_kind = 'auto_pause'
+        AND reason_code = ANY (${[...ADS_AUTOPILOT_WAKE_PAUSE_REASONS]}::text[])
+        AND state = 'applied'
+        AND updated_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
+      ORDER BY updated_at DESC, id ASC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX}::int
+      OFFSET ${input.offset}::int`.execute(ctx.trx);
+
+    const { rows: escalationRows } = await sql<{
+      policy_id: string;
+      ad_account_id: string;
+      id: string;
+      action_kind: string;
+      created_at: Date | string;
+    }>`
+      SELECT policy_id, ad_account_id, id, action_kind, created_at
+      FROM ludy_ads.ad_autopilot_action
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND action_kind = ANY (${[...ADS_AUTOPILOT_WAKE_ESCALATION_KINDS]}::text[])
+        AND state = 'escalated'
+        AND created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
+      ORDER BY created_at DESC, id ASC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX}::int
+      OFFSET ${input.offset}::int`.execute(ctx.trx);
+
+    return {
+      paused: pauseRows.map((row) => ({
+        policyId: row.policy_id,
+        adAccountId: row.ad_account_id,
+        actionId: row.id,
+        reasonCode: row.reason_code as AdsAutopilotWakePauseReason,
+        pausedAt: new Date(row.updated_at).toISOString(),
+      })),
+      escalations: escalationRows.map((row) => ({
+        policyId: row.policy_id,
+        adAccountId: row.ad_account_id,
+        actionId: row.id,
+        kind: row.action_kind as AdsAutopilotWakeEscalationKind,
+        escalatedAt: new Date(row.created_at).toISOString(),
+      })),
+    };
+  },
+});
+
 export const mcpAdsQueries = [
   mcpAdsSpend,
   mcpAdsFlags,
@@ -512,4 +581,5 @@ export const mcpAdsQueries = [
   mcpAdsAttribution,
   mcpAdsConversionsHealth,
   wakeAdsAutoboostRefusals,
+  wakeAdsAutopilot,
 ];

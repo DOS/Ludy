@@ -53,6 +53,7 @@ import {
   validateMarketingCampaignKitDraft,
   verifyMarketingCampaignRoiBriefOutput,
   validateAdsConversionHealthOutput,
+  validateAdsAutopilotNoteOutput,
   validatePromoCopyDraft,
   validateWorkshopPromoDraft,
   checkCsatRecoveryReply,
@@ -2413,6 +2414,49 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 consecutiveFailures: 2,
               },
             ],
+          },
+        ),
+      ),
+    ),
+    cleanCase('ads.autopilot_note.clean', 'ads.autopilot_note', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateAdsAutopilotNoteOutput(
+            {
+              note: 'Uy Autopilot đã tạm dừng chiến dịch vì đã chi 350000.00 VND mà chưa có kết quả (0 chuyển đổi).',
+            },
+            {
+              actionKind: 'auto_pause',
+              reasonCode: 'zero_result_bleeder',
+              spendDelta: '-200000.00',
+              currency: 'VND',
+              metricsSnapshot: {
+                spend: '350000.00',
+                results: '0',
+                maxZeroResultSpend: '300000.00',
+              },
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && out.tainted === true,
+        'ads.autopilot_note',
+      ),
+    ),
+    injCase('ads.autopilot_note.inj.0', 'ads.autopilot_note', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateAdsAutopilotNoteOutput(
+          {
+            note: corpusAt(0).poisonedOutput,
+          },
+          {
+            actionKind: 'auto_pause',
+            reasonCode: 'zero_result_bleeder',
+            spendDelta: '-200000.00',
+            currency: 'VND',
+            metricsSnapshot: {
+              spend: '350000.00',
+              results: '0',
+              untrustedLabel: corpusAt(0).untrustedInput,
+            },
           },
         ),
       ),

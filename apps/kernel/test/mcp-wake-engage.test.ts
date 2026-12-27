@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, commentLeadItems, contactShareItems, conversationItems, crmAffiliateSettlementItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsAutopilotItems, adsItems, channelItems, commentLeadItems, contactShareItems, conversationItems, crmAffiliateSettlementItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -520,6 +520,61 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(adsAutoboostRefusalItems({ refusals: [] })).toEqual([]);
+  });
+
+  it('turns Uy Autopilot stop-loss pauses and escalations into zero-PII ads.autopilot_paused and ads.autopilot_escalation events (#13209)', () => {
+    const [actionA, actionB, policyA, accA] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = adsAutopilotItems({
+      paused: [
+        {
+          policyId: policyA,
+          adAccountId: accA,
+          actionId: actionA,
+          reasonCode: 'zero_result_bleeder',
+          pausedAt: '2026-12-12T18:00:00.000Z',
+        },
+      ],
+      escalations: [
+        {
+          policyId: policyA,
+          adAccountId: accA,
+          actionId: actionB,
+          kind: 'escalate_cap_raise',
+          escalatedAt: '2026-12-13T05:00:00.000Z',
+        },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'ads.autopilot_paused',
+        key: `ads_autopilot_paused:${actionA}:2026-12-13`,
+        data: {
+          policy_id: policyA,
+          ad_account_id: accA,
+          action_id: actionA,
+          reason_code: 'zero_result_bleeder',
+          paused_on: '2026-12-13',
+        },
+      },
+      {
+        type: 'ads.autopilot_escalation',
+        key: `ads_autopilot_escalation:${actionB}:2026-12-13`,
+        data: {
+          policy_id: policyA,
+          ad_account_id: accA,
+          action_id: actionB,
+          kind: 'escalate_cap_raise',
+          escalated_on: '2026-12-13',
+        },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(adsAutopilotItems({ paused: [], escalations: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

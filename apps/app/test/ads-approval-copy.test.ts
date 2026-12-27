@@ -192,4 +192,33 @@ describe('the approval card of a change to a running ad (W4, #3835)', () => {
     expect(en.adsManageSubtitle).toContain('after the approval');
     expect(vi.adsManageSubtitle).toContain('sau khi duyệt');
   });
+
+  it('words the Uy Autopilot R3 policy activation card clearly with caps and lower-first guardrails (#13209)', () => {
+    const policyChange: AdsChange = {
+      change: 'autopilot_policy',
+      adAccountId: 'a1',
+      adAccountName: 'Shop',
+      currency: 'VND',
+      resultKind: 'purchase',
+      weeklyCap: '5000000',
+      monthlyCap: '15000000',
+      targetCpa: '120000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: true,
+      maxShiftPct: '20',
+      expiresAt: null,
+    };
+    const vi = adsChangeText(policyChange, translatorFor('vi'), money, date);
+    expect(vi.title).toContain('Shop');
+    expect(vi.detail).toContain('5000000 VND');
+    expect(vi.detail).toContain('15000000 VND');
+    expect(adsChangeLine(policyChange, translatorFor('vi'), money, date)).toContain('15000000 VND');
+    expect(isAdsManageChange(policyChange)).toBe(false);
+    const en = adsChangeText(policyChange, translatorFor('en'), money, date);
+    expect(en.title).toContain('Shop');
+    expect(en.detail).toContain('5000000 VND');
+    expect(en.detail).toContain('15000000 VND');
+  });
 });

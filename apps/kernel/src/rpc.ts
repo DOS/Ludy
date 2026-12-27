@@ -3846,6 +3846,22 @@ export function createRpcHandler(
         return { command: 'ads.budget.raise', input: { launchId: change.launchId, dailyBudget: change.dailyBudget } };
       case 'schedule_extend':
         return { command: 'ads.schedule.extend', input: { launchId: change.launchId, endOn: change.endOn } };
+      case 'autopilot_policy':
+        return {
+          command: 'ads.autopilot.policy_activate',
+          input: {
+            adAccountId: change.adAccountId,
+            weeklyCap: change.weeklyCap,
+            monthlyCap: change.monthlyCap,
+            targetCpa: change.targetCpa ?? null,
+            targetRoas: change.targetRoas ?? null,
+            maxZeroResultSpend: change.maxZeroResultSpend,
+            autoPauseEnabled: change.autoPauseEnabled,
+            autoRebalanceEnabled: change.autoRebalanceEnabled,
+            maxShiftPct: change.maxShiftPct,
+            expiresAt: change.expiresAt ?? null,
+          },
+        };
     }
   };
   const inEmail = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
@@ -16862,6 +16878,22 @@ export function createRpcHandler(
         inAds(context, (orgId, actor) => runtime.execute('ads.account.disable_write', { adAccountId: input.adAccountId }, { actor, orgId, idempotencyKey: input.idempotencyKey })),
       ),
       pauseAll: os.ads.pauseAll.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.execute('ads.pause_all', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }))),
+      autopilotState: os.ads.autopilotState.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.autopilot.state', input ?? {}, { actor, orgId })),
+      ),
+      autopilotActions: os.ads.autopilotActions.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.autopilot.actions', input, { actor, orgId })),
+      ),
+      autopilotPausePolicy: os.ads.autopilotPausePolicy.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runtime.execute('ads.autopilot.policy_pause', { adAccountId: input.adAccountId }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+        ),
+      ),
+      autopilotRevokePolicy: os.ads.autopilotRevokePolicy.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runtime.execute('ads.autopilot.policy_revoke', { adAccountId: input.adAccountId }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+        ),
+      ),
       // An owner's or admin's deletion of an account's stored figures and sync log (#2219).
       deleteHistory: os.ads.deleteHistory.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => {
