@@ -358,6 +358,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/help-center/:orgSlug/inquiry':
+    'public CRM Help Center website escalation inquiry form (#13308, Slice 3 Step 0): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL (Step 1 moves to PUBLIC)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -507,6 +509,13 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
       } else if (route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote') {
         expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
       }
+    }
+  });
+
+  it('keeps /api/help-center/:orgSlug/inquiry POST-only once registered (#13308)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/help-center/:orgSlug/inquiry');
+    for (const route of registered) {
+      expect(route.method, `/api/help-center/:orgSlug/inquiry must be POST-only, found ${route.method}`).toBe('POST');
     }
   });
 

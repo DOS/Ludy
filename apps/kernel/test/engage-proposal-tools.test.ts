@@ -148,6 +148,7 @@ describe('the reply tool and the saved replies it names (#6609)', () => {
     const reply = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_reply');
     expect(reply?.description).toMatch(/savedReplyId/);
     expect(reply?.description).toMatch(/ludy_saved_replies/);
+    expect(reply?.description).toMatch(/ludy_help_articles_search/);
     // A reply on a comment thread is public, and its limits are judged only at the approval (#6627).
     expect(reply?.description).toMatch(/comment_thread/);
     expect(reply?.description).toMatch(/PUBLIC/);
@@ -155,8 +156,9 @@ describe('the reply tool and the saved replies it names (#6609)', () => {
     // The placeholder is refused when the call is made, by the tool's own argument schema.
     expect(reply?.argsSchema.safeParse({ conversationId: '00000000-0000-4000-8000-000000000001', body: 'Chào {tên}', lastSeenSeq: 1 }).success).toBe(false);
     expect(reply?.argsSchema.safeParse({ conversationId: '00000000-0000-4000-8000-000000000001', body: 'Dạ có ạ', lastSeenSeq: 1 }).success).toBe(true);
-    // The private reply twin refuses the placeholder the same way.
+    // The private reply twin refuses the placeholder the same way and also directs Dy to cite Help Center articles.
     const privately = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_reply_privately');
+    expect(privately?.description).toMatch(/ludy_help_articles_search/);
     const messageId = '00000000-0000-4000-8000-000000000002';
     expect(privately?.argsSchema.safeParse({ messageId, body: 'Chào {tên}' }).success).toBe(false);
     expect(privately?.argsSchema.safeParse({ messageId, body: 'Dạ shop nhắn riêng ạ' }).success).toBe(true);

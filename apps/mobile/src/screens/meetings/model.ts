@@ -5377,15 +5377,18 @@ export function filterAddableProjectChoices(input: {
   return out;
 }
 
+// Spaces that sit on a line, as in the contract's `LINE_SPACES` (line breaks are not here on purpose: `validateMeetingLabel` refuses them).
+const MEETING_LABEL_LINE_SPACES = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+/g;
+
 export type MeetingLabelProblem = 'empty' | 'too_long' | 'control' | 'address' | 'digits';
 
 /**
  * Matches `cleanLabelText` in `packages/kernel-contract/src/meeting-labels.ts`:
- * normalizes NFC, collapses horizontal spaces/tabs/NBSP to one space, and trims ends.
+ * normalizes NFC, collapses every run of horizontal spaces, tabs, the no-break space and the Unicode space separators (U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000) to one space, and trims ends (#11635).
  * Preserves line breaks so `validateMeetingLabel` can reject them as `'control'`.
  */
 export function cleanMeetingLabelText(text: string): string {
-  return text.normalize('NFC').replace(/[ \t\u00a0]+/g, ' ').trim();
+  return text.normalize('NFC').replace(MEETING_LABEL_LINE_SPACES, ' ').trim();
 }
 
 /**
@@ -5405,24 +5408,13 @@ export function validateMeetingLabel(text: string): MeetingLabelProblem | null {
   if ([...clean].length > MEETING_LABEL_LENGTH_MAX) return 'too_long';
   for (const ch of clean) {
     const code = ch.codePointAt(0) ?? 0;
-    if (
-      code < 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x00ad ||
-      code === 0x061c ||
-      code === 0x180e ||
-      (code >= 0x200b && code <= 0x200f) ||
-      (code >= 0x2028 && code <= 0x202e) ||
-      (code >= 0x2060 && code <= 0x2069) ||
-      code === 0xfeff ||
-      (code >= 0xfff9 && code <= 0xfffb) ||
-      (code >= 0xe0000 && code <= 0xe007f)
-    ) {
-      return 'control';
-    }
+    // The loop reads whole code points, so a surrogate seen here has no partner (the server refuses it: PostgreSQL does not store it as text).
+    if ((code >= 0xd800 && code <= 0xdfff) || isSpeakerInvisibleCodePoint(code)) return 'control';
   }
-  if (clean.includes('@')) return 'address';
-  if (hasLabelDigitRun(clean.normalize('NFKC'), 7)) return 'digits';
+  // The checks below read the text after NFKC, so a fullwidth or small "@" and fullwidth digits count as what they look like (as on the server).
+  const folded = clean.normalize('NFKC');
+  if (folded.includes('@')) return 'address';
+  if (hasLabelDigitRun(folded, 7)) return 'digits';
   return null;
 }
 

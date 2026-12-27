@@ -2,6 +2,7 @@
 // Contract and deterministic client portal status update draft builder for linked published project meetings (#6674, Round 4 #932).
 // Pure schemas + deterministic formatter (works 100% with AI off from published minutes, decisions, and accepted action items only).
 import { z } from 'zod';
+import { foldDecimalDigits } from './meeting-labels.ts';
 import { plainLine, plainText } from './plain-line.ts';
 import { isCalendarDate, zId } from './schemas.ts';
 
@@ -143,13 +144,13 @@ const HOST_CHAR = `${LETTER}0-9\\-\\u0530-\\u1dff\\u2c00-\\u2dff\\u3005-\\u3007\
 const WORD_START = `(?:^|[^${LETTER}])`;
 const WORD_END = `(?![${LETTER}])`;
 const NUMBER_WORD = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mấy|vài|nhiều|one|two|three|four|five|six|seven|eight|nine|ten)';
-const UNIT = '(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)';
-const CONTACT_OR_AMOUNT = new RegExp(
+const unitPattern = (exempt: string): string =>
+  `(?:%|đồng(?!\\s+${exempt}${WORD_END})|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)`;
+const UNIT = unitPattern('ý');
+// Links and addresses are checked before date tokens are removed so a host whose label ends in a date ("event2026-10-15.com", in ASCII or another script's digits) stays caught (#12257).
+const CONTACT_LINK = new RegExp(['@', 'https?:\\/\\/', 'www\\.', `[${HOST_CHAR}]\\.(?:com|vn|net|org|io|app|ly|me|co)${WORD_END}`].join('|'), 'iu');
+const AMOUNT_PATTERN = new RegExp(
   [
-    '@',
-    'https?:\\/\\/',
-    'www\\.',
-    `[${HOST_CHAR}]\\.(?:com|vn|net|org|io|app|ly|me|co)${WORD_END}`,
     '[$€₫£¥]\\s*\\d',
     // (#11603) The sign after the figure ("500$", "500 €") and the unit in brackets after it ("10.00-12.00 (USD)", "500 [vnd]").
     '\\d\\s*[$€₫£¥]',
@@ -163,6 +164,9 @@ const CONTACT_OR_AMOUNT = new RegExp(
   ].join('|'),
   'iu',
 );
+// Arabic-Indic percent, decimal and thousands signs (U+066A..U+066C) have no NFKC mapping (#12257).
+const ARABIC_NUM_PUNCT = /[\u066a-\u066c]/gu;
+const ARABIC_NUM_PUNCT_MAP: Record<string, string> = { '\u066a': '%', '\u066b': '.', '\u066c': ',' };
 // Digits alone: a long run such as a phone number, or thousands in groups.
 const BARE_DIGITS = /\d{6,}|\d(?:[ .-]?\d){6,}|\d{1,3}(?:[.,]\d{3})+(?!\d)/u;
 
@@ -238,14 +242,28 @@ function isRangeToken(token: string): boolean {
 // Such a token is kept as digits, so the number is read as one run (a harmless line with a code of this shape ahead of a range is left out: the fail-safe side).
 const PHONE_START_BEFORE = /(?:^|[^\d])(?:\+?84[ .-]?(?:\(\d{1,2}\)|\d{1,2})|\+?84|0[ .-]?\d{1,3}|0)[ .-]$/u;
 
-// A currency unit or sign right after a range (a blank, a bracket or a colon may come first): "15.10.2026-20.10.2026 USD", "1.5-15.10.2026 triệu", "5-15.10.2026$", "5-15.10.2026 (USD)". "đồng bộ" (sync) is no unit here, so a range then "đồng bộ dữ liệu" is still a date and a sentence.
-const UNIT_AFTER_RANGE = new RegExp(`^\\s*(?:[$€₫£¥]|[(\\[]?\\s*${UNIT.replace('đồng(?!\\s+ý)', 'đồng(?!\\s+(?:ý|bộ))')}${WORD_END})`, 'iu');
+// A currency unit or sign right after a range (a blank, a bracket or a colon may come first): "15.10.2026-20.10.2026 USD", "1.5-15.10.2026 triệu", "5-15.10.2026$", "5-15.10.2026 (USD)". "đồng bộ" (sync) is no unit here, so a range then "đồng bộ dữ liệu" is still a date and a sentence; "đồng bột" is (#12257: the word after "đồng" must end there, so a longer word that starts with "bộ" or "ý" is no sync).
+const UNIT_AFTER_RANGE = new RegExp(`^\\s*(?:[$€₫£¥]|[(\\[]?\\s*${unitPattern('(?:ý|bộ)')}${WORD_END})`, 'iu');
+
+// (#12257) A run of digits right after a date-like token ("09.12.20 1234", "09.12.20 12 34") can be the tail of a phone number,
+// unless the next token is itself a date, a clock time or a range ("1.2.2026 3.4.2026", "20.10.2026 14.00").
+const NEXT_DIGIT_RUN = /^[ .-]\d+(?:[./-]\d+)+/u;
+const PHONE_TAIL_AFTER = /^[ .-](?:\d{3,}|\d{2}[ .-]\d{2,})(?![./-]\d)/u;
+function hasPhoneTailAfter(after: string): boolean {
+  const run = NEXT_DIGIT_RUN.exec(after);
+  if (run) {
+    const next = run[0].slice(1);
+    return next.replace(/\D/gu, '').length >= 3 && !isDateToken(next) && !isTimeToken(next) && !isRangeToken(next);
+  }
+  return PHONE_TAIL_AFTER.test(after);
+}
 
 function withoutTokens(text: string, isToken: (token: string) => boolean, amountGuard = false, isRange?: (token: string) => boolean): string {
   return text.replace(DIGIT_RUN, (token, offset: number) => {
     if (!isToken(token)) return token;
     const before = text.slice(Math.max(0, offset - 12), offset);
     if (PHONE_START_BEFORE.test(before) || (amountGuard && AMOUNT_START_BEFORE.test(before))) return token;
+    if (!amountGuard && hasPhoneTailAfter(text.slice(offset + token.length, offset + token.length + 32))) return token;
     // (#12253) A RANGE with a currency unit right after it is kept as digits, so the unit is read next to its figure as it was before the range was taken out (a single full date still goes: "20.10.2026 USD" is a date, as on dev).
     if (isRange?.(token) && UNIT_AFTER_RANGE.test(text.slice(offset + token.length, offset + token.length + 16))) return token;
     return ' ';
@@ -280,9 +298,13 @@ function holdsContactOrAmount(text: string): boolean {
   const seen = text.replace(UNSEEN_CHARS, '');
   // Both forms are read: the compatibility form finds fullwidth digits and letters, but it can also glue letters to a unit (USD followed by a trade mark sign), which the canonical form still shows.
   return (['NFC', 'NFKC'] as const).some((form) => {
-    const plain = seen.normalize(form).replace(DIGIT_MARKS, '$1');
+    // (#12257) A digit of another script (Arabic-Indic, Devanagari, Thai, mathematical, ...) is read as the ASCII digit it is: \d is ASCII only, and the compatibility form folds only 80 of the 760 such digits. Folded after the form, before the marks and every figure pattern.
+    const plain = foldDecimalDigits(seen.normalize(form))
+      .replace(ARABIC_NUM_PUNCT, (ch) => ARABIC_NUM_PUNCT_MAP[ch] ?? ch)
+      .replace(DIGIT_MARKS, '$1');
+    if (CONTACT_LINK.test(plain)) return true;
     // Only a date with its whole year is never an amount: 5/10/20 or 1.5-2.5 can be days or prices, and the unit after them tells.
-    if (CONTACT_OR_AMOUNT.test(withoutTokens(plain, (token) => isFullDateToken(token) || isFullRangeToken(token), true, (token) => !isFullDateToken(token)))) return true;
+    if (AMOUNT_PATTERN.test(withoutTokens(plain, (token) => isFullDateToken(token) || isFullRangeToken(token), true, (token) => !isFullDateToken(token)))) return true;
     // A phone number is also written with other dashes and with its prefix in brackets. A date or a range is not one.
     const joined = plain.replace(DASHES, '-').replace(PHONE_PREFIX, '$1');
     const rest = withoutTokens(joined, (token) => isDateToken(token) || isRangeToken(token));

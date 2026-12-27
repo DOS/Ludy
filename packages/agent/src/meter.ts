@@ -55,6 +55,8 @@ export const AI_FEATURES = {
   'crm.booking_schedule': 'crm',
   // Dy operational coworker grounded "Hàng đã về" restock notice draft (#12849, Wave I5): zero customer PII in prompt, grounded strictly on catalog price & org name, zero DB writes, always tainted=true.
   'crm.restock_waitlist_notice_draft': 'crm',
+  // Dy operational coworker FAQ draft extraction from a resolved Inbox conversation (#13307, Help Center Slice 2): PII-scrubbed conversation messages only, zero DB writes, returns tainted draft for human editing and explicit publishing.
+  'crm.help_article_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.

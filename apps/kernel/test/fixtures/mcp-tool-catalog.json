@@ -704,6 +704,25 @@
       "outputSchemaSha256": "2dd1812b9467a22f2a5c83f9fa09c8668dd401cbc94735c8bd241b57a4523954"
     },
     {
+      "name": "ludy_help_articles_search",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "collectionSlug",
+        "limit",
+        "query"
+      ],
+      "required": [],
+      "inputSchemaSha256": "a9c8a4d1a2e5429ee256e45fe1869ac788069f211b0b3d8ff1cf5d17841a0b39",
+      "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
+    },
+    {
       "name": "ludy_invoices_list",
       "module": "finance",
       "writeScope": null,
@@ -3392,6 +3411,25 @@
       "required": [],
       "inputSchemaSha256": "667786bbbe7175ef5e2a4507421c75e8f58af72f082dc66ef384e26a201a13e0",
       "outputSchemaSha256": "2dd1812b9467a22f2a5c83f9fa09c8668dd401cbc94735c8bd241b57a4523954"
+    },
+    {
+      "name": "ludy_help_articles_search",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "collectionSlug",
+        "limit",
+        "query"
+      ],
+      "required": [],
+      "inputSchemaSha256": "a9c8a4d1a2e5429ee256e45fe1869ac788069f211b0b3d8ff1cf5d17841a0b39",
+      "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
     },
     {
       "name": "ludy_invoices_list",

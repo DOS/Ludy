@@ -898,12 +898,16 @@ describe('MeetingLabelsCard hardening (#11023)', () => {
     ).toBeUndefined();
   });
 
-  it('preserves raw Unicode whitespace label values on quick-pick submit while sanitizing display text', async () => {
-    const rawUnicodeSpaceLabel = 'Dự án\u202fA';
-    seedQuickPick([rawUnicodeSpaceLabel]);
+  it('preserves raw contract-valid label values on quick-pick submit while sanitizing display text', async () => {
+    // (#11635) cleanMeetingLabelText now collapses Unicode space separators like U+202F to ASCII
+    // space (matching contract cleanLabelText), while emoji variation selectors (U+FE0F) remain
+    // valid in labels and are stripped only by sanitizeMeetingLabelDisplay.
+    const rawVariationLabel = 'Dự án \u2764\ufe0f A';
+    const sanitizedDisplay = 'Dự án \u2764 A';
+    seedQuickPick([rawVariationLabel]);
     actionsMock.addMeetingLabel.mockResolvedValueOnce({
       ok: true,
-      value: { meetingId: MEETING_1, labelId: LABEL_2, label: rawUnicodeSpaceLabel, created: true },
+      value: { meetingId: MEETING_1, labelId: LABEL_2, label: rawVariationLabel, created: true },
     });
     const driver = createCardDriver();
     activeDriver = driver;
@@ -911,17 +915,17 @@ describe('MeetingLabelsCard hardening (#11023)', () => {
 
     const chip = findPressableByA11yLabel(
       tree,
-      t('meetings.detail.labels.quickPickA11y', { label: 'Dự án A' }),
+      t('meetings.detail.labels.quickPickA11y', { label: sanitizedDisplay }),
     );
     expect(chip).toBeDefined();
-    expect(findTextByChild(tree, '+ Dự án A')).toBeDefined();
+    expect(findTextByChild(tree, `+ ${sanitizedDisplay}`)).toBeDefined();
 
     (chip!.props['onPress'] as () => void)();
     await driver.settle();
     expect(actionsMock.addMeetingLabel).toHaveBeenCalledTimes(1);
     expect(actionsMock.addMeetingLabel.mock.calls[0]?.[1]).toMatchObject({
       meetingId: MEETING_1,
-      label: rawUnicodeSpaceLabel,
+      label: rawVariationLabel,
     });
   });
 });
