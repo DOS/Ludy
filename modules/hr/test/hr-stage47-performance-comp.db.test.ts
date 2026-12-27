@@ -921,6 +921,75 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     );
     expect(phoneRows.rows).toHaveLength(3);
 
+    // Out-of-order apply guard: overdue scheduled A (08-01) blocks immediate approve of B (09-01)
+    // AND blocks apply_due targeting B (10-01) first so A can never become stuck on HR_ALLOWANCE_DATE_OVERLAP.
+    const empO = await o.addEmployee('Le Van Out Of Order', '18000000');
+    await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empO,
+      code: 'phone',
+      label: 'Phone base',
+      amount: '200000',
+      taxExemptAmount: '200000',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpO1 } = await o.createFinalizedReview(empO, true, '2026-OOO1');
+    const { participantId: rpO2 } = await o.createFinalizedReview(empO, true, '2026-OOO2');
+    const { participantId: rpO3 } = await o.createFinalizedReview(empO, true, '2026-OOO3');
+    const pO1 = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpO1,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        { op: 'upsert', code: 'phone', label: 'Phone Aug', amount: '300000', taxExemptAmount: '300000', namedInContract: false, calcBasis: 'flat_monthly', effectiveFrom: '2026-08-01' },
+      ],
+    });
+    const pO2 = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpO2,
+      changeKind: 'raise',
+      effectiveOn: '2026-09-01',
+      allowanceChanges: [
+        { op: 'upsert', code: 'phone', label: 'Phone Sep', amount: '400000', taxExemptAmount: '400000', namedInContract: false, calcBasis: 'flat_monthly', effectiveFrom: '2026-09-01' },
+      ],
+    });
+    const pO3 = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpO3,
+      changeKind: 'raise',
+      effectiveOn: '2026-10-01',
+      allowanceChanges: [
+        { op: 'upsert', code: 'phone', label: 'Phone Oct', amount: '500000', taxExemptAmount: '500000', namedInContract: false, calcBasis: 'flat_monthly', effectiveFrom: '2026-10-01' },
+      ],
+    });
+    await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pO1.change!.id }, asMfa(o.admin)),
+    );
+    await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pO3.change!.id }, asMfa(o.admin)),
+    );
+    // Immediate approve of B (09-01) while A (08-01) is overdue scheduled must reject.
+    await expect(
+      withVietnamDate('2026-09-01', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pO2.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
+    // apply_due targeting C (10-01) before A (08-01) must skip with HR_ALLOWANCE_SCHEDULED_CONFLICT.
+    const skipC = await withVietnamDate('2026-10-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(
+        o.admin,
+        'hr.job_pay_change.apply_due',
+        { asOfDate: '2026-10-01', changeId: pO3.change!.id },
+        asMfa(o.admin),
+      ),
+    );
+    expect(skipC.items).toEqual([
+      expect.objectContaining({
+        changeId: pO3.change!.id,
+        outcome: 'skipped_conflict',
+        errorCode: 'HR_ALLOWANCE_SCHEDULED_CONFLICT',
+      }),
+    ]);
+
     // Scheduled deactivate with allowanceId paired with same-code non-'other' upsert without allowanceId
     // must reject with HR_ALLOWANCE_SCHEDULED_CONFLICT in both approval orders.
     const emp4 = await o.addEmployee('Le Van Mixed Conflict', '18000000');
@@ -1448,5 +1517,59 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       newPieceRate: '12000',
     });
     expect(money(simPiece.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('10000000');
+
+    // Case 6: part-time hourly employees also skip base-run reconciliation so actual workedHours
+    // (80h * 50,000 = 4,000,000) is preserved instead of inflated to full-time scheduled hours.
+    const oHourly = await setupOrg('hourly-base-run');
+    const addedHourly = await oHourly.exec<HrWritten>(oHourly.owner, 'hr.payroll.employee.add', {
+      legalEntityId: oHourly.legalEntityId,
+      displayName: 'Tran Hourly Worker',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        payBasis: 'hourly',
+        baseWage: '0',
+        hourlyRate: '50000',
+      },
+    });
+    const hourlyEmp = addedHourly.employeeId as string;
+    const hourlyJulyRun = await oHourly.exec<{ runId: string }>(oHourly.owner, 'hr.payroll.run.open', {
+      legalEntityId: oHourly.legalEntityId,
+      month: '2026-07',
+    });
+    const initialHourlySheet = await oHourly.query<HrRunSheet>(oHourly.owner, 'hr.payroll.run.sheet', {
+      runId: hourlyJulyRun.runId,
+    });
+    const hourlyLine = initialHourlySheet.lines.find((l) => l.employeeId === hourlyEmp)!;
+    await oHourly.exec(oHourly.owner, 'hr.payroll.line.inputs.set', {
+      lineId: hourlyLine.id,
+      inputs: { workedHours: '80' },
+    });
+    const hourlyJulySheet = await oHourly.query<HrRunSheet>(oHourly.owner, 'hr.payroll.run.sheet', {
+      runId: hourlyJulyRun.runId,
+    });
+    await oHourly.exec(
+      oHourly.admin,
+      'hr.payroll.run.approve',
+      { runId: hourlyJulyRun.runId, fingerprint: hourlyJulySheet.fingerprint, acceptFlags: true },
+      asMfa(oHourly.admin),
+    );
+    await oHourly.exec(oHourly.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oHourly.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '6000000',
+      employerBurdenIncluded: false,
+    });
+    const { participantId: rpHourly } = await oHourly.createFinalizedReview(hourlyEmp, true);
+    const simHourly = await oHourly.query<HrPerformanceCompSimulateResult>(oHourly.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: rpHourly,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newHourlyRate: '55000',
+    });
+    expect(money(simHourly.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('4000000');
   }, 180_000);
 });

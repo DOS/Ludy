@@ -990,7 +990,7 @@ async function runSimulationInternal(
   );
 
   const makeBeforeForTargetMonth = (termRow: typeof baseline, snap: HrJobPayChangeSnapshotFigure) =>
-    termRow.pay_basis === 'piece_rate' || afterTerms.payBasis === 'piece_rate'
+    termRow.pay_basis !== 'monthly' || afterTerms.payBasis !== 'monthly'
       ? undefined
       : (includeEmployerBurden: boolean) =>
           money(includeEmployerBurden ? snap.totalEmployerCost : snap.gross);

@@ -1733,6 +1733,17 @@ async function applyLifecycleChangeLocked(
 
   const hasPay = rowHasPayChange(change);
   const hasAllowances = rowHasAllowanceChanges(change);
+  if (hasAllowances) {
+    const parsedAllowances = parseStoredAllowanceChanges(change.allowance_changes);
+    await assertNoEarlierOverlappingScheduledUpsert(
+      ctx.trx,
+      ctx.orgId,
+      change.employee_id,
+      change.id,
+      effectiveOn,
+      parsedAllowances,
+    );
+  }
 
   if (hasAllowances) {
     const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
@@ -2369,6 +2380,49 @@ export const jobPayChangeCreate = defineCommand({
     return mapLifecycleChangeView(inserted);
   },
 });
+
+async function assertNoEarlierOverlappingScheduledUpsert(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  excludeChangeId: string,
+  effectiveOn: string,
+  items: readonly HrPerformanceCompAllowanceChange[],
+): Promise<void> {
+  const upserts = items.filter((i) => i.op === 'upsert' && i.code !== 'other');
+  if (upserts.length === 0) return;
+  const scheduledRows = await trx
+    .selectFrom('ludy_hr.employee_lifecycle_change')
+    .select(['id', 'effective_on', 'allowance_changes'])
+    .where('org_id', '=', orgId)
+    .where('employee_id', '=', employeeId)
+    .where('id', '!=', excludeChangeId)
+    .where('status', '=', 'scheduled')
+    .where('allowance_changes', 'is not', null)
+    .execute();
+  const itemBoundary = `${resolvePayrollEffectiveMonth(effectiveOn).payrollEffectiveMonth}-01`;
+  for (const row of scheduledRows) {
+    const parsedOther = zHrPerformanceCompAllowanceChangeList.safeParse(row.allowance_changes);
+    if (!parsedOther.success) continue;
+    const rowBoundary = `${resolvePayrollEffectiveMonth(iso(row.effective_on)).payrollEffectiveMonth}-01`;
+    for (const item of upserts) {
+      const itemEffFrom = item.effectiveFrom ?? itemBoundary;
+      const itemEffTo = item.effectiveTo ?? null;
+      for (const other of parsedOther.data) {
+        if (other.op !== 'upsert' || other.code !== item.code) continue;
+        const otherEffFrom = other.effectiveFrom ?? rowBoundary;
+        const otherEffTo = other.effectiveTo ?? null;
+        if (otherEffFrom < itemEffFrom && dateRangesOverlap(otherEffFrom, otherEffTo, itemEffFrom, itemEffTo)) {
+          throw new DomainError(
+            'HR_ALLOWANCE_SCHEDULED_CONFLICT',
+            409,
+            'Đã có yêu cầu thay đổi đã lên lịch khác tác động cùng khoản phụ cấp định kỳ này; hãy đợi áp dụng hoặc hủy yêu cầu trước',
+          );
+        }
+      }
+    }
+  }
+}
 
 async function assertNoConflictingScheduledAllowanceChanges(
   trx: Trx,
