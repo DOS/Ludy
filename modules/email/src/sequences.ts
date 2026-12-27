@@ -60,6 +60,7 @@ import {
 import {
   enforceMarketingGuardInTx,
   getContextEmailQuota,
+  progressWarmupIfDueInTx,
   readMarketingSetting,
   resolveOrgMarketingFrom,
   type CampaignRenderContextResult,
@@ -1641,14 +1642,15 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       return { action: 'deferred', reason: 'domain_unverified' };
     }
 
-    // 5. Org marketing guard (complaint/bounce pause) & daily cap.
+    // 5. Org marketing guard (complaint/bounce pause), shared warm-up progression, & daily cap.
     const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
     if (guard.paused) {
       await stopWith('paused');
       ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'paused_guard' });
       return { action: 'paused_guard' };
     }
-    if (guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap) {
+    const warmup = await progressWarmupIfDueInTx(ctx, ctx.now);
+    if (guard.status.metrics.sentToday >= warmup.effectiveDailyCap) {
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
         .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
