@@ -2302,8 +2302,8 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         ]),
         dyBundleWriter: {
           generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
-          extractMailboxNextStep: async (facts) => {
-            capturedFacts.push(facts as unknown as Record<string, unknown>);
+          extractMailboxNextStep: async (facts: unknown) => {
+            capturedFacts.push(facts as Record<string, unknown>);
             return {
               kind: 'proposal' as const,
               actorOrigin: 'ai' as const,

@@ -2704,6 +2704,47 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(mcProps.rows.find((r) => r.id === propB1.proposalId)?.status).toBe('pending');
     expect(mcProps.rows.find((r) => r.id === propA2.proposalId)?.visibility).toBe('shared_with_crm');
 
+    // Once a rep dismisses/approves Contact B's proposal on b1 (while the thread is still shared_with_crm),
+    // a later "Thanks" email from Contact B MUST NOT include b1 in priorInboundMessages (prevents resurrecting
+    // already-handled cards).
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: propB1.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c6',
+        messages: [
+          {
+            providerMessageId: 'cost-mc-b2',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Thanks!',
+            sentAt: isoAgo(10 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcB2Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-mc-b2'`,
+      [orgId],
+    );
+    const mcB2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB2Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(mcB2Ctx?.messageId).toBe(mcB2Row.rows[0]!.id);
+    expect(mcB2Ctx?.priorInboundMessages).toEqual([]);
+
     // Marking a1 private_to_rep MUST also privatize a2's derived proposal (never leave a1-derived text shared)
     // and attempting to re-share a2 while a1 is still private MUST keep a2's proposal private_to_rep.
     await api.execute(
@@ -2749,45 +2790,6 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       [orgId, commitDerivedFromPriv.proposalId],
     );
     expect(commitPrivRow.rows[0]?.visibility).toBe('private_to_rep');
-
-    // Once a rep dismisses/approves Contact B's proposal on b1, a later "Thanks" email from Contact B
-    // MUST NOT include b1 in priorInboundMessages (prevents resurrecting already-handled cards).
-    await api.execute(
-      'crm.rep_mailbox.proposal_dismiss',
-      { proposalId: propB1.proposalId! },
-      { actor: asUser(rep), orgId },
-    );
-    await worker.execute(
-      'crm.rep_mailbox.ingest_batch',
-      {
-        connectionId: conn.id,
-        nextSyncCursor: 'cost-c6',
-        messages: [
-          {
-            providerMessageId: 'cost-mc-b2',
-            threadId: 'th-multi-contact',
-            direction: 'inbound',
-            fromEmail: contactBEmail,
-            toEmails: [repEmail],
-            subject: 'Re: Chung chuoi 2 lien he',
-            bodyHtml: null,
-            bodyText: 'Thanks!',
-            sentAt: isoAgo(10 * 60_000),
-          },
-        ],
-      },
-      { actor: systemActor, orgId },
-    );
-    const mcB2Row = await adminPool.query<{ id: string }>(
-      `SELECT id FROM ludy_crm.rep_mailbox_message
-        WHERE org_id = $1 AND provider_message_id = 'cost-mc-b2'`,
-      [orgId],
-    );
-    const mcB2Ctx = await worker.query<{
-      messageId: string;
-      priorInboundMessages: Array<{ id: string }>;
-    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB2Row.rows[0]!.id }, { actor: systemActor, orgId });
-    expect(mcB2Ctx?.priorInboundMessages).toEqual([]);
 
     // Burst decision watermark regression (A1 + A2 -> card on A2 decided -> A3 arrives):
     // A1 MUST also be excluded from A3's priorInboundMessages because A2's decided proposal already covered A1..A2.
@@ -2882,7 +2884,93 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       messageId: string;
       priorInboundMessages: Array<{ id: string }>;
     } | null>('crm.rep_mailbox.extract_context', { messageId: wmA3Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(wmA3Ctx?.messageId).toBe(wmA3Row.rows[0]!.id);
     expect(wmA3Ctx?.priorInboundMessages).toEqual([]);
+
+    // Split-thread outbound reply regression: when an outbound reply lands on a different threadId while
+    // referencing cost-split-1 via reply_to_provider_message_id, a later inbound on the original thread MUST NOT
+    // re-surface cost-split-1 in priorInboundMessages.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c9',
+        messages: [
+          {
+            providerMessageId: 'cost-split-1',
+            threadId: 'th-split-prior',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi lich hop tuan sau',
+            bodyHtml: null,
+            bodyText: 'Chot lich hop thu Ba tuan sau giup chi nhe.',
+            sentAt: isoAgo(40 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const split1Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-split-1'`,
+      [orgId],
+    );
+    const splitReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId: contactBId,
+        replyToMessageId: split1Row.rows[0]!.id,
+        toEmail: contactBEmail,
+        subject: 'Re: Hoi lich hop tuan sau',
+        bodyText: 'Da chot lich thu Ba 10h sang a.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: splitReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: splitReply.id,
+        deliveryStatus: 'sent',
+        providerMessageId: 'gm-split-reply-1',
+        threadId: 'th-split-other',
+      },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c10',
+        messages: [
+          {
+            providerMessageId: 'cost-split-2',
+            threadId: 'th-split-prior',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi lich hop tuan sau',
+            bodyHtml: null,
+            bodyText: 'Cam on em!',
+            sentAt: new Date(Date.now() + 5_000).toISOString(),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const split2Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-split-2'`,
+      [orgId],
+    );
+    const split2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: split2Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(split2Ctx?.messageId).toBe(split2Row.rows[0]!.id);
+    expect(split2Ctx?.priorInboundMessages).toEqual([]);
     expect(contactBId).toBeTruthy();
   });
 });

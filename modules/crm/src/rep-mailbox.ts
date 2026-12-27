@@ -3211,6 +3211,17 @@ export const repMailboxExtractContext = defineQuery({
            AND (prev.sent_at < cur.sent_at OR (prev.sent_at = cur.sent_at AND prev.id < cur.id))
            AND NOT EXISTS (
              SELECT 1
+               FROM ludy_crm.rep_mailbox_message o
+              WHERE o.org_id = prev.org_id
+                AND o.member_id = prev.member_id
+                AND o.reply_to_provider_message_id = prev.provider_message_id
+                AND o.direction = 'outbound'
+                AND o.delivery_status IN ('sent', 'synced')
+                AND o.sent_at >= prev.sent_at
+                AND (o.contact_id = prev.contact_id OR prev.from_email = ANY(o.to_emails))
+           )
+           AND NOT EXISTS (
+             SELECT 1
                FROM ludy_crm.rep_mailbox_proposal dp
                JOIN ludy_crm.rep_mailbox_message handled_m
                  ON handled_m.org_id = dp.org_id

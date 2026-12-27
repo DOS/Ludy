@@ -1583,7 +1583,8 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     // When an initial lookback window returns zero messages, advance to a safe baseline timestamp so future
     // ticks run incremental sync rather than repeating initial desc mode (#13216).
     const timestampAdvanced = Boolean(latestCursor && (!startIso || latestCursor > startIso));
-    const emptyInitialCursor = !isIncremental && !latestCursor ? new Date(syncStartedAtMs - 60_000).toISOString() : null;
+    // 15-minute overlap buffer absorbs Graph search/indexing lag on empty initial windows (#13216).
+    const emptyInitialCursor = !isIncremental && !latestCursor ? new Date(syncStartedAtMs - 15 * 60_000).toISOString() : null;
     const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor ?? emptyInitialCursor);
     return { messages: out, nextCursor };
   }
