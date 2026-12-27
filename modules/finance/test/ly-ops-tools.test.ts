@@ -432,6 +432,62 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
     });
   });
 
+  it('returns null status in ly_budget_variance for incomplete revenue and cogs lines', async () => {
+    const runner: LyFinanceQueryRunner = {
+      async query<O>(): Promise<O> {
+        return {
+          legalEntityId: LEGAL_ENTITY_ID,
+          period: '2026-Q1',
+          granularity: 'quarter',
+          periodState: 'closed',
+          fromDate: '2026-01-01',
+          toDate: '2026-03-31',
+          regime: 'tt133',
+          currency: 'VND',
+          summary: {
+            revenue: {
+              category: 'revenue_target',
+              status: 'ok',
+              monthsWithManual: 1,
+              monthsInPeriod: 3,
+            },
+            cogs: {
+              category: 'cogs_target',
+              status: 'ok',
+              monthsWithManual: 0,
+              monthsInPeriod: 3,
+            },
+            opexTotal: {
+              budget: '30000000',
+              actual: '20000000',
+              variance: '10000000',
+              percentUsed: '66.7',
+              status: 'ok',
+            },
+          },
+          opexCategories: [{ category: 'rent', coveredMonths: 3, monthsInPeriod: 3 }],
+          alerts: [],
+        } as O;
+      },
+    };
+
+    const result = await executeLyFinanceTool(
+      runner,
+      'ly_budget_variance',
+      { period: '2026-Q1' },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID },
+    );
+
+    expect(result.maskedPayload).toMatchObject({
+      opexCoverageComplete: true,
+      summary: {
+        revenue: { status: null },
+        cogs: { status: null },
+        opexTotal: { status: 'ok' },
+      },
+    });
+  });
+
   it('returns PII-safe open/overdue TK 141 advances and flagged pending claims for ly_employee_advances', async () => {
     const calls: Array<{ name: string; input: unknown; orgId: string; userId: string }> = [];
     const runner: LyFinanceQueryRunner = {

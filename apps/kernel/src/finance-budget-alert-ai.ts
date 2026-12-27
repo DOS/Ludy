@@ -51,6 +51,7 @@ export function budgetAlertFacts(budgets: FinanceExpenseBudgets, language: 'vi' 
         status: row.status,
         percentUsed: row.percentUsed,
         remaining: row.remaining,
+        ...(row.warningPct !== undefined ? { warningPct: row.warningPct } : {}),
       })),
   };
 }
