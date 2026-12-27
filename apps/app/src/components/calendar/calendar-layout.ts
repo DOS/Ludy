@@ -361,9 +361,61 @@ export interface MinuteBand {
   readonly end: number;
 }
 
+function localWallTimeUtcMs(ymd: string, minuteOfDay: number, timeZone: string): number {
+  if (minuteOfDay <= 0) return localMidnightUtcMs(ymd, timeZone);
+  if (minuteOfDay >= 1440) return localMidnightUtcMs(addDaysYmd(ymd, 1), timeZone);
+  const parts = parseYmd(ymd);
+  if (!parts) return Date.now();
+  const hour = Math.floor(minuteOfDay / 60);
+  const minute = minuteOfDay % 60;
+  const baseUtc = Date.UTC(parts.year, parts.month - 1, parts.day, hour, minute, 0);
+  let guess = baseUtc;
+  for (let i = 0; i < 2; i += 1) {
+    const zp = zonedPartsOf(new Date(guess), timeZone);
+    const zonedAsUtc = Date.UTC(zp.year, zp.month - 1, zp.day, zp.hour, zp.minute, 0);
+    guess += baseUtc - zonedAsUtc;
+  }
+  return guess;
+}
+
+function projectWorkWindowToDisplayDay(
+  wStartMs: number,
+  wEndMs: number,
+  dayStart: number,
+  dayEnd: number,
+  displayTimeZone: string,
+): MinuteBand | null {
+  if (wStartMs >= dayEnd || wEndMs <= dayStart) return null;
+  const clampedStart = Math.max(dayStart, wStartMs);
+  const clampedEnd = Math.min(dayEnd, wEndMs);
+  let startMin: number;
+  if (clampedStart <= dayStart) {
+    startMin = 0;
+  } else {
+    const sParts = zonedPartsOf(new Date(clampedStart), displayTimeZone);
+    startMin = Math.max(0, Math.min(1439, sParts.hour * 60 + sParts.minute));
+  }
+  let endMin: number;
+  if (clampedEnd >= dayEnd) {
+    endMin = 1440;
+  } else {
+    const eParts = zonedPartsOf(new Date(clampedEnd), displayTimeZone);
+    const clockEnd = eParts.hour * 60 + eParts.minute;
+    const resolvedEnd =
+      clockEnd > startMin
+        ? clockEnd
+        : clockEnd === 0
+          ? 1440
+          : startMin + Math.round((clampedEnd - clampedStart) / 60_000);
+    endMin = Math.max(0, Math.min(1440, resolvedEnd));
+  }
+  return endMin > startMin ? { start: startMin, end: endMin } : null;
+}
+
 /**
  * Computes non-working minute bands [0..1440] on `dayYmd` in `displayTimeZone`, preserving multiple shifts
- * per day (e.g. 08:00-12:00 and 13:00-17:00 so lunch break stays shaded) and converting from `workingHours.timeZone`.
+ * per day (e.g. 08:00-12:00 and 13:00-17:00 so lunch break stays shaded) and converting from `workingHours.timeZone`
+ * using local clock minutes so shading stays aligned with grid hour rows across DST transitions.
  */
 export function nonWorkingBandsForDay(
   workingHours: { readonly timeZone: string; readonly windows: ReadonlyArray<{ readonly weekday: number; readonly start: number; readonly end: number }> },
@@ -373,26 +425,18 @@ export function nonWorkingBandsForDay(
 ): MinuteBand[] {
   const workTz = workingHours.timeZone || displayTimeZone;
   const { startMs: dayStart, endMs: dayEnd } = dayBoundsUtcMs(dayYmd, displayTimeZone);
-  const daySpanMs = Math.max(60_000, dayEnd - dayStart);
 
   // Check yesterday, today, and tomorrow in workingHours.timeZone so timezone offsets crossing midnight are exact.
   const candidateYmds = [addDaysYmd(dayYmd, -1), dayYmd, addDaysYmd(dayYmd, 1)];
   const workIntervals: MinuteBand[] = [];
   for (const srcYmd of candidateYmds) {
     const weekday = isoWeekdayOfYmd(srcYmd);
-    const srcMidnight = localMidnightUtcMs(srcYmd, workTz);
     for (const w of workingHours.windows) {
       if (w.weekday !== weekday || w.end <= w.start) continue;
-      const wStartMs = srcMidnight + w.start * 60_000;
-      const wEndMs = srcMidnight + w.end * 60_000;
-      if (wStartMs >= dayEnd || wEndMs <= dayStart) continue;
-      const clampedStart = Math.max(dayStart, wStartMs);
-      const clampedEnd = Math.min(dayEnd, wEndMs);
-      const startMin = Math.max(0, Math.min(1440, Math.round(((clampedStart - dayStart) / daySpanMs) * 1440)));
-      const endMin = Math.max(0, Math.min(1440, Math.round(((clampedEnd - dayStart) / daySpanMs) * 1440)));
-      if (endMin > startMin) {
-        workIntervals.push({ start: startMin, end: endMin });
-      }
+      const wStartMs = localWallTimeUtcMs(srcYmd, w.start, workTz);
+      const wEndMs = localWallTimeUtcMs(srcYmd, w.end, workTz);
+      const band = projectWorkWindowToDisplayDay(wStartMs, wEndMs, dayStart, dayEnd, displayTimeZone);
+      if (band) workIntervals.push(band);
     }
   }
 
@@ -402,19 +446,12 @@ export function nonWorkingBandsForDay(
     const templateWeekday = workingHours.windows.some((w) => w.weekday === 1 && w.end > w.start)
       ? 1
       : workingHours.windows.reduce((min, w) => (w.end > w.start ? Math.min(min, w.weekday) : min), 7);
-    const srcMidnight = localMidnightUtcMs(dayYmd, workTz);
     for (const w of workingHours.windows) {
       if (w.weekday !== templateWeekday || w.end <= w.start) continue;
-      const wStartMs = srcMidnight + w.start * 60_000;
-      const wEndMs = srcMidnight + w.end * 60_000;
-      if (wStartMs >= dayEnd || wEndMs <= dayStart) continue;
-      const clampedStart = Math.max(dayStart, wStartMs);
-      const clampedEnd = Math.min(dayEnd, wEndMs);
-      const startMin = Math.max(0, Math.min(1440, Math.round(((clampedStart - dayStart) / daySpanMs) * 1440)));
-      const endMin = Math.max(0, Math.min(1440, Math.round(((clampedEnd - dayStart) / daySpanMs) * 1440)));
-      if (endMin > startMin) {
-        workIntervals.push({ start: startMin, end: endMin });
-      }
+      const wStartMs = localWallTimeUtcMs(dayYmd, w.start, workTz);
+      const wEndMs = localWallTimeUtcMs(dayYmd, w.end, workTz);
+      const band = projectWorkWindowToDisplayDay(wStartMs, wEndMs, dayStart, dayEnd, displayTimeZone);
+      if (band) workIntervals.push(band);
     }
   }
 
@@ -500,7 +537,9 @@ export function packDayOverlaps(
           : clockEnd === 0
             ? 1440
             : startMinute + Math.round((clampedEnd - clampedStart) / 60_000);
-      endMinute = Math.max(startMinute + 20, Math.min(1440, resolvedEnd));
+      // Reserve at least 30 visual minutes (matching the 22px min card height + 2px gap at 48px/hr)
+      // so back-to-back short events (e.g. 15-20m) pack side-by-side instead of overlapping visually.
+      endMinute = Math.min(1440, Math.max(startMinute + 30, resolvedEnd));
     }
     raw.push({ item, startMinute, endMinute });
   }

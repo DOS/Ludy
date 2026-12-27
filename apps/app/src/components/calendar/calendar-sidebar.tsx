@@ -109,7 +109,7 @@ export function CalendarSidebar({
       >
         <Checkbox
           checked={checked}
-          disabled={unavailable}
+          disabled={unavailable && !checked}
           data-testid={`calendar-layer-checkbox-${layerId}`}
           onCheckedChange={(next) => onToggleLayer(layerId, Boolean(next))}
           aria-label={t(`layers.${layerId}`)}

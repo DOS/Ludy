@@ -156,13 +156,13 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_notes.todo WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.department WHERE org_id = $1', [orgA]);
-    await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
-    await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
   });
 
   afterAll(async () => {

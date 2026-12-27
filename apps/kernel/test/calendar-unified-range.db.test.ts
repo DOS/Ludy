@@ -158,6 +158,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_notes.todo WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_link WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
@@ -165,8 +167,6 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_hr.org_holiday_override WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.department WHERE org_id = $1', [orgA]);
-    await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
-    await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgA]);
   });
 
@@ -417,10 +417,10 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     const ivStart = new Date(Date.now() + 4 * 3_600_000);
     const ivEnd = new Date(Date.now() + 5 * 3_600_000);
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, title, created_by)
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, title, created_by, cancelled_at)
        VALUES
-         ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Raw Interview Block', $3),
-         ($1, $6, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'cancelled', 'Cancelled Interview Block', $3)`,
+         ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Raw Interview Block', $3, NULL),
+         ($1, $6, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'cancelled', 'Cancelled Interview Block', $3, NOW())`,
       [orgA, ivEvId, users.owner, ivStart, ivEnd, cancelledIvEvId],
     );
     await sqlAdmin(

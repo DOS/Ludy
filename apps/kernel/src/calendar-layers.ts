@@ -273,7 +273,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
     // Record every synced agenda row's key & interval (including declined and write-back echoes) so raw
     // external busy blocks covered by synced agenda data are suppressed while uncovered busy blocks remain visible.
     // All-day agenda rows store UTC date-only midnights, whereas provider FreeBusy busy blocks span local midnights
-    // in the calendar's own time zone (falling back to the viewer's timeZone when stored as 'UTC').
+    // in the calendar's own time zone (including genuine 'UTC' calendars, falling back to input.timeZone only if invalid).
     for (const row of agendaRows) {
       coveredAgendaKeys.push(`${row.connection_id}:${row.external_id}`);
       let startMs: number;
@@ -281,7 +281,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
       if (row.all_day) {
         const startYmd = new Date(row.starts_at).toISOString().slice(0, 10);
         const endYmd = new Date(row.ends_at).toISOString().slice(0, 10);
-        const zone = row.time_zone && row.time_zone !== 'UTC' && isTimeZone(row.time_zone) ? row.time_zone : input.timeZone;
+        const zone = row.time_zone && isTimeZone(row.time_zone) ? row.time_zone : input.timeZone;
         const bounds = localAllDayBounds(zone, startYmd, endYmd);
         startMs = Date.parse(bounds.startsAt);
         endMs = Date.parse(bounds.endsAt);

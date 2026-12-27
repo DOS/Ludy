@@ -25,7 +25,9 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CalendarEventPopover } from '../components/calendar/calendar-event-popover.tsx';
 import { CalendarGrid } from '../components/calendar/calendar-grid.tsx';
 import {
+  addDaysYmd,
   indexItemsByDay,
+  localMidnightUtcMs,
   parseYmd,
   readCalendarLayerPrefs,
   shiftAnchorDate,
@@ -93,7 +95,26 @@ export function CalendarPage() {
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
   const timeZone = useMemo(() => browserTimeZone(), []);
-  const todayYmd = useMemo(() => todayLocalYmd(timeZone), [timeZone]);
+  const [todayYmd, setTodayYmd] = useState(() => todayLocalYmd(timeZone));
+
+  // Keep "today" fresh if the tab stays open past local midnight or returns from sleep.
+  useEffect(() => {
+    const syncToday = () => {
+      const next = todayLocalYmd(timeZone);
+      setTodayYmd((prev) => (prev === next ? prev : next));
+    };
+    const nextMidnightMs = localMidnightUtcMs(addDaysYmd(todayYmd, 1), timeZone);
+    const delayMs = Math.max(1_000, Math.min(nextMidnightMs - Date.now() + 1_000, 86_400_000));
+    const timer = window.setTimeout(syncToday, delayMs);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [timeZone, todayYmd]);
 
   const view: CalendarViewMode =
     rawSearch.view === 'day' || rawSearch.view === 'week' || rawSearch.view === 'month'

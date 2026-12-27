@@ -248,6 +248,31 @@ describe('calendar-layout pure helpers (#13243)', () => {
     const makeupSaturday = nonWorkingBandsForDay(DEFAULT_WORKING_HOURS, '2026-06-13', 'Asia/Ho_Chi_Minh', true);
     expect(makeupSaturday).not.toEqual([{ start: 0, end: 1440 }]);
     expect(makeupSaturday.length).toBeGreaterThanOrEqual(2);
+
+    // DST spring-forward day (23h): working-hours shading stays aligned to local clock hours (08:00-17:00)
+    const dstWorking = {
+      timeZone: 'America/New_York',
+      windows: [{ weekday: 7, start: 480, end: 1020 }],
+    };
+    expect(nonWorkingBandsForDay(dstWorking, '2027-03-14', 'America/New_York')).toEqual([
+      { start: 0, end: 480 },
+      { start: 1020, end: 1440 },
+    ]);
+
+    // Back-to-back 20-minute events pack side-by-side to respect the 22px (30-min) minimum card height
+    const shortA = makeItem({
+      id: 'ev:short-a',
+      startsAt: '2026-06-10T02:00:00.000Z', // 09:00 VN
+      endsAt: '2026-06-10T02:20:00.000Z', // 09:20 VN
+    });
+    const shortB = makeItem({
+      id: 'ev:short-b',
+      startsAt: '2026-06-10T02:20:00.000Z', // 09:20 VN
+      endsAt: '2026-06-10T02:40:00.000Z', // 09:40 VN
+    });
+    const shortPacked = packDayOverlaps([shortA, shortB], '2026-06-10', 'Asia/Ho_Chi_Minh');
+    expect(shortPacked.find((p) => p.item.id === 'ev:short-a')).toMatchObject({ column: 0, columns: 2 });
+    expect(shortPacked.find((p) => p.item.id === 'ev:short-b')).toMatchObject({ column: 1, columns: 2 });
   });
 
   it('persists per-user/org layer selections with UC-1 defaults', () => {
