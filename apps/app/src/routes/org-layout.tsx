@@ -202,6 +202,21 @@ export function OrgLayout() {
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
   const hrMemberHere = managerHere || roleHere === 'member';
+  const orgMatchesSlug =
+    Boolean(org && org.slug === slug) &&
+    (orgDetail.data === undefined || orgDetail.data.slug === slug);
+  // Allow zero-CLS synchronous hydration for the URL slug only while me.get is pending and
+  // orgDetail does not belong to another org; fail closed once me.get settles (success or error)
+  // if the user is not verified as a member of this slug.
+  const verifiedRailOrgKey =
+    orgDetail.data !== undefined && orgDetail.data.slug !== slug
+      ? null
+      : me.isPending
+        ? slug
+        : orgMatchesSlug
+          ? slug
+          : null;
+  const canManageOrgApps = orgMatchesSlug && managerHere;
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
   const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg };
   // Items left out of the menu and the palette for a member/viewer who cannot use them (#3225): the AI budgets are for owners and admins, and the AI connections
@@ -1055,14 +1070,18 @@ export function OrgLayout() {
         <AppRail
           variant="desktop"
           slug={slug}
+          prefOrgKey={verifiedRailOrgKey}
           apps={apps}
           pinnedItems={pinnedNavItems}
+          pinnedPaths={pinnedPathSet}
           currentAppId={screenApp ?? null}
           badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
+          onTogglePin={pinScope ? handleTogglePin : undefined}
           onUnpinItem={pinScope ? handleUnpinItem : undefined}
           onReorderPin={pinScope ? handleReorderPin : undefined}
           canUseVy={canUseVy}
+          canManageOrgApps={canManageOrgApps}
           gmName={gmName}
           unreadNotices={workUnread}
           orgs={me.data?.orgs ?? []}
@@ -1093,13 +1112,17 @@ export function OrgLayout() {
               <AppRail
                 variant="drawer"
                 slug={slug}
+                prefOrgKey={verifiedRailOrgKey}
                 apps={apps}
                 pinnedItems={pinnedNavItems}
+                pinnedPaths={pinnedPathSet}
                 currentAppId={screenApp ?? null}
                 badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 onNavigate={() => setMenuOpen(false)}
+                onTogglePin={pinScope ? handleTogglePin : undefined}
                 canUseVy={canUseVy}
+                canManageOrgApps={canManageOrgApps}
                 gmName={gmName}
               />
               {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}

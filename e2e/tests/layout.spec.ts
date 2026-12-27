@@ -186,11 +186,70 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toBeVisible();
   await page.keyboard.press('Escape');
 
+  // Navigation & Shell v2 Slice 3 (#13302): Workplace categorized launcher & personal AppRail pin/unpin.
+  const workplaceTrigger = appRail.getByTestId('rail-workplace-trigger');
+  await expect(workplaceTrigger).toBeVisible();
+  await workplaceTrigger.click();
+  const workplacePopover = page.getByTestId('workplace-launcher-popover');
+  await expect(workplacePopover).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-collaboration')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-growth')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-operations')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-intelligence')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-manage-apps-link')).toBeVisible();
+
+  // Instant Vietnamese diacritic-insensitive search inside Workplace launcher.
+  const workplaceSearch = workplacePopover.getByTestId('workplace-search-input');
+  await workplaceSearch.fill('tai chinh');
+  await expect(workplacePopover.getByTestId('workplace-app-card-finance')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-app-card-crm')).toHaveCount(0);
+
+  // Unpin Finance from AppRail, persist across reload with stable rail geometry, and show transient active slot on visit.
+  const financePinToggle = workplacePopover.getByTestId('workplace-pin-toggle-finance');
+  await expect(financePinToggle).toHaveAttribute('aria-pressed', 'true');
+  await financePinToggle.click();
+  await expect(financePinToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(appRail.getByTestId('rail-app-link-finance')).toHaveCount(0);
+
+  // Launch unpinned Finance directly from Workplace -> closes popover and renders transient active slot above Workplace.
+  await workplacePopover.getByTestId('workplace-app-launch-finance').click();
+  await expect(workplacePopover).toBeHidden();
+  await expect(page).toHaveURL(/\/accounting$/);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toBeVisible();
+
+  // Full page reload keeps Finance unpinned with transient active slot preserved synchronously.
+  await page.reload();
+  await expect(appRail.getByTestId('rail-app-link-finance')).toHaveCount(0);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toBeVisible();
+
+  // Leaving Finance to Vy removes the transient slot cleanly.
+  await appRail.getByTestId('rail-vy-link').click();
+  await expect(page).toHaveURL(/\/vy$/);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toHaveCount(0);
+
+  // Reset default from Workplace restores Finance to AppRail.
+  await workplaceTrigger.click();
+  await expect(workplacePopover).toBeVisible();
+  await workplacePopover.getByTestId('workplace-reset-default').click();
+  await expect(appRail.getByTestId('rail-app-link-finance')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(workplacePopover).toBeHidden();
+  await expect(workplaceTrigger).toBeFocused();
+
+  // Re-unpin one app right before logout so we verify clearShellChromeCache wipes ludy-app-rail-hidden:* on sign-out.
+  await workplaceTrigger.click();
+  await workplacePopover.getByTestId('workplace-pin-toggle-finance').click();
+  await page.keyboard.press('Escape');
+
   // Back to the home screen: some linked screens have their own layout without this sidebar.
   await page.goto('/');
   await account.click();
   await appRail.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
+  const remainingHiddenKeys = await page.evaluate(() =>
+    Object.keys(window.localStorage).filter((k) => k.startsWith('ludy-app-rail-hidden:')),
+  );
+  expect(remainingHiddenKeys).toEqual([]);
 });
 
 
@@ -279,5 +338,30 @@ test.describe('at phone width', () => {
     await open.click();
     await page.mouse.click(350, 400);
     await expect(drawer).toBeHidden();
+
+    // Mobile Workplace Sheet (#13302): opens from NavDrawer rail-workplace-trigger with >= 44px targets and zero horizontal overflow.
+    await open.click();
+    await expect(drawer).toBeVisible();
+    const mobileWorkplaceTrigger = drawer.getByTestId('rail-workplace-trigger');
+    await expect(mobileWorkplaceTrigger).toBeVisible();
+    expect((await mobileWorkplaceTrigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await mobileWorkplaceTrigger.click();
+    const workplaceSheet = page.getByTestId('workplace-launcher-sheet');
+    await expect(workplaceSheet).toBeVisible();
+    for (const control of [
+      workplaceSheet.getByTestId('workplace-sheet-close'),
+      workplaceSheet.getByTestId('workplace-search-input'),
+      workplaceSheet.getByTestId('workplace-pin-toggle-finance'),
+    ]) {
+      expect((await control.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    );
+    expect(mobileOverflow).toBe(true);
+    await workplaceSheet.getByTestId('workplace-app-launch-finance').click();
+    await expect(workplaceSheet).toBeHidden();
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(/\/accounting$/);
   });
 });
