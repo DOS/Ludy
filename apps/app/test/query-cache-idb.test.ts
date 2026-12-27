@@ -66,7 +66,14 @@ function makeAuthStorage(userId: string | null): MemoryStorage {
 
 // Lightweight spec-compatible in-memory IDBFactory using structuredClone so every record
 // is verified to survive real IndexedDB Structured Clone semantics.
-function createFakeIndexedDB(options: { hangOpen?: boolean; throwOnOpen?: boolean; openDelayMs?: number } = {}) {
+function createFakeIndexedDB(
+  options: {
+    hangOpen?: boolean;
+    throwOnOpen?: boolean;
+    openDelayMs?: number;
+    abortClearTransaction?: boolean;
+  } = {},
+) {
   const records = new Map<string, PersistedQueryEntry>();
   const putLog: string[] = [];
   const storeNames = new Set<string>();
@@ -141,18 +148,31 @@ function createFakeIndexedDB(options: { hangOpen?: boolean; throwOnOpen?: boolea
       storeNames.add(name);
       return makeStore();
     },
-    transaction: (_storeName: string, _mode?: IDBTransactionMode) => {
+    transaction: (_storeName: string, mode?: IDBTransactionMode) => {
       const tx = {
         error: null as DOMException | null,
         oncomplete: null as ((ev: Event) => void) | null,
         onabort: null as ((ev: Event) => void) | null,
         onerror: null as ((ev: Event) => void) | null,
-        objectStore: () => makeStore(),
+        objectStore: () => {
+          const baseStore = makeStore();
+          if (!options.abortClearTransaction || mode !== 'readwrite') return baseStore;
+          return {
+            ...baseStore,
+            clear: () => makeRequest(() => undefined),
+            delete: () => makeRequest(() => undefined),
+          } as unknown as IDBObjectStore;
+        },
       } as unknown as IDBTransaction;
-      // Fire oncomplete after microtasks queued by requests inside this transaction finish.
+      // Fire oncomplete (or onabort when simulating an aborted clear transaction) after microtasks finish.
       queueMicrotask(() => {
         queueMicrotask(() => {
-          tx.oncomplete?.({ target: tx } as unknown as Event);
+          if (options.abortClearTransaction && mode === 'readwrite') {
+            (tx as unknown as { error: Error }).error = new Error('QuotaExceededError: transaction aborted');
+            tx.onabort?.({ target: tx } as unknown as Event);
+          } else {
+            tx.oncomplete?.({ target: tx } as unknown as Event);
+          }
         });
       });
       return tx;
@@ -819,13 +839,16 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(swept).toBe(1);
     expect(fakeIdb.records.has(`${fpRace}:org-old:v1:today`)).toBe(false);
 
+    // Simulate kernel user_account.id ('kernel-user-uuid') differing from auth provider subject ('user-race'):
+    // purgeOtherUsersQueryCache must preserve records keyed by the auth session fingerprint (#13280).
     const purged = await purgeOtherUsersQueryCache({
-      keepUserId: 'user-race',
+      keepUserFingerprint: readAuthSessionFingerprint({ storage, isIsolated: () => false, pathname: () => '/acme/vy' }),
       deps: { indexedDB: fakeIdb.factory, isIsolated: () => false, pathname: () => '/acme/vy' },
     });
     expect(purged).toBe(1);
     expect(fakeIdb.records.has(`${fpOther}:org-x:v1:today`)).toBe(false);
-    // Active user's own entries remain intact.
+    expect(fingerprintCacheUserId('kernel-user-uuid')).not.toBe(fpRace);
+    // Active auth user's own entries remain intact.
     expect(Array.from(fakeIdb.records.values()).every((r) => r.userFingerprint === fpRace)).toBe(true);
     stop();
   });
@@ -1054,5 +1077,30 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(nextQc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
     expect(nextTabIdb.records.size).toBe(0);
     expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).toBeNull();
+
+    // If the IndexedDB clear transaction aborts, keep the durable pending-wipe marker so next boot retries (#13280).
+    resetQueryCacheRuntimeForTest();
+    const abortingIdb = createFakeIndexedDB({ abortClearTransaction: true });
+    abortingIdb.records.set(`${fp}:org-1:v${QUERY_CACHE_VERSION}:events`, {
+      id: `${fp}:org-1:v${QUERY_CACHE_VERSION}:events`,
+      scopeKey: `${fp}:org-1`,
+      userFingerprint: fp,
+      orgScope: 'org-1',
+      version: QUERY_CACHE_VERSION,
+      queryHash: 'events',
+      queryKey: ['coworker-chat', 'events', 'org-1', 'gm', 'th-1'],
+      data: { events: [{ type: 'agent.message', text: 'must-retry-wipe' }] },
+      dataUpdatedAt: now,
+      persistedAt: now,
+      lastAccessedAt: now,
+      approxBytes: 90,
+    });
+    await wipeQueryCache({
+      reason: 'logout',
+      queryClient: nextQc,
+      deps: { indexedDB: abortingIdb.factory, createChannel: null, storage, now: () => now },
+    });
+    expect(abortingIdb.records.size).toBe(1);
+    expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).not.toBeNull();
   });
 });

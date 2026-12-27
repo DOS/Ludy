@@ -1844,4 +1844,231 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(textContentOf(container)).toContain('Tra loi 2 tu may chu');
     expect(textContentOf(container)).toContain('Tra loi 3 live');
   });
+
+  it('restores missed earlier history when user presses Stop or stream fails after first event during initial revalidation (#13280)', async () => {
+    const eventsKey = ['coworker-chat', 'events', ORG_ID, 'gm', THREAD_GM_ID] as const;
+    const seedStaleSnapshot = async () => {
+      apiState.queryClient.clear();
+      apiState.queryClient.setQueryData(eventsKey, {
+        events: [
+          { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+          { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
+        ],
+        nextCursor: null,
+      });
+      await apiState.queryClient.invalidateQueries({ queryKey: eventsKey, exact: true, refetchType: 'none' });
+    };
+
+    // Case A: Pressing Stop during a turn sent while initial revalidation is in flight.
+    await seedStaleSnapshot();
+    const stopServerHistory: Array<Record<string, unknown>> = [
+      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
+      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 sau Stop' },
+    ];
+    let stopEventsCalls = 0;
+    let releaseStopStream!: () => void;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-rec',
+                title: 'Stop recovery test',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        stopEventsCalls += 1;
+        if (stopEventsCalls === 1) {
+          await new Promise<void>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const timer = setTimeout(resolve, 5_000);
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return new Response(JSON.stringify({ events: [...stopServerHistory], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode('event: session.status_running\ndata: {"type":"session.status_running","sessionId":"sess-rec","runId":"run-stop"}\n\n'),
+            );
+            controller.enqueue(
+              encoder.encode('event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-rec","messageId":"m-part","delta":"Dang tra loi..."}\n\n'),
+            );
+            releaseStopStream = () => {
+              try {
+                controller.close();
+              } catch {
+                // Already closed.
+              }
+            };
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/interrupt`) && method === 'POST') {
+        releaseStopStream?.();
+        return new Response(JSON.stringify({ sessionId: 'sess-rec', interrupted: true, runId: 'run-stop' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => textContentOf(container).includes('Tra loi 1 cu') && stopEventsCalls === 1, 'cached turn 1 shown while reval pending');
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Hoi roi bam Stop');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupt')), 'interrupt button visible');
+    await act(async () => {
+      clickNode(findByTestId(container, 'coworker-chat-interrupt')!);
+    });
+    await waitUntil(
+      () => stopEventsCalls >= 2 && textContentOf(container).includes('Tra loi 2 sau Stop'),
+      'Stop triggered post-interrupt resync and restored missed turn 2',
+    );
+
+    // Case B: Mid-stream connection failure after the first SSE event while initial revalidation was in flight.
+    await act(async () => {
+      root.render(<div />);
+    });
+    await seedStaleSnapshot();
+    const errorServerHistory: Array<Record<string, unknown>> = [
+      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u1', role: 'user', text: 'Luot 1 cu' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 cu' },
+      { type: 'user.message', sessionId: 'sess-rec', messageId: 'm-u2', role: 'user', text: 'Luot 2 sau loi' },
+      { type: 'agent.message', sessionId: 'sess-rec', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 sau loi mang' },
+    ];
+    let errEventsCalls = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-rec',
+                title: 'Mid-stream error recovery test',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        errEventsCalls += 1;
+        if (errEventsCalls === 1) {
+          await new Promise<void>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const timer = setTimeout(resolve, 5_000);
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return new Response(JSON.stringify({ events: [...errorServerHistory], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode('event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-rec","messageId":"m-drop","delta":"Nua chung..."}\n\n'),
+            );
+            controller.error(new TypeError('network stream dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => textContentOf(container).includes('Tra loi 1 cu') && errEventsCalls === 1, 'cached turn 1 shown for error case');
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Hoi roi rot mang');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => errEventsCalls >= 2 && textContentOf(container).includes('Tra loi 2 sau loi mang'),
+      'mid-stream error after first event triggered recovery and restored missed turn 2',
+    );
+  });
 });

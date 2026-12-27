@@ -30,7 +30,11 @@ import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { purgeOtherUsersQueryCache } from '../lib/query-cache-idb.ts';
+import {
+  getHydratedQueryUpdatedAt,
+  purgeOtherUsersQueryCache,
+  readAuthSessionFingerprint,
+} from '../lib/query-cache-idb.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
@@ -164,8 +168,9 @@ export function OrgLayout() {
         onUserSwitch: () => {
           clearRecentItems();
           clearAppRailPins();
-          // Keep the new user's live QueryClient intact and purge only other users' IndexedDB rows (#13280).
-          void purgeOtherUsersQueryCache({ keepUserId: activeUserId });
+          // Keep the new user's live QueryClient intact and purge only other auth identities'
+          // IndexedDB rows (keyed by auth subject fingerprint, not kernel user_account.id) (#13280).
+          void purgeOtherUsersQueryCache({ keepUserFingerprint: readAuthSessionFingerprint() });
         },
       });
     }
@@ -497,8 +502,12 @@ export function OrgLayout() {
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
     if (getCurrentOrg() !== slug) return;
+    // Skip marking pinSync hydrated from a stale IndexedDB snapshot; wait for a live server fetch
+    // so pre-revalidation edits use queuedOps instead of overwriting remote pin changes (#13280).
+    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
+    if (hydratedAt !== null && navPrefsQuery.dataUpdatedAt === hydratedAt) return;
     pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
-  }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
+  }, [activeQueryClient, pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey) return;
     const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);

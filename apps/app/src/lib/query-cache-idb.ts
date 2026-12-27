@@ -696,19 +696,22 @@ async function drainPendingWipeMarker(
   const db = await openCacheDatabase(deps);
   if (!db) return false;
   if (marker.all) {
-    await clearIndexedDbEntries(db);
-    if (wipeGeneration === startGeneration) {
+    const cleared = await clearIndexedDbEntries(db);
+    if (cleared && wipeGeneration === startGeneration) {
       clearPendingWipeMarker(undefined, deps);
     }
-    return true;
+    return cleared;
   }
+  let allCleared = true;
   for (const orgId of marker.orgIds) {
-    await clearIndexedDbEntries(db, orgId);
-    if (wipeGeneration === startGeneration) {
+    const cleared = await clearIndexedDbEntries(db, orgId);
+    if (cleared && wipeGeneration === startGeneration) {
       clearPendingWipeMarker(orgId, deps);
+    } else if (!cleared) {
+      allCleared = false;
     }
   }
-  return true;
+  return allCleared;
 }
 
 async function readScopeEntries(
@@ -804,17 +807,23 @@ export async function sweepExpiredQueryCacheEntries(options: {
 }
 
 /**
- * Deletes IndexedDB entries belonging to any user other than `keepUserId` without clearing
- * the active user's live in-memory QueryClient (#13280).
+ * Deletes IndexedDB entries belonging to any user other than the active auth fingerprint
+ * (`keepUserFingerprint`, `keepUserId`, or the current auth session fingerprint) without
+ * clearing the active user's live in-memory QueryClient (#13280).
  */
 export async function purgeOtherUsersQueryCache(options: {
-  keepUserId: string;
+  keepUserFingerprint?: string | null | undefined;
+  keepUserId?: string | undefined;
   timeoutMs?: number | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
-}): Promise<number> {
-  const trimmed = options.keepUserId.trim();
-  if (!trimmed || isCeremonyBlocked(options.deps)) return 0;
-  const keepFingerprint = fingerprintCacheUserId(trimmed);
+} = {}): Promise<number> {
+  if (isCeremonyBlocked(options.deps)) return 0;
+  const explicitFingerprint = options.keepUserFingerprint?.trim() || null;
+  const keepFingerprint =
+    explicitFingerprint ??
+    (options.keepUserId?.trim() ? fingerprintCacheUserId(options.keepUserId.trim()) : null) ??
+    readAuthSessionFingerprint(options.deps);
+  if (!keepFingerprint) return 0;
   const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
   const purgeWork = (async (): Promise<number> => {
     const db = await openCacheDatabase(options.deps);
@@ -920,7 +929,7 @@ async function putScopeBatchAndEnforceBounds(
   }
 }
 
-async function clearIndexedDbEntries(db: IDBDatabase, orgId?: string): Promise<void> {
+async function clearIndexedDbEntries(db: IDBDatabase, orgId?: string): Promise<boolean> {
   try {
     const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
     const txDone = idbTransactionComplete(tx);
@@ -939,8 +948,10 @@ async function clearIndexedDbEntries(db: IDBDatabase, orgId?: string): Promise<v
       }
     }
     await txDone;
+    return true;
   } catch {
-    // Ignore storage errors during wipe.
+    // Signal failure so callers keep the durable pending-wipe marker for retry on next boot (#13280).
+    return false;
   }
 }
 
@@ -1602,8 +1613,8 @@ export async function wipeQueryCache(options: {
       try {
         const db = await openCacheDatabase(options.deps);
         if (db) {
-          await clearIndexedDbEntries(db, options.orgId);
-          if (wipeGeneration === startGeneration) {
+          const cleared = await clearIndexedDbEntries(db, options.orgId);
+          if (cleared && wipeGeneration === startGeneration) {
             clearPendingWipeMarker(options.orgId, options.deps);
           }
         }
@@ -1698,8 +1709,8 @@ export function startQueryCacheSync(options: {
       try {
         const db = await openCacheDatabase(options.deps);
         if (db) {
-          await clearIndexedDbEntries(db, message.orgId);
-          if (wipeGeneration === startGeneration) {
+          const cleared = await clearIndexedDbEntries(db, message.orgId);
+          if (cleared && wipeGeneration === startGeneration) {
             clearPendingWipeMarker(message.orgId, options.deps);
           }
         }
