@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installedApps } from '../src/lib/apps.ts';
-import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
+import { isFullBleedWorkspacePath, resolveShellWidthMode } from '../src/lib/project-nav-prefs.ts';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 
 type SidebarRail = typeof import('../src/lib/sidebar-rail.ts');
@@ -190,6 +190,95 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);
     expect(rail.hasSecondaryNav('finance', apps, '/acme/journal')).toBe(true);
     expect(rail.hasSecondaryNav('teamwork', [], '/acme/my-work')).toBe(false);
+  });
+});
+
+describe('resolveShellWidthMode (Navigation & Shell v2 Slice 1, #13300)', () => {
+  it('maps full-bleed workspaces cleanly across /<slug> and legacy /o/<slug> prefixes', () => {
+    for (const path of [
+      '/acme/vy',
+      '/acme/vy/threads/1',
+      '/o/acme/vy',
+      '/acme/social/inbox',
+      '/acme/calendar',
+      '/acme/messenger',
+      '/acme/deals',
+      '/acme/deals/d-1',
+      '/acme/quotes',
+      '/acme/orders',
+      '/acme/bookings',
+      '/acme/contacts',
+      '/acme/companies',
+      '/acme/tasks',
+      '/acme/my-work',
+      '/acme/notes',
+      '/acme/meetings',
+      '/acme/projects',
+      '/acme/projects/p-123',
+    ]) {
+      expect(resolveShellWidthMode(path), path).toBe('full-bleed');
+      expect(isFullBleedWorkspacePath(path), path).toBe(true);
+    }
+  });
+
+  it('keeps narrow forms, settings, and single-column documents in readable mode', () => {
+    for (const path of [
+      '/acme/settings',
+      '/acme/settings/members',
+      '/acme/settings/security',
+      '/acme/audit',
+      '/acme/personal-data',
+      '/acme/notifications',
+      '/acme/guide',
+      '/acme/intake',
+      '/acme/contacts/import',
+      '/acme/companies/import',
+      '/acme/inbox/doc-1',
+      '/acme/sign/verify',
+      '/acme/sign/settings',
+      '/acme/sign/envelopes/new',
+      '/acme/meetings/m-1',
+      '/acme/meetings/record',
+      '/acme/tasks/t-1',
+      '/acme/social/new',
+      '/acme/social/bio',
+      '/acme/social/import',
+      '/acme/social/post-1',
+    ]) {
+      expect(resolveShellWidthMode(path), path).toBe('readable');
+      expect(isFullBleedWorkspacePath(path), path).toBe(false);
+    }
+  });
+
+  it('gives list, table, board, dashboard, and report workspaces fluid full-width canvas', () => {
+    for (const path of [
+      '/acme/overview',
+      '/acme/inbox',
+      '/acme/documents',
+      '/acme/journal',
+      '/acme/ledger',
+      '/acme/accounting',
+      '/acme/sales-invoices',
+      '/acme/vendors',
+      '/acme/bank',
+      '/acme/vat',
+      '/acme/stock',
+      '/acme/hr/employees',
+      '/acme/hr/payroll',
+      '/acme/social',
+      '/acme/social/campaigns',
+      '/acme/ads',
+      '/acme/email',
+      '/acme/reports',
+      '/acme/sign/envelopes',
+      '/acme/analytics',
+      '/acme/agents',
+      '/acme/ai-usage',
+      '/acme/ai-connections',
+    ]) {
+      expect(resolveShellWidthMode(path), path).toBe('fluid');
+      expect(isFullBleedWorkspacePath(path), path).toBe(false);
+    }
   });
 });
 

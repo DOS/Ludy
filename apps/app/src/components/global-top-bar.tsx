@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Persistent 48px HubSpot-style Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926, #7958):
-// left Logo (Overview home link) + optional `[` collapse toggle, center Cmd+K search trigger, and fixed right utility
-// cluster (Vy quick drawer, universal `+` quick-create menu, Notifications bell, compact AI meter, AccountPopover).
+// Persistent 40px slim Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926, #7958, #13300):
+// left Logo (Vy home link) + optional `[` collapse toggle, center Cmd+K search trigger, and compact right utility
+// cluster (conditional AI meter pill, slim icon-only Vy drawer trigger on non-/vy screens, universal `+` quick-create).
 import type { Ref } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { AiMeter } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { parseOrgPathname } from '../lib/org-path.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { isVyWorkspacePath, showTopBarAiPill } from '../lib/vy.ts';
-import { AccountPopover } from './app-nav.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
 
@@ -31,32 +29,18 @@ export interface GlobalTopBarProps {
   onOpenVy: () => void;
   canUseVy: boolean;
   gmName: string;
-  unreadNotices: string | null;
   aiMeter?: AiMeter | undefined;
   canViewAiBudgets: boolean;
-  orgs: readonly { orgId: string; slug: string; name: string }[];
-  email: string | undefined;
   identityPending?: boolean | undefined;
   headerRef?: Ref<HTMLElement>;
   toggleRef?: Ref<HTMLButtonElement>;
 }
-
-const iconLinkClass = (active: boolean) =>
-  cn(
-    'relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors motion-reduce:transition-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-    active ? 'bg-primary/15 text-foreground' : 'text-muted-foreground',
-  );
 
 const AI_PILL_TONE = {
   ok: 'border-border bg-background text-muted-foreground hover:text-foreground',
   warn: 'border-warning/40 bg-warning/10 text-warning',
   stop: 'border-destructive/40 bg-destructive/10 text-destructive',
 } as const;
-
-function isNotificationsPath(pathname: string): boolean {
-  const parsed = parseOrgPathname(pathname);
-  return Boolean(parsed?.slug) && parsed?.segments[0]?.toLowerCase() === 'notifications';
-}
 
 export function GlobalTopBar({
   slug,
@@ -72,18 +56,14 @@ export function GlobalTopBar({
   onOpenVy,
   canUseVy,
   gmName,
-  unreadNotices,
   aiMeter,
   canViewAiBudgets,
-  orgs,
-  email,
   identityPending = false,
   headerRef,
   toggleRef,
 }: GlobalTopBarProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
-  const notificationsSelected = isNotificationsPath(pathname);
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const aiState = aiMeter?.aiOn ? aiMeter.state : 'off';
   const showAiPill = showTopBarAiPill(aiMeter);
@@ -108,10 +88,10 @@ export function GlobalTopBar({
     <header
       ref={headerRef}
       data-testid="global-top-bar"
-      className="hidden h-12 shrink-0 items-center justify-between gap-3 border-b bg-sidebar px-3 md:flex print:hidden"
+      className="hidden h-10 shrink-0 items-center justify-between gap-3 border-b bg-sidebar px-3 md:flex print:hidden"
     >
       {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         <Tooltip>
           <TooltipTrigger
             render={
@@ -119,7 +99,7 @@ export function GlobalTopBar({
                 to="/$slug/vy"
                 params={{ slug }}
                 data-testid="topbar-home-link"
-                className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="inline-flex h-7 items-center rounded-lg px-1.5 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               />
             }
           >
@@ -141,7 +121,7 @@ export function GlobalTopBar({
                   aria-label={secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}
                   aria-expanded={!secondaryCollapsed}
                   data-testid="sidebar-toggle-btn"
-                  className="text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+                  className="size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                 />
               }
             >
@@ -161,12 +141,12 @@ export function GlobalTopBar({
                 type="button"
                 onClick={onOpenPalette}
                 data-testid="topbar-search-btn"
-                className="flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-3 text-left text-sm text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="flex h-7 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-2.5 text-left text-xs text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               />
             }
           >
             <span className="flex min-w-0 items-center gap-2">
-              <NavIcon name="search" className="size-4 shrink-0" />
+              <NavIcon name="search" className="size-3.5 shrink-0" />
               <span className="truncate">{tp('open')}</span>
               <span className="sr-only"> ({paletteKeys})</span>
             </span>
@@ -178,83 +158,8 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right fixed utility cluster: Vy (hidden on /vy workspace) -> + -> Bell -> AI budget pill -> AccountPopover */}
+      {/* Right compact utility cluster: conditional AI budget pill -> slim icon-only Vy (non-/vy) -> + quick create */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
-        {!isVyWorkspace && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="default"
-                  onClick={onOpenVy}
-                  aria-expanded={vyOpen}
-                  data-testid="topbar-vy-btn"
-                  data-vy-allowed={canUseVy ? 'true' : 'false'}
-                  data-ai-state={aiState}
-                  className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
-                />
-              }
-            >
-              <NavIcon
-                name="appAi"
-                className={cn(
-                  'size-4',
-                  canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
-                )}
-              />
-              <span aria-hidden="true">{gmName}</span>
-              <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
-            </TooltipTrigger>
-            <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
-          </Tooltip>
-        )}
-
-        {quickCreateItems.length > 0 ? (
-          <QuickCreateMenu
-            slug={slug}
-            items={quickCreateItems}
-            onOpenQuickCapture={onOpenQuickCapture}
-            variant="topbar"
-            testId="shell-quick-capture-btn"
-          />
-        ) : identityPending ? (
-          <span
-            aria-hidden="true"
-            data-testid="topbar-quick-create-slot"
-            className="inline-block size-8 shrink-0 rounded-lg"
-          />
-        ) : null}
-
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link
-                to="/$slug/notifications"
-                params={{ slug }}
-                activeOptions={{ exact: true }}
-                aria-current={notificationsSelected ? 'page' : undefined}
-                data-testid="topbar-notifications-link"
-                className={iconLinkClass(notificationsSelected)}
-              />
-            }
-          >
-            <span className="sr-only">{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</span>
-            <NavIcon name="alerts" className="size-4" />
-            {unreadNotices && (
-              <span
-                aria-hidden="true"
-                data-testid="topbar-notifications-badge"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-medium text-primary-foreground tabular-nums"
-              >
-                {unreadNotices}
-              </span>
-            )}
-          </TooltipTrigger>
-          <TooltipContent>{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</TooltipContent>
-        </Tooltip>
-
         {showAiPill &&
           (canViewAiBudgets ? (
             <Tooltip>
@@ -266,7 +171,7 @@ export function GlobalTopBar({
                     data-testid="topbar-ai-meter"
                     data-state={aiMeter.state}
                     className={cn(
-                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                      'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
                       aiPillTone,
                     )}
                   />
@@ -286,7 +191,7 @@ export function GlobalTopBar({
                     data-testid="topbar-ai-meter"
                     data-state={aiMeter.state}
                     className={cn(
-                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums',
+                      'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums',
                       aiPillTone,
                     )}
                   />
@@ -300,7 +205,51 @@ export function GlobalTopBar({
             </Tooltip>
           ))}
 
-        <AccountPopover slug={slug} orgs={orgs} email={email} identityPending={identityPending} variant="topbar" />
+        {!isVyWorkspace && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={onOpenVy}
+                  aria-label={t('vyDrawer.trigger', { name: gmName })}
+                  aria-expanded={vyOpen}
+                  data-testid="topbar-vy-btn"
+                  data-vy-allowed={canUseVy ? 'true' : 'false'}
+                  data-ai-state={aiState}
+                  className="size-7 text-foreground hover:bg-sidebar-accent"
+                />
+              }
+            >
+              <NavIcon
+                name="appAi"
+                className={cn(
+                  'size-4',
+                  canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
+                )}
+              />
+            </TooltipTrigger>
+            <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
+          </Tooltip>
+        )}
+
+        {quickCreateItems.length > 0 ? (
+          <QuickCreateMenu
+            slug={slug}
+            items={quickCreateItems}
+            onOpenQuickCapture={onOpenQuickCapture}
+            variant="topbar"
+            testId="shell-quick-capture-btn"
+          />
+        ) : identityPending ? (
+          <span
+            aria-hidden="true"
+            data-testid="topbar-quick-create-slot"
+            className="inline-block size-7 shrink-0 rounded-lg"
+          />
+        ) : null}
       </div>
     </header>
   );

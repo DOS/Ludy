@@ -40,10 +40,10 @@ test('creating an organization asks only for name and kind, then opens overview 
     expect(org).toEqual({ name: 'Công ty TNHH Khách hàng Một' });
   });
 
-  await test.step('the top bar opens the form again for the next organization, with a way back', async () => {
-    const topBar = page.getByRole('banner');
-    await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    await topBar.getByRole('button', { name: /^Tổ chức:/ }).click();
+  await test.step('the rail account menu opens the form again for the next organization, with a way back', async () => {
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+    await appRail.getByRole('button', { name: /^Tổ chức:/ }).click();
     await page.getByRole('menuitem', { name: 'Thêm tổ chức' }).click();
     await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByRole('heading', { name: 'Thêm tổ chức' })).toBeVisible();

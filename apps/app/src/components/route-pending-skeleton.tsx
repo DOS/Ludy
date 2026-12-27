@@ -12,7 +12,7 @@ export function RoutePendingSkeleton() {
       role="status"
       aria-busy="true"
       aria-label={t('loading')}
-      className="mx-auto w-full max-w-6xl space-y-6 p-4 md:p-6"
+      className="mx-auto w-full max-w-none space-y-6 px-4 py-4 md:px-6 md:py-4"
     >
       <div aria-hidden="true" className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-2">

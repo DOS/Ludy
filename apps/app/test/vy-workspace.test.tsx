@@ -372,7 +372,7 @@ describe('VyWorkspacePage', () => {
     const container = await mountPage('vi');
     const page = container.querySelector('[data-testid="vy-workspace-page"]');
     expect(page).not.toBeNull();
-    expect(page?.getAttribute('class')).toContain('md:h-[calc(100dvh-3rem)]');
+    expect(page?.getAttribute('class')).toContain('h-[calc(100dvh-var(--shell-topbar-h))]');
 
     const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
     expect(panel?.getAttribute('data-layout')).toBe('workspace');

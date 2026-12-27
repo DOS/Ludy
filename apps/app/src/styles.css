@@ -10,6 +10,17 @@ body,
   height: 100%;
 }
 
+/* Shared shell top-bar height token (#13300): 60px mobile PhoneHeader, 40px desktop GlobalTopBar. */
+:root {
+  --shell-topbar-h: 3.75rem;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --shell-topbar-h: 2.5rem;
+  }
+}
+
 /* Reserve vertical scrollbar gutter on internal scroll panes so appearing scrollbars never shift content (#11741). */
 .app-shell-scroll {
   scrollbar-gutter: stable;

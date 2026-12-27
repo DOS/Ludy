@@ -101,7 +101,7 @@ test('nothing on the sidebar screens slides, zooms, fades or pulses when the sys
   const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const links = new Set<string>();
   await expect(appRail.getByRole('link').nth(1)).toBeVisible();
-  await expect(topBar.getByRole('button', { name: /^Tài khoản: .*@/ })).toBeVisible();
+  await expect(appRail.getByRole('button', { name: /^Tài khoản: .*@/ })).toBeVisible();
   const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
   for (let i = 0; i < appCount; i++) {
@@ -130,8 +130,8 @@ test('nothing on the sidebar screens slides, zooms, fades or pulses when the sys
     if (first) {
       first = false;
       await openPaletteAndClose(page);
-      await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-      await expect(topBar.getByTestId('account-popover')).toBeVisible();
+      await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+      await expect(appRail.getByTestId('account-popover')).toBeVisible();
       await page.waitForTimeout(300);
       await page.keyboard.press('Escape');
       expect(await probeSeen(page), 'the stylesheet cuts the probe short').toBe(false);

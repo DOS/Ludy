@@ -17,23 +17,32 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
 
   await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
     await openApp(page, 'CRM');
-    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162)
-    // and elevates CRM section navigation (Hộp thư, Liên hệ, Deals, Lịch hẹn) to the top header bar (#13245).
+    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162).
+    // On desktop (>= xl, #13300), the full-width <header data-inbox-intro> is eliminated: Hộp thư title + compact CRM quick-switcher
+    // live in Col 1 header and Availability + Settings live in Col 1 footer.
     await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox(\\?.*)?$`));
     const facets = page.getByTestId('inbox-facets');
     await expect(facets).toBeVisible();
+    await expect(page.locator('[data-inbox-intro]')).toHaveCount(0);
+    await expect(facets.getByTestId('inbox-facets-header').getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
+    await expect(facets.getByTestId('inbox-facets-footer').getByTestId('inbox-settings-trigger')).toBeVisible();
+    const crmSwitcher = facets.getByTestId('crm-inbox-switcher');
+    await expect(crmSwitcher).toBeVisible();
+    await crmSwitcher.click();
     const topNav = page.getByTestId('crm-inbox-top-nav');
     await expect(topNav).toBeVisible();
     for (const name of ['Hộp thư', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(topNav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     await expect(topNav.getByRole('link', { name: 'Hộp thư', exact: true })).toHaveAttribute('aria-current', 'page');
-    // Buried bottom CRM footer links are removed from InboxFacetRail (#13245).
+    await page.keyboard.press('Escape');
+    await expect(topNav).toHaveCount(0);
+    // Buried bottom CRM footer links remain absent from InboxFacetRail (#13245).
     for (const name of ['Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(facets.getByRole('link', { name, exact: true }), `no buried ${name}`).toHaveCount(0);
     }
 
-    // Responsive hygiene on desktop 1440px and mobile 375px (#13245) + compact non-overlapping Vy dock (#13287).
+    // Responsive hygiene on desktop 1440px and mobile 375px (#13245, #13300) + compact non-overlapping Vy dock (#13287).
     const originalViewport = page.viewportSize();
     await page.route('**/api/rpc/ai/meter', async (route) => {
       await route.fulfill({
@@ -53,7 +62,8 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.reload();
-      await expect(topNav).toBeVisible();
+      await expect(page.locator('[data-inbox-intro]')).toHaveCount(0);
+      await expect(crmSwitcher).toBeVisible();
       const compactTrigger = page.getByTestId('vy-floating-dock-expand');
       await expect(compactTrigger).toBeVisible();
       await expect(compactTrigger).toHaveAttribute('data-compact', 'true');
@@ -116,7 +126,9 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       if (originalViewport) await page.setViewportSize(originalViewport);
     }
 
-    // Navigate to Contacts via the promoted top header CRM nav bar to verify the full CRM secondary sidebar tree.
+    // Navigate to Contacts via the Col 1 CRM quick-switcher popover to verify the full CRM secondary sidebar tree.
+    await crmSwitcher.click();
+    await expect(topNav).toBeVisible();
     await topNav.getByRole('link', { name: 'Liên hệ', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/contacts$`));
     for (const name of ['Hộp thư', 'CRM']) {

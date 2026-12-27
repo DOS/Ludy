@@ -10,6 +10,14 @@ import { resetAppRailOrder } from '../src/lib/app-rail-prefs.ts';
 import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
 import { createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api-base.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/api-base.ts')>();
+  return {
+    ...actual,
+    serverOrigin: () => 'https://app.ludy.vn',
+  };
+});
+
 vi.mock('use-intl', () => ({
   useTranslations: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
@@ -113,7 +121,51 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
         children,
       );
     },
+    DropdownMenuLinkItem: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      h('a', { role: 'menuitem', ...rest }, children),
+    DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) => h('div', { role: 'group' }, children),
+    DropdownMenuRadioItem: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      h('button', { type: 'button', role: 'menuitemradio', ...rest }, children),
     DropdownMenuSeparator: () => h('hr'),
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const PopoverContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+    open: false,
+  });
+  return {
+    Popover: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => h(PopoverContext.Provider, { value: { open, onOpenChange } }, children),
+    PopoverTrigger: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(!ctx.open);
+          },
+        },
+        children,
+      );
+    },
+    PopoverContent: ({ children, side, align, ...rest }: { children?: ReactNode; side?: string; align?: string; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverContext);
+      if (!ctx.open) return null;
+      return h('div', { 'data-slot': 'popover-content', 'data-side': side, 'data-align': align, ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
   };
 });
 
@@ -296,7 +348,7 @@ describe('AppRail', () => {
     expect(html).toContain('stroke-width="2"');
     expect(html).toContain('stroke-width="1.85"');
 
-    for (const label of ['Vy', 'apps.teamwork', 'apps.finance', 'settings', 'expandAppRailShort']) {
+    for (const label of ['Vy', 'apps.teamwork', 'apps.finance']) {
       expect(html, label).toMatch(
         new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*tracking-\\[-0\\.01em\\][^"]*">${label}</span>`),
       );
@@ -307,11 +359,21 @@ describe('AppRail', () => {
     expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
 
-    // Stacked items with visible text labels suppress redundant tooltips; the shortened Expand toggle keeps its full tooltip.
+    // Primary stacked app items with visible text labels suppress redundant tooltips;
+    // compact icon-only footer utility rows (Bell, Settings, Account, Expand) use min-h-[42px] with right-side tooltips (#13300).
+    expect(html).toContain('md:top-10');
+    expect(html).toContain('md:h-[calc(100dvh-var(--shell-topbar-h))]');
+    expect(html).toContain('data-testid="rail-footer-utilities"');
+    expect(html).toContain('data-testid="rail-notifications-link"');
+    expect(html).toContain('data-testid="rail-settings-link"');
+    expect(html).toContain('data-testid="account-menu-trigger"');
+    expect(html).toContain('min-h-[42px]');
     expect(html).not.toContain('<div data-testid="tooltip-content">Vy</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.teamwork</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.finance</div>');
-    expect(html).not.toContain('<div data-testid="tooltip-content">settings</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">bell</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">settings</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">acme</div>');
     expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
 
     // Vy is pinned (not draggable) while apps below Vy are draggable when multiple apps exist.
@@ -480,7 +542,9 @@ describe('AppRail', () => {
       />
     );
     expect(desktopHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(desktopHtml).toContain('data-testid="rail-notifications-link"');
     expect(desktopHtml).toContain('data-testid="rail-settings-link"');
+    expect(desktopHtml).toContain('data-testid="account-menu-trigger"');
     expect(desktopHtml).toContain('href="/acme/settings"');
 
     const drawerHtml = renderToStaticMarkup(
@@ -498,7 +562,78 @@ describe('AppRail', () => {
       />
     );
     expect(drawerHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(drawerHtml).not.toContain('data-testid="rail-footer-utilities"');
+    expect(drawerHtml).not.toContain('data-testid="rail-notifications-link"');
     expect(drawerHtml).not.toContain('data-testid="rail-settings-link"');
+    expect(drawerHtml).not.toContain('data-testid="account-menu-trigger"');
+  });
+
+  it('renders Notifications badge, active state, AccountPopover, and zero-CLS skeleton in desktop AppRail footer (#13280, #13300)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/notifications';
+    const collapsedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        unreadNotices="3"
+        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
+        email="owner@example.com"
+      />,
+    );
+    expect(collapsedHtml).toMatch(/aria-current="page"[^>]*data-testid="rail-notifications-link"|data-testid="rail-notifications-link"[^>]*aria-current="page"/);
+    expect(collapsedHtml).toContain('data-testid="rail-notifications-badge"');
+    expect(collapsedHtml).toContain('<span class="sr-only">bell (3)</span>');
+    expect(collapsedHtml).toContain('<div data-testid="tooltip-content">bell (3)</div>');
+    expect(collapsedHtml).toContain('data-testid="account-menu-trigger"');
+    expect(collapsedHtml).toContain('title="owner@example.com · Acme Co"');
+    expect(collapsedHtml).toContain('<span class="sr-only">account: owner@example.com · Acme Co</span>');
+    expect(collapsedHtml).toContain('<div data-testid="tooltip-content">owner@example.com · Acme Co</div>');
+
+    mockCollapsed = false;
+    const expandedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        unreadNotices="3"
+        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
+        email="owner@example.com"
+      />,
+    );
+    expect(expandedHtml).toContain('data-testid="rail-notifications-badge"');
+    expect(expandedHtml).toContain('>bell</span>');
+    expect(expandedHtml).toContain('>Acme Co</span>');
+    expect(expandedHtml).toContain('>owner@example.com</span>');
+
+    mockCollapsed = true;
+    mockPathname = '/dos/vy';
+    const pendingHtml = renderToStaticMarkup(
+      <AppRail
+        slug="dos"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        orgs={[]}
+        email={undefined}
+        identityPending={true}
+      />,
+    );
+    expect(pendingHtml).toContain('data-testid="account-menu-skeleton"');
+    expect(pendingHtml).toContain('aria-busy="true"');
+    expect(pendingHtml).not.toContain('>dos<');
+    expect(pendingHtml).not.toContain('title="dos"');
   });
 
   it('renders Vy as a router Link to /$slug/vy with aria-current="page" on /vy routes (#10720)', () => {

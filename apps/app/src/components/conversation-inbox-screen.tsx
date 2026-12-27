@@ -8,7 +8,7 @@
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from '../lib/toast.ts';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationChannelFacet, type ConversationDetail, type ConversationInboxFacets, type ConversationStatus } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
@@ -29,7 +29,9 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { PaneError } from './conversation-states.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { MENU_JOB_NAME, type NavItem, type NavMessage } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
+import { menuIcon } from '../lib/menu-icons.ts';
 import { inboxCountsInput, inboxListInput, type InboxSearch } from '../lib/conversation-inbox.ts';
 import { conversationPollInterval } from '../lib/conversation-detail-incremental.ts';
 import { sortByIntent } from '../lib/conversation-intent.ts';
@@ -54,7 +56,7 @@ const SEARCH_PAUSE_MS = 300;
 const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
 
 // The member's own status: taking new conversations (told about a new one first) or away. It changes nothing about what they can read or answer.
-export function AvailabilityControl({ paused = false }: { paused?: boolean } = {}) {
+export function AvailabilityControl({ paused = false, compact = false }: { paused?: boolean; compact?: boolean } = {}) {
   const t = useTranslations('conversations.inbox.availability');
   const { canWrite } = useMe();
   const [activated, setActivated] = useState(!paused);
@@ -71,7 +73,7 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
   const [failed, setFailed] = useState<unknown>(null);
   const switchId = useId();
   const hintId = useId();
-  if (!canWrite || !current.data) return null;
+  if (!canWrite || !current.data?.me) return null;
   const available = current.data.me.status === 'available';
   const hint = available ? t('availableHint') : t('awayHint');
   const change = async (next: boolean) => {
@@ -91,9 +93,9 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="availability">
-      <div className="inline-flex items-center rounded-lg border border-border bg-muted/40">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1">
+    <div className={cn('flex flex-wrap items-center gap-2', compact && 'w-full')} data-testid="availability">
+      <div className={cn('inline-flex items-center rounded-lg border border-border bg-muted/40', compact && 'flex w-full justify-between')}>
+        <div className="inline-flex min-w-0 items-center gap-2 px-2.5 py-1">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -111,14 +113,14 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
             />
             <TooltipContent>{hint}</TooltipContent>
           </Tooltip>
-          <label htmlFor={switchId} className="cursor-pointer text-xs font-medium whitespace-nowrap text-foreground select-none">
+          <label htmlFor={switchId} className="cursor-pointer truncate text-xs font-medium whitespace-nowrap text-foreground select-none">
             {t('switchLabel')}
           </label>
         </div>
         <span
           data-testid="availability-status"
           role="status"
-          className={available ? 'sr-only' : 'border-l border-border px-2 text-xs whitespace-nowrap text-muted-foreground'}
+          className={available ? 'sr-only' : 'shrink-0 border-l border-border px-2 text-xs whitespace-nowrap text-muted-foreground'}
         >
           {available ? t('available') : t('away')}
         </span>
@@ -566,6 +568,10 @@ function InboxFacetRail({
   showCounts,
   canWrite,
   onChange,
+  crmNavItems,
+  settingsOpen = false,
+  onOpenSettings,
+  settingsTriggerRef,
 }: {
   slug: string;
   status: ConversationStatus;
@@ -577,9 +583,16 @@ function InboxFacetRail({
   showCounts: boolean;
   canWrite: boolean;
   onChange: (next: { [K in keyof InboxSearch]?: InboxSearch[K] | undefined }) => void;
+  crmNavItems?: readonly NavItem[] | undefined;
+  settingsOpen?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
+  settingsTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }) {
   const ti = useTranslations('conversations.inbox');
+  const tNav = useTranslations('nav');
   const statusListRef = useRef<HTMLDivElement>(null);
+  const [crmNavOpen, setCrmNavOpen] = useState(false);
+  const showCrmSwitcher = Boolean(crmNavItems && crmNavItems.length > 1);
   const byAssignee = facets?.byAssignee;
   const byStatus = facets?.byStatus;
   const viewAllTotal = typeof byStatus?.[status] === 'number' ? byStatus[status] : undefined;
@@ -610,6 +623,62 @@ function InboxFacetRail({
       data-testid="inbox-facets"
       className="ludy-pane flex min-h-0 min-w-0 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs"
     >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-2" data-testid="inbox-facets-header">
+        <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
+          {ti('pageTitle')}
+        </h1>
+        {showCrmSwitcher && crmNavItems && (
+          <Popover open={crmNavOpen} onOpenChange={setCrmNavOpen}>
+            <PopoverTrigger
+              data-testid="crm-inbox-switcher"
+              aria-label={ti('crmNavLabel')}
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 shrink-0 gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                />
+              }
+            >
+              <span>CRM</span>
+              <NavIcon name="expand" className="size-3.5 shrink-0" />
+            </PopoverTrigger>
+            <PopoverContent side="bottom" align="start" sideOffset={4} className="w-48 p-1.5">
+              <nav
+                aria-label={ti('crmNavLabel')}
+                data-testid="crm-inbox-top-nav"
+                className="flex flex-col gap-0.5"
+              >
+                {crmNavItems.map((item) => {
+                  const isCurrent = item.to === '/$slug/social/inbox';
+                  const navKey = (MENU_JOB_NAME[item.label] ?? item.label) as NavMessage;
+                  const label = isCurrent ? ti('pageTitle') : tNav(navKey);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      params={{ slug }}
+                      {...(isCurrent ? { 'aria-current': 'page' as const } : {})}
+                      data-testid={`crm-inbox-nav-${item.label}`}
+                      onClick={() => setCrmNavOpen(false)}
+                      className={cn(
+                        'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        isCurrent
+                          ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+                          : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+                      )}
+                    >
+                      <NavIcon name={menuIcon(item.label)} className="size-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </PopoverContent>
+          </Popover>
+        )}
+      </div>
       <div className="scroll-fade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-2.5">
         <div className="space-y-1">
           <p className="px-2.5 text-xs font-semibold text-muted-foreground">
@@ -774,11 +843,46 @@ function InboxFacetRail({
           </nav>
         </div>
       </div>
+      <div className="flex shrink-0 flex-col gap-1.5 border-t border-border/60 p-2.5" data-testid="inbox-facets-footer">
+        <AvailabilityControl paused={settingsOpen} compact />
+        {onOpenSettings && (
+          <Button
+            ref={settingsTriggerRef}
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            onClick={onOpenSettings}
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+            data-testid="inbox-settings-trigger"
+          >
+            <NavIcon name="settings" className="size-3.5 shrink-0" />
+            <span className="truncate">{ti('settingsTrigger')}</span>
+          </Button>
+        )}
+      </div>
     </aside>
   );
 }
 
-export function InboxScreen({ search, onSearch, covered = false }: { search: InboxSearch; onSearch: (next: InboxSearch) => void; covered?: boolean }) {
+export function InboxScreen({
+  search,
+  onSearch,
+  covered = false,
+  crmNavItems,
+  settingsOpen = false,
+  onOpenSettings,
+  settingsTriggerRef,
+}: {
+  search: InboxSearch;
+  onSearch: (next: InboxSearch) => void;
+  covered?: boolean;
+  crmNavItems?: readonly NavItem[] | undefined;
+  settingsOpen?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
+  settingsTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+}) {
   const t = useTranslations('conversations');
   const ti = useTranslations('conversations.inbox');
   const tn = useTranslations('conversations.intent');
@@ -1391,6 +1495,10 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             showCounts={showFacetCounts}
             canWrite={canWrite}
             onChange={change}
+            crmNavItems={crmNavItems}
+            settingsOpen={settingsOpen}
+            onOpenSettings={onOpenSettings}
+            settingsTriggerRef={settingsTriggerRef}
           />
         )}
         {showList && (

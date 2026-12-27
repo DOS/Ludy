@@ -77,7 +77,7 @@ import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortc
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
-import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
+import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
@@ -420,7 +420,8 @@ export function OrgLayout() {
       })),
     };
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
-  const fullBleed = isFullBleedWorkspacePath(contentPathname);
+  const shellWidthMode = resolveShellWidthMode(contentPathname);
+  const fullBleed = shellWidthMode === 'full-bleed';
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -1005,7 +1006,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-12 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-10 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -1026,10 +1027,7 @@ export function OrgLayout() {
           }}
           canUseVy={canUseVy}
           gmName={gmName}
-          unreadNotices={workUnread}
           aiMeter={aiMeter.data}
-          orgs={me.data?.orgs ?? []}
-          email={me.data?.email}
           identityPending={me.isPending && !me.data}
         />
         <PhoneHeader
@@ -1066,6 +1064,10 @@ export function OrgLayout() {
           onReorderPin={pinScope ? handleReorderPin : undefined}
           canUseVy={canUseVy}
           gmName={gmName}
+          unreadNotices={workUnread}
+          orgs={me.data?.orgs ?? []}
+          email={me.data?.email}
+          identityPending={me.isPending && !me.data}
         />
         {hasSecondary && (
           <aside
@@ -1074,7 +1076,7 @@ export function OrgLayout() {
             data-collapsed={sidebarCollapsed ? 'true' : 'false'}
             inert={sidebarCollapsed ? true : undefined}
             className={cn(
-              'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+              'app-shell-sidebar sticky top-10 hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
               sidebarCollapsed
                 ? 'pointer-events-none w-0 border-r-0 opacity-0'
                 : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
@@ -1109,10 +1111,15 @@ export function OrgLayout() {
             id="main-content"
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
+            data-width-mode={shellWidthMode}
             data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
             className={cn(
               'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
-              fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
+              shellWidthMode === 'full-bleed'
+                ? 'max-w-none px-0 py-0'
+                : shellWidthMode === 'readable'
+                  ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
+                  : 'max-w-none px-4 py-4 md:px-6 md:py-4',
               showVyDock && !fullBleed && 'md:pb-20',
               vyDockCompactGutter && 'md:pb-16 xl:pb-0',
             )}

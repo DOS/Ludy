@@ -22,6 +22,25 @@ import type { AppGroupId, AppId, InstalledApp, NavItem } from '../src/lib/apps.t
 import { ROUTE_PREFETCH_DELAY_MS } from '../src/lib/route-prefetch.ts';
 import { createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api-base.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/api-base.ts')>();
+  return {
+    ...actual,
+    serverOrigin: () => 'https://app.ludy.vn',
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', () => ({
+  Popover: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  PopoverTrigger: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <button type="button" {...rest}>
+      {children}
+    </button>
+  ),
+  PopoverContent: () => null,
+  PopoverTitle: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+
 vi.mock('@ludy/ui/components/tooltip', () => ({
   TooltipProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
   Tooltip: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -88,6 +107,8 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     );
 
     expect(html).toContain('data-testid="route-pending-skeleton"');
+    expect(html).toContain('max-w-none');
+    expect(html).not.toContain('max-w-6xl');
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-busy="true"');
     expect(html).toMatch(/aria-label="[^"]+"/);

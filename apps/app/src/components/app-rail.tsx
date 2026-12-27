@@ -32,9 +32,11 @@ import {
   type NavItem,
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
+import { parseOrgPathname } from '../lib/org-path.ts';
 import { useAppRailCollapsed, useAppRailOrder } from '../lib/app-rail-prefs.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
+import { AccountPopover } from './app-nav.tsx';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 
 export interface AppRailProps {
@@ -52,6 +54,10 @@ export interface AppRailProps {
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
   canUseVy: boolean;
   gmName: string;
+  unreadNotices?: string | null | undefined;
+  orgs?: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean | undefined }[] | undefined;
+  email?: string | undefined;
+  identityPending?: boolean | undefined;
 }
 
 type RailLayout = 'icon' | 'stacked' | 'row';
@@ -80,6 +86,16 @@ function railItemClass(layout: RailLayout, isSelected: boolean): string {
       : isSelected
         ? 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground'
         : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+  );
+}
+
+function railFooterItemClass(isCollapsed: boolean, isSelected: boolean): string {
+  if (!isCollapsed) return railItemClass('row', isSelected);
+  return cn(
+    'group relative flex min-h-[42px] w-full shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none',
+    isSelected
+      ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
+      : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
   );
 }
 
@@ -552,6 +568,10 @@ export function AppRail({
   onReorderPin,
   canUseVy: _canUseVy,
   gmName,
+  unreadNotices = null,
+  orgs = [],
+  email,
+  identityPending = false,
 }: AppRailProps) {
   const t = useTranslations('nav');
   const navigate = useNavigate();
@@ -764,8 +784,15 @@ export function AppRail({
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
   const isVyCurrent = activePinnedTo === null && (isVyWorkspacePath(pathname) || isHomeOrOverview);
+  const parsedPath = parseOrgPathname(pathname);
+  const isNotificationsCurrent =
+    activePinnedTo === null &&
+    currentAppId === null &&
+    Boolean(parsedPath?.slug) &&
+    parsedPath?.segments[0]?.toLowerCase() === 'notifications';
   const settingsSelected = activePinnedTo === null && currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
+  const bellLabel = unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell');
 
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
 
@@ -777,17 +804,23 @@ export function AppRail({
         isDrawer
           ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
           : cn(
-              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0',
+              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
               isCollapsed ? 'md:w-[76px]' : 'md:w-[200px]',
             ),
       )}
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('[role="menu"], [data-slot="dropdown-menu-content"]')) return;
+        if (target?.closest('[role="menu"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"]')) return;
         const items = Array.from(
           e.currentTarget.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
-        ).filter((el) => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
+        ).filter((el) => {
+          const htmlEl = el as HTMLElement;
+          return (
+            htmlEl.offsetParent !== null &&
+            !htmlEl.closest('[role="menu"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"]')
+          );
+        }) as HTMLElement[];
         const index = items.indexOf(target as HTMLElement);
         if (index === -1) return;
         let nextIndex = index;
@@ -984,43 +1017,136 @@ export function AppRail({
 
       {!isDrawer && (
         <div
+          data-testid="rail-footer-utilities"
           className={cn(
             'flex shrink-0 flex-col border-t border-sidebar-border/60',
-            isCollapsed ? 'gap-1.5 px-1 py-2.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5' : 'gap-1 p-2',
+            isCollapsed ? 'gap-0.5 px-1 py-1.5' : 'gap-1 p-2',
           )}
         >
+          {isCollapsed ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Link
+                    to="/$slug/notifications"
+                    params={{ slug }}
+                    activeOptions={{ exact: true }}
+                    aria-current={isNotificationsCurrent ? 'page' : undefined}
+                    data-testid="rail-notifications-link"
+                    className={railFooterItemClass(true, isNotificationsCurrent)}
+                  >
+                    <span className="sr-only">{bellLabel}</span>
+                    <span
+                      className={cn(
+                        'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                        isNotificationsCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      )}
+                    >
+                      <NavIcon
+                        name="alerts"
+                        strokeWidth={isNotificationsCurrent ? 2 : 1.85}
+                        className="size-[18px] shrink-0"
+                      />
+                      {unreadNotices && (
+                        <span
+                          aria-hidden="true"
+                          data-testid="rail-notifications-badge"
+                          className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
+                        >
+                          {unreadNotices}
+                        </span>
+                      )}
+                    </span>
+                  </Link>
+                }
+              />
+              <TooltipContent side="right">{bellLabel}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Link
+              to="/$slug/notifications"
+              params={{ slug }}
+              activeOptions={{ exact: true }}
+              aria-current={isNotificationsCurrent ? 'page' : undefined}
+              data-testid="rail-notifications-link"
+              className={railFooterItemClass(false, isNotificationsCurrent)}
+            >
+              <NavIcon
+                name="alerts"
+                strokeWidth={isNotificationsCurrent ? 2 : 1.85}
+                className={railIconClass('row', isNotificationsCurrent)}
+              />
+              <span className="truncate text-sm font-medium">{t('bell')}</span>
+              {unreadNotices && (
+                <>
+                  <span className="sr-only"> ({unreadNotices})</span>
+                  <span
+                    aria-hidden="true"
+                    data-testid="rail-notifications-badge"
+                    className="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums"
+                  >
+                    {unreadNotices}
+                  </span>
+                </>
+              )}
+            </Link>
+          )}
+
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {
               const resolvedPath = item.to.replace('/$slug', `/${encodedSlug}`);
               const isItemCurrent = pathname === resolvedPath;
-              return (
+              const adminLink = (
                 <Link
                   key={item.to}
                   to={item.to}
                   params={{ slug }}
                   aria-current={isItemCurrent ? 'page' : undefined}
                   aria-label={label}
-                  className={railItemClass(layout, isItemCurrent)}
+                  className={railFooterItemClass(isCollapsed, isItemCurrent)}
                 >
-                  <RailItemBody
-                    layout={layout}
-                    label={label}
-                    isSelected={isItemCurrent}
-                    icon={
+                  {isCollapsed ? (
+                    <span
+                      className={cn(
+                        'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                        isItemCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      )}
+                    >
                       <NavIcon
                         name={menuIcon(item.label)}
                         strokeWidth={isItemCurrent ? 2 : 1.85}
-                        className={railIconClass(layout, isItemCurrent)}
+                        className="size-[18px] shrink-0"
                       />
-                    }
-                  />
+                    </span>
+                  ) : (
+                    <RailItemBody
+                      layout="row"
+                      label={label}
+                      isSelected={isItemCurrent}
+                      icon={
+                        <NavIcon
+                          name={menuIcon(item.label)}
+                          strokeWidth={isItemCurrent ? 2 : 1.85}
+                          className={railIconClass('row', isItemCurrent)}
+                        />
+                      }
+                    />
+                  )}
                 </Link>
+              );
+              return isCollapsed ? (
+                <Tooltip key={item.to}>
+                  <TooltipTrigger render={adminLink} />
+                  <TooltipContent side="right">{label}</TooltipContent>
+                </Tooltip>
+              ) : (
+                adminLink
               );
             }
             // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
             // to "page" on /<slug>/settings while Settings sub-pages hold aria-current="page" (#4499, #10087).
-            return (
+            const settingsAnchor = (
               <a
                 key={item.to}
                 href={`/${encodedSlug}/settings`}
@@ -1034,23 +1160,56 @@ export function AppRail({
                   event.preventDefault();
                   void navigate({ to: item.to, params: { slug } });
                 }}
-                className={railItemClass(layout, settingsSelected)}
+                className={railFooterItemClass(isCollapsed, settingsSelected)}
               >
-                <RailItemBody
-                  layout={layout}
-                  label={label}
-                  isSelected={settingsSelected}
-                  icon={
+                {isCollapsed ? (
+                  <span
+                    className={cn(
+                      'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                      settingsSelected ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                    )}
+                  >
                     <NavIcon
                       name={menuIcon(item.label)}
                       strokeWidth={settingsSelected ? 2 : 1.85}
-                      className={railIconClass(layout, settingsSelected)}
+                      className="size-[18px] shrink-0"
                     />
-                  }
-                />
+                  </span>
+                ) : (
+                  <RailItemBody
+                    layout="row"
+                    label={label}
+                    isSelected={settingsSelected}
+                    icon={
+                      <NavIcon
+                        name={menuIcon(item.label)}
+                        strokeWidth={settingsSelected ? 2 : 1.85}
+                        className={railIconClass('row', settingsSelected)}
+                      />
+                    }
+                  />
+                )}
               </a>
             );
+            return isCollapsed ? (
+              <Tooltip key={item.to}>
+                <TooltipTrigger render={settingsAnchor} />
+                <TooltipContent side="right">{label}</TooltipContent>
+              </Tooltip>
+            ) : (
+              settingsAnchor
+            );
           })}
+
+          <AccountPopover
+            slug={slug}
+            orgs={orgs}
+            email={email}
+            identityPending={identityPending}
+            compact={isCollapsed}
+            variant="rail"
+          />
+
           <Tooltip>
             <TooltipTrigger
               render={
@@ -1058,19 +1217,29 @@ export function AppRail({
                   type="button"
                   onClick={() => setCollapsed((c) => !c)}
                   aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
-                  className={railItemClass(layout, false)}
+                  className={railFooterItemClass(isCollapsed, false)}
                 >
-                  <RailItemBody
-                    layout={layout}
-                    label={isCollapsed ? t('expandAppRailShort') : t('collapseAppRailShort')}
-                    icon={
+                  {isCollapsed ? (
+                    <span className="relative flex size-8 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground motion-reduce:transition-none">
                       <NavIcon
-                        name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'}
+                        name="sidebarExpand"
                         strokeWidth={1.85}
-                        className={railIconClass(layout, false, false)}
+                        className="size-[18px] shrink-0"
                       />
-                    }
-                  />
+                    </span>
+                  ) : (
+                    <RailItemBody
+                      layout="row"
+                      label={t('collapseAppRailShort')}
+                      icon={
+                        <NavIcon
+                          name="sidebarCollapse"
+                          strokeWidth={1.85}
+                          className={railIconClass('row', false, false)}
+                        />
+                      }
+                    />
+                  )}
                 </button>
               }
             />
