@@ -2066,9 +2066,30 @@ export const finishAgentRun = defineCommand({
       .where('status', '=', 'running')
       .returning('agent_id')
       .executeTakeFirst();
-    await ctx.trx.updateTable('ludy_kernel.task').set({ checkout_run_id: null, lock_expires_at: null }).where('org_id', '=', ctx.orgId).where('checkout_run_id', '=', input.runId).execute();
+    const checkedOutTasks = await ctx.trx
+      .updateTable('ludy_kernel.task')
+      .set({ checkout_run_id: null, lock_expires_at: null })
+      .where('org_id', '=', ctx.orgId)
+      .where('checkout_run_id', '=', input.runId)
+      .returning('id')
+      .execute();
     await ctx.trx.updateTable('ludy_kernel.agent_wakeup').set({ status: 'done', updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('run_id', '=', input.runId).where('status', '=', 'claimed').execute();
     if (!run) return { finished: false };
+    if (checkedOutTasks.length > 0) {
+      const failed = input.outcome === 'failed';
+      for (const task of checkedOutTasks) {
+        await appendVyActivityStepIfAvailable(ctx.trx, {
+          orgId: ctx.orgId,
+          subjectType: 'task',
+          subjectId: task.id,
+          kind: failed ? 'failed' : 'tool_run',
+          status: failed ? 'failed' : 'done',
+          actorType: 'system',
+          summary: failed ? 'Lượt xử lý AI gặp lỗi' : 'Hoàn tất lượt xử lý',
+          detail: { run_id: input.runId, outcome: input.outcome },
+        });
+      }
+    }
     // A request that came in during the run wakes the agent again, unless its app is off for the org or the deployment (rewakePending).
     if (run.agent_id) await rewakePending(ctx, [run.agent_id]);
     ctx.audit({ run: input.runId, outcome: input.outcome });

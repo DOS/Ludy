@@ -56,6 +56,7 @@ const VY_ACTIVITY_DETAIL_CODE_RE = /^[A-Za-z0-9_.:/-]{1,80}$/;
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ACTIVITY_TASK_LIMIT = 50;
+const ACTIVITY_COMPLETED_TASK_LIMIT = 30;
 const ACTIVITY_PROPOSAL_LIMIT = 50;
 const ACTIVITY_DECIDED_PROPOSAL_LIMIT = 20;
 const ACTIVITY_EXTERNAL_MCP_LIMIT = 20;
@@ -484,7 +485,7 @@ export const vyActivityList = defineQuery({
       ...todayData?.coworkers,
     };
 
-    // 2. Read open + recently completed tasks (last 7 days) in one query with position, agent, and latest run state.
+    // 2. Read open tasks and recently completed tasks (last 7 days) under separate caps so completed history never starves active tasks.
     const { rows: taskRows } = await sql<{
       id: string;
       title: string;
@@ -498,29 +499,60 @@ export const vyActivityList = defineQuery({
       position_module: string | null;
       agent_name: string | null;
       run_status: string | null;
+      latest_step_kind: string | null;
+      latest_step_status: string | null;
     }>`
-      SELECT t.id, t.title, t.status, t.due, t.source_ref, t.created_at, t.updated_at, t.done_at,
-             t.assignee_position_id,
-             p.module AS position_module,
-             a.display_name AS agent_name,
-             r.status AS run_status
-        FROM ludy_kernel.task t
-        LEFT JOIN ludy_kernel.position p
-          ON p.org_id = t.org_id AND p.id = t.assignee_position_id
-        LEFT JOIN ludy_kernel.agent a
-          ON a.org_id = p.org_id AND a.id = p.holder_agent_id
-        LEFT JOIN ludy_kernel.ai_run r
-          ON r.org_id = t.org_id AND r.id = t.checkout_run_id
-       WHERE t.org_id = ${ctx.orgId}::uuid
-         AND (
-           t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
-           OR (
-             t.status IN ('done', 'cancelled')
-             AND COALESCE(t.done_at, t.updated_at, t.created_at) >= pg_catalog.now() - interval '7 days'
-           )
-         )
-       ORDER BY COALESCE(t.updated_at, t.created_at) DESC, t.id DESC
-       LIMIT ${ACTIVITY_TASK_LIMIT}`.execute(ctx.trx);
+      (
+        SELECT t.id, t.title, t.status, t.due, t.source_ref, t.created_at, t.updated_at, t.done_at,
+               t.assignee_position_id,
+               p.module AS position_module,
+               a.display_name AS agent_name,
+               r.status AS run_status,
+               ls.kind AS latest_step_kind,
+               ls.status AS latest_step_status
+          FROM ludy_kernel.task t
+          LEFT JOIN ludy_kernel.position p
+            ON p.org_id = t.org_id AND p.id = t.assignee_position_id
+          LEFT JOIN ludy_kernel.agent a
+            ON a.org_id = p.org_id AND a.id = p.holder_agent_id
+          LEFT JOIN ludy_kernel.ai_run r
+            ON r.org_id = t.org_id AND r.id = t.checkout_run_id
+          LEFT JOIN LATERAL (
+            SELECT s.kind, s.status
+              FROM ludy_kernel.vy_activity_step s
+             WHERE s.org_id = t.org_id
+               AND s.subject_type = 'task'
+               AND s.subject_id = t.id
+             ORDER BY s.step_order DESC, s.occurred_at DESC
+             LIMIT 1
+          ) ls ON true
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+         ORDER BY COALESCE(t.updated_at, t.created_at) DESC, t.id DESC
+         LIMIT ${ACTIVITY_TASK_LIMIT}
+      )
+      UNION ALL
+      (
+        SELECT t.id, t.title, t.status, t.due, t.source_ref, t.created_at, t.updated_at, t.done_at,
+               t.assignee_position_id,
+               p.module AS position_module,
+               a.display_name AS agent_name,
+               r.status AS run_status,
+               NULL::text AS latest_step_kind,
+               NULL::text AS latest_step_status
+          FROM ludy_kernel.task t
+          LEFT JOIN ludy_kernel.position p
+            ON p.org_id = t.org_id AND p.id = t.assignee_position_id
+          LEFT JOIN ludy_kernel.agent a
+            ON a.org_id = p.org_id AND a.id = p.holder_agent_id
+          LEFT JOIN ludy_kernel.ai_run r
+            ON r.org_id = t.org_id AND r.id = t.checkout_run_id
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.status IN ('done', 'cancelled')
+           AND COALESCE(t.done_at, t.updated_at, t.created_at) >= pg_catalog.now() - interval '7 days'
+         ORDER BY COALESCE(t.done_at, t.updated_at, t.created_at) DESC, t.id DESC
+         LIMIT ${ACTIVITY_COMPLETED_TASK_LIMIT}
+      )`.execute(ctx.trx);
 
     // 3. Read pending proposals via kernel.inbox.list (enforcing proposal RLS + decimal amounts) and recent decided proposals.
     let pendingProposals: InboxItem[] = [];
@@ -590,20 +622,28 @@ export const vyActivityList = defineQuery({
               created_at: Date;
               updated_at: Date;
             }>`
-              SELECT p.id, s.name AS server_name, p.tool_name, p.summary, p.status, p.created_at, p.updated_at
-                FROM ludy_kernel.external_mcp_action_proposal p
-                LEFT JOIN ludy_kernel.external_mcp_server s
-                  ON s.org_id = p.org_id AND s.id = p.server_id
-               WHERE p.org_id = ${ctx.orgId}::uuid
-                 AND (
-                   p.status IN ('pending', 'approved', 'unknown')
-                   OR (
-                     p.status IN ('executed', 'failed', 'rejected')
-                     AND p.updated_at >= pg_catalog.now() - interval '7 days'
-                   )
-                 )
-               ORDER BY p.updated_at DESC, p.id DESC
-               LIMIT ${ACTIVITY_EXTERNAL_MCP_LIMIT}`.execute(ctx.trx)
+              (
+                SELECT p.id, s.name AS server_name, p.tool_name, p.summary, p.status, p.created_at, p.updated_at
+                  FROM ludy_kernel.external_mcp_action_proposal p
+                  LEFT JOIN ludy_kernel.external_mcp_server s
+                    ON s.org_id = p.org_id AND s.id = p.server_id
+                 WHERE p.org_id = ${ctx.orgId}::uuid
+                   AND p.status IN ('pending', 'approved', 'unknown')
+                 ORDER BY p.updated_at DESC, p.id DESC
+                 LIMIT ${ACTIVITY_EXTERNAL_MCP_LIMIT}
+              )
+              UNION ALL
+              (
+                SELECT p.id, s.name AS server_name, p.tool_name, p.summary, p.status, p.created_at, p.updated_at
+                  FROM ludy_kernel.external_mcp_action_proposal p
+                  LEFT JOIN ludy_kernel.external_mcp_server s
+                    ON s.org_id = p.org_id AND s.id = p.server_id
+                 WHERE p.org_id = ${ctx.orgId}::uuid
+                   AND p.status IN ('executed', 'failed', 'rejected')
+                   AND p.updated_at >= pg_catalog.now() - interval '7 days'
+                 ORDER BY p.updated_at DESC, p.id DESC
+                 LIMIT ${ACTIVITY_EXTERNAL_MCP_LIMIT}
+              )`.execute(ctx.trx)
           ).rows
         : [];
 
@@ -628,7 +668,7 @@ export const vyActivityList = defineQuery({
            AND archived_at IS NULL
            AND task_id = ANY(${taskIds}::uuid[])
          ORDER BY task_id, updated_at DESC, id DESC
-         LIMIT ${ACTIVITY_TASK_LIMIT}`.execute(ctx.trx);
+         LIMIT ${ACTIVITY_TASK_LIMIT + ACTIVITY_COMPLETED_TASK_LIMIT}`.execute(ctx.trx);
       for (const row of taskThreadRows) {
         threadByTaskId.set(row.task_id, row.id);
       }
@@ -660,9 +700,12 @@ export const vyActivityList = defineQuery({
           ? rawProposalRefId
           : null;
 
+      const effectiveRunStatus =
+        row.run_status ??
+        (row.latest_step_kind === 'failed' || row.latest_step_status === 'failed' ? 'failed' : null);
       const { group, lifecycleStatus } = mapTaskLifecycle(
         row.status,
-        row.run_status,
+        effectiveRunStatus,
         linkedPendingProposal !== null,
       );
       // Only hide the standalone proposal card when the linked task itself is still open/active;
@@ -1059,8 +1102,13 @@ export const vyActivityDetail = defineQuery({
               .execute()
           : [];
 
+      const latestExplicitStep = explicitSteps[explicitSteps.length - 1];
       const latestRunStatus =
-        runs.find((r) => r.id === task.checkout_run_id)?.status ?? runs[0]?.status ?? null;
+        runs.find((r) => r.id === task.checkout_run_id)?.status ??
+        runs[0]?.status ??
+        (latestExplicitStep && (latestExplicitStep.kind === 'failed' || latestExplicitStep.status === 'failed')
+          ? 'failed'
+          : null);
       const { lifecycleStatus } = mapTaskLifecycle(
         task.status,
         latestRunStatus,
@@ -1125,9 +1173,11 @@ export const vyActivityDetail = defineQuery({
       if (embeddedProposal) {
         const proposalSteps = await loadVyActivitySteps(ctx, 'proposal', embeddedProposal.id, userId, roster);
         mergedSteps.push(...proposalSteps);
-        if (proposalSteps.length === 0) {
-          const proposalActivity = await loadProposalActivitySteps(ctx, embeddedProposal.id, userId, coworkerKey, roster);
-          mergedSteps.push(...proposalActivity);
+        const proposalActivity = await loadProposalActivitySteps(ctx, embeddedProposal.id, userId, coworkerKey, roster);
+        const hasExplicitDecision = proposalSteps.some((s) => s.kind === 'human_decision');
+        for (const act of proposalActivity) {
+          if (hasExplicitDecision && act.kind === 'human_decision') continue;
+          mergedSteps.push(act);
         }
       }
 

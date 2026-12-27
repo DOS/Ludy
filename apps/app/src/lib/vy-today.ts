@@ -343,6 +343,13 @@ export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): Vy
       const safe = item.deepLink ? safeHrHref(item.deepLink) : null;
       if (safe === null) continue;
       href = todayPath(input.slug, safe);
+    } else if (item.subjectType === 'today_signal' && item.deepLink) {
+      const appMatch = /^today:([^:]+):/.exec(item.id);
+      const app = (appMatch?.[1] ?? 'kernel') as TodayItem['app'];
+      const resolved = safeTodayItemPath(input.slug, { app, id: item.subjectId, href: item.deepLink });
+      if (resolved !== null) {
+        href = resolved;
+      }
     } else if (item.deepLink) {
       const safe = safeTodayHref(item.deepLink);
       if (safe !== null) {

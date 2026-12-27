@@ -509,7 +509,9 @@ export function VyActivityDrawer({
             {useVyChatReply ? t('replyHintAi', { name: gmName }) : t('replyHintComment')}
           </p>
           {replyError ? (
-            <ErrorText data-testid="vy-activity-reply-error">{replyError}</ErrorText>
+            <div data-testid="vy-activity-reply-error">
+              <ErrorText>{replyError}</ErrorText>
+            </div>
           ) : null}
         </form>
       ) : null}

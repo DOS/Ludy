@@ -508,9 +508,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
   const canLoadThreads = open && Boolean(orgId) && status === 'ready' && Boolean(selectedEntitlement);
 
+  const THREAD_LIST_LIMIT = 20;
+
   const threadsQuery = useQuery({
     queryKey: ['coworker-chat', 'threads', orgId, VY_COWORKER_KEY],
-    queryFn: ({ signal }) => listThreads({ orgId, orgSlug: slug, coworkerKey: VY_COWORKER_KEY, limit: 20, signal }),
+    queryFn: ({ signal }) => listThreads({ orgId, orgSlug: slug, coworkerKey: VY_COWORKER_KEY, limit: THREAD_LIST_LIMIT, signal }),
     enabled: canLoadThreads,
     staleTime: 10_000,
     retry: false,
@@ -521,6 +523,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useEffect(() => {
     if (draftNewThread) return;
     if (activeThreadId && threads.some((th) => th.id === activeThreadId)) return;
+    // Keep the currently open thread when the bounded thread list is full (e.g. >= 20 pinned threads pushing a
+    // newer unpinned thread past the limit) unless the active thread itself returned NOT_FOUND.
+    if (activeThreadId && threads.length >= THREAD_LIST_LIMIT) {
+      return;
+    }
     const fallbackId = threads[0]?.id ?? null;
     if (fallbackId === activeThreadId) return;
     lastSyncedThreadIdRef.current = fallbackId;

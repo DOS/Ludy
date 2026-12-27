@@ -60,10 +60,16 @@ function resolveProposalCurrency(proposal: InboxDetail, orgBookCurrency: string)
   );
 }
 
+function formatCostObjectTag(tag: { kind: string; code: string } | null | undefined): string | null {
+  return tag ? `${tag.kind}:${tag.code}` : null;
+}
+
 function buildProposalPreviewFacts(
   proposal: InboxDetail,
+  currency: string,
   t: (key: string, values?: Record<string, string | number>) => string,
   formatDate: (iso: string) => string,
+  formatMoney: (amount: string, currency?: string) => string,
 ): { facts: PreviewFact[]; hasStructuredPreview: boolean } {
   const facts: PreviewFact[] = [];
 
@@ -79,12 +85,32 @@ function buildProposalPreviewFacts(
       label: t('previewDate'),
       value: ref ? `${formatDate(proposal.payload.invoice.issueDate)} · ${ref}` : formatDate(proposal.payload.invoice.issueDate),
     });
+    const lines = proposal.payload.lines;
+    if (lines.length <= 6) {
+      for (const [idx, line] of lines.entries()) {
+        const acct = line.account ?? line.debitAccount;
+        const costTag = formatCostObjectTag(line.costObject);
+        const parts = [
+          acct,
+          line.description?.trim() ?? '',
+          formatMoney(line.amount, currency),
+          line.vatRate ? `VAT ${line.vatRate}` : null,
+          costTag,
+        ].filter(Boolean);
+        facts.push({
+          key: `inv-line:${idx}`,
+          label: t('previewLineLabel', { index: String(idx + 1) }),
+          value: parts.join(' · '),
+        });
+      }
+      return { facts, hasStructuredPreview: lines.length > 0 };
+    }
     facts.push({
       key: 'lines',
-      label: t('previewLines', { count: String(proposal.payload.lines.length) }),
-      value: proposal.payload.lines[0]?.description?.slice(0, 120) ?? '',
+      label: t('previewLines', { count: String(lines.length) }),
+      value: lines[0]?.description?.slice(0, 120) ?? '',
     });
-    return { facts, hasStructuredPreview: true };
+    return { facts, hasStructuredPreview: false };
   }
 
   if (proposal.voucher) {
@@ -98,7 +124,28 @@ function buildProposalPreviewFacts(
       value: `${proposal.voucher.cashAccount} · ${t('previewLines', { count: String(proposal.voucher.lines.length) })}`,
     });
     facts.push({ key: 'desc', label: t('previewReason'), value: (proposal.voucher.description ?? '').slice(0, 160) });
-    return { facts, hasStructuredPreview: true };
+    const voucherCost = formatCostObjectTag(proposal.voucher.costObject);
+    if (voucherCost) {
+      facts.push({ key: 'cost', label: t('previewCostObject'), value: voucherCost });
+    }
+    const hasComplexExtras = Boolean(proposal.voucher.invoiceAllocations?.length || proposal.voucher.feeSettlement);
+    if (!hasComplexExtras && proposal.voucher.lines.length <= 6) {
+      for (const [idx, line] of proposal.voucher.lines.entries()) {
+        const parts = [
+          line.account,
+          formatMoney(line.amount, currency),
+          line.memo?.trim() || null,
+          formatCostObjectTag(line.costObject),
+        ].filter(Boolean);
+        facts.push({
+          key: `voucher-line:${idx}`,
+          label: t('previewLineLabel', { index: String(idx + 1) }),
+          value: parts.join(' · '),
+        });
+      }
+      return { facts, hasStructuredPreview: proposal.voucher.lines.length > 0 };
+    }
+    return { facts, hasStructuredPreview: false };
   }
 
   if (proposal.journalVoucher) {
@@ -108,7 +155,45 @@ function buildProposalPreviewFacts(
       value: `${formatDate(proposal.journalVoucher.date)} · ${t('previewLines', { count: String(proposal.journalVoucher.lines.length) })}`,
     });
     facts.push({ key: 'desc', label: t('previewReason'), value: (proposal.journalVoucher.description ?? '').slice(0, 160) });
-    return { facts, hasStructuredPreview: true };
+    const voucherCost = formatCostObjectTag(proposal.journalVoucher.costObject);
+    if (voucherCost) {
+      facts.push({ key: 'cost', label: t('previewCostObject'), value: voucherCost });
+    }
+    // Never allow inline journal approval unless every posting line (account, debit/credit, party, memo, cost object)
+    // is rendered in full and no complex sub-panels (fixed-asset disposal, held-back assets, stock surplus) exist.
+    const hasComplexExtras = Boolean(
+      proposal.journalVoucher.fixedAssetEnd ||
+        proposal.journalVoucher.heldBack?.length ||
+        proposal.journalVoucher.surplusCountId,
+    );
+    if (!hasComplexExtras && proposal.journalVoucher.lines.length <= 10) {
+      for (const [idx, line] of proposal.journalVoucher.lines.entries()) {
+        const parts: string[] = [line.account];
+        if (line.debit && line.debit !== '0') {
+          parts.push(`${t('previewDebit')} ${formatMoney(line.debit, currency)}`);
+        }
+        if (line.credit && line.credit !== '0') {
+          parts.push(`${t('previewCredit')} ${formatMoney(line.credit, currency)}`);
+        }
+        if (line.party?.name) {
+          parts.push(line.party.name);
+        }
+        if (line.memo?.trim()) {
+          parts.push(line.memo.trim());
+        }
+        const lineCost = formatCostObjectTag(line.costObject);
+        if (lineCost) {
+          parts.push(lineCost);
+        }
+        facts.push({
+          key: `jv-line:${idx}`,
+          label: t('previewLineLabel', { index: String(idx + 1) }),
+          value: parts.join(' · '),
+        });
+      }
+      return { facts, hasStructuredPreview: proposal.journalVoucher.lines.length > 0 };
+    }
+    return { facts, hasStructuredPreview: false };
   }
 
   if (proposal.reversal) {
@@ -157,7 +242,8 @@ function buildProposalPreviewFacts(
       value: `${formatDate(proposal.expenseClaim.date)} · ${t('previewLines', { count: String(proposal.expenseClaim.lineCount) })}`,
     });
     facts.push({ key: 'title', label: t('previewReason'), value: (proposal.expenseClaim.title ?? '').slice(0, 160) });
-    return { facts, hasStructuredPreview: true };
+    // Expense claim preview omits individual receipt lines and VAT flags; require opening the full detail screen.
+    return { facts, hasStructuredPreview: false };
   }
 
   if (proposal.engage) {
@@ -200,10 +286,12 @@ export function VyEmbeddedProposalCard({
 
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [pendingMcpDecision, setPendingMcpDecision] = useState<'approve' | 'reject' | null>(null);
   const [confirmedSignatureKey, setConfirmedSignatureKey] = useState<string | null>(null);
   const [confirmedFailedChecksKey, setConfirmedFailedChecksKey] = useState<string | null>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const mcpApproveRef = useRef<HTMLButtonElement>(null);
+  const mcpRejectRef = useRef<HTMLButtonElement>(null);
   const askedStepUp = useRef(false);
 
   const invalidateAll = () => {
@@ -240,6 +328,7 @@ export function VyEmbeddedProposalCard({
       onSuccess: (_data, variables) => {
         setRejectOpen(false);
         setRejectReason('');
+        setPendingMcpDecision(null);
         toast(
           variables.decision === 'approve' ? t('externalMcpApprovedToast') : t('externalMcpRejectedToast'),
           'success',
@@ -258,9 +347,13 @@ export function VyEmbeddedProposalCard({
       askedStepUp.current = true;
     } else if (!approveProposal.isPending && !decideExternalMcp.isPending && askedStepUp.current) {
       askedStepUp.current = false;
-      (proposal ? approveRef.current : mcpApproveRef.current)?.focus();
+      if (proposal) {
+        approveRef.current?.focus();
+      } else {
+        (pendingMcpDecision === 'reject' ? mcpRejectRef.current ?? mcpApproveRef.current : mcpApproveRef.current)?.focus();
+      }
     }
-  }, [stepUpOpen, approveProposal.isPending, decideExternalMcp.isPending, proposal]);
+  }, [stepUpOpen, approveProposal.isPending, decideExternalMcp.isPending, proposal, pendingMcpDecision]);
 
   if (proposal) {
     const confirmKey = `${proposal.id}:${proposal.revision}`;
@@ -274,8 +367,10 @@ export function VyEmbeddedProposalCard({
     const needsUnverifiedSignature = proposal.signatureStatus === 'unverified';
     const { facts: previewFacts, hasStructuredPreview } = buildProposalPreviewFacts(
       proposal,
+      proposalCurrency,
       (key, values) => t(key as never, values as never),
       (iso) => f.date(iso),
+      (amount, curr) => f.money(amount, curr),
     );
     const canInlineApprove = proposal.canApprove && hasStructuredPreview && !extractionInFlight;
     const canSubmitApprove =
@@ -495,9 +590,11 @@ export function VyEmbeddedProposalCard({
         )}
 
         {(approveProposal.error && !proposalStepUp) || rejectProposal.error ? (
-          <ErrorText data-testid="vy-embedded-proposal-error">
-            {errorMessage((proposalStepUp ? null : approveProposal.error) ?? rejectProposal.error)}
-          </ErrorText>
+          <div data-testid="vy-embedded-proposal-error">
+            <ErrorText>
+              {errorMessage((proposalStepUp ? null : approveProposal.error) ?? rejectProposal.error)}
+            </ErrorText>
+          </div>
         ) : null}
 
         <StepUpDialog
@@ -520,6 +617,7 @@ export function VyEmbeddedProposalCard({
     const serializedArgs = hasArguments ? JSON.stringify(externalMcpProposal.arguments, null, 2) : null;
 
     const sendMcpDecision = (decision: 'approve' | 'reject') => {
+      setPendingMcpDecision(decision);
       decideExternalMcp.mutate({
         proposalId: externalMcpProposal.id,
         decision,
@@ -579,6 +677,7 @@ export function VyEmbeddedProposalCard({
                 />
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
+                    ref={mcpRejectRef}
                     type="button"
                     size="sm"
                     variant="destructive"
@@ -667,15 +766,20 @@ export function VyEmbeddedProposalCard({
         )}
 
         {decideExternalMcp.error && !mcpStepUp ? (
-          <ErrorText>{errorMessage(decideExternalMcp.error)}</ErrorText>
+          <div data-testid="vy-embedded-mcp-error">
+            <ErrorText>{errorMessage(decideExternalMcp.error)}</ErrorText>
+          </div>
         ) : null}
 
         <StepUpDialog
           open={mcpStepUp}
-          action={t('stepUpAction')}
-          onVerified={() => sendMcpDecision('approve')}
-          onCancel={() => decideExternalMcp.reset()}
-          returnFocus={() => mcpApproveRef.current}
+          action={pendingMcpDecision === 'reject' ? t('stepUpRejectAction') : t('stepUpAction')}
+          onVerified={() => sendMcpDecision(pendingMcpDecision ?? 'approve')}
+          onCancel={() => {
+            setPendingMcpDecision(null);
+            decideExternalMcp.reset();
+          }}
+          returnFocus={() => (pendingMcpDecision === 'reject' ? mcpRejectRef.current ?? mcpApproveRef.current : mcpApproveRef.current)}
         />
       </ProposalSurface>
     );

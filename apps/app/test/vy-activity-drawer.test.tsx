@@ -42,8 +42,23 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 
 vi.mock('../src/components/two-factor.tsx', () => ({
-  StepUpDialog: ({ open, action }: { open: boolean; action: string }) =>
-    open ? <div data-testid="mock-step-up-dialog">{action}</div> : null,
+  StepUpDialog: ({
+    open,
+    action,
+    onVerified,
+  }: {
+    open: boolean;
+    action: string;
+    onVerified?: () => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-step-up-dialog">
+        <span>{action}</span>
+        <button type="button" data-testid="mock-step-up-verify" onClick={() => onVerified?.()}>
+          Verify
+        </button>
+      </div>
+    ) : null,
 }));
 
 vi.mock('@ludy/ui/components/checkbox', async () => {
@@ -424,6 +439,138 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
     );
     expect(c5.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
     expect(c5.querySelector('[data-testid="vy-embedded-proposal-open-full-notice"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 6. Journal voucher renders every posting line (account, debit/credit, party, memo, costObject) before enabling inline Approve;
+    //    journal vouchers exceeding 10 lines force opening full Inbox detail.
+    const c6 = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          kind: 'finance.journal_voucher',
+          voucher: null,
+          journalVoucher: {
+            date: '2026-12-27',
+            description: 'Hach toan chi phi thue van phong',
+            total: '15000000',
+            lines: [
+              {
+                account: '6422',
+                party: { id: '77777777-7777-4777-8777-777777777777', name: 'Cong ty Van Phong A', taxCode: '0109999999' },
+                debit: '15000000',
+                credit: '0',
+                memo: 'Tien thue thang 12',
+                costObject: { kind: 'department', code: 'OPS' },
+              },
+              {
+                account: '331',
+                party: { id: '77777777-7777-4777-8777-777777777777', name: 'Cong ty Van Phong A', taxCode: '0109999999' },
+                debit: '0',
+                credit: '15000000',
+                memo: 'Phai tra nha cung cap',
+              },
+            ],
+          },
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    const jvPreviewText = c6.querySelector('[data-testid="vy-embedded-proposal-preview"]')?.textContent ?? '';
+    expect(jvPreviewText).toContain('6422');
+    expect(jvPreviewText).toContain('331');
+    expect(jvPreviewText).toContain('Cong ty Van Phong A');
+    expect(jvPreviewText).toContain('Tien thue thang 12');
+    expect(jvPreviewText).toContain('department:OPS');
+    expect(c6.querySelector('[data-testid="vy-embedded-proposal-approve"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    const c7 = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          kind: 'finance.journal_voucher',
+          voucher: null,
+          journalVoucher: {
+            date: '2026-12-27',
+            description: 'Phieu hach toan nhieu dong',
+            total: '12000000',
+            lines: Array.from({ length: 12 }, (_, idx) => ({
+              account: idx % 2 === 0 ? '6422' : '331',
+              party: null,
+              debit: idx % 2 === 0 ? '2000000' : '0',
+              credit: idx % 2 === 1 ? '2000000' : '0',
+            })),
+          },
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    expect(c7.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
+    expect(c7.querySelector('[data-testid="vy-embedded-proposal-open-full-notice"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 7. External MCP reject triggering StepUpDialog must resend decision: 'reject' (never 'approve') after verification.
+    mockState.decideMcpHandler.mockRejectedValueOnce({ code: 'STEP_UP_REQUIRED' });
+    mockState.decideMcpHandler.mockResolvedValueOnce({});
+    const c8 = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="gm"
+        coworkerName="Vy"
+        proposal={null}
+        canDecideExternalMcp={true}
+        externalMcpProposal={{
+          id: '44444444-4444-4444-8444-444444444444',
+          serverId: '55555555-5555-4555-8555-555555555555',
+          serverName: 'CRM',
+          toolName: 'crm.delete',
+          arguments: { id: 'abc' },
+          summary: 'Delete CRM record',
+          tainted: true,
+          status: 'pending',
+          proposedBy: '66666666-6666-4666-8666-666666666666',
+          decidedBy: null,
+          decidedAt: null,
+          decisionNote: null,
+          executedAt: null,
+          resultPreview: null,
+          errorMessage: null,
+          createdAt: '2026-12-27T08:00:00Z',
+        }}
+      />,
+    );
+    await act(async () => {
+      clickNode(c8.querySelector('[data-testid="vy-embedded-mcp-reject"]')!);
+    });
+    await act(async () => {
+      clickNode(c8.querySelector('[data-testid="vy-embedded-mcp-reject-confirm"]')!);
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(c8.querySelector('[data-testid="mock-step-up-dialog"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(c8.querySelector('[data-testid="mock-step-up-verify"]')!);
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(mockState.decideMcpHandler).toHaveBeenCalledTimes(2);
+    expect(mockState.decideMcpHandler).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        proposalId: '44444444-4444-4444-8444-444444444444',
+        decision: 'reject',
+      }),
+    );
   });
 
   it('routes Reply-to-task through bound Vy thread when AI is on, and falls back deterministically to review task + comment when AI is off', async () => {

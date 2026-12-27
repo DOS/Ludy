@@ -224,6 +224,10 @@ export function VyWorkspacePage() {
   });
 
   const chatPanelRef = useRef<CoworkerChatPanelHandle>(null);
+  const activeOrgIdRef = useRef(orgId);
+  activeOrgIdRef.current = orgId;
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   const [filter, setFilter] = useState<VyRailFilter>('all');
   const [selectedActivity, setSelectedActivity] = useState<VySelectedActivity | null>(null);
   const [briefCollapsed, setBriefCollapsed] = useVyBriefCollapsed();
@@ -397,13 +401,15 @@ export function VyWorkspacePage() {
   const handleTogglePinThread = useCallback(
     (threadId: string) => {
       if (!orgId) return;
+      const requestOrgId = orgId;
+      const requestSlug = slug;
       const wasPinned = pinnedThreadIds.includes(threadId);
       const nextPinned = !wasPinned;
       const optimisticPinnedAt = nextPinned ? new Date().toISOString() : null;
-      const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
+      const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
       const previousCached = activeQueryClient.getQueryData<{ threads: CoworkerThreadView[] }>(threadsKey);
 
-      toggleVyPinnedThreadId(orgId, threadId);
+      toggleVyPinnedThreadId(requestOrgId, threadId);
       if (hasServerPinMetadata) {
         setThreadsSnapshot((prev) => ({
           ...prev,
@@ -420,17 +426,13 @@ export function VyWorkspacePage() {
       }
 
       void updateThread({
-        orgId,
-        orgSlug: slug,
+        orgId: requestOrgId,
+        orgSlug: requestSlug,
         coworkerKey: 'gm',
         threadId,
         pinned: nextPinned,
       })
         .then(({ thread: updated }) => {
-          setThreadsSnapshot((prev) => ({
-            ...prev,
-            threads: prev.threads.map((th) => (th.id === threadId ? { ...th, pinnedAt: updated.pinnedAt ?? null } : th)),
-          }));
           activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) =>
             cur
               ? {
@@ -441,14 +443,24 @@ export function VyWorkspacePage() {
                 }
               : cur,
           );
+          if (activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
+            setThreadsSnapshot((prev) => ({
+              ...prev,
+              threads: prev.threads.map((th) =>
+                th.id === threadId ? { ...th, pinnedAt: updated.pinnedAt ?? null } : th,
+              ),
+            }));
+          }
         })
         .catch(() => {
           // Revert optimistic state on server failure (unless this is a legacy mock without PATCH support).
           if (hasServerPinMetadata) {
-            toggleVyPinnedThreadId(orgId, threadId);
+            toggleVyPinnedThreadId(requestOrgId, threadId);
             if (previousCached) {
               activeQueryClient.setQueryData(threadsKey, previousCached);
-              setThreadsSnapshot((prev) => ({ ...prev, threads: previousCached.threads }));
+              if (activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
+                setThreadsSnapshot((prev) => ({ ...prev, threads: previousCached.threads }));
+              }
             }
           }
         });
