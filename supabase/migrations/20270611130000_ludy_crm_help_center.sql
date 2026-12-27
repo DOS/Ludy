@@ -471,7 +471,7 @@ BEGIN
         OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary), v_fold) > 0
       )
     ORDER BY a.position ASC, a.published_at DESC NULLS LAST, a.title ASC, a.id ASC
-    LIMIT 100
+    LIMIT 500
   ) row_data;
 
   RETURN pg_catalog.jsonb_build_object(

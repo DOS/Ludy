@@ -31,7 +31,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     await crmSwitcher.click();
     const topNav = page.getByTestId('crm-inbox-top-nav');
     await expect(topNav).toBeVisible();
-    for (const name of ['Hộp thư', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
+    for (const name of ['Hộp thư', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(topNav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     await expect(topNav.getByRole('link', { name: 'Hộp thư', exact: true })).toHaveAttribute('aria-current', 'page');
@@ -119,7 +119,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
         return { overflow, count: links.length, minHeight };
       });
       expect(mobileMetrics.overflow).toBe(false);
-      expect(mobileMetrics.count).toBe(4);
+      expect(mobileMetrics.count).toBe(5);
       expect(mobileMetrics.minHeight).toBeGreaterThanOrEqual(44);
     } finally {
       await page.unroute('**/api/rpc/ai/meter');
@@ -134,7 +134,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Hội thoại', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
+    for (const name of ['Hội thoại', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty']) {

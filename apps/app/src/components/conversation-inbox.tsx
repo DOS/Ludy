@@ -3838,7 +3838,7 @@ export function ReplyBox({
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              {!masked && activeMode === 'reply' && detail.reply.allowed && installedModules().includes('crm') && (
+              {!masked && activeMode === 'reply' && detail.reply.allowed && installedModules()?.includes('crm') && (
                 <ConversationHelpInsert
                   onInsert={(snippet) => {
                     const next = appendQuoteMessage(textNow.current, snippet, replyMax);

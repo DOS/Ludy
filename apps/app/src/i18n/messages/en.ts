@@ -61423,6 +61423,20 @@ export const en = {
       campaign: {
         workspace_roi: 'Read funnel counts, promo codes, and per-currency confirmed order revenue for the unified campaign workspace',
       },
+      help_center: {
+        settings_get: 'Read customer support Help Center settings',
+        settings_save: 'Update Help Center settings and toggle public portal access',
+        starter_seed: 'Seed the 4 Vietnamese starter Help Center FAQ articles',
+        collection_list: 'List Help Center collections',
+        collection_create: 'Create a Help Center collection',
+        collection_update: 'Update a Help Center collection',
+        collection_archive: 'Archive or restore a Help Center collection',
+        article_list: 'List Help Center articles',
+        article_get: 'Read a Help Center article',
+        article_create: 'Create a Help Center article',
+        article_update: 'Update or publish a Help Center article',
+        article_delete: 'Permanently delete a Help Center article',
+      },
       items: {
         last_sold_prices: 'Read last sold prices',
       },

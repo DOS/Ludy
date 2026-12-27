@@ -7,7 +7,6 @@
 // - Cross-org tenant isolation + org_purge clean removal.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -290,8 +289,7 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
 
     // Verify org_purge removes all Help Center rows for an offboarded org (matching crm-rep-style.db.test.ts).
     const dayMs = 86_400_000;
-    const cAdmin = new pg.Client({ connectionString: adminUrl });
-    await cAdmin.connect();
+    const cAdmin = await adminPool.connect();
     try {
       await cAdmin.query('BEGIN');
       await cAdmin.query('SET LOCAL session_replication_role = replica');
@@ -312,24 +310,28 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
       );
       await cAdmin.query('COMMIT');
     } finally {
-      await cAdmin.end();
+      cAdmin.release();
     }
 
-    const wc = new pg.Client({ connectionString: workerUrl });
-    await wc.connect();
+    const workerPool = createPool({ connectionString: workerUrl, max: 1, resetOnRelease: false });
     try {
-      await wc.query('BEGIN');
-      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
-      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
-      );
-      expect(r.rows[0]?.outcome).toBe('ok');
-      expect(r.rows[0]?.counts.deleted['ludy_crm.help_article']).toBe(4);
-      expect(r.rows[0]?.counts.deleted['ludy_crm.help_collection']).toBe(1);
-      expect(r.rows[0]?.counts.deleted['ludy_crm.help_center_settings']).toBe(1);
-      await wc.query('ROLLBACK');
+      const wc = await workerPool.connect();
+      try {
+        await wc.query('BEGIN');
+        await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
+        const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+          `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+        );
+        expect(r.rows[0]?.outcome).toBe('ok');
+        expect(r.rows[0]?.counts.deleted['ludy_crm.help_article']).toBe(4);
+        expect(r.rows[0]?.counts.deleted['ludy_crm.help_collection']).toBe(1);
+        expect(r.rows[0]?.counts.deleted['ludy_crm.help_center_settings']).toBe(1);
+        await wc.query('ROLLBACK');
+      } finally {
+        wc.release();
+      }
     } finally {
-      await wc.end();
+      await workerPool.end();
     }
   });
 });

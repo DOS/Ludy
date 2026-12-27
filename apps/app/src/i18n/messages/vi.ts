@@ -61456,6 +61456,20 @@ export const vi = {
       campaign: {
         workspace_roi: 'Đọc số liệu phễu chuyển đổi, mã giảm giá và doanh thu theo tiền tệ cho không gian chiến dịch đa kênh',
       },
+      help_center: {
+        settings_get: 'Xem cài đặt cổng trợ giúp khách hàng',
+        settings_save: 'Cập nhật cài đặt và bật hoặc tắt cổng trợ giúp công khai',
+        starter_seed: 'Tạo bộ 4 bài viết trợ giúp mẫu tiếng Việt',
+        collection_list: 'Xem danh sách danh mục trợ giúp',
+        collection_create: 'Tạo danh mục trợ giúp mới',
+        collection_update: 'Cập nhật danh mục trợ giúp',
+        collection_archive: 'Lưu trữ hoặc khôi phục danh mục trợ giúp',
+        article_list: 'Xem danh sách bài viết trợ giúp',
+        article_get: 'Xem chi tiết một bài viết trợ giúp',
+        article_create: 'Tạo bài viết trợ giúp mới',
+        article_update: 'Cập nhật hoặc xuất bản bài viết trợ giúp',
+        article_delete: 'Xóa vĩnh viễn bài viết trợ giúp',
+      },
       items: {
         last_sold_prices: 'Đọc giá bán gần nhất',
       },

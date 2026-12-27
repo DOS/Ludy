@@ -41,9 +41,10 @@ import { Switch } from '@ludy/ui/components/switch';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { StepUpPrompt } from '../components/two-factor.tsx';
 import { Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
   publicHelpArticleUrl,
   publicHelpCenterUrl,
@@ -588,7 +589,7 @@ export function HelpCenterPage() {
                   </button>
                   {col.archivedAt && (
                     <div className="px-2.5">
-                      <Badge variant="outline" className="text-[11px]">
+                      <Badge variant="outline" className="text-xs">
                         {t('collectionArchivedBadge')}
                       </Badge>
                     </div>
@@ -1070,7 +1071,15 @@ export function HelpCenterPage() {
       </Dialog>
 
       {/* Delete Article Confirm Dialog */}
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+            deleteArticleMutation.reset();
+          }
+        }}
+      >
         <DialogContent variant="destructive" closeLabel={tc('close')}>
           <DialogHeader>
             <DialogTitle>{t('articleDeleteConfirmTitle')}</DialogTitle>
@@ -1078,21 +1087,41 @@ export function HelpCenterPage() {
               {t('articleDeleteConfirmBody', { title: deleteTarget?.title ?? '' })}
             </DialogDescription>
           </DialogHeader>
-          {deleteArticleMutation.error && <ErrorText>{errorMessage(deleteArticleMutation.error)}</ErrorText>}
-          <DialogFooter>
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => setDeleteTarget(null)}>
-              {tc('cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="min-h-11"
-              loading={deleteArticleMutation.isPending}
-              onClick={() => deleteTarget && deleteArticleMutation.mutate(deleteTarget.id)}
-            >
-              {t('articleDeleteConfirmButton')}
-            </Button>
-          </DialogFooter>
+          {deleteArticleMutation.error && isStepUpRequired(deleteArticleMutation.error) ? (
+            <StepUpPrompt
+              action={t('articleDeleteConfirmButton')}
+              onVerified={() => {
+                if (deleteTarget) deleteArticleMutation.mutate(deleteTarget.id);
+              }}
+              onCancel={() => deleteArticleMutation.reset()}
+            />
+          ) : (
+            <>
+              {deleteArticleMutation.error && <ErrorText>{errorMessage(deleteArticleMutation.error)}</ErrorText>}
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    deleteArticleMutation.reset();
+                  }}
+                >
+                  {tc('cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  className="min-h-11"
+                  loading={deleteArticleMutation.isPending}
+                  onClick={() => deleteTarget && deleteArticleMutation.mutate(deleteTarget.id)}
+                >
+                  {t('articleDeleteConfirmButton')}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>

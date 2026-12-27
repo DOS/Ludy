@@ -4516,7 +4516,7 @@ export function createHttpApp(deps: HttpDeps) {
       c.header('x-robots-tag', 'noindex');
     };
     const helpCenterNotFound = (c: Context) =>
-      c.json({ code: 'HELP_CENTER_NOT_FOUND', message: 'Không tìm thấy trung tâm trợ giúp hoặc bài viết này' }, 404);
+      c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy trung tâm trợ giúp hoặc bài viết này' }, 404);
     app.get('/api/help-center/:orgSlug', async (c) => {
       setHelpCenterPublicHeaders(c);
       const decision = helpCenterListLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));

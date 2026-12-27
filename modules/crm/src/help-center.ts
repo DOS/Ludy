@@ -775,7 +775,7 @@ export const helpCenterCollectionCreate = defineCommand({
       throw error;
     }
 
-    ctx.audit({ collectionId: insertedId, slug });
+    ctx.audit({ collectionId: insertedId });
     return loadCollectionById(ctx, insertedId);
   },
 });
@@ -809,7 +809,6 @@ export const helpCenterCollectionUpdate = defineCommand({
     if (input.title !== undefined) patch.title = input.title;
     if (input.description !== undefined) patch.description = input.description;
     if (input.position !== undefined) patch.position = input.position;
-    const nextSlug = patch.slug ?? existing.slug;
     try {
       await ctx.trx
         .updateTable('ludy_crm.help_collection')
@@ -824,7 +823,7 @@ export const helpCenterCollectionUpdate = defineCommand({
       throw error;
     }
 
-    ctx.audit({ collectionId: existing.id, slug: nextSlug });
+    ctx.audit({ collectionId: existing.id });
     return loadCollectionById(ctx, existing.id);
   },
 });
@@ -905,7 +904,7 @@ export const helpCenterArticleCreate = defineCommand({
       throw error;
     }
 
-    ctx.audit({ articleId: insertedId, collectionId, slug, status });
+    ctx.audit({ articleId: insertedId, collectionId, status });
     return loadArticleById(ctx, insertedId);
   },
 });
@@ -934,7 +933,6 @@ export const helpCenterArticleUpdate = defineCommand({
     const nextStatus: HelpArticleStatus = input.status ?? existing.status;
     const nextPublishedAt =
       nextStatus === 'published' ? (existing.published_at ?? ctx.now) : existing.published_at;
-    const nextSlug = input.slug ?? existing.slug;
 
     const patch: {
       collection_id?: string | null;
@@ -979,7 +977,6 @@ export const helpCenterArticleUpdate = defineCommand({
     ctx.audit({
       articleId: existing.id,
       collectionId: nextCollectionId,
-      slug: nextSlug,
       status: nextStatus,
     });
     return loadArticleById(ctx, existing.id);
@@ -1000,11 +997,11 @@ export const helpCenterArticleDelete = defineCommand({
       .deleteFrom('ludy_crm.help_article')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
-      .returning(['id', 'slug'])
+      .returning('id')
       .executeTakeFirst();
     if (!deleted) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy bài viết trợ giúp');
 
-    ctx.audit({ articleId: deleted.id, slug: deleted.slug });
+    ctx.audit({ articleId: deleted.id });
     return { id: deleted.id, deleted: true };
   },
 });

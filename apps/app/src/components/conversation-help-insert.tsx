@@ -10,13 +10,14 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatHelpArticleInboxSnippet, publicHelpArticleUrl } from '../lib/help-center-public.ts';
 import { toast } from '../lib/toast.ts';
 import { activeOrg } from './conversation-drafts.tsx';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 export function ConversationHelpInsert({
   onInsert,
@@ -117,8 +118,10 @@ export function ConversationHelpInsert({
         />
 
         {articlesQuery.isPending && (
-          <div className="flex items-center justify-center py-4">
-            <Spinner />
+          <div className="space-y-2 py-2" aria-busy="true">
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
           </div>
         )}
 
@@ -143,7 +146,7 @@ export function ConversationHelpInsert({
                 >
                   <span className="line-clamp-1 text-xs font-medium text-foreground">{article.title}</span>
                   {article.summary && (
-                    <span className="line-clamp-1 text-[11px] text-muted-foreground">{article.summary}</span>
+                    <span className="line-clamp-1 text-xs text-muted-foreground">{article.summary}</span>
                   )}
                 </button>
               </li>

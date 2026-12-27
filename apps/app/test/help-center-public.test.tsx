@@ -18,6 +18,11 @@ import {
   submitPublicHelpVote,
 } from '../src/lib/help-center-public.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: String,
+  takeOrgLeftNotice: () => null,
+}));
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
