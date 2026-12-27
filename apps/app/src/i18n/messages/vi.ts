@@ -64946,9 +64946,12 @@ export const vi = {
         },
         parties: 'Cho ứng dụng AI xem danh sách khách hàng, nhà cung cấp và liên hệ',
         proposal_notify: 'Báo cho người có quyền duyệt khi một ứng dụng AI gửi đề xuất',
+        proposals: 'Cho ứng dụng AI công ty xem danh sách đề xuất chờ duyệt của tổ chức (chỉ đọc, không có dữ liệu chi tiết nhạy cảm)',
         propose: 'Ghi lại điều một ứng dụng AI yêu cầu thành đề xuất chờ một người duyệt',
         signals: 'Cho ứng dụng AI xem các việc cần chú ý giữa các ứng dụng (deal thắng chưa có hóa đơn, công nợ quá hạn còn deal mở)',
         signals_unanswered: 'Cho ứng dụng AI của công ty xem khách nào nhắn lâu chưa được trả lời, theo mã và thời điểm (không có nội dung tin nhắn)',
+        tasks: 'Cho ứng dụng AI công ty xem danh sách công việc chung và công việc độc lập của tổ chức (ẩn dự án riêng tư)',
+        today: 'Cho ứng dụng AI công ty xem bản tóm tắt Hôm nay của tổ chức (đề xuất chờ duyệt, công việc mở, hộp thư chờ trả lời và tín hiệu)',
         wake: {
           clear: 'Gỡ địa chỉ nhận báo thức của một ứng dụng AI',
           delivery: 'Đọc một lần báo thức đang chờ gửi',

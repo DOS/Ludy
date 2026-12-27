@@ -64913,9 +64913,12 @@ export const en = {
         },
         parties: 'Show an AI app the list of customers, suppliers and contacts',
         proposal_notify: 'Tell the people who may approve when an AI app sends a proposal',
+        proposals: 'Let a company AI app list the organization’s Approval Inbox proposals (read only, without raw payloads or approver IDs)',
         propose: 'Record what an AI app asked for as a proposal that waits for a person’s approval',
         signals: 'Show an AI app what needs attention across apps (won deals with no invoice, overdue receivables with an open deal)',
         signals_unanswered: 'Show a company AI app which contacts have waited for a reply, as ids and timestamps only (no message text)',
+        tasks: 'Let a company AI app list organization-visible and standalone tasks (private projects excluded)',
+        today: 'Let a company AI app read the organization’s Today summary (pending proposals, open tasks, waiting inbox threads and signals)',
         wake: {
           clear: 'Remove the wake-up receiver of an AI app',
           delivery: 'Read a wake-up waiting to be sent',
