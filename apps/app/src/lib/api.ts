@@ -28,7 +28,13 @@ import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
-import { applyPersistedQueryDefaults, wipeQueryCache } from './query-cache-idb.ts';
+import {
+  applyPersistedQueryDefaults,
+  cancelPendingHydration,
+  resolveKnownOrgId,
+  revokeOrgAccessConfirmation,
+  wipeQueryCache,
+} from './query-cache-idb.ts';
 
 export { apiFetch, getCurrentOrg, setCurrentOrg };
 
@@ -71,6 +77,12 @@ const onError = createSessionErrorHandler({
     leavingOrg = true;
     const me = queryClient.getQueryData<{ orgs: Array<{ orgId?: string; slug: string; name: string }> }>(orpc.me.get.queryKey());
     const revokedOrg = me?.orgs.find((o) => o.slug === slug);
+    const revokedOrgId = revokedOrg?.orgId ?? resolveKnownOrgId(queryClient, slug) ?? undefined;
+    revokeOrgAccessConfirmation(queryClient, slug);
+    if (revokedOrgId) {
+      revokeOrgAccessConfirmation(queryClient, revokedOrgId);
+    }
+    cancelPendingHydration();
     rememberOrgLeft(sessionStore(), { name: revokedOrg?.name ?? slug });
     clearCustomerPortalLinks();
     setCurrentOrg(null);
@@ -88,7 +100,7 @@ const onError = createSessionErrorHandler({
     const fallbackTimer = setTimeout(goHome, 150);
     void wipeQueryCache({
       reason: 'org_revoked',
-      ...(revokedOrg?.orgId ? { orgId: revokedOrg.orgId } : {}),
+      ...(revokedOrgId ? { orgId: revokedOrgId } : {}),
     }).finally(() => {
       clearTimeout(fallbackTimer);
       goHome();

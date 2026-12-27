@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   linkAdd: vi.fn(async (..._args: unknown[]) => ({})),
   agendaLink: vi.fn(async (..._args: unknown[]) => ({})),
   upload: vi.fn(async (..._args: unknown[]) => undefined),
+  sendLiveChunk: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
   invalidate: vi.fn(async () => undefined),
 }));
 
@@ -45,7 +46,7 @@ vi.mock('../src/lib/api.ts', () => ({
   queryClient: { invalidateQueries: api.invalidate },
   errorMessage: (e: unknown) => String(e),
   uploadMeetingMedia: api.upload,
-  sendLiveChunk: vi.fn(),
+  sendLiveChunk: api.sendLiveChunk,
 }));
 
 const toasts = vi.hoisted(() => [] as Array<{ message: string; tone: string }>);
@@ -79,6 +80,7 @@ function memoryStore(): ChunkStore {
 
 class FakeRecorder {
   static last: FakeRecorder | null = null;
+  static instances: FakeRecorder[] = [];
   static startCount = 0;
   static lastOptions: MediaRecorderOptions | undefined = undefined;
   state: 'inactive' | 'recording' | 'paused' = 'inactive';
@@ -89,6 +91,7 @@ class FakeRecorder {
   static isTypeSupported = () => true;
   constructor(_stream: unknown, options?: MediaRecorderOptions) {
     FakeRecorder.last = this;
+    FakeRecorder.instances.push(this);
     FakeRecorder.lastOptions = options;
   }
   start() {
@@ -168,11 +171,14 @@ beforeEach(() => {
     },
   });
   FakeRecorder.last = null;
+  FakeRecorder.instances = [];
   FakeRecorder.startCount = 0;
   FakeRecorder.lastOptions = undefined;
   hooks.onPrepareReady = null;
   toasts.length = 0;
   api.upload.mockClear();
+  api.sendLiveChunk.mockClear();
+  api.heartbeat.mockClear();
   api.heartbeat.mockClear();
   api.linkAdd.mockClear();
   api.agendaLink.mockClear();
@@ -644,6 +650,83 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
       expect(await base.list('acme:u1')).toHaveLength(0);
       expect(await base.chunks(createdIds[0]!)).toHaveLength(0);
       expect(isOwnRecording(createdIds[0]!)).toBe(false);
+    });
+
+    it('stopAndSave({ quiet: true, localOnly: true }) detaches beforeunload immediately, abandons live capture without authenticated network writes, and keeps chunks locally (#13315)', async () => {
+      vi.stubGlobal(
+        'MediaStream',
+        class FakeMediaStream {
+          readonly tracks: unknown[];
+          constructor(tracks: unknown[] = []) {
+            this.tracks = tracks;
+          }
+          getAudioTracks() {
+            return this.tracks;
+          }
+          getTracks() {
+            return this.tracks;
+          }
+        },
+      );
+      const base = memoryStore();
+      let releaseFinalWrite: () => void = () => undefined;
+      let appendCount = 0;
+      const delayedStore: ChunkStore = {
+        ...base,
+        append: async (id, seq, chunk) => {
+          appendCount += 1;
+          if (appendCount === 2) {
+            await new Promise<void>((resolve) => {
+              releaseFinalWrite = resolve;
+            });
+          }
+          return base.append(id, seq, chunk);
+        },
+      };
+
+      await startRecording({ ...input(delayedStore), liveNotes: true });
+      api.heartbeat.mockClear();
+      api.sendLiveChunk.mockClear();
+      api.upload.mockClear();
+
+      // Both the main recorder and live-capture recorder were created.
+      expect(FakeRecorder.instances.length).toBeGreaterThanOrEqual(2);
+      const mainRecorder = FakeRecorder.instances[0]!;
+
+      // While actively recording, beforeunload guard IS attached.
+      const activeUnload = new Event('beforeunload', { cancelable: true });
+      windowEvents.dispatchEvent(activeUnload);
+      expect(activeUnload.defaultPrevented).toBe(true);
+
+      mainRecorder.ondataavailable?.({ data: new Blob(['chunk-0']) });
+      await flush();
+
+      // Cross-tab account switch calls stopAndSave({ quiet: true, localOnly: true }):
+      // beforeunload MUST be detached synchronously even while final IDB chunk write is still pending.
+      const saveDone = stopAndSave({ quiet: true, localOnly: true });
+      const switchUnload = new Event('beforeunload', { cancelable: true });
+      windowEvents.dispatchEvent(switchUnload);
+      expect(switchUnload.defaultPrevented).toBe(false);
+
+      // Let FakeRecorder.stop() enqueue the final chunk write into delayedStore.append (appendCount === 2),
+      // verify beforeunload stays detached while onStopped() is draining it, then release the write.
+      await flush();
+      expect(appendCount).toBe(2);
+      const pendingUnload = new Event('beforeunload', { cancelable: true });
+      windowEvents.dispatchEvent(pendingUnload);
+      expect(pendingUnload.defaultPrevented).toBe(false);
+
+      releaseFinalWrite();
+      await settle();
+      await saveDone;
+
+      expect(getRecorderSnapshot().phase).toBe('idle');
+      expect(api.heartbeat).not.toHaveBeenCalled();
+      expect(api.sendLiveChunk).not.toHaveBeenCalled();
+      expect(api.upload).not.toHaveBeenCalled();
+      const saved = await base.list('acme:u1');
+      expect(saved).toHaveLength(1);
+      expect((await base.chunks(saved[0]!.id)).length).toBeGreaterThanOrEqual(2);
     });
   });
 });
