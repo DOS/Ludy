@@ -43,6 +43,7 @@ import {
   type AdsManageSuggestion,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { loadAuthoritativeAccountSpend, verifyAutopilotRaiseBackedByLoser } from './autopilot-safety.ts';
 import { contextBase } from './campaign-draft.ts';
 import { addDays, todayIn } from './domain.ts';
 import { committedLaunches, lockedLaunch, ownCommitments } from './launch-ledger.ts';
@@ -642,19 +643,31 @@ function workOf(
 async function autopilotPolicyAllowsChange(
   ctx: Db & { now: Date },
   autopilotActionId: string,
-  change: { kind: AdsManageKind; adAccountId: string; fromBudget: string | null; toBudget: string | null },
+  change: { kind: AdsManageKind; adAccountId: string; launchId: string; fromBudget: string | null; toBudget: string | null },
   timeZone: string | null,
-): Promise<{ allowed: true } | { allowed: false; code: 'autopilot_stopped' | 'autopilot_cap_reached' }> {
-  const { rows } = await sql<{ standing: boolean; weekly_cap: string; monthly_cap: string }>`
+): Promise<
+  | { allowed: true }
+  | { allowed: false; code: 'autopilot_stopped' | 'autopilot_cap_reached' | 'autopilot_spend_missing' | 'autopilot_loser_restored' }
+> {
+  const { rows } = await sql<{
+    standing: boolean;
+    legal_entity_id: string;
+    weekly_cap: string;
+    monthly_cap: string;
+    synced_through: string | null;
+  }>`
     SELECT (
       ludy_ads.autopilot_standing_now(ap.id)
       AND aa.policy_hash = ap.policy_hash
       AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
     ) AS standing,
+    ap.legal_entity_id::text AS legal_entity_id,
     ap.weekly_cap::text AS weekly_cap,
-    ap.monthly_cap::text AS monthly_cap
+    ap.monthly_cap::text AS monthly_cap,
+    a.synced_through::text AS synced_through
     FROM ludy_ads.ad_autopilot_action aa
     JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
+    JOIN ludy_ads.ad_account a ON a.org_id = ap.org_id AND a.id = ap.ad_account_id
     WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${autopilotActionId}::uuid`.execute(ctx.trx);
   const policy = rows[0];
   if (!policy || policy.standing !== true) return { allowed: false, code: 'autopilot_stopped' };
@@ -662,26 +675,35 @@ async function autopilotPolicyAllowsChange(
   if (change.kind === 'budget_raise') {
     if (!zoneKnown(timeZone)) return { allowed: false, code: 'autopilot_stopped' };
     const today = todayIn(timeZone, ctx.now);
-    const weekStart = addDays(today, -6);
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const { rows: spendRows } = await sql<{ weekly_spend: string; monthly_spend: string }>`
-      SELECT
-        COALESCE(SUM(CASE WHEN day >= ${weekStart}::date THEN spend ELSE 0 END), 0)::text AS weekly_spend,
-        COALESCE(SUM(CASE WHEN day >= ${monthStart}::date THEN spend ELSE 0 END), 0)::text AS monthly_spend
-      FROM ludy_ads.ad_spend_day
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND ad_account_id = ${change.adAccountId}::uuid
-        AND level = 'campaign'
-        AND day >= ${monthStart < weekStart ? monthStart : weekStart}::date
-        AND day <= ${today}::date`.execute(ctx.trx);
-    const raiseDelta =
-      change.fromBudget !== null && change.toBudget !== null
-        ? Decimal.max(new Decimal(0), new Decimal(change.toBudget).minus(change.fromBudget))
-        : new Decimal(0);
-    const weeklyUsed = new Decimal(spendRows[0]?.weekly_spend ?? '0');
-    const monthlyUsed = new Decimal(spendRows[0]?.monthly_spend ?? '0');
-    if (weeklyUsed.plus(raiseDelta).gt(policy.weekly_cap) || monthlyUsed.plus(raiseDelta).gt(policy.monthly_cap)) {
+    const minFreshDay = addDays(today, -1);
+    if (!policy.synced_through || policy.synced_through < minFreshDay) {
+      return { allowed: false, code: 'autopilot_spend_missing' };
+    }
+    if (change.fromBudget === null || change.toBudget === null) {
+      return { allowed: false, code: 'autopilot_stopped' };
+    }
+    const raiseDelta = new Decimal(change.toBudget).minus(change.fromBudget);
+    if (raiseDelta.lte(0)) return { allowed: false, code: 'autopilot_stopped' };
+
+    const accountSpend = await loadAuthoritativeAccountSpend(ctx, change.adAccountId, policy.legal_entity_id, today);
+    if (!accountSpend.hasAuthoritativeAccountRows) {
+      return { allowed: false, code: 'autopilot_spend_missing' };
+    }
+    if (
+      accountSpend.weeklySpend.plus(raiseDelta).gt(policy.weekly_cap) ||
+      accountSpend.monthlySpend.plus(raiseDelta).gt(policy.monthly_cap)
+    ) {
       return { allowed: false, code: 'autopilot_cap_reached' };
+    }
+
+    const loserBacked = await verifyAutopilotRaiseBackedByLoser(ctx, {
+      autopilotActionId,
+      winnerLaunchId: change.launchId,
+      raiseDelta,
+      today,
+    });
+    if (!loserBacked) {
+      return { allowed: false, code: 'autopilot_loser_restored' };
     }
   }
   return { allowed: true };
@@ -758,12 +780,13 @@ export const adsManageBegin = defineCommand({
       if (change.kind === 'pause') return settle('failed', 'connection_closed');
       return settle('cancelled', stops.find((s) => stopsChange(s, change.kind)) as string);
     }
-    // Every autonomous Uy Autopilot change stops immediately if its policy loses standing or (for budget_raise) exceeds policy caps.
+    // Every autonomous Uy Autopilot change stops immediately if its policy loses standing, exceeds caps,
+    // lacks authoritative account spend, or loses paired loser budget savings.
     if (seen.autopilot_action_id !== null && !begun) {
       const apCheck = await autopilotPolicyAllowsChange(
         ctx,
         seen.autopilot_action_id,
-        { kind: change.kind, adAccountId: launch.ad_account_id, fromBudget: change.fromBudget, toBudget: change.toBudget },
+        { kind: change.kind, adAccountId: launch.ad_account_id, launchId: launch.id, fromBudget: change.fromBudget, toBudget: change.toBudget },
         account.time_zone,
       );
       if (!apCheck.allowed) return settle('cancelled', apCheck.code);
@@ -906,7 +929,7 @@ export const adsManageRecord = defineCommand({
         const apCheck = await autopilotPolicyAllowsChange(
           ctx,
           change.autopilot_action_id,
-          { kind: change.kind as AdsManageKind, adAccountId: change.ad_account_id, fromBudget: change.from_budget, toBudget: change.to_budget },
+          { kind: change.kind as AdsManageKind, adAccountId: change.ad_account_id, launchId: change.launch_id, fromBudget: change.from_budget, toBudget: change.to_budget },
           found.account.time_zone,
         );
         if (!apCheck.allowed) why = apCheck.code;

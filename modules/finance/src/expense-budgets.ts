@@ -119,7 +119,7 @@ async function rollupMonthlyLedgerAmounts(
     if (isTarget && from > toDate) continue;
     const effectiveTo = isTarget && to > toDate ? toDate : to;
     includedMonths.push(month);
-    const regime = accountingBooksOnDate(books, to).regime;
+    const regime = accountingBooksOnDate(books, effectiveTo).regime;
     monthRegimes.set(month, regime);
     const prefixes = budgetRollupAccountPrefixes(regime);
     parts.push(balances(ctx, entity, from, effectiveTo, true, prefixes, undefined, regime).select(sql.lit(month).as('part')));

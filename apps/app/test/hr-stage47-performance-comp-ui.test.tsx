@@ -96,6 +96,7 @@ const {
   computeBudgetEnvelopePct,
   computeMeritTargetAmount,
   filterActiveAllowancesForBoundary,
+  formatAllowanceAmountForEdit,
   hasEffectiveTermMismatch,
   mergeStagedAllowanceChange,
   parseAllowanceCapDays,
@@ -598,13 +599,85 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     );
     expect(replaced).toEqual([{ op: 'deactivate', allowanceId: ALLOW_1, code: 'transport' }]);
 
-    // Different allowanceIds of the same non-other code are kept (e.g. end future row + edit current row).
+    // Different allowanceIds of the same non-other code are kept for deactivates (e.g. end two rows).
     const ALLOW_2 = '00000000-0000-7000-8000-000000004729';
     const keptBoth = mergeStagedAllowanceChange(
       [{ op: 'deactivate', allowanceId: ALLOW_1, code: 'lunch' }],
       { op: 'deactivate', allowanceId: ALLOW_2, code: 'lunch' },
     );
     expect(keptBoth).toHaveLength(2);
+
+    // Staging two upserts with distinct allowanceIds for the same non-other code (e.g. current and future
+    // rows) keeps only the latest entry to prevent HR_ALLOWANCE_DUPLICATE_ACTIVE, while leaving unrelated rows intact.
+    const ALLOW_3 = '00000000-0000-7000-8000-000000004730';
+    const mergedSameCode = mergeStagedAllowanceChange(
+      [
+        { op: 'upsert', allowanceId: ALLOW_3, code: 'lunch', label: 'Meal', amount: '50', namedInContract: true, calcBasis: 'flat_monthly' },
+        { op: 'upsert', allowanceId: ALLOW_2, code: 'phone', label: 'Future phone', amount: '20', namedInContract: true, calcBasis: 'flat_monthly' },
+      ],
+      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'Current phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
+    );
+    expect(mergedSameCode).toEqual([
+      { op: 'upsert', allowanceId: ALLOW_3, code: 'lunch', label: 'Meal', amount: '50', namedInContract: true, calcBasis: 'flat_monthly' },
+      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'Current phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
+    ]);
+
+    // Multiple 'other' upsert entries targeting distinct allowanceIds remain allowed.
+    const keptOthers = mergeStagedAllowanceChange(
+      [{ op: 'upsert', allowanceId: ALLOW_1, code: 'other', label: 'Other A', amount: '10', namedInContract: false, calcBasis: 'flat_monthly' }],
+      { op: 'upsert', allowanceId: ALLOW_2, code: 'other', label: 'Other B', amount: '15', namedInContract: false, calcBasis: 'flat_monthly' },
+    );
+    expect(keptOthers).toHaveLength(2);
+
+    // 3dp/4dp ISO currency (KWD/BHD/CLF) trailing zeros beyond 2 decimals are trimmed on edit load,
+    // while non-zero 3rd/4th digits remain preserved so inline validation rejects them explicitly.
+    expect(formatAllowanceAmountForEdit('50.000', 'en', 'KWD')).toBe('50');
+    expect(formatAllowanceAmountForEdit('50.250', 'en', 'KWD')).toBe('50.25');
+    expect(formatAllowanceAmountForEdit('50.200', 'vi', 'KWD')).toBe('50,2');
+    expect(formatAllowanceAmountForEdit('0.000', 'en', 'BHD')).toBe('0');
+    expect(formatAllowanceAmountForEdit('12.5000', 'en', 'CLF')).toBe('12.5');
+    expect(formatAllowanceAmountForEdit('50.125', 'en', 'KWD')).toBe('50.125');
+    expect(formatAllowanceAmountForEdit('50.125', 'vi', 'KWD')).toBe('50,125');
+    expect(formatAllowanceAmountForEdit('730000.00', 'vi', 'VND')).toBe('730000');
+    expect(formatAllowanceAmountForEdit('150.00', 'en', 'USD')).toBe('150.00');
+
+    expect(
+      buildStagedAllowanceUpsert({
+        allowanceId: ALLOW_1,
+        code: 'lunch',
+        label: 'Meal',
+        amountRaw: formatAllowanceAmountForEdit('50.000', 'en', 'KWD'),
+        exemptRaw: '',
+        namedInContract: true,
+        calcBasis: 'flat_monthly',
+        capDaysRaw: '',
+        payrollBoundary: '2027-01-01',
+        effectiveTo: '',
+        currency: 'KWD',
+        localizationPack: 'global',
+        locale: 'en',
+        defaultLabel: 'Meal',
+      }),
+    ).toMatchObject({ ok: true, item: { amount: '50' } });
+
+    expect(
+      buildStagedAllowanceUpsert({
+        allowanceId: ALLOW_1,
+        code: 'lunch',
+        label: 'Meal',
+        amountRaw: formatAllowanceAmountForEdit('50.125', 'en', 'KWD'),
+        exemptRaw: '',
+        namedInContract: true,
+        calcBasis: 'flat_monthly',
+        capDaysRaw: '',
+        payrollBoundary: '2027-01-01',
+        effectiveTo: '',
+        currency: 'KWD',
+        localizationPack: 'global',
+        locale: 'en',
+        defaultLabel: 'Meal',
+      }),
+    ).toEqual({ ok: false, error: 'amount' });
 
     expect(
       buildStagedAllowanceUpsert({

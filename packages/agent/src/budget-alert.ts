@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ly's monthly expense budget alert commentary (`finance.budget_alert`, Wave 65b; Refs #7892,
 // plan docs/plan/expense-budgets-and-recurring-vouchers.md): 1 to 3 short plain hedge-worded sentences highlighting
-// operating expense categories approaching (>= 80%) or exceeding (>= 100%) their monthly budget cap.
+// operating expense categories approaching their warning threshold (default >= 80%) or exceeding (>= 100%) their monthly budget cap.
 // Strictly zero PII (closed category enum, status, aggregate decimal strings only; never party names or template labels).
 // Output is untrusted data checked in code: rejects digits, dates, links, prescriptive advice, certainty/promises,
 // unhedged statements, or excess length. When AI is off, exhausted, busy, or refused, budgetAlertFallbackText provides
@@ -21,12 +21,15 @@ const isInternationalRegime = (regime?: string): boolean =>
 
 export const BUDGET_ALERT_SENTENCE_MAX = 480;
 export const BUDGET_ALERT_SENTENCES_MAX = 3;
+export const BUDGET_ALERT_DEFAULT_WARNING_PCT = 80;
 
 export interface BudgetAlertFlaggedCategory {
   category: BudgetAlertCategory;
   status: 'warning' | 'over';
   percentUsed: string | null;
   remaining: string;
+  /** Per-category warning threshold percentage (50..99); defaults to 80 when omitted. */
+  warningPct?: number | undefined;
 }
 
 export interface BudgetAlertFacts {
@@ -83,16 +86,21 @@ function moneyText(amount: string, language: 'vi' | 'en', currency: string | und
   return `${sign}${formatNonVndAgentAmount(amount, code, language)} ${code}`;
 }
 
-const STATUS_LABEL = {
-  vi: {
-    warning: 'tiệm cận hạn mức (>= 80%)',
-    over: 'vượt hạn mức (>= 100%)',
-  },
-  en: {
-    warning: 'approaching cap (>= 80%)',
-    over: 'over cap (>= 100%)',
-  },
-} as const;
+function warningPctFor(item: Pick<BudgetAlertFlaggedCategory, 'warningPct'>): number {
+  const value = item.warningPct;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 50 && value <= 99
+    ? value
+    : BUDGET_ALERT_DEFAULT_WARNING_PCT;
+}
+
+function statusLabel(language: 'vi' | 'en', status: 'warning' | 'over', warningPct: number): string {
+  if (status === 'over') {
+    return language === 'vi' ? 'vượt hạn mức (>= 100%)' : 'over cap (>= 100%)';
+  }
+  return language === 'vi'
+    ? `tiệm cận hạn mức (>= ${warningPct}%)`
+    : `approaching cap (>= ${warningPct}%)`;
+}
 
 /** True when no category is in warning or over status, so no alert or LLM call is needed. */
 export function budgetAlertQuiet(facts: BudgetAlertFacts): boolean {
@@ -103,19 +111,31 @@ export function budgetAlertQuiet(facts: BudgetAlertFacts): boolean {
 export function budgetAlertFallbackText(facts: BudgetAlertFacts): string | null {
   if (facts.flaggedCategories.length === 0) return null;
   const vi = facts.language === 'vi';
+  const thresholds = new Set(facts.flaggedCategories.map(warningPctFor));
+  const mixedThresholds = thresholds.size > 1;
   const parts = facts.flaggedCategories.map((item) => {
     const name = categoryLabel(item.category, facts);
     if (item.percentUsed === null) {
       return vi ? `${name} (chưa đặt hạn mức)` : `${name} (no cap set)`;
     }
+    if (mixedThresholds) {
+      const pct = warningPctFor(item);
+      return vi ? `${name} (${item.percentUsed}%, ngưỡng ${pct}%)` : `${name} (${item.percentUsed}%, threshold ${pct}%)`;
+    }
     return `${name} (${item.percentUsed}%)`;
   });
   const count = String(facts.flaggedCategories.length);
-  if (vi) {
-    return `${count} nhóm chi phí chạm từ 80% ngân sách tháng: ${parts.join(', ')}.`;
-  }
   const noun = facts.flaggedCategories.length === 1 ? 'category' : 'categories';
-  return `${count} ${noun} at or above 80% of monthly budget: ${parts.join(', ')}.`;
+  if (mixedThresholds) {
+    return vi
+      ? `${count} nhóm chi phí chạm ngưỡng cảnh báo ngân sách tháng: ${parts.join(', ')}.`
+      : `${count} ${noun} reached monthly budget warning threshold: ${parts.join(', ')}.`;
+  }
+  const [sharedThreshold = BUDGET_ALERT_DEFAULT_WARNING_PCT] = thresholds;
+  if (vi) {
+    return `${count} nhóm chi phí chạm từ ${sharedThreshold}% ngân sách tháng: ${parts.join(', ')}.`;
+  }
+  return `${count} ${noun} at or above ${sharedThreshold}% of monthly budget: ${parts.join(', ')}.`;
 }
 
 /** Aggregate-only prompt facts (zero PII, zero party names, zero template labels). */
@@ -134,7 +154,7 @@ export function budgetAlertFactsText(facts: BudgetAlertFacts): string {
   for (const item of facts.flaggedCategories) {
     const pct = item.percentUsed === null ? (vi ? 'chưa có hạn mức' : 'no cap') : `${item.percentUsed}%`;
     lines.push(
-      `- ${categoryLabel(item.category, facts)}: ${STATUS_LABEL[facts.language][item.status]} (${pct}, ${vi ? 'còn lại' : 'remaining'} ${money(item.remaining)})`,
+      `- ${categoryLabel(item.category, facts)}: ${statusLabel(facts.language, item.status, warningPctFor(item))} (${pct}, ${vi ? 'còn lại' : 'remaining'} ${money(item.remaining)})`,
     );
   }
   return lines.join('\n');

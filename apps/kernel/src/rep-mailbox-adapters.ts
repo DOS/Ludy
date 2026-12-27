@@ -184,6 +184,7 @@ const MAX_PROVIDER_BYTES = 1_500_000;
 const PROVIDER_TIMEOUT_MS = 15_000;
 const MAX_SYNC_MESSAGES = 50;
 const MAX_HISTORY_PAGES = 10;
+export const INITIAL_SYNC_LOOKBACK_DAYS = 14;
 const MAX_ADAPTER_SUBJECT_CHARS = 500;
 const MAX_ADAPTER_BODY_CHARS = 100_000;
 const GMAIL_EXCLUDED_LABELS = new Set(['DRAFT', 'SPAM', 'TRASH']);
@@ -864,7 +865,8 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         nextCursor = await runBackfillPage(targetHistoryId, afterEpochSec);
       } else {
         if (targetHistoryId) nextCursor = targetHistoryId;
-        const listQuery = encodeURIComponent('-in:drafts -in:spam -in:trash');
+        const lookbackEpochSec = Math.max(0, Math.floor((Date.now() - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000) / 1000));
+        const listQuery = encodeURIComponent(`-in:drafts -in:spam -in:trash after:${lookbackEpochSec}`);
         let listPageToken: string | undefined;
         for (let page = 0; page < 2 && orderedIds.length < MAX_SYNC_MESSAGES; page += 1) {
           const pageParam = listPageToken ? `&pageToken=${encodeURIComponent(listPageToken)}` : '';
@@ -1235,8 +1237,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     mailboxEmail: string;
     cursor: string | null;
   }): Promise<RepMailboxSyncResult> {
-    // First sync (no cursor): fetch the 25 newest messages (desc) so the rep immediately sees current
-    // customer threads without burning days/AI budget walking years of historical mail.
+    // First sync (no cursor): fetch up to the 25 newest messages (desc) within the bounded
+    // INITIAL_SYNC_LOOKBACK_DAYS (14-day) window so the rep immediately sees current customer threads
+    // without pulling stale historical mail.
     // Incremental sync (ISO cursor or validated @odata.nextLink continuation cursor): query
     // lastModifiedDateTime ge <cursor> ordered asc and follow @odata.nextLink across up to 2 pages
     // (capped at MAX_SYNC_MESSAGES = 50). If Graph returns another @odata.nextLink when capped, persist
@@ -1332,11 +1335,16 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     const COMPACT_SELECT =
       'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
 
-    const buildQueryUrl = (top: number, includeBody: boolean, filterIso: string | null): string => {
+    const buildQueryUrl = (
+      top: number,
+      includeBody: boolean,
+      filterIso: string | null,
+      order: 'asc' | 'desc' = filterIso ? 'asc' : 'desc',
+    ): string => {
       const params = new URLSearchParams({
         $top: String(top),
         $select: includeBody ? FULL_SELECT : COMPACT_SELECT,
-        $orderby: filterIso ? 'lastModifiedDateTime asc' : 'lastModifiedDateTime desc',
+        $orderby: `lastModifiedDateTime ${order}`,
       });
       if (filterIso) {
         params.set('$filter', `lastModifiedDateTime ge ${filterIso}`);
@@ -1432,7 +1440,15 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     const collected: GraphMessageItem[] = [];
     const startIso = isoCursor ?? resumeFallbackIso;
     const maxPages = isIncremental ? 4 : 1;
-    let pageUrl: string | null = resumeLinkCursor ?? buildQueryUrl(25, true, isoCursor);
+    const syncStartedAtMs = Date.now();
+    const initialLookbackIso = !isIncremental
+      ? new Date(syncStartedAtMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000).toISOString()
+      : null;
+    let pageUrl: string | null =
+      resumeLinkCursor ??
+      (isIncremental
+        ? buildQueryUrl(25, true, isoCursor, 'asc')
+        : buildQueryUrl(25, true, initialLookbackIso, 'desc'));
     let usingSavedLink = Boolean(resumeLinkCursor);
     let continuationLink: string | null = null;
 
@@ -1564,8 +1580,12 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
 
     // Prefer ISO timestamp whenever lastModifiedDateTime advanced (prevents $skip drift when earlier emails
     // are read/flagged between runs); persist @odata.nextLink ONLY when the entire batch shares startIso.
+    // When an initial lookback window returns zero messages, advance to a safe baseline timestamp so future
+    // ticks run incremental sync rather than repeating initial desc mode (#13216).
     const timestampAdvanced = Boolean(latestCursor && (!startIso || latestCursor > startIso));
-    const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor);
+    // 15-minute overlap buffer absorbs Graph search/indexing lag on empty initial windows (#13216).
+    const emptyInitialCursor = !isIncremental && !latestCursor ? new Date(syncStartedAtMs - 15 * 60_000).toISOString() : null;
+    const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor ?? emptyInitialCursor);
     return { messages: out, nextCursor };
   }
 

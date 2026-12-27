@@ -75870,7 +75870,7 @@ export const vi = {
     lyAlert: {
       badgeAi: 'Nhận xét của đồng nghiệp Tài chính',
       badgeFallback: 'Tóm tắt tự động',
-      fallbackPrefix: 'Phát hiện {count} nhóm chi phí đạt từ 80% hạn mức trở lên trong tháng {month}: {items}.',
+      fallbackPrefix: 'Phát hiện {count} nhóm chi phí chạm ngưỡng cảnh báo ngân sách trong tháng {month}: {items}.',
       fallbackItem: '{category} ({percent}%)',
       fallbackItemNoCap: '{category} (chưa đặt hạn mức)',
       aiOffNote: 'Tính năng AI đang tắt hoặc đã hết hạn mức. Hệ thống hiển thị tóm tắt tự động từ sổ sách.',

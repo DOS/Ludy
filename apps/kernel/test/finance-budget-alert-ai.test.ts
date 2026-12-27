@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
 import type { FinanceExpenseBudgets } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { budgetAlertAi, explainBudgetAlert } from '../src/finance-budget-alert-ai.ts';
+import { budgetAlertAi, budgetAlertFacts, explainBudgetAlert } from '../src/finance-budget-alert-ai.ts';
 
 function sampleBudgets(flagged: boolean): FinanceExpenseBudgets {
   return {
@@ -100,5 +100,49 @@ describe('explainBudgetAlert', () => {
     expect(first.ai).toBe('used');
     expect(second).toEqual(first);
     expect(calls).toBe(1);
+  });
+
+  it('forwards per-category warningPct into facts and fallbackText and keys cache by threshold', async () => {
+    const customBudgets = sampleBudgets(true);
+    customBudgets.categories = [
+      {
+        category: 'ads',
+        budget: '10000000',
+        actual: '6800000',
+        remaining: '3200000',
+        percentUsed: '68.0',
+        status: 'warning',
+        source: 'manual',
+        defaultBudget: '0',
+        accountPrefixes: ['6421'],
+        warningPct: 65,
+      },
+    ];
+    const facts = budgetAlertFacts(customBudgets, 'en');
+    expect(facts.flaggedCategories[0]?.warningPct).toBe(65);
+
+    const seen: number[] = [];
+    const ai = budgetAlertAi(
+      {
+        budgetAlertSentence: async (f) => {
+          seen.push(f.flaggedCategories[0]?.warningPct ?? -1);
+          return {
+            kind: 'sentence',
+            text: 'Advertising spend appears to be approaching the monthly cap.',
+          };
+        },
+      },
+      new DraftBudget(),
+    );
+
+    const first = await explainBudgetAlert(ai, 'org-1', 'user-1', customBudgets, 'en', () => 1000);
+    expect(first.fallbackText).toContain('at or above 65% of monthly budget');
+    expect(first.fallbackText).toContain('Advertising & Marketing (68.0%)');
+
+    const updated = sampleBudgets(true);
+    updated.categories = [{ ...customBudgets.categories[0]!, warningPct: 60 }];
+    const second = await explainBudgetAlert(ai, 'org-1', 'user-1', updated, 'en', () => 2000);
+    expect(second.fallbackText).toContain('at or above 60% of monthly budget');
+    expect(seen).toEqual([65, 60]);
   });
 });
