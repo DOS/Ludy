@@ -33,8 +33,11 @@ import { mcpPartyTimelineQueries } from './mcp-party-timeline.ts';
 import { mcpSavedReplyQueries } from './mcp-saved-replies.ts';
 import { mcpMyProposalQueries } from './mcp-my-proposals.ts';
 import { mcpMyTaskQueries } from './mcp-my-tasks.ts';
+import { mcpProposalQueries } from './mcp-proposals.ts';
 import { mcpSeatQueries } from './mcp-seats.ts';
 import { mcpSignals } from './mcp-signals.ts';
+import { mcpTaskQueries } from './mcp-tasks.ts';
+import { mcpTodayQueries } from './mcp-today.ts';
 import { mcpWakeCommands, mcpWakeQueries } from './mcp-wake.ts';
 import { preflightZaloBroadcastSendProposal } from './zalo-broadcast.ts';
 
@@ -787,4 +790,4 @@ export const mcpEngageReadsNotify = defineCommand({
 });
 
 export const mcpCommands = [mcpGrantApprove, mcpGrantRevoke, mcpGrantSetCoworker, mcpPairingIssue, mcpMemberGrantsSet, mcpPropose, mcpProposalNotify, mcpEngageReadsNotify, ...mcpWakeCommands];
-export const mcpQueries = [mcpGrantList, mcpCoworkerNames, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpMyProposalQueries, ...mcpMyTaskQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];
+export const mcpQueries = [mcpGrantList, mcpCoworkerNames, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpTodayQueries, ...mcpProposalQueries, ...mcpTaskQueries, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpMyProposalQueries, ...mcpMyTaskQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];

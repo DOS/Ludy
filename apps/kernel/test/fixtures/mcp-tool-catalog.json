@@ -1009,6 +1009,25 @@
       "outputSchemaSha256": "e58dedbdbc0ac5e1d794c11d11fa2e368f41ca80c1a2cc16244cfc0da2a4c5b9"
     },
     {
+      "name": "ludy_proposals_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "456af9a142a99fdc3471380da71a855df3daa5b385a33a683234058256909cbf",
+      "outputSchemaSha256": "641c271dcc157b339c569699ce6608486319d99a6d63eef704e4232b6f6122c1"
+    },
+    {
       "name": "ludy_quote",
       "module": "crm",
       "writeScope": null,
@@ -1335,6 +1354,42 @@
       "required": [],
       "inputSchemaSha256": "5e8ff3802068abc96483791b75e5171c14b6662a72688290aa2ffb14540d400f",
       "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
+    },
+    {
+      "name": "ludy_tasks_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "due",
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5c507a6e974ecdc618a7c30dab188b8aed125f9125dc5993fa3eee04df45f404",
+      "outputSchemaSha256": "90b16feb3bcb8a9aebba02b3e78d85825df988bb4536792e447433df010799de"
+    },
+    {
+      "name": "ludy_today",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ea39a57d1b9f7bec01023a01f6218e613fa725b7f72da67685ff0120ed9c964a",
+      "outputSchemaSha256": "b262bb462b9c3bd426fe63e92e3438f3cae9551e27837dbee34c3cdeca272bf0"
     },
     {
       "name": "ludy_whatsapp_template_status",
@@ -3998,6 +4053,25 @@
       "outputSchemaSha256": "e58dedbdbc0ac5e1d794c11d11fa2e368f41ca80c1a2cc16244cfc0da2a4c5b9"
     },
     {
+      "name": "ludy_proposals_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "456af9a142a99fdc3471380da71a855df3daa5b385a33a683234058256909cbf",
+      "outputSchemaSha256": "641c271dcc157b339c569699ce6608486319d99a6d63eef704e4232b6f6122c1"
+    },
+    {
       "name": "ludy_propose_bundle",
       "module": "crm",
       "writeScope": "ludy.engage.write",
@@ -4792,6 +4866,42 @@
       "required": [],
       "inputSchemaSha256": "5e8ff3802068abc96483791b75e5171c14b6662a72688290aa2ffb14540d400f",
       "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
+    },
+    {
+      "name": "ludy_tasks_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "due",
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5c507a6e974ecdc618a7c30dab188b8aed125f9125dc5993fa3eee04df45f404",
+      "outputSchemaSha256": "90b16feb3bcb8a9aebba02b3e78d85825df988bb4536792e447433df010799de"
+    },
+    {
+      "name": "ludy_today",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ea39a57d1b9f7bec01023a01f6218e613fa725b7f72da67685ff0120ed9c964a",
+      "outputSchemaSha256": "b262bb462b9c3bd426fe63e92e3438f3cae9551e27837dbee34c3cdeca272bf0"
     },
     {
       "name": "ludy_variant_schedule",
