@@ -589,7 +589,9 @@ describe('MeetingContextPickers mounted hardening (#11691)', () => {
     expect(section.getAttribute('aria-describedby')).toBe(alertId);
     expect(container.querySelector('label[for="bad-ctx-1-project"]')).not.toBeNull();
     const projectSelect = container.querySelector('select#bad-ctx-1-project')!;
-    expect(projectSelect.getAttribute('aria-describedby')).toBe(alertId);
+    const projectDescribedBy = (projectSelect.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean);
+    expect(projectDescribedBy).toContain(alertId);
+    expect(projectDescribedBy.some((id) => id.startsWith('bad-ctx-1-hint-'))).toBe(true);
 
     const retryBtn = container.querySelector('[data-testid="bad-ctx-1-retry"]')!;
     expect(retryBtn.textContent.trim()).toBe(viMessages.common.retry);
@@ -672,7 +674,11 @@ describe('MeetingContextPickers mounted hardening (#11691)', () => {
     expect(alert.textContent).toContain('Direct field error');
     const alertId = alert.getAttribute('id');
     expect(alertId).toBeTruthy();
-    expect(container.querySelector('select#direct-context-project')?.getAttribute('aria-describedby')).toBe(alertId);
+    const directDescribedBy = (container.querySelector('select#direct-context-project')?.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .filter(Boolean);
+    expect(directDescribedBy).toContain(alertId);
+    expect(directDescribedBy.some((id) => id.startsWith('direct-context-hint-'))).toBe(true);
 
     const retryBtn = container.querySelector('[data-testid="direct-context-retry"]')!;
     await act(async () => {
