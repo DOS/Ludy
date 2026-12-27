@@ -494,7 +494,7 @@ export const certificateList = defineQuery({
 
       if (r.status === 'valid') {
         counts.valid += 1;
-        if (daysRemaining !== null) {
+        if (r.completion_status === 'completed' && daysRemaining !== null) {
           if (daysRemaining < 0) counts.expired += 1;
           else {
             if (daysRemaining <= 30) counts.expiring30d += 1;
@@ -867,6 +867,13 @@ export const certificateRenew = defineCommand({
         ? formatDecimalHours(input.trainingHours)
         : existing.training_hours;
     const nextCompletionStatus = input.completionStatus ?? 'completed';
+    if (nextCompletionStatus !== 'completed') {
+      throw new DomainError(
+        'HR_CERTIFICATE_INVALID_RENEWAL_STATUS',
+        422,
+        'Bản gia hạn thay thế chứng chỉ phải ở trạng thái đã hoàn thành',
+      );
+    }
     const nextIsMandatory = input.isMandatory ?? existing.is_mandatory;
     const nextTitle = input.title !== undefined ? sanitizeNoEmDash(input.title) : existing.title;
     const nextIssuer =
@@ -1073,8 +1080,10 @@ export const selfCertificateList = defineQuery({
 
       if (r.status === 'valid') {
         counts.valid += 1;
-        if (expiryState === 'expired') counts.expired += 1;
-        else if (expiryState === 'expiring_soon') counts.expiringSoon += 1;
+        if (r.completion_status === 'completed') {
+          if (expiryState === 'expired') counts.expired += 1;
+          else if (expiryState === 'expiring_soon') counts.expiringSoon += 1;
+        }
       }
 
       if (input.expiredOnly) {

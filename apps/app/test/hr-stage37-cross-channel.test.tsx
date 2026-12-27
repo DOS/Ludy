@@ -196,6 +196,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { NotificationsPage } = await import('../src/routes/notifications.tsx');
+const { NotificationTargetLink } = await import('../src/components/notification-detail.tsx');
 const { NotificationPreferences } = await import('../src/routes/settings/notifications-card.tsx');
 const { HrSelfCoworkerCard } = await import('../src/components/hr-self-coworker-card.tsx');
 const { VyWorkspacePage } = await import('../src/routes/vy-workspace.tsx');
@@ -535,5 +536,23 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
 
     expect(container.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
     expect(container.textContent).toContain(viMessages.vyWorkspace.tasksRail.empty);
+  });
+
+  it('routes hr.certificate_renewal_due target by role (managers to /hr/employees, members to /hr/my)', () => {
+    for (const [role, expectedHref] of [
+      ['owner', '/hoa-mai/hr/employees'],
+      ['admin', '/hoa-mai/hr/employees'],
+      ['member', '/hoa-mai/hr/my'],
+    ] as const) {
+      state.qc.setQueryData(['org', 'get'], { role });
+      const html = renderStatic(
+        <NotificationTargetLink slug="hoa-mai" target={{ to: 'hrCertificates' }} detail={{}}>
+          Open
+        </NotificationTargetLink>,
+        {},
+        'en',
+      );
+      expect(html).toContain(`href="${expectedHref}"`);
+    }
   });
 });

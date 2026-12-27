@@ -440,6 +440,28 @@ export function useNotificationTitle() {
   };
 }
 
+function HrCertificatesTargetLink({
+  slug,
+  shared,
+  children,
+}: {
+  slug: string;
+  shared: {
+    className?: string | undefined;
+    onClick?: (() => void) | undefined;
+    'data-testid'?: string | undefined;
+  };
+  children: ReactNode;
+}) {
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const isManager = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
+  return (
+    <Link to={isManager ? '/$slug/hr/employees' : '/$slug/hr/my'} params={{ slug }} {...shared}>
+      {children}
+    </Link>
+  );
+}
+
 export function NotificationTargetLink({
   slug,
   target,
@@ -677,9 +699,9 @@ export function NotificationTargetLink({
       );
     case 'hrCertificates':
       return (
-        <Link to="/$slug/hr/my" params={{ slug }} {...shared}>
+        <HrCertificatesTargetLink slug={slug} shared={shared}>
           {children}
-        </Link>
+        </HrCertificatesTargetLink>
       );
   }
 }
