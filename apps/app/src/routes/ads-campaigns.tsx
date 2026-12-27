@@ -84,7 +84,7 @@ export function AdsCampaignsPage() {
   // The Facebook Pages an ad can run as (only fetched when the active account uses a Facebook Page).
   const open = openDraft.data && openDraft.data.status !== 'discarded' ? openDraft.data : null;
   const builderAccount = list.find((a) => a.id === open?.adAccountId) ?? account;
-  const needsFacebookPage = builderAccount ? adProviderRequiresFacebookPage(builderAccount.provider) : false;
+  const needsFacebookPage = list.some((a) => adProviderRequiresFacebookPage(a.provider));
   const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: {} }), enabled: canDraft && needsFacebookPage });
   const pages: PageChoice[] = (channels.data ?? []).filter((c) => c.provider === 'facebook_page' && c.status === 'active').map((c) => ({ id: c.id, name: c.displayName }));
 
@@ -305,6 +305,7 @@ export function AdsCampaignsPage() {
                     key={open ? `${open.id}:${open.status}:${open.pendingProposalId ?? ''}` : `new:${account.id}:${fresh}:${dayStart ?? ''}`}
                     slug={slug}
                     account={builderAccount ?? account}
+                    accounts={list}
                     draft={open}
                     seed={seed}
                     canManage={canManage}

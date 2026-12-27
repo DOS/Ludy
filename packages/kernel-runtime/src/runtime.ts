@@ -132,7 +132,8 @@ export interface McpWriteAccess {
   scope: McpWriteScope;
   // 'run' (the default): a call runs the command in the sealed write context of its scope (an R1 command, today the Social draft). 'proposal' (ADR-0051 decision 10, #3858 slice d): the command is an R2 or R3
   // command that runs only through a proposal (access 'proposal'), and a call by an MCP grant never executes it: it creates a pending proposal (kernel.mcp.propose) that a person approves in Ludy.
-  mode?: 'run' | 'proposal';
+  // 'prepared_proposal' (Wave K3, #13208): like 'proposal', except the client passes preparer input (never a raw payload) and kernel.mcp.propose runs the server-side preparer to lock amounts, planHash, and caps.
+  mode?: 'run' | 'proposal' | 'prepared_proposal';
 }
 // The kernel command that creates the proposal of an MCP call to a command declared with mode 'proposal': the runtime runs it in place of that command for an MCP actor, and for nobody else.
 export const MCP_PROPOSE_COMMAND = 'kernel.mcp.propose';
@@ -512,7 +513,7 @@ export interface CommandInfo {
   // declares no writes, so nothing says it writes none.
   contactOrPayment: boolean;
   // The MCP declaration (CommandDef.mcp) of a command a grant may call, or absent.
-  mcp?: { scope: string; mode: 'run' | 'proposal' };
+  mcp?: { scope: string; mode: 'run' | 'proposal' | 'prepared_proposal' };
 }
 
 export interface BootstrapEnv {
@@ -1579,9 +1580,9 @@ function snapshotMcp(value: unknown, what: string, allowed: readonly string[] = 
   if (typeof copy.scope !== 'string' || !allowed.includes(copy.scope)) {
     throw new Error(`${what}: the scope is one of ${allowed.join(', ')}`);
   }
-  // Only a command declares a mode, and it is 'run' or 'proposal'.
-  if (copy.mode !== undefined && (allowed !== MCP_WRITE_SCOPES || (copy.mode !== 'run' && copy.mode !== 'proposal'))) {
-    throw new Error(`${what}: the mode, on a command only, is 'run' or 'proposal'`);
+  // Only a command declares a mode, and it is 'run', 'proposal' or 'prepared_proposal'.
+  if (copy.mode !== undefined && (allowed !== MCP_WRITE_SCOPES || (copy.mode !== 'run' && copy.mode !== 'proposal' && copy.mode !== 'prepared_proposal'))) {
+    throw new Error(`${what}: the mode, on a command only, is 'run', 'proposal' or 'prepared_proposal'`);
   }
   return Object.freeze(copy);
 }
@@ -2120,7 +2121,7 @@ export class Runtime {
       if ((c as { mcp?: unknown }).mcp !== undefined) {
         snapshotMcp((c as { mcp?: unknown }).mcp, `command ${c.name}: mcp`, MCP_WRITE_SCOPES);
         const mcpMode = (c.mcp as McpWriteAccess | undefined)?.mode ?? 'run';
-        if (mcpMode === 'proposal') {
+        if (mcpMode === 'proposal' || mcpMode === 'prepared_proposal') {
           // An R2 or R3 command that runs only through a proposal (access 'proposal'): a grant's call to it creates a pending proposal and never runs it (ADR-0051 decision 10). It names the kind its
           // proposals carry (the Inbox card), and is no extension, agent, member-mode, bootstrap, sensitive or sealed-input command. Who may approve it is the approval policy's (a command with none has no approver).
           if (
@@ -2652,7 +2653,7 @@ export class Runtime {
     }
     // A command a grant reaches in mode 'proposal' needs the proposer the runtime runs in its place (kernel.mcp.propose).
     for (const c of this.#commands.values()) {
-      if (c.mcp?.mode === 'proposal' && !this.#commands.has(MCP_PROPOSE_COMMAND)) problems.push(`command ${c.name} is reached by an MCP grant as a proposal, but ${MCP_PROPOSE_COMMAND} is not registered`);
+      if ((c.mcp?.mode === 'proposal' || c.mcp?.mode === 'prepared_proposal') && !this.#commands.has(MCP_PROPOSE_COMMAND)) problems.push(`command ${c.name} is reached by an MCP grant as a proposal, but ${MCP_PROPOSE_COMMAND} is not registered`);
     }
     if (this.#revisers.size > 0 && !this.proposalEditor()) problems.push('revisers are registered but no proposal editor (proposalEditor: true) is');
     if (problems.length > 0) throw new Error(`invalid command registry:\n- ${problems.join('\n- ')}`);
@@ -2713,7 +2714,7 @@ export class Runtime {
     await this.#sessions.check(trx, { ...actor, sessionId }, orgId);
   }
 
-  private async enter(trx: Transaction<Database>, actor: Actor, orgId: string, mcpWrite?: McpWriteScope, mcpMode?: 'run' | 'proposal', mcpModule?: string): Promise<Entered> {
+  private async enter(trx: Transaction<Database>, actor: Actor, orgId: string, mcpWrite?: McpWriteScope, mcpMode?: 'run' | 'proposal' | 'prepared_proposal', mcpModule?: string): Promise<Entered> {
     await this.checkSession(trx, actor, orgId);
     return this.enterContext(trx, actor, orgId, mcpWrite, mcpMode, mcpModule);
   }
@@ -2732,7 +2733,7 @@ export class Runtime {
   // (PostgreSQL 17, probed in #105). What a standby refuses is every write (25006, INTERNAL 500): commands, a session
   // check that records a first-seen session, refusal audits. Replica reads are not wired up (plan §3.3).
   // `mcpWrite` is the write scope a command declares (CommandDef.mcp), set only when a command runs: an MCP grant that holds it enters its sealed write context in place of the read-only one.
-  private async enterContext(trx: Transaction<Database>, actor: Actor, orgId: string, mcpWrite?: McpWriteScope, mcpMode?: 'run' | 'proposal', mcpModule?: string): Promise<Entered> {
+  private async enterContext(trx: Transaction<Database>, actor: Actor, orgId: string, mcpWrite?: McpWriteScope, mcpMode?: 'run' | 'proposal' | 'prepared_proposal', mcpModule?: string): Promise<Entered> {
     if (actor.type === 'system') {
       await sql`SELECT ludy_kernel.enter_system_context(${orgId}::uuid)`.execute(trx);
       return { role: null, agent: null, memberVy: null };
@@ -2790,7 +2791,7 @@ export class Runtime {
       }
       return { role, agent: null, memberVy: null };
     }
-    if (actor.mcp && mcpWrite !== undefined && mcpMode === 'proposal' && actor.mcp.scopes.includes(mcpWrite)) {
+    if (actor.mcp && mcpWrite !== undefined && (mcpMode === 'proposal' || mcpMode === 'prepared_proposal') && actor.mcp.scopes.includes(mcpWrite)) {
       // A call to a command of mode 'proposal' (ADR-0051 decision 10, #3858 slice d): the sealed context in which a company grant that holds the scope may insert one pending proposal of an exact shape and nothing else.
       const { rows } = await sql<{ entered: { role: string; grantor: string; maxRisk: string; tainted: boolean } }>`
         SELECT ludy_kernel.enter_mcp_company_proposal_context(${orgId}::uuid, ${actor.mcp.grantId}::uuid, ${mcpWrite}::text) AS entered`.execute(trx);
@@ -3106,6 +3107,8 @@ export class Runtime {
       sealed?: ReadonlySet<string>;
       // Read-only `mcp_company` query results prefetched before entering the write transaction (`CommandDef.mcpPrefetch`).
       prefetched?: ReadonlyMap<string, PrefetchedEntry>;
+      // Target command when `kernel.mcp.propose` runs on behalf of a `mode: 'proposal' | 'prepared_proposal'` MCP call.
+      mcpTarget?: CommandDef<unknown, unknown>;
     },
   ): Promise<O> {
     const commandId = uuidv7();
@@ -3558,7 +3561,8 @@ export class Runtime {
       const { proposalId } = nested;
       // A nested command, and the command an approved proposal runs, answers to the same gate: MODULE_OFF rolls the caller back.
       await this.refuseIfAppOff(trx, base.orgId, base.entered, base.actor, nested.def);
-      const permissionEntities = await this.authorize(trx, nested.def, base.actor, base.entered, proposalId !== null);
+      const nestedMcpTarget = def.name === MCP_PROPOSE_COMMAND && base.mcpTarget?.mcp?.mode === 'prepared_proposal' ? base.mcpTarget : undefined;
+      const permissionEntities = await this.authorize(trx, nested.def, base.actor, base.entered, proposalId !== null, nestedMcpTarget);
       if (proposalId !== null && (nested.def.access === 'proposal' || nested.def.access === 'proposal_revision')) {
         await this.requireProposalState(trx, base.orgId, nested.def, proposalId, { def, commandId });
       }
@@ -3567,6 +3571,7 @@ export class Runtime {
       if (def.risk !== 'R3') await this.requireLiveSession(nested.def, base.actor);
       const nestedBase = { ...base };
       delete nestedBase.prefetched;
+      delete nestedBase.mcpTarget;
       return this.runInTx<R>(trx, nested.def, nested.input, {
         ...nestedBase,
         proposalId,
@@ -3658,9 +3663,28 @@ export class Runtime {
     const def = this.#commands.get(name);
     guardBot(options.actor, def?.bot);
     if (!def || def.bootstrap) throw new DomainError('COMMAND_NOT_FOUND', 404, `Không có lệnh ${name}`);
+    const orgId = options.orgId;
+    if (options.actor.type === 'user' && options.actor.mcp && def.mcp?.mode === 'prepared_proposal') {
+      // A server-prepared MCP proposal command (Wave K3, #13208) never accepts the target's raw execution payload from an MCP client:
+      // it passes only the preparer input to kernel.mcp.propose, which runs the server-side preparer to lock amounts, planHash, and caps.
+      const proposer = this.#commands.get(MCP_PROPOSE_COMMAND);
+      if (!proposer) throw new DomainError('COMMAND_NOT_FOUND', 404, `Không có lệnh ${MCP_PROPOSE_COMMAND}`);
+      if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+        throw new DomainError('INVALID', 422, 'Nội dung đề xuất không hợp lệ');
+      }
+      return this.executeIn<O>(
+        MCP_PROPOSE_COMMAND,
+        proposer,
+        { command: name, prepareInput: rawInput as Record<string, unknown> },
+        options.actor,
+        options.idempotencyKey,
+        () => this.#cells.resolveTenant(orgId),
+        async () => orgId,
+        def,
+      );
+    }
     const input = parseInput(def.input, rawInput);
     guardBotMeeting(options.actor, def.bot, input);
-    const orgId = options.orgId;
     if (options.actor.type === 'user' && options.actor.mcp && def.mcp?.mode === 'proposal') {
       // An MCP grant's call to a command of mode 'proposal' never executes it (ADR-0051 decision 10, #3858 slice d): the kernel's proposer runs in its place, in the sealed proposal context of the
       // command's scope, and makes a pending proposal of the command and this (parsed) input. The scope is checked against the command's own declaration, and a refusal is audited under its name.
@@ -3858,7 +3882,7 @@ export class Runtime {
             if (stored !== null && typeof stored === 'object' && 'value' in stored) return stored.value as O;
             throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
           }
-          const output = await this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}) });
+          const output = await this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}), ...(mcpTarget ? { mcpTarget } : {}) });
           await trx
             .updateTable('ludy_kernel.idempotency_key')
             .set({ response: JSON.stringify({ value: output ?? null }) })
@@ -3868,7 +3892,7 @@ export class Runtime {
             .execute();
           return output;
         }
-        return this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}) });
+        return this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}), ...(mcpTarget ? { mcpTarget } : {}) });
       });
     } catch (error) {
       const domain = toDomainError(error);
@@ -3883,7 +3907,12 @@ export class Runtime {
       // or an AI agent's call keeps its failed row.
       if (entered && !orgIsNew && AUDITED_REFUSAL_STATUSES.has(domain.status) && !((domain.code === 'MODULE_OFF' || domain.code === 'MCP_WAKE_SCOPE') && actor.type === 'system')) {
         // The refusal of an MCP call to a proposal command is audited under the target's name with NO target: the target's id would come from the client's payload.
-        await this.writeRefusalAudit((mcpTarget ?? def).name, mcpTarget ? withoutTarget(mcpTarget) : def, mcpTarget ? { payload: (input as { payload: unknown }).payload } : input, canonical, actor, orgId, domain);
+        const refusalInput = mcpTarget
+          ? mcpTarget.mcp?.mode === 'prepared_proposal'
+            ? { prepareInput: (input as { prepareInput?: unknown }).prepareInput }
+            : { payload: (input as { payload?: unknown }).payload }
+          : input;
+        await this.writeRefusalAudit((mcpTarget ?? def).name, mcpTarget ? withoutTarget(mcpTarget) : def, refusalInput, canonical, actor, orgId, domain);
       } else if (!entered || orgIsNew) {
         if (isPreMembershipRefusal(domain)) {
           // Refused before the caller was a member of the org (or the org-less command's new org rolled back with
