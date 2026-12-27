@@ -20,7 +20,7 @@ export const globalEn: Dictionary = {
     ...en.nav,
     mega: {
       ...en.nav.mega,
-      subtitle: 'Teamwork, CRM, marketing, HR and eSign live at signup; non-VND book-currency Finance is rolling out next.',
+      subtitle: 'Teamwork, CRM, marketing, HR, eSign, messenger, analytics and Ludy AI live at signup; non-VND book-currency Finance is rolling out next.',
     },
   },
   hero: {
@@ -108,7 +108,7 @@ export const globalEn: Dictionary = {
     },
     billing: {
       ...en.pricing.billing,
-      pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all operational apps plus Inbox, Messenger, and ${N.gm} within a pilot AI allowance (non-VND book-currency Ludy Finance is rolling out next).`,
+      pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all operational apps plus Messenger, Analytics, and ${N.gm} within a pilot AI allowance (non-VND book-currency Ludy Finance is rolling out next).`,
     },
     coworkers: {
       ...en.pricing.coworkers,

@@ -34,6 +34,7 @@ import {
   zSignatureStatus,
   zVoucherCode,
   type AdvanceRequestProposalPayload,
+  type AiPriceCurrency,
   type CashVoucherProposal,
   type ExpenseClaimProposalPayload,
   type FileStatus,
@@ -59,7 +60,7 @@ import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, lat
 import { archiveQueries } from './archives.ts';
 import { orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
-import { agentQueries } from './agents.ts';
+import { buildAgentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
 import { mcpQueries } from './mcp.ts';
@@ -1276,6 +1277,8 @@ export function kernelQueries(
     youtubeOrgDailyBudget?: number | undefined;
     // Server-side Billing snapshot port for commercial AI budget caps (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
+    // Resolved currency unit of AI_PRICE_* and org AI budgets (#7351).
+    aiPriceCurrency?: AiPriceCurrency | null | undefined;
   },
 ): QueryDef<any, any>[] {
   const convQueries =
@@ -1285,8 +1288,12 @@ export function kernelQueries(
           ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
         })
       : conversationQueries;
-  const aiQueries = buildAiBudgetQueries({ billingSnapshot: options.billingSnapshot });
+  const agentQs = buildAgentQueries({ aiPriceCurrency: options.aiPriceCurrency });
+  const aiQueries = buildAiBudgetQueries({
+    billingSnapshot: options.billingSnapshot,
+    aiPriceCurrency: options.aiPriceCurrency,
+  });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
 }

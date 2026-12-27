@@ -242,12 +242,15 @@ export const adsCreativeSave = defineCommand({
     if (assetId) {
       const existing = await ctx.trx
         .selectFrom('ludy_ads.ad_creative_asset')
-        .select(['id', 'status'])
+        .select(['id', 'status', 'origin'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', assetId)
         .forUpdate()
         .executeTakeFirst();
       if (!existing) throw assetMissing();
+      if (existing.origin === 'upload' && (await isChannelRestrictedMember(ctx))) {
+        throw new DomainError('MEDIA_NOT_ALLOWED', 403, 'Ảnh này chỉ thuộc riêng một kênh bạn không được dùng', { assetId, reason: 'channel' });
+      }
       if (existing.status === 'archived') throw assetArchived();
       finalStatus = input.status ?? existing.status;
       await ctx.trx
@@ -272,7 +275,13 @@ export const adsCreativeSave = defineCommand({
       }
       const fileId = input.fileId.toLowerCase();
       await verifyOrgSocialImageFile(ctx, fileId);
-      const origin = input.origin === 'template' ? 'template' : 'upload';
+      if (await isChannelRestrictedMember(ctx)) {
+        // Channel-restricted members cannot bind Social upload files into org-wide creative assets because
+        // upload-origin assets are not channel-scoped; they can generate ai/template creatives via Creative Studio.
+        throw new DomainError('MEDIA_NOT_ALLOWED', 403, 'Ảnh này chỉ thuộc riêng một kênh bạn không được dùng', { fileId, reason: 'channel' });
+      }
+      // System worker (ads.creative.request_record) is the sole writer of ai/template origins; manual library saves are always 'upload'.
+      const origin = 'upload' as const;
       const inserted = await ctx.trx
         .insertInto('ludy_ads.ad_creative_asset')
         .values({
@@ -319,12 +328,15 @@ export const adsCreativeArchive = defineCommand({
     const assetId = input.assetId.toLowerCase();
     const existing = await ctx.trx
       .selectFrom('ludy_ads.ad_creative_asset')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'origin'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', assetId)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw assetMissing();
+    if (existing.origin === 'upload' && (await isChannelRestrictedMember(ctx))) {
+      throw new DomainError('MEDIA_NOT_ALLOWED', 403, 'Ảnh này chỉ thuộc riêng một kênh bạn không được dùng', { assetId, reason: 'channel' });
+    }
     if (existing.status !== 'archived') {
       await ctx.trx
         .updateTable('ludy_ads.ad_creative_asset')
@@ -438,6 +450,10 @@ export const adsCreativeList = defineQuery({
     let q = assetSelect(ctx.trx).where('a.org_id', '=', ctx.orgId);
     if (!input.includeArchived) {
       q = q.where('a.status', '<>', 'archived');
+    }
+    if (await isChannelRestrictedMember(ctx)) {
+      // Never expose upload-origin assets (backed by Social files that may belong to another channel) to channel-restricted members.
+      q = q.where('a.origin', 'in', ['ai', 'template']);
     }
     const rows = await q.orderBy('a.created_at', 'desc').orderBy('a.id').limit(input.limit ?? 100).execute();
     return rows.map(assetViewOf);

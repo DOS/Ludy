@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { defaultCoworkerName, isKnownModule } from '@ludy/kernel-contract';
+import { defaultCoworkerName, isKnownModule, type AiPriceCurrency } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -35,11 +35,12 @@ import {
   defaultScope,
   deriveRoleKey,
   holderCandidates,
-  isBudgetAmount,
   isEveryEntity,
+  parseBudgetLimitInput,
   resolvePositionTitle,
   resolveTemplateTitle,
   scopeNames,
+  tidyBudgetLimitInput,
   toggleScopeEntity,
   type ActiveCoworkerKey,
   type AgentPermissions,
@@ -842,20 +843,28 @@ function Templates({ perms, entities, entitiesReady }: { perms: AgentPermissions
 type BudgetField = 'target' | 'limit' | 'warnPercent';
 
 // "Đặt ngân sách" opens the dialog below (#3608).
-function BudgetForm({ agents }: { agents: Agent[] }) {
+function BudgetForm({ agents, currency, ready }: { agents: Agent[]; currency: AiPriceCurrency | null; ready: boolean }) {
   const t = useTranslations('agents');
   const [open, setOpen] = useState(false);
   return (
     <div className="mt-4">
-      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+      <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen(true)}>
         {t('setBudget')}
       </Button>
-      {open && <BudgetDialog agents={agents} onClose={() => setOpen(false)} />}
+      {open && <BudgetDialog agents={agents} currency={currency} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
-export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: () => void }) {
+export function BudgetDialog({
+  agents,
+  currency = null,
+  onClose,
+}: {
+  agents: Agent[];
+  currency?: AiPriceCurrency | null | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('agents');
   const moduleName = useModuleName();
   useModulesVersion(); // the apps of the org can change while this screen is open
@@ -870,16 +879,25 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
   const set = useMutation(orpc.agents.setBudget.mutationOptions({ onSuccess: refresh }));
   const live = useLive();
   const done = { onSuccess: onClose };
+  const resolvedCurrency: AiPriceCurrency | null = currency ?? null;
+  const unitLabel = resolvedCurrency ?? t('budgetUnitDefault');
+  const limitHint =
+    resolvedCurrency === 'VND'
+      ? t('budgetLimitHintVnd')
+      : resolvedCurrency === 'USD'
+        ? t('budgetLimitHintUsd')
+        : t('budgetLimitHintDefault');
+  const limitInvalidMessage = resolvedCurrency === 'VND' ? t('budgetAmountInvalidVnd') : t('budgetAmountInvalid');
   const targets: Array<{ value: string; label: string }> =
     scope === 'org' ? [{ value: '*', label: t('scope.org') }] : scope === 'module' ? modules.map((m) => ({ value: m, label: moduleName(m) })) : agents.map((a) => ({ value: a.id, label: a.displayName }));
-  const amountOk = isBudgetAmount(limit);
+  const parsedLimit = parseBudgetLimitInput(limit, resolvedCurrency);
   const warn = Number(warnPercent);
   const warnOk = Number.isInteger(warn) && warn >= 1 && warn <= 100;
   // Each error sits under its field, checked on leaving it and on submit (DESIGN.md §4.2, #2004); the server checks again.
   const ids = useId();
   const idOf = (field: BudgetField) => `${ids}-${field}`;
   const fields = useFieldErrors<BudgetField>((field) =>
-    field === 'limit' ? (amountOk ? null : t('budgetAmountInvalid')) : field === 'warnPercent' ? (warnOk ? null : t('warnPercentInvalid')) : chosenTarget ? null : t('budgetTargetMissing'),
+    field === 'limit' ? (parsedLimit !== null ? null : limitInvalidMessage) : field === 'warnPercent' ? (warnOk ? null : t('warnPercentInvalid')) : chosenTarget ? null : t('budgetTargetMissing'),
   );
   const pickScope = (next: (typeof SCOPES)[number]) => {
     setScope(next);
@@ -897,29 +915,39 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
       onClose={onClose}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!fields.checkAll(['target', 'limit', 'warnPercent'])) {
+        if (!fields.checkAll(['target', 'limit', 'warnPercent']) || parsedLimit === null) {
           focusFirstInvalid(event.currentTarget);
           return;
         }
-        set.mutate({ scope, target: chosenTarget, monthlyLimit: limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
+        set.mutate({ scope, target: chosenTarget, monthlyLimit: parsedLimit, warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
       }}
       outside={locked ? <Refusal error={set.error} variables={set.variables} retry={(v) => live.current && set.mutate(v, done)} reset={() => set.reset()} action={t('stepUpBudget')} className="text-xs text-destructive" /> : null}
     >
       {/* The amount first: it is what the owner decides. The scope starts at the whole org. */}
-      <Field id={idOf('limit')} label={t('budgetLimit')} error={fields.of('limit')}>
+      <Field id={idOf('limit')} label={t('budgetLimitWithUnit', { unit: unitLabel })} hint={limitHint} error={fields.of('limit')}>
         {(c) => (
-          <Input
-            {...c}
-            inputMode="decimal"
-            required
-            value={limit}
-            disabled={locked}
-            onChange={(e) => {
-              setLimit(e.target.value);
-              fields.edit('limit');
-            }}
-            onBlur={(e) => fields.blur('limit', e.target.value)}
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              {...c}
+              inputMode="decimal"
+              required
+              className="min-w-0 flex-1"
+              value={limit}
+              disabled={locked}
+              onChange={(e) => {
+                setLimit(e.target.value);
+                fields.edit('limit');
+              }}
+              onBlur={(e) => {
+                const tidied = tidyBudgetLimitInput(e.target.value, resolvedCurrency);
+                if (tidied !== e.target.value) setLimit(tidied);
+                fields.blur('limit', tidied);
+              }}
+            />
+            <span aria-hidden="true" data-testid="budget-limit-unit" className="shrink-0 text-sm font-medium text-muted-foreground">
+              {unitLabel}
+            </span>
+          </div>
         )}
       </Field>
       <Field label={t('budgetScope')}>
@@ -1001,6 +1029,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
     const name = key.replace('.', '_');
     return (AI_FEATURE_NAMES as readonly string[]).includes(name) ? tf(name as (typeof AI_FEATURE_NAMES)[number]) : key;
   };
+  const formatCost = (amount: string) => (report.data?.currency ? `${f.aiAmount(amount)} ${report.data.currency}` : f.aiAmount(amount));
   return (
     <section className="space-y-4" data-testid="ai-use">
       <div>
@@ -1014,7 +1043,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
       ) : (
         <>
           <StatStrip columns={3}>
-            <StatCard label={tu('statSpent')} value={f.aiAmount(report.data.spent)} />
+            <StatCard label={tu('statSpent')} value={formatCost(report.data.spent)} />
             <StatCard label={tu('statCalls')} value={f.number(report.data.calls)} />
             <StatCard label={tu('statReset')} value={f.date(report.data.resetAt)} />
           </StatStrip>
@@ -1026,7 +1055,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
             <AiMeter />
           )}
           <p className="sr-only" data-testid="ai-use-total">
-            {t('aiUseTotal', { spent: f.aiAmount(report.data.spent), calls: report.data.calls, date: f.date(report.data.resetAt) })}
+            {t('aiUseTotal', { spent: formatCost(report.data.spent), calls: report.data.calls, date: f.date(report.data.resetAt) })}
           </p>
           {report.data.byFeature.length === 0 ? (
             <Empty title={t('aiUseEmpty')} />
@@ -1039,7 +1068,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
                   <TableCell className="tabular-nums">
                     {f.number(row.inputTokens)} / {f.number(row.outputTokens)}
                   </TableCell>
-                  <TableCell className="tabular-nums">{f.aiAmount(row.cost)}</TableCell>
+                  <TableCell className="tabular-nums">{formatCost(row.cost)}</TableCell>
                 </TableRow>
               ))}
             </DataTable>
@@ -1052,7 +1081,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
                   <TableRow key={row.agentId} data-testid="ai-use-agent">
                     <TableCell>{agents.find((a) => a.id === row.agentId)?.displayName ?? row.name ?? row.agentId}</TableCell>
                     <TableCell className="tabular-nums">{f.number(row.calls)}</TableCell>
-                    <TableCell className="tabular-nums">{f.aiAmount(row.cost)}</TableCell>
+                    <TableCell className="tabular-nums">{formatCost(row.cost)}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -1069,6 +1098,10 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
   const moduleName = useModuleName();
   const f = useFormat();
   const budgets = useQuery(orpc.agents.budgets.queryOptions());
+  const needsUsageCurrency = budgets.data !== undefined && budgets.data.length === 0;
+  const aiUsage = useQuery({ ...orpc.ai.usage.queryOptions(), enabled: needsUsageCurrency });
+  const currencyKnown = Boolean(budgets.data?.length) || aiUsage.data !== undefined;
+  const deploymentCurrency = budgets.data?.[0]?.currency ?? aiUsage.data?.currency ?? null;
   const targetText = (scope: string, target: string) =>
     scope === 'org' ? t('scope.org') : scope === 'module' ? t('scopeModule', { module: moduleName(target) }) : t('scopeAgent', { name: agents.find((a) => a.id === target)?.displayName ?? target });
   return (
@@ -1085,13 +1118,20 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
         <DataTable head={[t('colScope'), t('colLimit'), t('colSpent'), t('colUsage')]}>
           {budgets.data.map((b) => {
             const usage = budgetUsage(b.spent, b.monthlyLimit, b.warnPercent);
+            const rowUnit = b.currency ?? deploymentCurrency ?? t('budgetUnitDefault');
             return (
               <TableRow key={b.id} data-testid="budget-row">
                 <TableCell>{targetText(b.scope, b.target)}</TableCell>
                 <TableCell className="tabular-nums">
-                  {f.aiAmount(b.monthlyLimit)} <span className="text-xs text-subtle-foreground">({b.hardStop ? t('hardStop') : t('softLimit')})</span>
+                  {f.aiAmount(b.monthlyLimit)}{' '}
+                  <span data-testid="budget-row-unit" className="text-xs font-medium text-muted-foreground">
+                    {rowUnit}
+                  </span>{' '}
+                  <span className="text-xs text-subtle-foreground">({b.hardStop ? t('hardStop') : t('softLimit')})</span>
                 </TableCell>
-                <TableCell className="tabular-nums">{f.aiAmount(b.spent)}</TableCell>
+                <TableCell className="tabular-nums">
+                  {f.aiAmount(b.spent)} <span className="text-xs text-muted-foreground">{rowUnit}</span>
+                </TableCell>
                 <TableCell>
                   <Badge variant={usage.state === 'spent' ? 'destructive' : usage.state === 'warn' ? 'warning' : 'success'}>
                     {t('usage', { percent: String(usage.percent) })} {t(`usageState.${usage.state}`)}
@@ -1102,7 +1142,12 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
           })}
         </DataTable>
       )}
-      {perms.manage && <BudgetForm agents={agents} />}
+      {perms.manage && needsUsageCurrency && aiUsage.error && (
+        <div className="mt-3">
+          <LoadError error={aiUsage.error} refetch={aiUsage.refetch} isFetching={aiUsage.isFetching} />
+        </div>
+      )}
+      {perms.manage && <BudgetForm agents={agents} currency={deploymentCurrency} ready={currencyKnown} />}
     </section>
   );
 }
@@ -1175,7 +1220,7 @@ function CoworkerTeam({
                     {c.budget && usage
                       ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
                           spent: f.aiAmount(c.budget.spent),
-                          limit: f.aiAmount(c.budget.monthlyLimit),
+                          limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
                           percent: String(usage.percent),
                         })
                       : t('coworkerBudgetNone')}

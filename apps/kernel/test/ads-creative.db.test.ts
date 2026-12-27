@@ -317,15 +317,39 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     );
     expect(saved).toMatchObject({ fileId: socialFile, aspectRatio: '1.91:1', origin: 'upload', status: 'draft' });
 
-    // Channel-restricted members fail closed in ads.creative.media_library when Social is off:
-    // they cannot list or verify-bind unverified Social uploads (only Ads-generated ai/template visuals).
+    // Channel-restricted members fail closed in ads.creative.media_library, ads.creative.list, save, and archive:
+    // they cannot list, create, update, archive, or verify-bind Social upload assets (only Ads-generated ai/template visuals).
     const restrictedMember = await person('restricted-member');
     await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o1.orgId, restrictedMember]);
-    await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id) VALUES ($1, $2, $3)', [o1.orgId, restrictedMember, o1.connectionId]);
+    await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [
+      o1.orgId,
+      restrictedMember,
+      o1.connectionId,
+      o1.owner,
+    ]);
     const restrictedLib = await rt.query<Array<{ fileId: string }>>('ads.creative.media_library', { limit: 20 }, { actor: asUser(restrictedMember), orgId: o1.orgId });
     expect(restrictedLib.map((m) => m.fileId)).not.toContain(socialFile);
     await expect(
       rt.query('ads.creative.media_library', { fileIds: [socialFile], verifyAccess: true }, { actor: asUser(restrictedMember), orgId: o1.orgId }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_ALLOWED', status: 403 });
+    const restrictedAssets = await rt.query<AdsCreativeAssetView[]>('ads.creative.list', {}, { actor: asUser(restrictedMember), orgId: o1.orgId });
+    expect(restrictedAssets.map((a) => a.id)).not.toContain(saved.id);
+    await expect(
+      rt.execute(
+        'ads.creative.save',
+        { assetId: saved.id, headline: 'Sửa trái phép', primaryText: 'Không được phép', cta: 'shop_now' },
+        { actor: asUser(restrictedMember), orgId: o1.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_ALLOWED', status: 403 });
+    await expect(
+      rt.execute('ads.creative.archive', { assetId: saved.id }, { actor: asUser(restrictedMember), orgId: o1.orgId }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_ALLOWED', status: 403 });
+    await expect(
+      rt.execute(
+        'ads.creative.save',
+        { fileId: socialFile, aspectRatio: '1:1', headline: 'Tạo từ ảnh kênh khác', primaryText: 'Không được phép', cta: 'shop_now', origin: 'upload' },
+        { actor: asUser(restrictedMember), orgId: o1.orgId },
+      ),
     ).rejects.toMatchObject({ code: 'MEDIA_NOT_ALLOWED', status: 403 });
     // Unrestricted members still see the full org media library when Social is off.
     const unrestrictedLib = await rt.query<Array<{ fileId: string }>>('ads.creative.media_library', { limit: 20 }, { actor: asUser(o1.member), orgId: o1.orgId });
