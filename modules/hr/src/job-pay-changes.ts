@@ -547,6 +547,13 @@ export function dayBeforeIso(dateIso: string): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function dayAfterIso(dateIso: string): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + 1);
+  return dt.toISOString().slice(0, 10);
+}
+
 export function assertFitsNumeric14_2(value: string, fieldLabel: string): void {
   const dec = money(value);
   if (dec.greaterThan(MAX_NUMERIC_14_2)) {
@@ -614,7 +621,7 @@ export async function validateAllowanceChangesForOrg(
       if (item.allowanceId) {
         const existing = await trx
           .selectFrom('ludy_hr.recurring_allowance')
-          .select(['id', 'code', 'legal_entity_id', 'employee_id'])
+          .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active', 'effective_to'])
           .where('org_id', '=', orgId)
           .where('id', '=', item.allowanceId)
           .executeTakeFirst();
@@ -629,6 +636,35 @@ export async function validateAllowanceChangesForOrg(
             404,
             'Không tìm thấy khoản phụ cấp định kỳ cần ngưng hiệu lực',
           );
+        }
+        const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
+        if (!existing.active || (existingTo !== null && existingTo < effTo)) {
+          throw new DomainError(
+            'HR_ALLOWANCE_SUPERSEDED',
+            409,
+            'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
+          );
+        }
+        if (existingTo !== null && existingTo === effTo) {
+          const successorFrom = dayAfterIso(existingTo);
+          const successor = await trx
+            .selectFrom('ludy_hr.recurring_allowance')
+            .select('id')
+            .where('org_id', '=', orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('employee_id', '=', employeeId)
+            .where('code', '=', item.code)
+            .where('active', '=', true)
+            .where('effective_from', '=', successorFrom)
+            .limit(1)
+            .executeTakeFirst();
+          if (successor) {
+            throw new DomainError(
+              'HR_ALLOWANCE_SUPERSEDED',
+              409,
+              'Khoản phụ cấp định kỳ được tham chiếu đã được thay thế bằng bản ghi mới hơn; hãy tải lại và chọn bản ghi hiện hành',
+            );
+          }
         }
         deactivatingIds.add(existing.id);
         const prev = deactivatingIdCutoff.get(existing.id);
@@ -2262,12 +2298,13 @@ async function assertNoConflictingScheduledAllowanceChanges(
   orgId: string,
   employeeId: string,
   excludeChangeId: string,
+  effectiveOn: string,
   items: readonly HrPerformanceCompAllowanceChange[],
 ): Promise<void> {
   if (items.length === 0) return;
   const scheduledRows = await trx
     .selectFrom('ludy_hr.employee_lifecycle_change')
-    .select(['id', 'allowance_changes'])
+    .select(['id', 'effective_on', 'allowance_changes'])
     .where('org_id', '=', orgId)
     .where('employee_id', '=', employeeId)
     .where('id', '!=', excludeChangeId)
@@ -2275,9 +2312,18 @@ async function assertNoConflictingScheduledAllowanceChanges(
     .where('allowance_changes', 'is not', null)
     .execute();
 
+  const itemBoundary = `${resolvePayrollEffectiveMonth(effectiveOn).payrollEffectiveMonth}-01`;
+  const conflictErr = () =>
+    new DomainError(
+      'HR_ALLOWANCE_SCHEDULED_CONFLICT',
+      409,
+      'Đã có yêu cầu thay đổi đã lên lịch khác tác động cùng khoản phụ cấp định kỳ này; hãy đợi áp dụng hoặc hủy yêu cầu trước',
+    );
+
   for (const row of scheduledRows) {
     const parsedOther = zHrPerformanceCompAllowanceChangeList.safeParse(row.allowance_changes);
     if (!parsedOther.success) continue;
+    const rowBoundary = `${resolvePayrollEffectiveMonth(iso(row.effective_on)).payrollEffectiveMonth}-01`;
     for (const item of items) {
       for (const other of parsedOther.data) {
         const sameAllowanceId =
@@ -2286,17 +2332,36 @@ async function assertNoConflictingScheduledAllowanceChanges(
           other.allowanceId !== null &&
           other.allowanceId !== undefined &&
           item.allowanceId === other.allowanceId;
-        const codeOnlyConflict =
+        const involvesDeactivate = item.op === 'deactivate' || other.op === 'deactivate';
+        if (sameAllowanceId && (item.code === 'other' || involvesDeactivate)) {
+          throw conflictErr();
+        }
+        if (
           item.code === other.code &&
-          (item.code !== 'other' ||
-            (item.op === 'deactivate' && (item.allowanceId === null || item.allowanceId === undefined)) ||
-            (other.op === 'deactivate' && (other.allowanceId === null || other.allowanceId === undefined)));
-        if (sameAllowanceId || codeOnlyConflict) {
-          throw new DomainError(
-            'HR_ALLOWANCE_SUPERSEDED',
-            409,
-            'Đã có yêu cầu thay đổi đã lên lịch khác tác động cùng khoản phụ cấp định kỳ này; hãy đợi áp dụng hoặc hủy yêu cầu trước',
-          );
+          ((item.op === 'deactivate' && (item.allowanceId === null || item.allowanceId === undefined)) ||
+            (other.op === 'deactivate' && (other.allowanceId === null || other.allowanceId === undefined)))
+        ) {
+          throw conflictErr();
+        }
+        if (item.code === other.code && item.code !== 'other' && item.op === 'upsert' && other.op === 'upsert') {
+          const itemEffFrom = item.effectiveFrom ?? itemBoundary;
+          const otherEffFrom = other.effectiveFrom ?? rowBoundary;
+          const [earlier, later] =
+            otherEffFrom <= itemEffFrom
+              ? [
+                  { effFrom: otherEffFrom, effTo: other.effectiveTo ?? null },
+                  { effFrom: itemEffFrom, effTo: item.effectiveTo ?? null },
+                ]
+              : [
+                  { effFrom: itemEffFrom, effTo: item.effectiveTo ?? null },
+                  { effFrom: otherEffFrom, effTo: other.effectiveTo ?? null },
+                ];
+          const sameMonth = earlier.effFrom.slice(0, 7) === later.effFrom.slice(0, 7);
+          const tempOverwrite =
+            later.effTo !== null && (earlier.effTo === null || earlier.effTo > later.effTo);
+          if (sameMonth || tempOverwrite) {
+            throw conflictErr();
+          }
         }
       }
     }
@@ -2451,6 +2516,7 @@ export const jobPayChangeApprove = defineCommand({
         ctx.orgId,
         locked.employee_id,
         locked.id,
+        effectiveOn,
         validated,
       );
     }
