@@ -590,12 +590,20 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     });
     expect('effectiveFrom' in (edited.ok ? edited.item : {})).toBe(false);
 
-    // Replacing an existing allowance edit with a deactivate or updated edit avoids duplicate/conflict errors.
+    // Replacing an existing allowance edit with a deactivate for the same allowanceId avoids duplicates.
     const replaced = mergeStagedAllowanceChange(
       edited.ok ? [edited.item] : [],
       { op: 'deactivate', allowanceId: ALLOW_1, code: 'transport' },
     );
     expect(replaced).toEqual([{ op: 'deactivate', allowanceId: ALLOW_1, code: 'transport' }]);
+
+    // Different allowanceIds of the same non-other code are kept (e.g. end future row + edit current row).
+    const ALLOW_2 = '00000000-0000-7000-8000-000000004729';
+    const keptBoth = mergeStagedAllowanceChange(
+      [{ op: 'deactivate', allowanceId: ALLOW_1, code: 'lunch' }],
+      { op: 'deactivate', allowanceId: ALLOW_2, code: 'lunch' },
+    );
+    expect(keptBoth).toHaveLength(2);
 
     expect(
       buildStagedAllowanceUpsert({

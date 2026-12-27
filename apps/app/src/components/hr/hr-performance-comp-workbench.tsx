@@ -306,10 +306,15 @@ export function mergeStagedAllowanceChange(
   next: HrPerformanceCompAllowanceChange,
 ): HrPerformanceCompAllowanceChange[] {
   const sameTarget = (existing: HrPerformanceCompAllowanceChange): boolean => {
-    if (next.allowanceId && existing.allowanceId && existing.allowanceId === next.allowanceId) {
-      return true;
+    if (next.allowanceId && existing.allowanceId) {
+      return existing.allowanceId === next.allowanceId;
     }
-    if (next.code !== 'other' && existing.code === next.code) {
+    if (
+      next.op === 'upsert' &&
+      existing.op === 'upsert' &&
+      next.code !== 'other' &&
+      existing.code === next.code
+    ) {
       return true;
     }
     return false;
@@ -927,6 +932,7 @@ export function HrPerformanceCompWorkbench({
   const [allowEditingId, setAllowEditingId] = useState<string | null>(null);
   const [meritPctInvalid, setMeritPctInvalid] = useState(false);
   const [meritBaseRateOverride, setMeritBaseRateOverride] = useState<string | null>(null);
+  const [effectiveBasisOverride, setEffectiveBasisOverride] = useState<HrJobPayChangePayBasis | null>(null);
 
   const [created, setCreated] = useState<HrPerformanceCompProposeResult | null>(createdOverride ?? null);
   const submittedRef = useRef(false);
@@ -965,6 +971,14 @@ export function HrPerformanceCompWorkbench({
   }, [items, selectedId]);
   activeParticipantIdRef.current = activeParticipant?.reviewParticipantId ?? null;
 
+  // Pin auto-selected participant once loaded so a subsequent refetch with an earlier-sorted
+  // finalized employee never silently moves an in-progress draft to someone else.
+  useEffect(() => {
+    if (selectedId === '' && activeParticipant !== null) {
+      setSelectedId(activeParticipant.reviewParticipantId);
+    }
+  }, [selectedId, activeParticipant]);
+
   const resetAllowanceEditor = () => {
     setAllowCode('lunch');
     setAllowBasis('flat_monthly');
@@ -985,6 +999,7 @@ export function HrPerformanceCompWorkbench({
     setMeritPct('');
     setMeritPctInvalid(false);
     setMeritBaseRateOverride(null);
+    setEffectiveBasisOverride(null);
     setTargetAmountRaw('');
     setNewJobTitle(nextParticipant?.jobTitle ?? '');
     setBonusAmountRaw('');
@@ -999,7 +1014,7 @@ export function HrPerformanceCompWorkbench({
     submittedRef.current = false;
   };
 
-  const activeBasis: HrJobPayChangePayBasis = activeParticipant?.payBasis ?? 'monthly';
+  const activeBasis: HrJobPayChangePayBasis = effectiveBasisOverride ?? activeParticipant?.payBasis ?? 'monthly';
   const currentRate = activeParticipant ? currentRateOf(activeParticipant) : null;
   const effectiveMeritBaseRate = meritBaseRateOverride ?? currentRate;
   // Server `assertCurrencyPrecision` enforces `currency` minor units on base/hourly/piece/bonus alike.
@@ -1035,8 +1050,8 @@ export function HrPerformanceCompWorkbench({
       changeKind,
       effectiveOn,
     };
-    const basis = activeParticipant.payBasis ?? 'monthly';
-    if (normalizedTargetAmount !== null && normalizedTargetAmount !== currentRate) {
+    const basis = activeBasis;
+    if (normalizedTargetAmount !== null) {
       input.newPayBasis = basis;
       if (basis === 'hourly') input.newHourlyRate = normalizedTargetAmount;
       else if (basis === 'piece_rate') input.newPieceRate = normalizedTargetAmount;
@@ -1064,11 +1079,11 @@ export function HrPerformanceCompWorkbench({
       input.kpiBonusAmount !== undefined;
     return hasDeltaField ? input : null;
   }, [
+    activeBasis,
     activeParticipant,
     allowanceChanges,
     bonusPeriodMonth,
     changeKind,
-    currentRate,
     effectiveOn,
     newJobTitle,
     normalizedBonusAmount,
@@ -1163,13 +1178,18 @@ export function HrPerformanceCompWorkbench({
   const checks: readonly HrPerformanceCompCheck[] =
     briefOverride?.checks ?? (liveAsking ? (checksQ.data?.checks ?? []) : []);
   const blocked = checks.some((check) => check.severity === 'block');
+  const basisMismatch =
+    sim !== undefined &&
+    normalizedTargetAmount !== null &&
+    activeBasis !== sim.before.payBasis;
   const termMismatch =
     sim !== undefined &&
-    meritPct.trim() !== '' &&
-    hasEffectiveTermMismatch(activeBasis, effectiveMeritBaseRate, sim.before);
+    (basisMismatch ||
+      (meritPct.trim() !== '' &&
+        hasEffectiveTermMismatch(activeBasis, effectiveMeritBaseRate, sim.before)));
   const hasLifecycleChange = sim !== undefined
     ? sim.hasPayChange || sim.hasAllowanceChange || hasTitleChange
-    : (normalizedTargetAmount !== null && normalizedTargetAmount !== currentRate) ||
+    : normalizedTargetAmount !== null ||
       allowanceChanges.length > 0 ||
       hasTitleChange;
   const addendumAllowed = (sim === undefined || perfCompAddendumCanState(sim)) && hasLifecycleChange;
@@ -1569,8 +1589,13 @@ export function HrPerformanceCompWorkbench({
                             className={TARGET}
                             onClick={() => {
                               const nextBase = snapshotRateOf(sim.before);
+                              setEffectiveBasisOverride(sim.before.payBasis);
                               setMeritBaseRateOverride(nextBase);
-                              handleMeritPctChange(meritPct, nextBase);
+                              if (meritPct.trim() !== '') {
+                                handleMeritPctChange(meritPct, nextBase);
+                              } else {
+                                setTargetAmountRaw('');
+                              }
                             }}
                             data-testid="hr-perf-comp-recompute-merit"
                           >
