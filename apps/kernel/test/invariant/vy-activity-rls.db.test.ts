@@ -49,9 +49,10 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import type { PersonalDataErasure, PersonalDataResult } from '@ludy/kernel-contract';
-import { defineCommand, Runtime, type AgentActor, type UserActor } from '@ludy/kernel-runtime';
+import { defineCommand, Runtime, type AgentActor, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -60,6 +61,15 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const suite = ADMIN ? describe : describe.skip;
+const noBlobs: BlobStore = {
+  put: async () => {
+    throw new Error('not used');
+  },
+  get: async () => {
+    throw new Error('not used');
+  },
+  delete: async () => {},
+};
 
 const testAppendStepCommand = defineCommand({
   name: 'test.vy_activity.append',
@@ -220,7 +230,7 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...projectsQueries],
     });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands, ...projectsCommands, testAppendStepCommand],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands, testAppendStepCommand, orgPurgeCommand({ store: noBlobs })],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...projectsQueries],
     });
 
@@ -1021,20 +1031,11 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
       await c.query('COMMIT');
     });
 
-    const wc = createDbClient({ connectionString: workerUrl }, dbIds);
-    await wc.connect();
-    try {
-      await wc.query('BEGIN');
-      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
-      const purgeRes = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
-      );
-      expect(purgeRes.rows[0]?.outcome).toBe('ok');
-      expect(purgeRes.rows[0]?.counts.deleted['ludy_kernel.vy_activity_step']).toBeGreaterThanOrEqual(1);
-      expect(purgeRes.rows[0]?.counts.deleted['ludy_kernel.member_coworker_thread']).toBeGreaterThanOrEqual(1);
-      await wc.query('COMMIT');
-    } finally {
-      await wc.end();
+    const outcome = await purgeOrg(workerRt, 30, { ref: orgA, reason: 'vy-activity invariant purge test' });
+    expect(outcome.kind).toBe('purged');
+    if (outcome.kind === 'purged') {
+      expect(outcome.result.counts.deleted['ludy_kernel.vy_activity_step']).toBeGreaterThanOrEqual(1);
+      expect(outcome.result.counts.deleted['ludy_kernel.member_coworker_thread']).toBeGreaterThanOrEqual(1);
     }
 
     const remaining = await admin((c) =>
