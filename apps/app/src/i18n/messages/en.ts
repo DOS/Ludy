@@ -33361,7 +33361,9 @@ export const en = {
         step_failed: 'the previous attempt stopped unexpectedly',
         page_required: 'a Facebook Page is required',
         link_url_required: 'a destination https link is required',
+        link_url_invalid: 'the destination link is not a valid https URL without credentials',
         objective_unsupported: 'the campaign objective is not supported',
+        call_to_action_unsupported: 'the call-to-action button is not supported for this campaign objective',
         currency_unsupported: 'the ad account currency is not supported',
         media_unsupported: 'an ad image could not be used',
         flight_over: 'the campaign dates have already ended',
@@ -33513,7 +33515,7 @@ export const en = {
         primary_text_long: 'The text {variant} is over {soft} characters and may be cut on some placements.',
         x_post_too_long: 'Text {variant} on X is {count} characters with its link, over the {max}-character limit.',
         call_to_action_unsupported: 'The button on text {variant} is not supported on {platform}.',
-        messenger_call_to_action: 'A Messages ad works best with the button “Send message” (text {variant}).',
+        messenger_call_to_action: 'A Messages ad requires the button “Send message” on Meta (text {variant}).',
         page_not_found: 'The Page you chose is not a connected Facebook Page of this org.',
         account_currency_unknown: 'The account’s currency is not known yet: wait for its first sync.',
         currency_unsupported: '{platform} does not support {currency}.',
@@ -56242,6 +56244,38 @@ export const en = {
     oauthSkipped: '{count, number} more accounts were not connected: one grant connects at most {max, number}. Grant access again and pick only the accounts you need.',
     oauthCancelled: 'You cancelled the connection in the platform dialog.',
     oauthLost: 'This connect attempt was not found in this browser (it may have started in another tab). Start again from the Channels page.',
+    oauthError: {
+      codeLabel: 'OAuth error code',
+      remediationTitle: 'OAuth callback checklist',
+      remediationDirect: 'Direct self-hosted mode: verify Valid OAuth Redirect URIs on the platform app matches {appOrigin}{path} exactly.',
+      remediationHub: 'OAuth Hub mode: the platform app must register {hubOrigin}{hubPath}, and the Hub must allow returning to {appOrigin}{appPath}.',
+      category: {
+        redirect_uri_mismatch: {
+          title: 'OAuth redirect URI is blocked or mismatched',
+          body: 'The platform rejected the connection because the OAuth callback address is missing or does not match the registered app.',
+        },
+        app_configuration: {
+          title: 'OAuth app configuration is incomplete or inactive',
+          body: 'The platform app may still be in development mode, missing a required product, or misconfigured for OAuth login.',
+        },
+        scope_permission: {
+          title: 'Requested OAuth permissions were rejected',
+          body: 'The platform rejected the permissions requested for this connection. Check the app permissions and your account role, then try again.',
+        },
+        access_denied: {
+          title: 'Authorization was denied',
+          body: 'The platform or account administrator denied access for this connection. Confirm your permissions and try again.',
+        },
+        provider_unavailable: {
+          title: 'Platform or OAuth service is temporarily unavailable',
+          body: 'The authentication server returned a temporary error. Wait a few minutes and try connecting again.',
+        },
+        unknown: {
+          title: 'Could not complete OAuth authorization',
+          body: 'The platform returned an error during sign-in. Check the error code and OAuth callback configuration, then try again.',
+        },
+      },
+    },
     oauthPickerHint: 'Choose the pages or accounts you want to connect to {brand}.',
     oauthPickerSearchLabel: 'Search by page name',
     oauthPickerSearchPlaceholder: 'Search by page name...',
