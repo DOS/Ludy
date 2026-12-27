@@ -3,7 +3,7 @@
 // (never PII, emails, names, tokens, secrets, org slugs, or business/financial records) and wipes
 // all shell chrome state on logout or user switch.
 import { useSyncExternalStore } from 'react';
-import { APP_RAIL_COLLAPSED_STORAGE_KEY, resetAppRailCollapsed } from './app-rail-prefs.ts';
+import { APP_RAIL_COLLAPSED_STORAGE_KEY, resetAppRailCollapsed, resetAppRailOrder } from './app-rail-prefs.ts';
 import { parseOrgPathname } from './org-path.ts';
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY, resetVyDockMinimized } from './vy-floating-dock.ts';
@@ -183,6 +183,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     storageWriteFailed = false;
     resetSidebarCollapsed();
     resetAppRailCollapsed();
+    resetAppRailOrder();
     resetVyDockMinimized();
     if (hadChanges) notify();
   } else {
@@ -191,6 +192,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
       store?.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
       store?.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
       store?.removeItem(VY_DOCK_MINIMIZED_STORAGE_KEY);
+      resetAppRailOrder(undefined, store);
     } catch {
       // Ignore blocked storage.
     }
