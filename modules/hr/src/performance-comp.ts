@@ -390,6 +390,8 @@ async function computeBudgetImpactForScope(
     proposedMonthlyGrossDelta: ReturnType<typeof money>;
     proposedMonthlyEmployerCostDelta: ReturnType<typeof money>;
     oneTimeBonusAmount: ReturnType<typeof money>;
+    subjectEmployeeId?: string | undefined;
+    subjectDeltaFromBaseMonth?: ((baseRunMonth: string, includeEmployerBurden: boolean) => ReturnType<typeof money>) | undefined;
   },
 ): Promise<HrPerformanceCompBudgetImpact | null> {
   const fiscalYear = Number(spec.targetMonth.slice(0, 4));
@@ -454,9 +456,10 @@ async function computeBudgetImpactForScope(
 
   // Prefer an exact-month run (matching currency), else the latest locked run on or before targetMonth.
   let committed = ZERO;
+  let hasSubjectInBaseRun = false;
   const exactRun = await trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id'])
+    .select(['id', 'month'])
     .where('org_id', '=', orgId)
     .where('legal_entity_id', '=', spec.legalEntityId)
     .where('currency', '=', spec.currency)
@@ -468,7 +471,7 @@ async function computeBudgetImpactForScope(
     exactRun ??
     (await trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id'])
+      .select(['id', 'month'])
       .where('org_id', '=', orgId)
       .where('legal_entity_id', '=', spec.legalEntityId)
       .where('currency', '=', spec.currency)
@@ -486,6 +489,9 @@ async function computeBudgetImpactForScope(
       )
       .select([
         sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END), 0)::text`.as('total'),
+        spec.subjectEmployeeId
+          ? sql<boolean>`COALESCE(bool_or(pl.employee_id = ${spec.subjectEmployeeId}::uuid), false)`.as('has_subject')
+          : sql<boolean>`false`.as('has_subject'),
       ])
       .where('pl.org_id', '=', orgId)
       .where('pl.run_id', '=', baseRun.id)
@@ -499,6 +505,7 @@ async function computeBudgetImpactForScope(
     }
     const agg = await q.executeTakeFirst();
     committed = money(agg?.total ?? '0');
+    hasSubjectInBaseRun = Boolean(agg?.has_subject);
   } else {
     let empQ = trx
       .selectFrom('ludy_hr.payroll_employee as e')
@@ -518,9 +525,10 @@ async function computeBudgetImpactForScope(
       const foreignByEmp = new Map(scopedEmps.map((e) => [e.id, e.is_foreign]));
       const mStart = monthStart(spec.targetMonth);
       const mEnd = monthEnd(spec.targetMonth);
-      const [allTermsRows, allowanceRows, approvedKpiRows] = await Promise.all([
+      const [termsRows, allowanceRows, approvedKpiRows] = await Promise.all([
         trx
           .selectFrom('ludy_hr.payroll_employment')
+          .distinctOn('employee_id')
           .select([
             'id',
             'employee_id',
@@ -540,9 +548,10 @@ async function computeBudgetImpactForScope(
           .where('employee_id', 'in', scopedIds)
           .where('effective_from', '<=', mEnd)
           .orderBy('employee_id', 'asc')
-          .orderBy('effective_from', 'asc')
-          .orderBy('created_at', 'asc')
-          .orderBy('id', 'asc')
+          // Match termsInForceForMonth directly in SQL (bounded to 1 row per employee).
+          .orderBy(sql`CASE WHEN effective_from <= ${mStart}::date THEN 0 ELSE 1 END`, 'asc')
+          .orderBy(sql`CASE WHEN effective_from <= ${mStart}::date THEN effective_from END`, 'desc')
+          .orderBy(sql`CASE WHEN effective_from > ${mStart}::date THEN effective_from END`, 'asc')
           .execute(),
         trx
           .selectFrom('ludy_hr.recurring_allowance')
@@ -586,17 +595,6 @@ async function computeBudgetImpactForScope(
         allowancesByEmp.set(a.employee_id, list);
       }
 
-      const termsAscByEmp = new Map<string, (typeof allTermsRows)[number][]>();
-      for (const row of allTermsRows) {
-        const list = termsAscByEmp.get(row.employee_id) ?? [];
-        list.push(row);
-        termsAscByEmp.set(row.employee_id, list);
-      }
-      const termsRows: (typeof allTermsRows)[number][] = [];
-      for (const empId of scopedIds) {
-        const inForce = termsInForceForMonth(termsAscByEmp.get(empId) ?? [], spec.targetMonth);
-        if (inForce) termsRows.push(inForce);
-      }
       const globalRules =
         spec.localizationPack === 'global'
           ? await loadActiveGlobalDeductionRules(trx, orgId, spec.legalEntityId, scopedIds)
@@ -661,9 +659,15 @@ async function computeBudgetImpactForScope(
     }
   }
 
-  const proposedMonthly = plan.employer_burden_included
-    ? spec.proposedMonthlyEmployerCostDelta
-    : spec.proposedMonthlyGrossDelta;
+  const proposedMonthly =
+    baseRun &&
+    baseRun.month < spec.targetMonth &&
+    hasSubjectInBaseRun &&
+    spec.subjectDeltaFromBaseMonth
+      ? spec.subjectDeltaFromBaseMonth(baseRun.month, plan.employer_burden_included)
+      : plan.employer_burden_included
+        ? spec.proposedMonthlyEmployerCostDelta
+        : spec.proposedMonthlyGrossDelta;
   const projectedTotal = committed.plus(proposedMonthly).plus(spec.oneTimeBonusAmount);
   const headroomAfter = capDec.minus(projectedTotal);
 
@@ -790,13 +794,14 @@ async function runSimulationInternal(
         )
       : [];
 
-  const { baseline } = await loadBaselineEmployment(
+  const { allRows, baseline } = await loadBaselineEmployment(
     ctx.trx,
     ctx.orgId,
     rp.legal_entity_id,
     rp.employee_id,
     input.effectiveOn,
   );
+  const allRowsAsc = [...allRows].reverse();
 
   const beforePayBasis = baseline.pay_basis;
   const afterPayBasis: HrJobPayChangePayBasis = input.newPayBasis ?? beforePayBasis;
@@ -860,9 +865,6 @@ async function runSimulationInternal(
   const builtBefore = buildPayrollAllowances(workingBefore, payrollEffectiveMonth, minorUnits, locale.localizationPack);
   const builtAfter = buildPayrollAllowances(workingAfter, payrollEffectiveMonth, minorUnits, locale.localizationPack);
 
-  const scheduledHours = baseline.scheduled_hours_per_day ?? '8';
-  const defaultWorkedHours = money(HR_DEFAULT_WORKING_DAYS).times(scheduledHours).toFixed();
-
   const beforeTerms = {
     payBasis: beforePayBasis,
     baseWage: beforeBaseWage,
@@ -876,10 +878,12 @@ async function runSimulationInternal(
     pieceRate: afterPieceRate,
   };
 
-  let beforeCalc: PayrollCalculation;
-  let afterCalc: PayrollCalculation;
-  let bonusMonthGrossDeltaDec = ZERO;
-  let bonusMonthEmployerCostDeltaDec = ZERO;
+  const termsOfRow = (row: typeof baseline) => ({
+    payBasis: row.pay_basis,
+    baseWage: row.base_wage,
+    hourlyRate: row.hourly_rate,
+    pieceRate: row.piece_rate,
+  });
 
   const bonusOnly = !payChanged && validatedAllowanceChanges.length === 0 && oneTimeBonusDec.gt(0);
   const budgetTargetMonth = bonusOnly ? bonusPeriodMonth : payrollEffectiveMonth;
@@ -888,126 +892,148 @@ async function runSimulationInternal(
   const recomputeBonusMonthDeltas =
     checkSeparateBonusMonth && bonusPeriodMonth > payrollEffectiveMonth;
 
-  if (locale.localizationPack === 'global') {
-    const allRules = await loadActiveGlobalDeductionRules(ctx.trx, ctx.orgId, rp.legal_entity_id, [rp.employee_id]);
-    const rules = allRules.filter((r) => r.appliesToAll || r.employeeId === rp.employee_id);
-    const runGlobal = (
-      spec: { payBasis: HrJobPayChangePayBasis; baseWage: string; hourlyRate: string | null; pieceRate: string | null },
-      allowances: PayrollAllowance[],
-      month: string,
-    ): PayrollCalculation =>
-      calculateGlobalPayroll(
-        {
-          payBasis: spec.payBasis,
-          baseWage: spec.baseWage,
-          allowances,
-          ...(spec.hourlyRate !== null ? { hourlyRate: spec.hourlyRate } : {}),
-          ...(spec.pieceRate !== null ? { pieceRate: spec.pieceRate } : {}),
-        },
-        {
-          month,
-          currency,
-          standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
-          ...(spec.payBasis === 'hourly' ? { workedHours: defaultWorkedHours } : {}),
-          ...(spec.payBasis === 'piece_rate' ? { pieceCount: '1', workedHours: defaultWorkedHours } : {}),
-        },
-        rules,
-      );
+  const globalRulesForEmp =
+    locale.localizationPack === 'global'
+      ? (await loadActiveGlobalDeductionRules(ctx.trx, ctx.orgId, rp.legal_entity_id, [rp.employee_id])).filter(
+          (r) => r.appliesToAll || r.employeeId === rp.employee_id,
+        )
+      : [];
+  const depRows =
+    locale.localizationPack === 'global'
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_hr.payroll_dependent')
+          .select(['id', 'registered_on', 'ended_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', rp.employee_id)
+          .execute();
+  const countDepsForMonth = (month: string): number => {
+    const mStart = monthStart(month);
+    const mEnd = monthEnd(month);
+    return depRows.filter((d) => {
+      const reg = iso(d.registered_on);
+      const end = d.ended_on ? iso(d.ended_on) : null;
+      return reg <= mEnd && (end === null || end >= mStart);
+    }).length;
+  };
 
-    beforeCalc = runGlobal(beforeTerms, builtBefore.list, payrollEffectiveMonth);
-    afterCalc = runGlobal(afterTerms, builtAfter.list, payrollEffectiveMonth);
-    if (recomputeBonusMonthDeltas) {
-      const builtBeforeBonus = buildPayrollAllowances(workingBefore, bonusPeriodMonth, minorUnits, locale.localizationPack);
-      const builtAfterBonus = buildPayrollAllowances(workingAfter, bonusPeriodMonth, minorUnits, locale.localizationPack);
-      const bonusBeforeSnap = mapSnapshot(
-        locale.localizationPack,
-        currency,
-        beforeTerms,
-        runGlobal(beforeTerms, builtBeforeBonus.list, bonusPeriodMonth),
-      );
-      const bonusAfterSnap = mapSnapshot(
-        locale.localizationPack,
-        currency,
-        afterTerms,
-        runGlobal(afterTerms, builtAfterBonus.list, bonusPeriodMonth),
-      );
-      bonusMonthGrossDeltaDec = money(bonusAfterSnap.gross).minus(bonusBeforeSnap.gross);
-      bonusMonthEmployerCostDeltaDec = money(bonusAfterSnap.totalEmployerCost).minus(
-        bonusBeforeSnap.totalEmployerCost,
-      );
-    }
-  } else {
-    const depRows = await ctx.trx
-      .selectFrom('ludy_hr.payroll_dependent')
-      .select(['id', 'registered_on', 'ended_on'])
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', rp.employee_id)
-      .execute();
-    const countDepsForMonth = (month: string): number => {
-      const mStart = monthStart(month);
-      const mEnd = monthEnd(month);
-      return depRows.filter((d) => {
-        const reg = iso(d.registered_on);
-        const end = d.ended_on ? iso(d.ended_on) : null;
-        return reg <= mEnd && (end === null || end >= mStart);
-      }).length;
+  const computeSnapForMonth = (
+    termRow: typeof baseline,
+    payTerms: { payBasis: HrJobPayChangePayBasis; baseWage: string; hourlyRate: string | null; pieceRate: string | null },
+    allowances: readonly WorkingAllowance[],
+    month: string,
+  ): { calc: PayrollCalculation; snap: HrJobPayChangeSnapshotFigure } => {
+    const built = buildPayrollAllowances(allowances, month, minorUnits, locale.localizationPack);
+    const monthWorkedHours = money(HR_DEFAULT_WORKING_DAYS)
+      .times(termRow.scheduled_hours_per_day ?? '8')
+      .toFixed();
+    const calc =
+      locale.localizationPack === 'global'
+        ? calculateGlobalPayroll(
+            {
+              payBasis: payTerms.payBasis,
+              baseWage: payTerms.baseWage,
+              allowances: built.list,
+              ...(payTerms.hourlyRate !== null ? { hourlyRate: payTerms.hourlyRate } : {}),
+              ...(payTerms.pieceRate !== null ? { pieceRate: payTerms.pieceRate } : {}),
+            },
+            {
+              month,
+              currency,
+              standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
+              ...(payTerms.payBasis === 'hourly' ? { workedHours: monthWorkedHours } : {}),
+              ...(payTerms.payBasis === 'piece_rate' ? { pieceCount: '1', workedHours: monthWorkedHours } : {}),
+            },
+            globalRulesForEmp,
+          )
+        : calculatePayroll(
+            {
+              region: termRow.region,
+              contract: termRow.contract_type,
+              contractTermMonths: termRow.term_months,
+              resident: termRow.tax_resident,
+              isForeign: rp.emp_is_foreign,
+              insured: termRow.contract_type !== 'none',
+              payBasis: payTerms.payBasis,
+              baseWage: payTerms.baseWage,
+              allowances: built.list,
+              ...(payTerms.hourlyRate !== null ? { hourlyRate: payTerms.hourlyRate } : {}),
+              ...(payTerms.pieceRate !== null ? { pieceRate: payTerms.pieceRate } : {}),
+            },
+            {
+              month,
+              standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
+              dependents: Array.from({ length: countDepsForMonth(month) }, () => ({ ownMonthlyIncome: '0' })),
+              ...(payTerms.payBasis === 'hourly' ? { workedHours: monthWorkedHours } : {}),
+              ...(payTerms.payBasis === 'piece_rate' ? { pieceCount: '1' } : {}),
+            },
+            PAYROLL_RULES,
+          );
+    return {
+      calc,
+      snap: mapSnapshot(locale.localizationPack, currency, payTerms, calc),
     };
+  };
 
-    const runVn = (
-      spec: { payBasis: HrJobPayChangePayBasis; baseWage: string; hourlyRate: string | null; pieceRate: string | null },
-      allowances: PayrollAllowance[],
-      month: string,
-    ): PayrollCalculation =>
-      calculatePayroll(
-        {
-          region: baseline.region,
-          contract: baseline.contract_type,
-          contractTermMonths: baseline.term_months,
-          resident: baseline.tax_resident,
-          isForeign: rp.emp_is_foreign,
-          insured: baseline.contract_type !== 'none',
-          payBasis: spec.payBasis,
-          baseWage: spec.baseWage,
-          allowances,
-          ...(spec.hourlyRate !== null ? { hourlyRate: spec.hourlyRate } : {}),
-          ...(spec.pieceRate !== null ? { pieceRate: spec.pieceRate } : {}),
-        },
-        {
-          month,
-          standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
-          dependents: Array.from({ length: countDepsForMonth(month) }, () => ({ ownMonthlyIncome: '0' })),
-          ...(spec.payBasis === 'hourly' ? { workedHours: defaultWorkedHours } : {}),
-          ...(spec.payBasis === 'piece_rate' ? { pieceCount: '1' } : {}),
-        },
-        PAYROLL_RULES,
-      );
+  const { calc: beforeCalc, snap: before } = computeSnapForMonth(
+    baseline,
+    beforeTerms,
+    workingBefore,
+    payrollEffectiveMonth,
+  );
+  const { calc: afterCalc, snap: after } = computeSnapForMonth(
+    baseline,
+    afterTerms,
+    workingAfter,
+    payrollEffectiveMonth,
+  );
 
-    beforeCalc = runVn(beforeTerms, builtBefore.list, payrollEffectiveMonth);
-    afterCalc = runVn(afterTerms, builtAfter.list, payrollEffectiveMonth);
-    if (recomputeBonusMonthDeltas) {
-      const builtBeforeBonus = buildPayrollAllowances(workingBefore, bonusPeriodMonth, minorUnits, locale.localizationPack);
-      const builtAfterBonus = buildPayrollAllowances(workingAfter, bonusPeriodMonth, minorUnits, locale.localizationPack);
-      const bonusBeforeSnap = mapSnapshot(
-        locale.localizationPack,
-        currency,
-        beforeTerms,
-        runVn(beforeTerms, builtBeforeBonus.list, bonusPeriodMonth),
-      );
-      const bonusAfterSnap = mapSnapshot(
-        locale.localizationPack,
-        currency,
-        afterTerms,
-        runVn(afterTerms, builtAfterBonus.list, bonusPeriodMonth),
-      );
-      bonusMonthGrossDeltaDec = money(bonusAfterSnap.gross).minus(bonusBeforeSnap.gross);
-      bonusMonthEmployerCostDeltaDec = money(bonusAfterSnap.totalEmployerCost).minus(
-        bonusBeforeSnap.totalEmployerCost,
-      );
-    }
+  let bonusMonthGrossDeltaDec = ZERO;
+  let bonusMonthEmployerCostDeltaDec = ZERO;
+  let bonusAfterSnapForBaseDiff: HrJobPayChangeSnapshotFigure | null = null;
+  if (recomputeBonusMonthDeltas) {
+    // Use the employment terms actually in force in bonusPeriodMonth so a later term supersedes earlier pay changes.
+    const bonusBaseline = termsInForceForMonth(allRowsAsc, bonusPeriodMonth) ?? baseline;
+    const bonusSupersededByNewerTerm = iso(bonusBaseline.effective_from) > input.effectiveOn;
+    const bonusBeforeTerms = termsOfRow(bonusBaseline);
+    const bonusAfterTerms = payChanged && !bonusSupersededByNewerTerm ? afterTerms : bonusBeforeTerms;
+    const bonusBeforeSnap = computeSnapForMonth(
+      bonusBaseline,
+      bonusBeforeTerms,
+      workingBefore,
+      bonusPeriodMonth,
+    ).snap;
+    const bonusAfterSnap = computeSnapForMonth(
+      bonusBaseline,
+      bonusAfterTerms,
+      workingAfter,
+      bonusPeriodMonth,
+    ).snap;
+    bonusAfterSnapForBaseDiff = bonusAfterSnap;
+    bonusMonthGrossDeltaDec = money(bonusAfterSnap.gross).minus(bonusBeforeSnap.gross);
+    bonusMonthEmployerCostDeltaDec = money(bonusAfterSnap.totalEmployerCost).minus(
+      bonusBeforeSnap.totalEmployerCost,
+    );
   }
 
-  const before = mapSnapshot(locale.localizationPack, currency, beforeTerms, beforeCalc);
-  const after = mapSnapshot(locale.localizationPack, currency, afterTerms, afterCalc);
+  const subjectDeltaFromBaseMonth =
+    recomputeBonusMonthDeltas && bonusAfterSnapForBaseDiff
+      ? (baseRunMonth: string, includeEmployerBurden: boolean) => {
+          const baseTerm = termsInForceForMonth(allRowsAsc, baseRunMonth);
+          if (!baseTerm) {
+            return includeEmployerBurden ? bonusMonthEmployerCostDeltaDec : bonusMonthGrossDeltaDec;
+          }
+          const baseSnap = computeSnapForMonth(
+            baseTerm,
+            termsOfRow(baseTerm),
+            workingBefore,
+            baseRunMonth,
+          ).snap;
+          return includeEmployerBurden
+            ? money(bonusAfterSnapForBaseDiff.totalEmployerCost).minus(baseSnap.totalEmployerCost)
+            : money(bonusAfterSnapForBaseDiff.gross).minus(baseSnap.gross);
+        }
+      : undefined;
 
   const grossDeltaDec = money(after.gross).minus(before.gross);
   const employerCostDeltaDec = money(after.totalEmployerCost).minus(before.totalEmployerCost);
@@ -1070,6 +1096,8 @@ async function runSimulationInternal(
           proposedMonthlyGrossDelta: bonusMonthGrossDeltaDec,
           proposedMonthlyEmployerCostDelta: bonusMonthEmployerCostDeltaDec,
           oneTimeBonusAmount: oneTimeBonusDec,
+          subjectEmployeeId: rp.employee_id,
+          subjectDeltaFromBaseMonth,
         })
       : Promise.resolve(null),
   ]);

@@ -2402,6 +2402,20 @@ export const jobPayChangeApprove = defineCommand({
           locked.new_manager_employee_id,
         );
       }
+      if (hasAllowances) {
+        const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+        const parsed = parseStoredAllowanceChanges(locked.allowance_changes);
+        await validateAllowanceChangesForOrg(
+          ctx.trx,
+          ctx.orgId,
+          locked.legal_entity_id,
+          locked.employee_id,
+          effectiveOn,
+          locked.currency,
+          locale.localizationPack,
+          parsed,
+        );
+      }
       updated = await ctx.trx
         .updateTable('ludy_hr.employee_lifecycle_change')
         .set({

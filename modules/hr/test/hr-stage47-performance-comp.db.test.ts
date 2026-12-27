@@ -27,6 +27,7 @@ import type {
   HrPerformanceCompProposeResult,
   HrPerformanceCompSimulateResult,
   HrRecurringAllowanceActionResult,
+  HrRunSheet,
   HrWritten,
   TodayItem,
 } from '@ludy/kernel-contract';
@@ -784,6 +785,13 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     );
     expect(appA.status).toBe('applied');
 
+    // Early approval before propB's effectiveOn (scheduled branch) must ALSO reject instead of scheduling a stuck row.
+    await expect(
+      withVietnamDate('2026-08-01', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propB.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SUPERSEDED', status: 409 });
+
     await expect(
       withVietnamDate('2026-09-01', () =>
         o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propB.change!.id }, asMfa(o.admin)),
@@ -912,5 +920,143 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(simTight.budgetImpact!.exceedsCap).toBe(true);
     expect(money(simTight.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('4000000');
     expect(money(simTight.budgetImpact!.projectedTotal).toFixed()).toBe('27000000');
+
+    // Case 2: a newer employment term in force for bonusPeriodMonth (2026-10-01 at 28M) supersedes
+    // an August pay reduction (20M -> 16M + 4M temp allowance ending 2026-09-30): October delta is 0 (not -4M).
+    const octTermChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: empId,
+      changeKind: 'raise',
+      effectiveOn: '2026-10-01',
+      newBaseWage: '28000000',
+    });
+    await withVietnamDate('2026-10-01', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: octTermChange.id }, asMfa(o.admin)),
+    );
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-10',
+      scopeType: 'org',
+      payrollCapVnd: '30000000',
+      employerBurdenIncluded: false,
+    });
+    const simSupersededTerm = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: participantId,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-08-01',
+      newBaseWage: '16000000',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'responsibility',
+          label: 'Temp bridge stipend',
+          amount: '4000000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-09-30',
+        },
+      ],
+      kpiBonusAmount: '3000000',
+      bonusPeriodMonth: '2026-10',
+    });
+    expect(simSupersededTerm.budgetImpact!.periodMonth).toBe('2026-10');
+    expect(simSupersededTerm.budgetImpact!.exceedsCap).toBe(true);
+    expect(money(simSupersededTerm.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('0');
+    expect(money(simSupersededTerm.budgetImpact!.projectedTotal).toFixed()).toBe('31000000');
+
+    // Case 3: prior approved payroll_run (2026-07) includes a 2M allowance expiring 2026-09-30.
+    // Deactivating it from 2026-08-01 with a 3M bonus in 2026-10 must reconcile the 2026-07 run baseline
+    // so October projects 20M + 3M = 23M (not 22M + 3M = 25M).
+    const oBase = await setupOrg('base-run-reconcile');
+    const empBase = await oBase.addEmployee('Do Base Run Reconcile', '20000000');
+    const tempAllow = await oBase.exec<HrRecurringAllowanceActionResult>(oBase.owner, 'hr.payroll.allowance.create', {
+      employeeId: empBase,
+      code: 'responsibility',
+      label: 'Expiring stipend',
+      amount: '2000000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+      effectiveTo: '2026-09-30',
+    });
+    const julyRun = await oBase.exec<{ runId: string }>(oBase.owner, 'hr.payroll.run.open', {
+      legalEntityId: oBase.legalEntityId,
+      month: '2026-07',
+    });
+    const julySheet = await oBase.query<HrRunSheet>(oBase.owner, 'hr.payroll.run.sheet', { runId: julyRun.runId });
+    await oBase.exec(
+      oBase.admin,
+      'hr.payroll.run.approve',
+      { runId: julyRun.runId, fingerprint: julySheet.fingerprint, acceptFlags: true },
+      asMfa(oBase.admin),
+    );
+
+    await oBase.exec(oBase.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oBase.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '30000000',
+      employerBurdenIncluded: false,
+    });
+    await oBase.exec(oBase.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oBase.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-10',
+      scopeType: 'org',
+      payrollCapVnd: '24000000',
+      employerBurdenIncluded: false,
+    });
+
+    const { participantId: rpBase } = await oBase.createFinalizedReview(empBase, true);
+    const simBaseRun = await oBase.query<HrPerformanceCompSimulateResult>(oBase.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: rpBase,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'deactivate',
+          allowanceId: tempAllow.allowanceId,
+          code: 'responsibility',
+          effectiveTo: '2026-07-31',
+        },
+      ],
+      kpiBonusAmount: '3000000',
+      bonusPeriodMonth: '2026-10',
+    });
+    // 23M <= 24M cap -> must NOT falsely exceed October cap (old bug gave 25M > 24M).
+    expect(simBaseRun.budgetImpact!.periodMonth).toBe('2026-08');
+    expect(simBaseRun.budgetImpact!.exceedsCap).toBe(false);
+
+    await oBase.exec(oBase.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oBase.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-10',
+      scopeType: 'org',
+      payrollCapVnd: '22500000',
+      employerBurdenIncluded: false,
+    });
+    const simBaseRunTight = await oBase.query<HrPerformanceCompSimulateResult>(oBase.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: rpBase,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'deactivate',
+          allowanceId: tempAllow.allowanceId,
+          code: 'responsibility',
+          effectiveTo: '2026-07-31',
+        },
+      ],
+      kpiBonusAmount: '3000000',
+      bonusPeriodMonth: '2026-10',
+    });
+    expect(simBaseRunTight.budgetImpact!.periodMonth).toBe('2026-10');
+    expect(simBaseRunTight.budgetImpact!.exceedsCap).toBe(true);
+    expect(money(simBaseRunTight.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('-2000000');
+    expect(money(simBaseRunTight.budgetImpact!.projectedTotal).toFixed()).toBe('23000000');
   }, 180_000);
 });
