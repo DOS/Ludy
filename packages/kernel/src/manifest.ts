@@ -131,7 +131,7 @@ export const kernelManifest = defineModule({
         ],
         { filename: 'pii', extracted_text: 'pii', extracted_meta: 'pii' },
       ),
-      member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
+      member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id'], { title: 'pii' }),
       member_home_layout: columns(['org_id', 'id', 'user_id', 'layout_json', 'updated_at']),
       member_invite: columns(['org_id', 'id', 'role', 'token_sha256', 'status', 'invited_by', 'created_at', 'expires_at', 'accepted_at', 'accepted_by', 'revoked_at', 'revoked_by', 'legal_entity_ids', 'role_key', 'role_scope'], { email: 'contact' }),
       member_nav_prefs: columns(['org_id', 'id', 'user_id', 'pinned_paths', 'updated_at']),
@@ -190,6 +190,7 @@ export const kernelManifest = defineModule({
       // The members who opted in to the daily brief by email (#2406); last_sent_day is the Vietnam day of the last mail.
       today_mail: columns(['org_id', 'id', 'user_id', 'created_at', 'last_sent_day', 'language']),
       usage_deferral: columns(['org_id', 'id', 'metric', 'subject_type', 'subject_id', 'retry_at', 'notified', 'created_at']),
+      vy_activity_step: columns(['org_id', 'id', 'subject_type', 'subject_id', 'step_order', 'kind', 'status', 'coworker_key', 'actor_type', 'actor_id', 'detail', 'occurred_at'], { summary: 'pii' }),
       web_chat_session: columns(['org_id', 'id', 'widget_id', 'conversation_id', 'source_kind', 'source_slug', 'origin_host', 'status', 'visitor_read_seq', 'message_count', 'consent_version', 'consented_at', 'last_seen_at', 'expires_at', 'created_at', 'updated_at'], { token_sha256: 'sensitive' }),
       web_chat_widget: columns(['org_id', 'id', 'widget_key', 'enabled', 'show_on_bio_page', 'show_on_landing_pages', 'title', 'greeting', 'offline_message', 'accent', 'locale', 'require_contact_info', 'allowed_origins', 'created_by', 'updated_by', 'created_at', 'updated_at']),
       worker_heartbeat: columns(['instance', 'beat_at', 'modules', 'build', 'build_time']),
