@@ -178,6 +178,7 @@ export interface CoworkerChatPanelProps {
   onSubmitFailed?: ((text: string) => void) | undefined;
   keepStreamAliveWhenClosed?: boolean | undefined;
   onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
+  onChatActivity?: (() => void) | undefined;
 }
 
 export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
@@ -200,6 +201,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onSubmitFailed,
   keepStreamAliveWhenClosed = false,
   onBackgroundStatusChange,
+  onChatActivity,
 }, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -258,6 +260,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onAttachmentsStateChangeRef.current = onAttachmentsStateChange;
   const onSubmitFailedRef = useRef(onSubmitFailed);
   onSubmitFailedRef.current = onSubmitFailed;
+  const onChatActivityRef = useRef(onChatActivity);
+  onChatActivityRef.current = onChatActivity;
+  const programmaticFocusRef = useRef(false);
+  const notifiedExistingThreadsRef = useRef(false);
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
@@ -369,6 +375,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
+    notifiedExistingThreadsRef.current = false;
     onBackgroundStatusChangeRef.current?.({ running: false, label: null });
   }, [orgId, clearPendingAttachmentsState]);
 
@@ -416,6 +423,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (activeThreadId && threads.some((th) => th.id === activeThreadId)) return;
     setActiveThreadId(threads[0]?.id ?? null);
   }, [threads, activeThreadId, draftNewThread]);
+
+  useEffect(() => {
+    if (layout !== 'workspace' || threads.length === 0 || notifiedExistingThreadsRef.current) return;
+    notifiedExistingThreadsRef.current = true;
+    onChatActivityRef.current?.();
+  }, [layout, threads.length]);
 
   const eventsQuery = useQuery({
     queryKey: ['coworker-chat', 'events', orgId, VY_COWORKER_KEY, activeThreadId],
@@ -646,7 +659,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useEffect(() => {
     if (!open || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
     const timer = globalThis.setTimeout(() => {
-      textareaRef.current?.focus({ preventScroll: true });
+      programmaticFocusRef.current = true;
+      try {
+        textareaRef.current?.focus({ preventScroll: true });
+      } finally {
+        programmaticFocusRef.current = false;
+      }
     }, 0);
     return () => globalThis.clearTimeout(timer);
   }, [open, status, coworkersQuery.data?.enabled, textareaRef]);
@@ -720,6 +738,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   });
 
   const handleSelectThread = (threadId: string) => {
+    onChatActivityRef.current?.();
     if (threadId === activeThreadId && !draftNewThread) return;
     scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
@@ -739,6 +758,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   };
 
   const handleStartNewThread = () => {
+    onChatActivityRef.current?.();
     scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
@@ -1278,9 +1298,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       return false;
     }
 
+    onChatActivityRef.current?.();
     void runSubmitMessage({ trimmed, overrideText, readyAttachments });
     return true;
   };
+
+  const handleComposerFocus = useCallback(() => {
+    if (programmaticFocusRef.current) return;
+    onChatActivityRef.current?.();
+  }, []);
 
   const handleSubmit = (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
@@ -1389,7 +1415,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       data-coworker={VY_COWORKER_KEY}
       data-chat-status={status}
       data-layout={layout}
-      className={cn(isWorkspace ? 'flex h-full min-h-0 flex-1 flex-col gap-3' : 'space-y-3')}
+      className={cn(isWorkspace ? 'flex h-full min-h-0 flex-1 flex-col gap-2' : 'space-y-3')}
     >
       {/* Vy attribution when rendered standalone (embedded VyDrawer renders attribution in its header) */}
       {!embedded && (
@@ -1438,51 +1464,111 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       {/* Thread controls and interactive chat area when ready */}
       {status === 'ready' && coworkersQuery.data?.enabled === true && (
-        <div className={cn(isWorkspace ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3')}>
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-subtle-foreground">{t('threadsLabel')}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleStartNewThread}
-              disabled={createThreadMutation.isPending}
-              data-testid="coworker-chat-new-thread"
-              className={cn('max-md:min-w-11', PHONE_TARGET)}
-            >
-              {t('newThread')}
-            </Button>
-          </div>
-
-          {threadListLoading ? (
-            <Skeleton className="h-9 w-full shrink-0" data-testid="coworker-chat-threads-loading" />
-          ) : threads.length > 0 ? (
+        <div className={cn(isWorkspace ? 'flex min-h-0 flex-1 flex-col gap-1.5' : 'space-y-3')}>
+          {isWorkspace ? (
             <div
-              className={cn('flex shrink-0 flex-wrap gap-1.5', isWorkspace && 'max-h-24 overflow-y-auto')}
-              role="group"
-              aria-label={t('threadsLabel')}
-              data-testid="coworker-chat-threads"
+              data-testid="coworker-chat-thread-bar"
+              className="flex shrink-0 items-center justify-between gap-2"
             >
-              {threads.map((thread, index) => {
-                const selected = !draftNewThread && activeThreadId === thread.id;
-                const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
-                return (
-                  <Button
-                    key={thread.id}
-                    type="button"
-                    size="xs"
-                    variant={selected ? 'secondary' : 'outline'}
-                    aria-pressed={selected}
-                    onClick={() => handleSelectThread(thread.id)}
-                    data-testid={`coworker-thread-${thread.id}`}
-                    className={cn('max-w-full truncate max-md:min-w-11', PHONE_TARGET)}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  className={cn(
+                    'shrink-0 text-xs font-medium text-subtle-foreground',
+                    (threads.length > 0 || threadListLoading) && 'hidden sm:inline',
+                  )}
+                >
+                  {t('threadsLabel')}
+                </span>
+                {threadListLoading ? (
+                  <Skeleton className="h-7 min-w-0 max-w-40 flex-1" data-testid="coworker-chat-threads-loading" />
+                ) : threads.length > 0 ? (
+                  <div
+                    className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-1"
+                    role="group"
+                    aria-label={t('threadsLabel')}
+                    data-testid="coworker-chat-threads"
                   >
-                    <span className="truncate">{label}</span>
-                  </Button>
-                );
-              })}
+                    {threads.map((thread, index) => {
+                      const selected = !draftNewThread && activeThreadId === thread.id;
+                      const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
+                      return (
+                        <Button
+                          key={thread.id}
+                          type="button"
+                          size="xs"
+                          variant={selected ? 'secondary' : 'outline'}
+                          aria-pressed={selected}
+                          onClick={() => handleSelectThread(thread.id)}
+                          data-testid={`coworker-thread-${thread.id}`}
+                          className={cn('max-w-44 shrink-0 truncate max-md:min-w-11', PHONE_TARGET)}
+                        >
+                          <span className="truncate">{label}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleStartNewThread}
+                disabled={createThreadMutation.isPending}
+                data-testid="coworker-chat-new-thread"
+                className={cn('shrink-0 max-md:min-w-11', PHONE_TARGET)}
+              >
+                {t('newThread')}
+              </Button>
             </div>
-          ) : null}
+          ) : (
+            <>
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-subtle-foreground">{t('threadsLabel')}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleStartNewThread}
+                  disabled={createThreadMutation.isPending}
+                  data-testid="coworker-chat-new-thread"
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
+                >
+                  {t('newThread')}
+                </Button>
+              </div>
+
+              {threadListLoading ? (
+                <Skeleton className="h-9 w-full shrink-0" data-testid="coworker-chat-threads-loading" />
+              ) : threads.length > 0 ? (
+                <div
+                  className="flex shrink-0 flex-wrap gap-1.5"
+                  role="group"
+                  aria-label={t('threadsLabel')}
+                  data-testid="coworker-chat-threads"
+                >
+                  {threads.map((thread, index) => {
+                    const selected = !draftNewThread && activeThreadId === thread.id;
+                    const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
+                    return (
+                      <Button
+                        key={thread.id}
+                        type="button"
+                        size="xs"
+                        variant={selected ? 'secondary' : 'outline'}
+                        aria-pressed={selected}
+                        onClick={() => handleSelectThread(thread.id)}
+                        data-testid={`coworker-thread-${thread.id}`}
+                        className={cn('max-w-full truncate max-md:min-w-11', PHONE_TARGET)}
+                      >
+                        <span className="truncate">{label}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </>
+          )}
 
           {threadsQuery.isError ? (
             <div className="shrink-0" data-testid="coworker-chat-threads-error">
@@ -1499,7 +1585,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             className={cn(
               'space-y-2.5 overflow-y-auto border border-border',
               isWorkspace
-                ? 'min-h-0 flex-1 rounded-2xl bg-muted/15 p-4 md:p-6'
+                ? 'min-h-0 flex-1 rounded-2xl bg-muted/15 p-3 md:p-5'
                 : 'max-h-80 rounded-xl bg-muted/20 p-3',
             )}
           >
@@ -1511,7 +1597,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             ) : chatState.messages.length === 0 && chatState.streamingText === '' && !isStreaming ? (
               isWorkspace ? (
                 <div
-                  className="flex h-full min-h-56 flex-col items-center justify-center gap-4 px-2 py-8 text-center"
+                  className="flex h-full min-h-36 flex-col items-center justify-center gap-3 px-2 py-4 text-center"
                   data-testid="coworker-chat-empty"
                 >
                   <div className="flex size-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -1658,13 +1744,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               value={draftText}
               onChange={setDraftText}
               onKeyDown={handleComposerKeyDown}
+              onFocus={isWorkspace ? handleComposerFocus : undefined}
               onSubmit={handleSubmit}
               onInterrupt={() => void handleInterrupt()}
               placeholder={t('inputPlaceholder', { name: selectedName })}
               inputLabel={t('inputLabel', { name: selectedName })}
               selectedName={selectedName}
               slug={slug}
-              rows={isWorkspace ? 3 : 2}
+              rows={isWorkspace ? 1 : 2}
               isWorkspace={isWorkspace}
               isStreaming={isStreaming}
               isSubmitting={createThreadMutation.isPending}
@@ -1691,7 +1778,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
           <p
             data-testid="coworker-chat-disclaimer"
-            className={cn('text-xs leading-relaxed text-muted-foreground', isWorkspace && 'shrink-0')}
+            className={cn(
+              'text-xs text-muted-foreground',
+              isWorkspace ? 'shrink-0 leading-tight' : 'leading-relaxed',
+            )}
           >
             <span>{t('disclaimer')}</span>{' '}
             <Link

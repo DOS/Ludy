@@ -24,7 +24,7 @@ export type ShellStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem
 
 const DEFAULT_CHROME: ShellChromeMetadata = Object.freeze({
   version: 1,
-  vyBriefCollapsed: false,
+  vyBriefCollapsed: true,
   lastRouteKind: 'other',
 });
 
@@ -55,13 +55,13 @@ function normalizeChrome(raw: unknown): ShellChromeMetadata {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_CHROME;
   const record = raw as Record<string, unknown>;
   if (record['version'] !== 1) return DEFAULT_CHROME;
-  const vyBriefCollapsed = typeof record['vyBriefCollapsed'] === 'boolean' ? record['vyBriefCollapsed'] : false;
+  const vyBriefCollapsed = typeof record['vyBriefCollapsed'] === 'boolean' ? record['vyBriefCollapsed'] : true;
   const candidateKind = record['lastRouteKind'];
   const lastRouteKind: ShellRouteKind =
     typeof candidateKind === 'string' && ROUTE_KIND_SET.has(candidateKind)
       ? (candidateKind as ShellRouteKind)
       : 'other';
-  if (vyBriefCollapsed === false && lastRouteKind === 'other') return DEFAULT_CHROME;
+  if (vyBriefCollapsed === true && lastRouteKind === 'other') return DEFAULT_CHROME;
   return { version: 1, vyBriefCollapsed, lastRouteKind };
 }
 
@@ -280,7 +280,7 @@ export function useVyBriefCollapsed(): readonly [boolean, (next: boolean | ((pre
   const collapsed = useSyncExternalStore(
     subscribeShellChromeCache,
     readVyBriefCollapsedSnapshot,
-    () => false,
+    () => true,
   );
   return [collapsed, setVyBriefCollapsed] as const;
 }
