@@ -1008,4 +1008,90 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     // No login role but the worker may list them.
     await expect(appPool.query('SELECT * FROM ludy_kernel.calendar_sync_due(NULL, NULL, 10)')).rejects.toThrow();
   });
+
+  it('writes back manual events only when sync_external is opted in and deletes external copy on opt-out or cancel (#13257)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const c = await connectWriter(o, o.member);
+    await o.exec(o.member, 'kernel.calendar.writeback_set', { connectionId: c.connectionId, writeBack: true });
+
+    // 1. Non-opted-in manual event (default syncExternal = false) NEVER appears in writeback_plan
+    const privateEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 540),
+      endsAt: at(day, 600),
+      timeZone: VN,
+      title: 'Private Internal Only',
+      kind: 'manual',
+    });
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 2. Opted-in manual event (syncExternal = true) produces a deterministic upsert action
+    const syncedEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 660),
+      endsAt: at(day, 720),
+      timeZone: VN,
+      title: 'Synced Team Review',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const firstPlan = await plan(o, c.connectionId);
+    expect(firstPlan).toHaveLength(1);
+    expect(firstPlan[0]).toMatchObject({
+      eventId: syncedEv.id,
+      externalId: writeBackEventId(o.orgId, syncedEv.id, c.connectionId),
+      kind: 'upsert',
+      summary: 'Synced Team Review',
+      conference: false,
+    });
+    expect(firstPlan.some((a) => a.eventId === privateEv.id)).toBe(false);
+
+    // Recording the written link makes the plan idempotent (empty)
+    await record(o, c.connectionId, firstPlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 3. Updating title/time emits a fresh upsert with a new content hash
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      title: 'Synced Team Review (Moved)',
+      startsAt: at(day, 720),
+      endsAt: at(day, 780),
+    });
+    const updatePlan = await plan(o, c.connectionId);
+    expect(updatePlan).toHaveLength(1);
+    expect(updatePlan[0]).toMatchObject({
+      eventId: syncedEv.id,
+      kind: 'upsert',
+      summary: 'Synced Team Review (Moved)',
+    });
+    expect(updatePlan[0]!.hash).not.toBe(firstPlan[0]!.hash);
+    await record(o, c.connectionId, updatePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 4. Toggling syncExternal back to false emits a delete action and stays empty once removed
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      syncExternal: false,
+    });
+    const optOutPlan = await plan(o, c.connectionId);
+    expect(optOutPlan).toHaveLength(1);
+    expect(optOutPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'delete' });
+    await record(o, c.connectionId, optOutPlan[0]!, 'removed');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 5. Re-enabling syncExternal then cancelling emits delete cleanly and becomes empty once removed
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      syncExternal: true,
+    });
+    const reSyncPlan = await plan(o, c.connectionId);
+    expect(reSyncPlan).toHaveLength(1);
+    expect(reSyncPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert' });
+    await record(o, c.connectionId, reSyncPlan[0]!, 'written');
+    await o.exec(o.member, 'kernel.calendar.event.cancel', { eventId: syncedEv.id });
+    const cancelPlan = await plan(o, c.connectionId);
+    expect(cancelPlan).toHaveLength(1);
+    expect(cancelPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'delete' });
+    await record(o, c.connectionId, cancelPlan[0]!, 'removed');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+  });
 });

@@ -5,6 +5,8 @@
 //
 // Holidays and the slot rules are pure functions in @ludy/kernel-contract (calendar.ts).
 import {
+  CALENDAR_EVENT_MAX_ATTENDEES,
+  CALENDAR_EVENT_MAX_DAYS,
   CALENDAR_LAYER_IDS,
   CALENDAR_RANGE_MAX_DAYS,
   CALENDAR_UNIFIED_MAX_ITEMS,
@@ -16,8 +18,11 @@ import {
   isTimeZone,
   isVietnamPack,
   listEffectiveHolidaysForYear,
+  safeCalendarJoinUrl,
   zCalendarEventAdd,
   zCalendarEventCancel,
+  zCalendarEventRsvp,
+  zCalendarEventUpdate,
   zCalendarRange,
   zCalendarSlotsQuery,
   zCalendarUnifiedRangeInput,
@@ -25,6 +30,9 @@ import {
   zWorkingHours,
   zonedDate,
   zonedInstant,
+  type CalendarAttendeeRsvpStatus,
+  type CalendarAttendeeView,
+  type CalendarEventRsvpResult,
   type CalendarEventView,
   type CalendarGridItem,
   type CalendarHolidayItem,
@@ -41,12 +49,14 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { calendarConnectionCommands, calendarConnectionQueries } from './calendar-connections.ts';
+import { memberProfiles } from './profiles.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // A viewer reads their calendar but changes nothing, as everywhere else.
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const DAY_MS = 86_400_000;
 // Events are at most this long (the table's calendar_event_length), so a range query looks this far back.
-const EVENT_MAX_MS = 31 * 86_400_000;
+const EVENT_MAX_MS = CALENDAR_EVENT_MAX_DAYS * DAY_MS;
 // The most events one calendar read returns.
 const MAX_EVENTS = 1000;
 
@@ -143,10 +153,67 @@ export async function busyOf(ctx: Reader, userId: string, from: Date, to: Date, 
   return rows.map((r) => ({ start: new Date(r.starts_at).getTime(), end: new Date(r.ends_at).getTime() }));
 }
 
+async function resolveValidatedAttendeeIds(
+  ctx: Reader,
+  ownerUserId: string,
+  rawIds: readonly string[] | undefined,
+): Promise<string[]> {
+  if (!rawIds || rawIds.length === 0) return [];
+  const unique = [...new Set(rawIds)].filter((id) => id !== ownerUserId);
+  if (unique.length === 0) return [];
+  if (unique.length > CALENDAR_EVENT_MAX_ATTENDEES) {
+    throw new DomainError('VALIDATION', 422, `Mỗi sự kiện chỉ mời tối đa ${CALENDAR_EVENT_MAX_ATTENDEES} thành viên`);
+  }
+  const members = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', 'in', unique)
+    .execute();
+  const memberSet = new Set(members.map((m) => m.user_id));
+  if (unique.some((id) => !memberSet.has(id))) {
+    throw new DomainError('CALENDAR_ATTENDEE_NOT_MEMBER', 422, 'Người tham gia phải là thành viên đang hoạt động trong tổ chức');
+  }
+  return unique;
+}
+
+async function attendeesByEventId(
+  ctx: Reader,
+  eventIds: readonly string[],
+): Promise<Map<string, CalendarAttendeeView[]>> {
+  const result = new Map<string, CalendarAttendeeView[]>();
+  if (eventIds.length === 0) return result;
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.calendar_event_attendee')
+    .select(['event_id', 'user_id', 'rsvp_status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('event_id', 'in', [...eventIds])
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  if (rows.length === 0) return result;
+  const profiles = await memberProfiles(
+    ctx.trx,
+    rows.map((r) => r.user_id),
+  );
+  for (const row of rows) {
+    const profile = profiles.get(row.user_id);
+    const displayName = (profile?.displayName?.trim() || profile?.email || 'Thành viên').slice(0, 200);
+    const list = result.get(row.event_id) ?? [];
+    list.push({
+      userId: row.user_id,
+      displayName,
+      rsvpStatus: row.rsvp_status as CalendarAttendeeRsvpStatus,
+    });
+    result.set(row.event_id, list);
+  }
+  return result;
+}
+
 async function eventsOf(ctx: Reader, userId: string, from: Date, to: Date): Promise<CalendarEventView[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event')
-    .select(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind'])
+    .select(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'all_day', 'join_url', 'sync_external'])
     .where('org_id', '=', ctx.orgId)
     .where('user_id', '=', userId)
     .where('status', '=', 'active')
@@ -157,10 +224,23 @@ async function eventsOf(ctx: Reader, userId: string, from: Date, to: Date): Prom
     .orderBy('id')
     .limit(MAX_EVENTS)
     .execute();
-  return rows.map(view);
+  return rows.map((r) => view(r));
 }
 
-function view(r: { id: string; starts_at: Date | string; ends_at: Date | string; time_zone: string; title: string | null; kind: CalendarEventView['kind'] }): CalendarEventView {
+function view(
+  r: {
+    id: string;
+    starts_at: Date | string;
+    ends_at: Date | string;
+    time_zone: string;
+    title: string | null;
+    kind: CalendarEventView['kind'];
+    all_day?: boolean;
+    join_url?: string | null;
+    sync_external?: boolean;
+  },
+  attendees?: CalendarAttendeeView[],
+): CalendarEventView {
   return {
     id: r.id,
     startsAt: new Date(r.starts_at).toISOString(),
@@ -168,6 +248,10 @@ function view(r: { id: string; starts_at: Date | string; ends_at: Date | string;
     timeZone: r.time_zone,
     title: r.title,
     kind: r.kind,
+    allDay: r.all_day ?? false,
+    joinUrl: r.join_url ?? null,
+    syncExternal: r.sync_external ?? false,
+    ...(attendees !== undefined ? { attendees } : {}),
   };
 }
 
@@ -238,13 +322,184 @@ export const calendarEventAdd = defineCommand({
   handler: async (ctx, input): Promise<CalendarEventView> => {
     const userId = userOf(ctx.actor);
     const title = input.title?.trim() || null;
+    const allDay = input.allDay ?? false;
+    const joinUrl = input.joinUrl ?? null;
+    const syncExternal = input.kind === 'manual' ? (input.syncExternal ?? false) : false;
+    const attendeeIds = await resolveValidatedAttendeeIds(ctx, userId, input.attendeeUserIds);
     const row = await ctx.trx
       .insertInto('ludy_kernel.calendar_event')
-      .values({ org_id: ctx.orgId, user_id: userId, starts_at: input.startsAt, ends_at: input.endsAt, time_zone: input.timeZone, title, kind: input.kind, created_by: userId, created_at: ctx.now })
-      .returning(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind'])
+      .values({
+        org_id: ctx.orgId,
+        user_id: userId,
+        starts_at: input.startsAt,
+        ends_at: input.endsAt,
+        time_zone: input.timeZone,
+        title,
+        kind: input.kind,
+        all_day: allDay,
+        join_url: joinUrl,
+        sync_external: syncExternal,
+        created_by: userId,
+        created_at: ctx.now,
+      })
+      .returning(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'all_day', 'join_url', 'sync_external'])
       .executeTakeFirstOrThrow();
-    ctx.audit({ eventId: row.id, kind: input.kind, startsAt: input.startsAt, endsAt: input.endsAt });
-    return view(row);
+    if (attendeeIds.length > 0) {
+      await ctx.trx
+        .insertInto('ludy_kernel.calendar_event_attendee')
+        .values(
+          attendeeIds.map((uid) => ({
+            org_id: ctx.orgId,
+            event_id: row.id,
+            user_id: uid,
+            rsvp_status: 'pending' as const,
+            invited_by: userId,
+            responded_at: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+    if (syncExternal) {
+      await ctx.emit('kernel.calendar.write_back_changed', { eventId: row.id, syncExternal: true });
+    }
+    const attendees = attendeeIds.length > 0 ? ((await attendeesByEventId(ctx, [row.id])).get(row.id) ?? []) : [];
+    ctx.audit({
+      eventId: row.id,
+      kind: input.kind,
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      allDay,
+      syncExternal,
+      attendeeCount: attendeeIds.length,
+    });
+    return view(row, attendees);
+  },
+});
+
+export const calendarEventUpdate = defineCommand({
+  name: 'kernel.calendar.event.update',
+  input: zCalendarEventUpdate,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
+  handler: async (ctx, input): Promise<CalendarEventView> => {
+    const userId = userOf(ctx.actor);
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['id', 'kind', 'status', 'starts_at', 'ends_at', 'time_zone', 'title', 'all_day', 'join_url', 'sync_external'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .where('user_id', '=', userId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!event) throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
+    if (event.kind === 'booking') throw new DomainError('CALENDAR_EVENT_IS_BOOKING', 409, 'Đây là lịch hẹn của khách; hãy chỉnh sửa từ mục Lịch hẹn');
+    if (event.kind === 'todo') throw new DomainError('CALENDAR_EVENT_IS_TODO', 409, 'Đây là khung giờ việc cá nhân; hãy chỉnh sửa từ Việc của tôi');
+    if (event.kind !== 'manual' && event.kind !== 'time_off') {
+      throw new DomainError('CALENDAR_EVENT_IS_EXTERNAL', 409, 'Đây là giờ bận từ lịch bên ngoài; không thể chỉnh sửa tại đây');
+    }
+    if (event.status !== 'active') {
+      throw new DomainError('CALENDAR_EVENT_CANCELLED', 409, 'Sự kiện này đã bị hủy');
+    }
+
+    const nextStartsAt = input.startsAt ?? new Date(event.starts_at).toISOString();
+    const nextEndsAt = input.endsAt ?? new Date(event.ends_at).toISOString();
+    const startMs = Date.parse(nextStartsAt);
+    const endMs = Date.parse(nextEndsAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      throw new DomainError('VALIDATION', 422, 'Thời gian kết thúc phải sau thời gian bắt đầu');
+    }
+    if (endMs - startMs > CALENDAR_EVENT_MAX_DAYS * DAY_MS) {
+      throw new DomainError('VALIDATION', 422, `Sự kiện chỉ kéo dài tối đa ${CALENDAR_EVENT_MAX_DAYS} ngày`);
+    }
+
+    const nextTimeZone = input.timeZone ?? event.time_zone;
+    const nextTitle = input.title !== undefined ? input.title?.trim() || null : event.title;
+    const nextAllDay = input.allDay ?? event.all_day;
+    const nextJoinUrl = input.joinUrl !== undefined ? input.joinUrl : event.join_url;
+    const nextSyncExternal = event.kind === 'manual' ? (input.syncExternal ?? event.sync_external) : false;
+
+    let validatedAttendees: string[] | undefined;
+    if (input.attendeeUserIds !== undefined) {
+      validatedAttendees = await resolveValidatedAttendeeIds(ctx, userId, input.attendeeUserIds);
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.calendar_event')
+      .set({
+        starts_at: nextStartsAt,
+        ends_at: nextEndsAt,
+        time_zone: nextTimeZone,
+        title: nextTitle,
+        all_day: nextAllDay,
+        join_url: nextJoinUrl,
+        sync_external: nextSyncExternal,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .returning(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'all_day', 'join_url', 'sync_external'])
+      .executeTakeFirstOrThrow();
+
+    if (validatedAttendees !== undefined) {
+      const existingRows = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event_attendee')
+        .select(['id', 'user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('event_id', '=', input.eventId)
+        .forUpdate()
+        .execute();
+      const existingByUser = new Map(existingRows.map((r) => [r.user_id, r.id]));
+      const nextSet = new Set(validatedAttendees);
+      const toRemoveIds = existingRows.filter((r) => !nextSet.has(r.user_id)).map((r) => r.id);
+      if (toRemoveIds.length > 0) {
+        await ctx.trx
+          .deleteFrom('ludy_kernel.calendar_event_attendee')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', toRemoveIds)
+          .execute();
+      }
+      const toAddUserIds = validatedAttendees.filter((uid) => !existingByUser.has(uid));
+      if (toAddUserIds.length > 0) {
+        await ctx.trx
+          .insertInto('ludy_kernel.calendar_event_attendee')
+          .values(
+            toAddUserIds.map((uid) => ({
+              org_id: ctx.orgId,
+              event_id: input.eventId,
+              user_id: uid,
+              rsvp_status: 'pending' as const,
+              invited_by: userId,
+              responded_at: null,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
+      }
+    }
+
+    if (event.sync_external || nextSyncExternal) {
+      await ctx.emit('kernel.calendar.write_back_changed', {
+        eventId: input.eventId,
+        syncExternal: nextSyncExternal,
+      });
+    }
+
+    const attendees = (await attendeesByEventId(ctx, [updated.id])).get(updated.id) ?? [];
+    ctx.audit({
+      eventId: updated.id,
+      kind: updated.kind,
+      startsAt: nextStartsAt,
+      endsAt: nextEndsAt,
+      allDay: nextAllDay,
+      syncExternal: nextSyncExternal,
+      attendeesUpdated: validatedAttendees !== undefined,
+      attendeeCount: attendees.length,
+    });
+    return view(updated, attendees);
   },
 });
 
@@ -258,7 +513,7 @@ export const calendarEventCancel = defineCommand({
     const userId = userOf(ctx.actor);
     const event = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event')
-      .select(['kind', 'status'])
+      .select(['kind', 'status', 'sync_external'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventId)
       .where('user_id', '=', userId)
@@ -278,9 +533,61 @@ export const calendarEventCancel = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.eventId)
         .execute();
+      if (event.sync_external) {
+        await ctx.emit('kernel.calendar.write_back_changed', { eventId: input.eventId, cancelled: true });
+      }
     }
     ctx.audit({ eventId: input.eventId, already: event.status === 'cancelled' });
     return { eventId: input.eventId, cancelled: true as const };
+  },
+});
+
+export const calendarEventRsvp = defineCommand({
+  name: 'kernel.calendar.event.rsvp',
+  input: zCalendarEventRsvp,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
+  handler: async (ctx, input): Promise<CalendarEventRsvpResult> => {
+    const userId = userOf(ctx.actor);
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['id', 'kind', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.status !== 'active' || (event.kind !== 'manual' && event.kind !== 'time_off')) {
+      throw new DomainError('CALENDAR_RSVP_NOT_FOUND', 404, 'Không tìm thấy lời mời sự kiện này');
+    }
+    const attendee = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_attendee')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('event_id', '=', input.eventId)
+      .where('user_id', '=', userId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!attendee) {
+      throw new DomainError('CALENDAR_RSVP_NOT_FOUND', 404, 'Bạn không nằm trong danh sách người tham gia sự kiện này');
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.calendar_event_attendee')
+      .set({
+        rsvp_status: input.rsvpStatus,
+        responded_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', attendee.id)
+      .where('user_id', '=', userId)
+      .execute();
+    ctx.audit({ eventId: input.eventId, rsvpStatus: input.rsvpStatus });
+    return {
+      eventId: input.eventId,
+      rsvpStatus: input.rsvpStatus,
+      respondedAt: ctx.now.toISOString(),
+    };
   },
 });
 
@@ -295,6 +602,7 @@ function safeZone(value: string | null | undefined, fallback: string): string {
 
 interface RawKernelCalendarEvent {
   id: string;
+  user_id: string;
   starts_at: Date;
   ends_at: Date;
   time_zone: string;
@@ -302,17 +610,46 @@ interface RawKernelCalendarEvent {
   kind: CalendarEventView['kind'];
   source_id: string | null;
   external_id: string | null;
+  all_day: boolean;
+  join_url: string | null;
+  sync_external: boolean;
 }
 
 async function readKernelCalendarEvents(
   ctx: QueryContext,
   input: CalendarLayerReadInput,
-): Promise<{ rows: RawKernelCalendarEvent[]; truncated: boolean }> {
+): Promise<{
+  rows: RawKernelCalendarEvent[];
+  attendeesByEvent: Map<string, CalendarAttendeeView[]>;
+  truncated: boolean;
+}> {
+  const invitedCond = sql<boolean>`(
+    kind IN ('manual', 'time_off')
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.calendar_event_attendee a
+      WHERE a.org_id = ludy_kernel.calendar_event.org_id
+        AND a.event_id = ludy_kernel.calendar_event.id
+        AND a.user_id = ${input.userId}::uuid
+    )
+  )`;
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event')
-    .select(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'source_id', 'external_id'])
+    .select([
+      'id',
+      'user_id',
+      'starts_at',
+      'ends_at',
+      'time_zone',
+      'title',
+      'kind',
+      'source_id',
+      'external_id',
+      'all_day',
+      'join_url',
+      'sync_external',
+    ])
     .where('org_id', '=', ctx.orgId)
-    .where('user_id', '=', input.userId)
+    .where((eb) => eb.or([eb('user_id', '=', input.userId), invitedCond]))
     .where('status', '=', 'active')
     .where('starts_at', '<', input.to)
     .where('starts_at', '>', new Date(input.from.getTime() - EVENT_MAX_MS))
@@ -323,9 +660,14 @@ async function readKernelCalendarEvents(
     .execute();
   const truncated = rows.length >= input.limit;
   const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
+  const internalIds = trimmed
+    .filter((r) => r.kind === 'manual' || r.kind === 'time_off')
+    .map((r) => r.id);
+  const attendeesByEvent = await attendeesByEventId(ctx, internalIds);
   return {
     rows: trimmed.map((r) => ({
       id: r.id,
+      user_id: r.user_id,
       starts_at: new Date(r.starts_at),
       ends_at: new Date(r.ends_at),
       time_zone: r.time_zone,
@@ -333,7 +675,11 @@ async function readKernelCalendarEvents(
       kind: r.kind,
       source_id: r.source_id,
       external_id: r.external_id,
+      all_day: r.all_day,
+      join_url: r.join_url,
+      sync_external: r.sync_external,
     })),
+    attendeesByEvent,
     truncated,
   };
 }
@@ -480,8 +826,37 @@ function defaultEventTitle(kind: CalendarEventView['kind']): string {
   }
 }
 
-function mapKernelEventToGridItem(row: RawKernelCalendarEvent, fallbackZone: string): CalendarGridItem {
+function mapKernelEventToGridItem(
+  row: RawKernelCalendarEvent,
+  fallbackZone: string,
+  viewerUserId: string,
+  viewerCanEdit: boolean,
+  attendees: CalendarAttendeeView[] | undefined,
+): CalendarGridItem {
   const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
+  const isInternalEditableKind = row.kind === 'manual' || row.kind === 'time_off';
+  const isOwner = row.user_id === viewerUserId;
+  const myAttendee = isInternalEditableKind
+    ? (attendees ?? []).find((a) => a.userId === viewerUserId)
+    : undefined;
+  const myRsvpStatus = myAttendee ? myAttendee.rsvpStatus : null;
+  const rsvpStatus =
+    myRsvpStatus === 'pending'
+      ? ('needs_action' as const)
+      : myRsvpStatus === 'tentative'
+        ? ('tentative' as const)
+        : myRsvpStatus === 'accepted'
+          ? ('accepted' as const)
+          : myRsvpStatus === 'declined'
+            ? ('declined' as const)
+            : undefined;
+  const status =
+    myRsvpStatus === 'pending'
+      ? ('needs_action' as const)
+      : myRsvpStatus === 'tentative'
+        ? ('tentative' as const)
+        : ('confirmed' as const);
+
   return {
     id: `ev:${row.id}`,
     layer: 'my_calendar',
@@ -489,12 +864,21 @@ function mapKernelEventToGridItem(row: RawKernelCalendarEvent, fallbackZone: str
     title: (row.title?.trim() || defaultEventTitle(row.kind)).slice(0, 240),
     startsAt: row.starts_at.toISOString(),
     endsAt: row.ends_at.toISOString(),
-    allDay: false,
+    allDay: isExternal ? false : row.all_day,
     timeZone: safeZone(row.time_zone, fallbackZone),
-    status: 'confirmed',
+    status,
+    ...(rsvpStatus !== undefined ? { rsvpStatus } : {}),
     ...(isExternal ? { provider: row.kind as 'google' | 'microsoft' | 'caldav' } : {}),
-    joinUrl: null,
+    joinUrl: isInternalEditableKind ? safeCalendarJoinUrl(row.join_url) : null,
     href: null,
+    ...(isInternalEditableKind
+      ? {
+          editable: isOwner && viewerCanEdit,
+          syncExternal: isOwner ? row.sync_external : false,
+          attendees: attendees ?? [],
+          myRsvpStatus,
+        }
+      : {}),
     meta: { kind: row.kind },
   };
 }
@@ -579,7 +963,11 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
       // Read kernel-native calendar_event when my_calendar is requested.
       const kernelEventsPromise = requestedLayers.has('my_calendar')
         ? readKernelCalendarEvents(ctx, readInput)
-        : Promise.resolve({ rows: [] as RawKernelCalendarEvent[], truncated: false });
+        : Promise.resolve({
+            rows: [] as RawKernelCalendarEvent[],
+            attendeesByEvent: new Map<string, CalendarAttendeeView[]>(),
+            truncated: false,
+          });
 
       // Read kernel-native tasks when my_tasks is requested.
       const kernelTasksPromise = requestedLayers.has('my_tasks')
@@ -644,8 +1032,10 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
       if (requestedLayers.has('my_calendar')) {
         if (kernelEvents.truncated) layerMeta.my_calendar.truncated = true;
         const myCalendarItems = itemsByLayer.get('my_calendar')!;
+        const viewerCanEdit = ctx.role !== 'viewer';
         for (const row of kernelEvents.rows) {
           if (supersededEventIds.has(row.id)) continue;
+          const rowAttendees = kernelEvents.attendeesByEvent.get(row.id);
           const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
           if (isExternal && row.source_id !== null) {
             if (row.external_id !== null && coveredAgendaKeys.has(`${row.source_id}:${row.external_id}`)) {
@@ -658,9 +1048,9 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
               const remaining = subtractCoveredIntervals(startMs, endMs, covered);
               if (remaining.length === 0) continue;
               if (remaining.length === 1 && remaining[0]!.startsAt === startMs && remaining[0]!.endsAt === endMs) {
-                myCalendarItems.push(mapKernelEventToGridItem(row, timeZone));
+                myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees));
               } else {
-                const base = mapKernelEventToGridItem(row, timeZone);
+                const base = mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees);
                 remaining.forEach((slice, idx) => {
                   myCalendarItems.push({
                     ...base,
@@ -673,7 +1063,7 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
               continue;
             }
           }
-          myCalendarItems.push(mapKernelEventToGridItem(row, timeZone));
+          myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees));
         }
       }
 
@@ -717,4 +1107,11 @@ export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
   return [calendarGet, buildCalendarUnifiedRangeQuery(options), calendarSlots, ...calendarConnectionQueries];
 }
 
-export const calendarCommands = [calendarHoursSave, calendarEventAdd, calendarEventCancel, ...calendarConnectionCommands];
+export const calendarCommands = [
+  calendarHoursSave,
+  calendarEventAdd,
+  calendarEventUpdate,
+  calendarEventCancel,
+  calendarEventRsvp,
+  ...calendarConnectionCommands,
+];

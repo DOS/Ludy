@@ -10463,7 +10463,9 @@ export function createRpcHandler(
       slots: os.calendar.slots.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.slots', input, { actor, orgId }))),
       saveHours: os.calendar.saveHours.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.hours.save', input, { actor, orgId }))),
       addEvent: os.calendar.addEvent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.event.add', input, { actor, orgId }))),
+      updateEvent: os.calendar.updateEvent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.event.update', input, { actor, orgId }))),
       cancelEvent: os.calendar.cancelEvent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.event.cancel', input, { actor, orgId }))),
+      rsvpEvent: os.calendar.rsvpEvent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.event.rsvp', input, { actor, orgId }))),
       // Outside calendars (#2123). Providers: only those with app credentials and a credential key, so the screen shows
       // no connect button the server could not finish.
       providers: os.calendar.providers.handler(({ context }) =>

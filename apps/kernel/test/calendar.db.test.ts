@@ -201,4 +201,136 @@ suite('calendar core on PostgreSQL (#1313)', () => {
     await expect(insert('2030-01-01T00:00:00Z', '2030-01-01T01:00:00Z', 'cancelled')).rejects.toThrow(/calendar_event_cancelled/);
     await expect(o.exec(o.member, 'kernel.calendar.event.add', { startsAt: '2030-01-01T00:00:00Z', endsAt: '2030-02-02T00:00:00Z', timeZone: VN, kind: 'time_off' })).rejects.toMatchObject({ code: 'VALIDATION' });
   });
+
+  it('supports Slice 2 internal events: allDay, validated joinUrl, attendees, update, and self-only RSVP (#13257)', async () => {
+    const o = await org();
+    const other = await person('other');
+    const outsider = await person('outsider');
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, other]));
+    const day = nextWorkday();
+
+    // Rejects dangerous joinUrl schemes (javascript:, data:) and control characters
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.add', {
+        startsAt: at(day, 540),
+        endsAt: at(day, 600),
+        timeZone: VN,
+        kind: 'manual',
+        joinUrl: 'javascript:alert(1)',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.add', {
+        startsAt: at(day, 540),
+        endsAt: at(day, 600),
+        timeZone: VN,
+        kind: 'manual',
+        joinUrl: 'data:text/html,<script>alert(1)</script>',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    // Rejects non-member attendeeUserIds
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.add', {
+        startsAt: at(day, 540),
+        endsAt: at(day, 600),
+        timeZone: VN,
+        kind: 'manual',
+        attendeeUserIds: [outsider],
+      }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_ATTENDEE_INVALID' });
+
+    // Creates internal event with joinUrl, allDay, syncExternal, and deduplicated attendees (excluding owner)
+    const created = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.add', {
+      startsAt: at(day, 540),
+      endsAt: at(day, 600),
+      timeZone: VN,
+      title: 'Weekly Product Sync',
+      kind: 'manual',
+      allDay: false,
+      joinUrl: 'https://meet.google.com/abc-defg-hij',
+      syncExternal: true,
+      attendeeUserIds: [o.member, o.member, o.owner, other],
+    });
+    expect(created).toMatchObject({
+      title: 'Weekly Product Sync',
+      kind: 'manual',
+      allDay: false,
+      joinUrl: 'https://meet.google.com/abc-defg-hij',
+      syncExternal: true,
+    });
+    expect(created.attendees?.map((a) => a.userId).sort()).toEqual([o.member, other].sort());
+    expect(created.attendees?.every((a) => a.rsvpStatus === 'pending')).toBe(true);
+
+    // Invited member RSVPs accepted; viewer is refused 403; non-invited outsider/owner gets 404
+    const rsvp = await o.exec<{ eventId: string; rsvpStatus: string; respondedAt: string }>(
+      o.member,
+      'kernel.calendar.event.rsvp',
+      { eventId: created.id, rsvpStatus: 'accepted' },
+    );
+    expect(rsvp).toMatchObject({ eventId: created.id, rsvpStatus: 'accepted' });
+    await expect(
+      o.exec(o.viewer, 'kernel.calendar.event.rsvp', { eventId: created.id, rsvpStatus: 'accepted' }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.rsvp', { eventId: created.id, rsvpStatus: 'accepted' }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Only organizer can edit; viewer gets 403; attendee gets 404
+    await expect(
+      o.exec(o.viewer, 'kernel.calendar.event.update', { eventId: created.id, title: 'Nope' }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.exec(o.member, 'kernel.calendar.event.update', { eventId: created.id, title: 'Nope' }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Owner updates event: preserves retained attendee's accepted RSVP and drops removed attendee
+    const updated = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {
+      eventId: created.id,
+      title: 'Weekly Product Sync (Updated)',
+      startsAt: at(day, 600),
+      endsAt: at(day, 660),
+      allDay: false,
+      joinUrl: 'https://zoom.us/j/123456789',
+      syncExternal: false,
+      attendeeUserIds: [o.member],
+    });
+    expect(updated).toMatchObject({
+      id: created.id,
+      title: 'Weekly Product Sync (Updated)',
+      joinUrl: 'https://zoom.us/j/123456789',
+      syncExternal: false,
+    });
+    expect(updated.attendees).toHaveLength(1);
+    expect(updated.attendees?.[0]).toMatchObject({ userId: o.member, rsvpStatus: 'accepted' });
+
+    // Removed attendee can no longer RSVP
+    await expect(
+      o.exec(other, 'kernel.calendar.event.rsvp', { eventId: created.id, rsvpStatus: 'tentative' }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Bookings cannot be edited via kernel.calendar.event.update
+    const bookingRow = await admin((c) =>
+      c.query<{ id: string }>(
+        "INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, kind, created_by) VALUES ($1, $2, $3, $4, $5, 'booking', $2) RETURNING id",
+        [o.orgId, o.owner, at(day, 720), at(day, 750), VN],
+      ),
+    );
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.update', { eventId: bookingRow.rows[0]!.id, title: 'Hijack' }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_IS_BOOKING' });
+
+    // Audit trail records add, rsvp, and update commands
+    const audit = await admin((c) =>
+      c.query<{ command: string }>(
+        "SELECT command FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('kernel.calendar.event.add', 'kernel.calendar.event.rsvp', 'kernel.calendar.event.update') AND outcome = 'ok' ORDER BY occurred_at, id",
+        [o.orgId],
+      ),
+    );
+    expect(audit.rows.map((r) => r.command)).toEqual([
+      'kernel.calendar.event.add',
+      'kernel.calendar.event.rsvp',
+      'kernel.calendar.event.update',
+    ]);
+  });
 });

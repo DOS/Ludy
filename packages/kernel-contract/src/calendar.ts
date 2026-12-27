@@ -31,6 +31,103 @@ export const CALENDAR_AGENDA_AHEAD_DAYS = 45;
 export const CALENDAR_UNIFIED_MAX_DAYS = 42;
 export const CALENDAR_UNIFIED_MAX_ITEMS = 500;
 export const CALENDAR_UNIFIED_MAX_PER_LAYER = 150;
+// Unified Calendar Slice 2 (#13257): internal event attendee RSVP states and validation bounds.
+export const CALENDAR_ATTENDEE_RSVP_STATUSES = ['pending', 'accepted', 'tentative', 'declined'] as const;
+export const zCalendarAttendeeRsvpStatus = z.enum(CALENDAR_ATTENDEE_RSVP_STATUSES);
+export type CalendarAttendeeRsvpStatus = z.infer<typeof zCalendarAttendeeRsvpStatus>;
+export const CALENDAR_RSVP_RESPONSES = ['accepted', 'tentative', 'declined'] as const;
+export const CALENDAR_EVENT_MAX_ATTENDEES = 50;
+export const CALENDAR_JOIN_URL_MAX = 2048;
+
+function isUnsafeCalendarUrlCode(cp: number): boolean {
+  return (
+    cp <= 0x001f ||
+    (cp >= 0x007f && cp <= 0x009f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180e) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+function hasUnsafeCalendarUrlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 >= text.length) return true;
+      const low = text.charCodeAt(i + 1);
+      if (low < 0xdc00 || low > 0xdfff) return true;
+      const cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+      if (isUnsafeCalendarUrlCode(cp)) return true;
+      i += 1;
+      continue;
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) return true;
+    if (isUnsafeCalendarUrlCode(unit)) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes an internal calendar event join URL (#13257).
+ * Allows only http:// or https:// URLs without control/BiDi characters or embedded credentials, up to 2048 chars.
+ */
+export function safeCalendarJoinUrl(url: string | null | undefined): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (trimmed.length === 0 || trimmed.length > CALENDAR_JOIN_URL_MAX) return null;
+  if (hasUnsafeCalendarUrlChar(trimmed) || /\s/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
+  if (parsed.href.length > CALENDAR_JOIN_URL_MAX) return null;
+  return parsed.href;
+}
+
+export const zCalendarJoinUrl = z
+  .union([z.string(), z.null()])
+  .transform((raw, ctx): string | null => {
+    if (raw === null) return null;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    const normalized = safeCalendarJoinUrl(trimmed);
+    if (normalized === null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'joinUrl must be a valid http:// or https:// URL up to 2048 characters',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
+export const zCalendarAttendeeView = z.strictObject({
+  userId: zId,
+  displayName: z.string().max(200),
+  rsvpStatus: zCalendarAttendeeRsvpStatus,
+});
+export type CalendarAttendeeView = z.infer<typeof zCalendarAttendeeView>;
 
 export const CALENDAR_LAYER_IDS = [
   'my_calendar',
@@ -133,6 +230,10 @@ export const zCalendarEventAdd = z
     timeZone: zTimeZone,
     title: z.string().trim().max(200).nullable().optional(),
     kind: z.enum(['manual', 'time_off']),
+    allDay: z.boolean().optional(),
+    joinUrl: zCalendarJoinUrl.optional(),
+    syncExternal: z.boolean().optional(),
+    attendeeUserIds: z.array(zId).max(CALENDAR_EVENT_MAX_ATTENDEES).optional(),
   })
   .refine((v) => Date.parse(v.endsAt) > Date.parse(v.startsAt), { message: 'endsAt must be after startsAt', path: ['endsAt'] })
   .refine((v) => Date.parse(v.endsAt) - Date.parse(v.startsAt) <= CALENDAR_EVENT_MAX_DAYS * DAY_MS, {
@@ -148,8 +249,62 @@ export const zCalendarEventView = z.strictObject({
   timeZone: zTimeZone,
   title: z.string().nullable(),
   kind: z.enum(CALENDAR_EVENT_KINDS),
+  allDay: z.boolean().optional(),
+  joinUrl: z.string().max(CALENDAR_JOIN_URL_MAX).nullable().optional(),
+  syncExternal: z.boolean().optional(),
+  attendees: z.array(zCalendarAttendeeView).max(CALENDAR_EVENT_MAX_ATTENDEES).optional(),
 });
 export type CalendarEventView = z.infer<typeof zCalendarEventView>;
+
+export const zCalendarEventUpdate = z
+  .strictObject({
+    eventId: zId,
+    startsAt: zInstant.optional(),
+    endsAt: zInstant.optional(),
+    timeZone: zTimeZone.optional(),
+    title: z.string().trim().max(200).nullable().optional(),
+    allDay: z.boolean().optional(),
+    joinUrl: zCalendarJoinUrl.optional(),
+    syncExternal: z.boolean().optional(),
+    attendeeUserIds: z.array(zId).max(CALENDAR_EVENT_MAX_ATTENDEES).optional(),
+  })
+  .refine(
+    (v) =>
+      v.startsAt !== undefined ||
+      v.endsAt !== undefined ||
+      v.timeZone !== undefined ||
+      v.title !== undefined ||
+      v.allDay !== undefined ||
+      v.joinUrl !== undefined ||
+      v.syncExternal !== undefined ||
+      v.attendeeUserIds !== undefined,
+    { message: 'at least one field to update is required' },
+  )
+  .refine(
+    (v) => v.startsAt === undefined || v.endsAt === undefined || Date.parse(v.endsAt) > Date.parse(v.startsAt),
+    { message: 'endsAt must be after startsAt', path: ['endsAt'] },
+  )
+  .refine(
+    (v) =>
+      v.startsAt === undefined ||
+      v.endsAt === undefined ||
+      Date.parse(v.endsAt) - Date.parse(v.startsAt) <= CALENDAR_EVENT_MAX_DAYS * DAY_MS,
+    { message: `an event lasts at most ${CALENDAR_EVENT_MAX_DAYS} days`, path: ['endsAt'] },
+  );
+export type CalendarEventUpdate = z.infer<typeof zCalendarEventUpdate>;
+
+export const zCalendarEventRsvp = z.strictObject({
+  eventId: zId,
+  rsvpStatus: z.enum(CALENDAR_RSVP_RESPONSES),
+});
+export type CalendarEventRsvp = z.infer<typeof zCalendarEventRsvp>;
+
+export const zCalendarEventRsvpResult = z.strictObject({
+  eventId: zId,
+  rsvpStatus: zCalendarAttendeeRsvpStatus,
+  respondedAt: zInstant,
+});
+export type CalendarEventRsvpResult = z.infer<typeof zCalendarEventRsvpResult>;
 
 export const zCalendarRange = z
   .strictObject({ from: zInstant, to: zInstant })
@@ -438,8 +593,12 @@ export const zCalendarGridItem = z.strictObject({
   status: zCalendarGridItemStatus,
   rsvpStatus: zAgendaRsvpStatus.optional(),
   provider: z.enum(CALENDAR_PROVIDERS).optional(),
-  joinUrl: z.string().max(500).nullable(),
+  joinUrl: z.string().max(CALENDAR_JOIN_URL_MAX).nullable(),
   href: z.string().max(300).nullable(),
+  editable: z.boolean().optional(),
+  syncExternal: z.boolean().optional(),
+  attendees: z.array(zCalendarAttendeeView).max(CALENDAR_EVENT_MAX_ATTENDEES).optional(),
+  myRsvpStatus: zCalendarAttendeeRsvpStatus.nullable().optional(),
   meta: z.record(z.string().max(40), z.union([z.string().max(120), z.number(), z.boolean(), z.null()])).optional(),
 });
 export type CalendarGridItem = z.infer<typeof zCalendarGridItem>;

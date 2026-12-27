@@ -378,6 +378,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.budget_policy': KernelBudgetPolicyTable;
   'ludy_kernel.calendar_connection': KernelCalendarConnectionTable;
   'ludy_kernel.calendar_event': KernelCalendarEventTable;
+  'ludy_kernel.calendar_event_attendee': KernelCalendarEventAttendeeTable;
   'ludy_kernel.calendar_event_link': KernelCalendarEventLinkTable;
   'ludy_kernel.channel_access': KernelChannelAccessTable;
   'ludy_kernel.channel_connection': KernelChannelConnectionTable;
@@ -7738,6 +7739,19 @@ export interface KernelCalendarConnectionTable {
   todo_write_back_titles: Generated<boolean>;
 }
 
+/** ludy_kernel.calendar_event_attendee */
+export interface KernelCalendarEventAttendeeTable {
+  org_id: string;
+  id: Generated<string>;
+  event_id: string;
+  user_id: string;
+  rsvp_status: Generated<string>;
+  invited_by: string | null;
+  responded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.calendar_event_link */
 export interface KernelCalendarEventLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7771,6 +7785,9 @@ export interface KernelCalendarEventTable {
   source_id: string | null;
   external_id: string | null;
   conference: Generated<boolean>;
+  all_day: Generated<boolean>;
+  join_url: string | null;
+  sync_external: Generated<boolean>;
 }
 
 /** ludy_kernel.channel_access */

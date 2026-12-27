@@ -161,6 +161,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_link WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgA]);
@@ -520,5 +521,100 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     });
     expect(appsOffRes.layerMeta.hr_events.available).toBe(false);
     expect(appsOffRes.items).toEqual([]);
+  });
+
+  it('exposes Slice 2 internal event metadata, attendees, editable flag, and inline RSVP state in unifiedRange (#13257)', async () => {
+    const startMs = Date.now() + 3 * 3_600_000;
+    const endMs = startMs + 3_600_000;
+    const rangeFrom = new Date(startMs - DAY_MS).toISOString();
+    const rangeTo = new Date(endMs + DAY_MS).toISOString();
+
+    const created = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(startMs).toISOString(),
+        endsAt: new Date(endMs).toISOString(),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Sprint Planning Internal',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/xyz-abcd-efg',
+        syncExternal: true,
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+
+    // Organizer sees editable=true, joinUrl, syncExternal, attendees, myRsvpStatus=null
+    const ownerRes = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    const ownerItem = ownerRes.items.find((i) => i.id === `ev:${created.id}`);
+    expect(ownerItem).toMatchObject({
+      title: 'Sprint Planning Internal',
+      allDay: false,
+      joinUrl: 'https://meet.google.com/xyz-abcd-efg',
+      syncExternal: true,
+      editable: true,
+      myRsvpStatus: null,
+    });
+    expect(ownerItem?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'pending' },
+    ]);
+
+    // Invited attendee sees the event with editable=false, myRsvpStatus='pending', rsvpStatus='needs_action'
+    const lanBefore = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    const lanItemBefore = lanBefore.items.find((i) => i.id === `ev:${created.id}`);
+    expect(lanItemBefore).toMatchObject({
+      title: 'Sprint Planning Internal',
+      editable: false,
+      myRsvpStatus: 'pending',
+      rsvpStatus: 'needs_action',
+      status: 'needs_action',
+    });
+
+    // Uninvited peer (admin) does NOT see the event on their personal my_calendar layer
+    const adminRes = await query('admin', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(adminRes.items.some((i) => i.id === `ev:${created.id}`)).toBe(false);
+
+    // After Lan RSVPs accepted, both Lan and organizer see updated status
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: created.id, rsvpStatus: 'accepted' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const lanAfter = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanAfter.items.find((i) => i.id === `ev:${created.id}`)).toMatchObject({
+      myRsvpStatus: 'accepted',
+      rsvpStatus: 'accepted',
+      status: 'confirmed',
+    });
+    const ownerAfter = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(ownerAfter.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'accepted' },
+    ]);
   });
 });

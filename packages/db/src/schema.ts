@@ -158,11 +158,19 @@ export const CALENDAR_CONNECTION_STATUSES = ['active', 'expired', 'disconnecting
 export const CALENDAR_PROVIDERS = ['google', 'microsoft', 'caldav'] as const;
 export const CALENDAR_LINK_STATES = ['written', 'removed', 'error'] as const;
 export const CALENDAR_EVENT_STATUSES = ['active', 'cancelled'] as const;
+export const CALENDAR_ATTENDEE_RSVP_STATUSES = ['pending', 'accepted', 'tentative', 'declined'] as const;
 export type CalendarEventTable = Refine<
   G.KernelCalendarEventTable,
   {
     kind: Generated<(typeof CALENDAR_EVENT_KINDS)[number]>;
     status: Generated<(typeof CALENDAR_EVENT_STATUSES)[number]>;
+  }
+>;
+
+export type CalendarEventAttendeeTable = Refine<
+  G.KernelCalendarEventAttendeeTable,
+  {
+    rsvp_status: Generated<(typeof CALENDAR_ATTENDEE_RSVP_STATUSES)[number]>;
   }
 >;
 
@@ -6657,6 +6665,7 @@ type Refined = Tables<{
   'ludy_sign.template_role': SignTemplateRoleTable;
   'ludy_kernel.calendar_connection': CalendarConnectionTable;
   'ludy_kernel.calendar_event': CalendarEventTable;
+  'ludy_kernel.calendar_event_attendee': CalendarEventAttendeeTable;
   'ludy_kernel.calendar_event_link': CalendarEventLinkTable;
   'ludy_kernel.meeting_platform_connection': MeetingPlatformConnectionTable;
   'ludy_kernel.meeting_platform_recording': MeetingPlatformRecordingTable;

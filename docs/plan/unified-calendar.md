@@ -289,7 +289,7 @@ Each slice ships as its own PR targeting `dev` (migration + kernel/module + cont
 
 ### Slice 2: Create/Edit Internal Events + Click-Drag Creation + Opt-In 2-Way Google Write-Back
 - **Backend:**
-  - Small forward migration adding internal event attendee/RSVP support (`ludy_kernel.calendar_event_attendee` with `(org_id, event_id, user_id)` PK + tenant RLS + `org_purge` and `personal-data` / Step 0 invariant coverage) and `all_day` / `join_url` / `sync_external` columns on `ludy_kernel.calendar_event`.
+  - Small forward migration adding internal event attendee/RSVP support (`ludy_kernel.calendar_event_attendee` with `PRIMARY KEY (org_id, id)` + `UNIQUE (org_id, event_id, user_id)` + composite FKs to `calendar_event` and `tenant_member` + tenant RLS + `org_purge` and offboarding/export coverage) and `all_day` / `join_url` / `sync_external` columns on `ludy_kernel.calendar_event`.
   - Add `kernel.calendar.event.update` and `kernel.calendar.event.rsvp` commands via `Runtime.execute()`; extend `kernel.calendar.writeback_plan` to include opted-in `manual` events alongside `booking` and `todo` events.
 - **Frontend:**
   - `+ Tạo sự kiện` modal, click-drag 15-minute slot creation on Day/Week grid, edit/reschedule/cancel controls for editable events, inline RSVP actions (`Chấp nhận` / `Có thể` / `Từ chối`) for internal invites, and explicit human confirmation before Google Calendar write-back or external invite dispatch.
