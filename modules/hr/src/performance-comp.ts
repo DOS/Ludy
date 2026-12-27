@@ -87,9 +87,9 @@ import {
 import { hrManifest } from './manifest.ts';
 import { computeKrProgressPct, computeObjectiveProgressPct } from './okr.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
+import { lockOvertimeRun } from './payroll-run.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 import { assertDraftOrNoPayrollRun, isSoleOwnerOrg, isoTimestamp } from './stage6b-shared.ts';
-import { dateRangesOverlap } from './stage8c-compensation.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -278,23 +278,36 @@ function applyAllowanceChangesInMemory(
     const effTo = item.effectiveTo ?? null;
     const prevDay = dayBeforeIso(effFrom);
 
-    const match = item.allowanceId
-      ? next.find(
-          (a) =>
-            a.id === item.allowanceId &&
-            a.code === item.code &&
-            dateRangesOverlap(a.effectiveFrom, a.effectiveTo, effFrom, effTo),
-        )
-      : item.code !== 'other'
+    const match =
+      item.code !== 'other'
         ? next.find(
             (a) =>
               a.active &&
               a.code === item.code &&
-              dateRangesOverlap(a.effectiveFrom, a.effectiveTo, effFrom, effTo),
+              (a.effectiveFrom === null || a.effectiveFrom <= effFrom) &&
+              (a.effectiveTo === null || a.effectiveTo >= effFrom),
           )
-        : undefined;
+        : item.allowanceId
+          ? next.find(
+              (a) =>
+                a.id === item.allowanceId &&
+                a.active &&
+                (a.effectiveFrom === null || a.effectiveFrom <= effFrom) &&
+                (a.effectiveTo === null || a.effectiveTo >= effFrom),
+            )
+          : undefined;
 
-    if (match && match.active && (match.effectiveFrom === null || match.effectiveFrom < effFrom)) {
+    if (match && match.effectiveFrom === effFrom) {
+      match.label = item.label;
+      match.amount = item.amount;
+      match.taxExemptAmount = item.taxExemptAmount ?? '0.00';
+      match.namedInContract = item.namedInContract;
+      match.calcBasis = item.calcBasis;
+      match.prorateCapDays = item.calcBasis === 'per_worked_day' ? (item.prorateCapDays ?? null) : null;
+      match.effectiveFrom = effFrom;
+      match.effectiveTo = effTo;
+      match.active = true;
+    } else if (match) {
       match.effectiveTo = prevDay;
       next.push({
         id: `sim-${next.length}`,
@@ -309,16 +322,6 @@ function applyAllowanceChangesInMemory(
         effectiveTo: effTo,
         active: true,
       });
-    } else if (match) {
-      match.label = item.label;
-      match.amount = item.amount;
-      match.taxExemptAmount = item.taxExemptAmount ?? '0.00';
-      match.namedInContract = item.namedInContract;
-      match.calcBasis = item.calcBasis;
-      match.prorateCapDays = item.calcBasis === 'per_worked_day' ? (item.prorateCapDays ?? null) : null;
-      match.effectiveFrom = effFrom;
-      match.effectiveTo = effTo;
-      match.active = true;
     } else {
       next.push({
         id: `sim-${next.length}`,
@@ -1388,6 +1391,17 @@ export const performanceCompPropose = defineCommand({
     if (!preRp || preRp.erased_at !== null) throw reviewNotFound();
     await assertLegalEntityAllowed(ctx, preRp.legal_entity_id);
     if (preRp.step_status !== 'finalized') throw reviewNotFinalized();
+
+    // Acquire payroll month lock before per-employee erasure lock (matching kpiCommissionCreate).
+    if (input.kpiBonusAmount) {
+      const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(input.effectiveOn);
+      await lockOvertimeRun(
+        ctx.trx,
+        ctx.orgId,
+        preRp.legal_entity_id,
+        input.bonusPeriodMonth ?? payrollEffectiveMonth,
+      );
+    }
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRp.employee_id);
     const employee = await loadEmployee(ctx, preRp.employee_id);

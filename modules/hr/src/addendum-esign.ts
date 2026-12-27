@@ -658,8 +658,7 @@ export const addendumEsignSync = defineCommand({
                     .whereRef('lc.org_id', '=', 'a.org_id')
                     .whereRef('lc.contract_addendum_id', '=', 'a.id')
                     .where(
-                      sql<boolean>`lc.allowance_changes IS NULL
-                        AND (lc.new_pay_basis IS NULL OR lc.new_pay_basis = lc.previous_pay_basis)
+                      sql<boolean>`(lc.new_pay_basis IS NULL OR lc.new_pay_basis = lc.previous_pay_basis)
                         AND (lc.new_base_wage IS NULL OR lc.new_base_wage = lc.previous_base_wage)
                         AND (lc.new_hourly_rate IS NULL OR lc.new_hourly_rate = lc.previous_hourly_rate)
                         AND (lc.new_piece_rate IS NULL OR lc.new_piece_rate = lc.previous_piece_rate)`,

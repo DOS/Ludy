@@ -627,6 +627,13 @@ export async function validateAllowanceChangesForOrg(
         }
         deactivatingIds.add(existing.id);
       }
+      if (item.effectiveTo !== undefined && item.effectiveTo !== null && item.effectiveTo < defaultDeactivateTo) {
+        throw new DomainError(
+          'HR_ALLOWANCE_BACKDATE_UNSUPPORTED',
+          422,
+          'Không thể lùi ngày kết thúc phụ cấp về trước ngày hiệu lực của kỳ lương thay đổi',
+        );
+      }
       normalized.push({
         op: 'deactivate',
         allowanceId: item.allowanceId ?? null,
@@ -657,11 +664,11 @@ export async function validateAllowanceChangesForOrg(
     }
 
     const effFrom = item.effectiveFrom ?? payrollBoundary;
-    if (item.effectiveFrom !== undefined && item.effectiveFrom !== null && !item.effectiveFrom.endsWith('-01')) {
+    if (effFrom !== payrollBoundary) {
       throw new DomainError(
-        'HR_ALLOWANCE_MID_MONTH_UNSUPPORTED',
+        'HR_ALLOWANCE_DATE_MISMATCH',
         422,
-        'Ngày bắt đầu hiệu lực phụ cấp phải là ngày 01 đầu tháng để đồng nhất với kỳ tính lương',
+        'Ngày bắt đầu hiệu lực phụ cấp phải trùng với ngày 01 của kỳ lương áp dụng thay đổi',
       );
     }
     const effTo = item.effectiveTo ?? null;
@@ -847,7 +854,8 @@ export async function applyAllowanceChangesLocked(
       }
     }
 
-    // 2. Upserts (end-date overlapping prior row at dayBeforeIso(effFrom) and insert new version).
+    // 2. Upserts: split only the row covering effFrom; update in place only when effective_from === effFrom;
+    //    never overwrite a later-dated future row (reject with HR_ALLOWANCE_DATE_OVERLAP instead).
     for (const item of validated) {
       if (item.op !== 'upsert') continue;
       const effFrom = item.effectiveFrom ?? payrollBoundary;
@@ -855,11 +863,44 @@ export async function applyAllowanceChangesLocked(
       const taxExempt = item.taxExemptAmount ?? '0.00';
       const prevDay = dayBeforeIso(effFrom);
 
-      let existing:
+      let covering:
         | { id: string; effective_from: Date | string | null; effective_to: Date | string | null; active: boolean }
         | undefined;
 
-      if (item.allowanceId) {
+      if (item.code !== 'other') {
+        const activeRows = await ctx.trx
+          .selectFrom('ludy_hr.recurring_allowance')
+          .select(['id', 'effective_from', 'effective_to', 'active'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', spec.legalEntityId)
+          .where('employee_id', '=', spec.employeeId)
+          .where('code', '=', item.code)
+          .where('active', '=', true)
+          .orderBy('effective_from', 'asc')
+          .forUpdate()
+          .execute();
+
+        const futureOverlap = activeRows.find((r) => {
+          const rf = r.effective_from !== null ? iso(r.effective_from) : null;
+          const rt = r.effective_to !== null ? iso(r.effective_to) : null;
+          return rf !== null && rf > effFrom && dateRangesOverlap(rf, rt, effFrom, effTo);
+        });
+        if (futureOverlap) {
+          throw new DomainError(
+            'HR_ALLOWANCE_DATE_OVERLAP',
+            409,
+            'Đã có khoản phụ cấp cùng loại được lên lịch cho ngày hiệu lực sau; hãy kết thúc khoản mới trước ngày đó hoặc hủy lịch tương lai',
+          );
+        }
+
+        covering = activeRows.find((r) => {
+          const rf = r.effective_from !== null ? iso(r.effective_from) : null;
+          const rt = r.effective_to !== null ? iso(r.effective_to) : null;
+          return (rf === null || rf <= effFrom) && (rt === null || rt >= effFrom);
+        });
+      }
+
+      if (!covering && item.allowanceId) {
         const byId = await ctx.trx
           .selectFrom('ludy_hr.recurring_allowance')
           .select(['id', 'effective_from', 'effective_to', 'active'])
@@ -869,45 +910,59 @@ export async function applyAllowanceChangesLocked(
           .where('id', '=', item.allowanceId)
           .forUpdate()
           .executeTakeFirst();
-        if (byId) {
+        if (byId && byId.active) {
           const rf = byId.effective_from !== null ? iso(byId.effective_from) : null;
           const rt = byId.effective_to !== null ? iso(byId.effective_to) : null;
-          // Never stretch an ended historical row forward to prevDay when it does not overlap the new range.
+          if (rf !== null && rf > effFrom) {
+            throw new DomainError(
+              'HR_ALLOWANCE_DATE_OVERLAP',
+              409,
+              'Không thể ghi đè khoản phụ cấp có ngày hiệu lực sau ngày áp dụng đề xuất',
+            );
+          }
           if (dateRangesOverlap(rf, rt, effFrom, effTo)) {
-            existing = byId;
+            covering = byId;
           }
         }
-      } else if (item.code !== 'other') {
-        const candidates = await ctx.trx
-          .selectFrom('ludy_hr.recurring_allowance')
-          .select(['id', 'effective_from', 'effective_to', 'active'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', spec.legalEntityId)
-          .where('employee_id', '=', spec.employeeId)
-          .where('code', '=', item.code)
-          .where('active', '=', true)
-          .orderBy('effective_from', 'desc')
-          .forUpdate()
-          .execute();
-        existing = candidates.find((r) =>
-          dateRangesOverlap(
-            r.effective_from !== null ? iso(r.effective_from) : null,
-            r.effective_to !== null ? iso(r.effective_to) : null,
-            effFrom,
-            effTo,
-          ),
-        );
       }
 
-      if (existing && existing.active) {
-        const existingFrom = existing.effective_from !== null ? iso(existing.effective_from) : null;
-        if (existingFrom === null || existingFrom < effFrom) {
-          // Preserve history for earlier unpaid payroll months: end-date overlapping old row, insert new row.
+      if (covering) {
+        const existingFrom = covering.effective_from !== null ? iso(covering.effective_from) : null;
+        if (existingFrom === effFrom) {
+          await ctx.trx
+            .updateTable('ludy_hr.recurring_allowance')
+            .set({
+              label: item.label,
+              amount: item.amount,
+              tax_exempt_amount: taxExempt,
+              named_in_contract: item.namedInContract,
+              calc_basis: item.calcBasis,
+              prorate_cap_days: item.prorateCapDays ?? null,
+              active: true,
+              effective_from: effFrom,
+              effective_to: effTo,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', spec.legalEntityId)
+            .where('employee_id', '=', spec.employeeId)
+            .where('id', '=', covering.id)
+            .execute();
+        } else {
+          const existingTo = covering.effective_to !== null ? iso(covering.effective_to) : null;
+          if (effTo !== null && (existingTo === null || existingTo > effTo)) {
+            throw new DomainError(
+              'HR_ALLOWANCE_TEMP_OVERWRITE_CONFLICT',
+              422,
+              'Phụ cấp tạm thời có ngày kết thúc sẽ làm ngưng khoản phụ cấp dài hạn hiện tại; hãy bỏ ngày kết thúc hoặc ngưng khoản cũ riêng',
+            );
+          }
+          // Preserve history for earlier unpaid payroll months: end-date covering row, insert new row.
           await ctx.trx
             .updateTable('ludy_hr.recurring_allowance')
             .set({ effective_to: prevDay, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.id)
+            .where('id', '=', covering.id)
             .execute();
           await ctx.trx
             .insertInto('ludy_hr.recurring_allowance')
@@ -930,31 +985,7 @@ export async function applyAllowanceChangesLocked(
               updated_at: ctx.now,
             })
             .execute();
-          applied += 1;
-          continue;
         }
-      }
-
-      if (existing) {
-        await ctx.trx
-          .updateTable('ludy_hr.recurring_allowance')
-          .set({
-            label: item.label,
-            amount: item.amount,
-            tax_exempt_amount: taxExempt,
-            named_in_contract: item.namedInContract,
-            calc_basis: item.calcBasis,
-            prorate_cap_days: item.prorateCapDays ?? null,
-            active: true,
-            effective_from: effFrom,
-            effective_to: effTo,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', spec.legalEntityId)
-          .where('employee_id', '=', spec.employeeId)
-          .where('id', '=', existing.id)
-          .execute();
       } else {
         await ctx.trx
           .insertInto('ludy_hr.recurring_allowance')
