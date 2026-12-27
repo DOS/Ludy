@@ -328,7 +328,10 @@ const SOCIAL_READS: readonly string[] = [
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), and #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts).
-const ADS_READS: readonly string[] = [];
+// #13209 (Wave K4 Step 0): `ads.wake.autopilot:ludy.read` ids-only company-grant wake read for applied Uy Autopilot stop-loss pauses and cap/fatigue escalation candidates (policyId, adAccountId, actionId, closed reason/kind enum, timestamp only; zero campaign names, notes, or PII), owner/admin company grants alone. Step 1 graduates into REACHABLE.
+const ADS_READS: readonly string[] = [
+  'ads.wake.autopilot:ludy.read',
+];
 
 // Graduated into REACHABLE in #6625 step 1.
 
