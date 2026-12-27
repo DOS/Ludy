@@ -50,18 +50,18 @@ test('OrgChart auto-cycles flow when motion is allowed and pauses on hover or cl
   });
   await context.addCookies([{ name: 'ludy-lang', value: 'vi', url: BASE_URL }]);
   const page = await context.newPage();
-  await page.goto('/');
-  await page.waitForLoadState('networkidle');
+  // Move pointer away from the chart before load so hover never pauses the automatic cycle.
+  await page.mouse.move(10, 10);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
 
   const chart = page.locator('[data-org-chart]');
   const detail = chart.locator('[data-org-detail]');
+  await expect(chart).toBeVisible();
   await expect(chart).toHaveAttribute('data-org-active', 'acc');
   await expect(detail).toHaveAttribute('aria-live', 'off');
 
   const initialHeight = (await detail.boundingBox())?.height ?? 0;
 
-  // Move pointer away from the chart so hover never pauses the automatic cycle.
-  await page.mouse.move(10, 10);
   await expect(chart).toHaveAttribute('data-org-active', 'lan', { timeout: 8000 });
   await expect(chart.locator('[data-org-node-id="lan"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(chart.locator('[data-org-flow-dot="top-left"]')).toBeVisible();
