@@ -10231,7 +10231,6 @@ export function createRpcHandler(
             orgId,
             userId: actor.userId,
             returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
-            expiresAt: begun.expiresAt,
           });
           const authorizeUrl = connector.authorizeUrl({
             state: attempt.state,
@@ -10253,15 +10252,17 @@ export function createRpcHandler(
           if (!ticket.allowed) {
             throw new DomainError('RATE_LIMITED', 429, 'Bạn thao tác quá nhanh, hãy thử lại sau ít phút', { retryAfterSeconds: ticket.retryAfterSeconds });
           }
-          const meta = await findChannelOAuthAttemptMeta(runtime, input.state);
-          if (!meta || meta.consumedAt !== null || meta.provider !== input.provider || meta.userId !== context.user.userId) {
-            return { orgSlug: null };
-          }
           const orgs = await runtime.forUser(actorOf(context.user), (db) =>
             sessionOrgs(db, context.user.userId, context.user.sessionId ?? null),
           );
           const needsOwner = isAdWriteProviderId(input.provider);
-          const org = orgs.find((o) => o.orgId === meta.orgId && (needsOwner ? o.role === 'owner' : o.role === 'owner' || o.role === 'admin'));
+          const eligibleOrgs = orgs.filter((o) => (needsOwner ? o.role === 'owner' : o.role === 'owner' || o.role === 'admin'));
+          if (eligibleOrgs.length === 0) return { orgSlug: null };
+          const meta = await findChannelOAuthAttemptMeta(runtime, input.state);
+          if (!meta || meta.consumedAt !== null || meta.provider !== input.provider || meta.userId !== context.user.userId) {
+            return { orgSlug: null };
+          }
+          const org = eligibleOrgs.find((o) => o.orgId === meta.orgId);
           if (!org) return { orgSlug: null };
           return { orgSlug: org.slug };
         }),
@@ -18667,7 +18668,6 @@ export function createRpcHandler(
               orgId,
               userId: actor.userId,
               returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
-              expiresAt: begun.expiresAt,
             });
             const authorizeUrl = current.appSlug
               ? `https://github.com/apps/${encodeURIComponent(current.appSlug)}/installations/new?state=${encodeURIComponent(nonce)}`

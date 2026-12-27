@@ -15,6 +15,7 @@ import { OAUTH_AD_PROVIDERS, OAUTH_CHANNEL_PROVIDERS, zOAuthState } from '@ludy/
 import type { Runtime } from '@ludy/kernel-runtime';
 
 export const CHANNEL_OAUTH_ATTEMPT_MODEL = 'ChannelOAuthAttempt';
+export const CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS = 600;
 export const OAUTH_RETURN_ORIGIN_PER_MINUTE = 60;
 
 const CALLBACK_BOUNCE_PROVIDERS = [...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS, 'github_app'] as const;
@@ -76,17 +77,21 @@ export async function saveChannelOAuthAttemptMeta(
     orgId: string;
     userId: string;
     returnOrigin: string | null;
-    expiresAt: string;
+    ttlSeconds?: number;
   },
 ): Promise<void> {
   // Lightweight unit-test runtime stubs omit runtime.orgless; skip persistence cleanly there.
   if (typeof runtime.orgless !== 'function') return;
+  const rawTtl = input.ttlSeconds ?? CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS;
+  const ttlSeconds = Math.min(900, Math.max(60, Math.trunc(Number.isFinite(rawTtl) ? rawTtl : CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS)));
   const payload: ChannelOAuthAttemptMeta = {
     provider: input.provider,
     orgId: input.orgId,
     userId: input.userId,
     returnOrigin: input.returnOrigin,
   };
+  // Compute expires_at on PostgreSQL's own clock (matching ludy_kernel.oauth_state_create) so JS-vs-DB clock skew
+  // or fake JS timers in DB tests never violate oauth_record_upsert's clock_timestamp() expiry guard.
   await runtime.orgless((db) =>
     sql`SELECT ludy_kernel.oauth_record_upsert(
       ${CHANNEL_OAUTH_ATTEMPT_MODEL}::text,
@@ -94,7 +99,7 @@ export async function saveChannelOAuthAttemptMeta(
       ${JSON.stringify(payload)}::jsonb,
       ${null}::text,
       ${null}::text,
-      ${input.expiresAt}::timestamptz
+      pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => ${ttlSeconds}::integer)
     )`.execute(db),
   );
 }
