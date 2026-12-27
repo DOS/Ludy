@@ -213,6 +213,7 @@ function makeInboxDetail(overrides: Partial<InboxDetail> = {}): InboxDetail {
     extraction: null,
     canReextract: false,
     originals: [],
+    voided: false,
     ...overrides,
   };
 }
@@ -490,6 +491,11 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
         cancelable: true,
       });
     });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
     expect(onReplyWithVy).toHaveBeenCalledWith(mockState.detail, 'Kiem tra lai thue GTGT');
 
     // If AI-on Reply-to-task fails (returns false), show error and NEVER fall through to public kernel.task.comment!

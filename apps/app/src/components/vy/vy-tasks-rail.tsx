@@ -24,7 +24,6 @@ import {
   type VyRailItem,
   type VyRailSection,
 } from '../../lib/vy-today.ts';
-import { ErrorText } from '../ui.tsx';
 
 function formatRailError(err: unknown): string {
   if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
@@ -300,7 +299,11 @@ export function VyTasksRail({
                   {t('quickCreate.cancel')}
                 </Button>
               </div>
-              {quickCreateError ? <ErrorText>{quickCreateError}</ErrorText> : null}
+              {quickCreateError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {quickCreateError}
+                </p>
+              ) : null}
             </form>
           ) : (
             <Button
