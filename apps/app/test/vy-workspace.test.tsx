@@ -43,7 +43,12 @@ vi.mock('../src/lib/auth.ts', async (importOriginal) => {
   return {
     ...actual,
     getConfig: () => ({
-      apiUrl: 'https://api.example.test',
+      authUrl: 'https://auth.example.test',
+      authAnonKey: null,
+      aiEnabled: true,
+      inboundEnabled: false,
+      mailEnabled: false,
+      modules: [],
       mcpEnabled: state.mcpEnabled,
     }),
   };
@@ -651,6 +656,29 @@ describe('VyWorkspacePage', () => {
         leftPrefOpen: true,
         rightPrefOpen: true,
         compactPreferredSide: 'right',
+        appRailCollapsed: true,
+      }),
+    ).toEqual({ mode: 'wide-desktop', showDesktopLeft: true, showDesktopRight: true });
+
+    // 1280px with expanded AppRail (200px) leaves only 484px if both rails stay open, so it falls back to compact-desktop.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1280,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+        appRailCollapsed: false,
+      }),
+    ).toEqual({ mode: 'compact-desktop', showDesktopLeft: false, showDesktopRight: true });
+
+    // 1440px with expanded AppRail (200px) still leaves 644px >= 520px for center, so both rails stay open.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1440,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+        appRailCollapsed: false,
       }),
     ).toEqual({ mode: 'wide-desktop', showDesktopLeft: true, showDesktopRight: true });
 

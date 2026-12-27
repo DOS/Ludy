@@ -20,6 +20,7 @@ import {
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../lib/api.ts';
+import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 import { getConfig } from '../lib/auth.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
@@ -68,6 +69,10 @@ const EMPTY_THREADS_SNAPSHOT: CoworkerChatThreadsSnapshot = Object.freeze({
 
 export const VY_DESKTOP_WIDE_MIN_PX = 1280;
 export const VY_DESKTOP_COMPACT_MIN_PX = 1024;
+// AppRail occupies 56px collapsed or 200px expanded; xl Left Sidebar (244px) + Right Rail (352px) + 520px min center = 1116px.
+const APP_RAIL_COLLAPSED_WIDTH_PX = 56;
+const APP_RAIL_EXPANDED_WIDTH_PX = 200;
+const VY_WIDE_AVAILABLE_MIN_PX = 244 + 352 + 520;
 
 export interface VyWorkspaceLayoutInput {
   viewportWidth: number;
@@ -75,6 +80,8 @@ export interface VyWorkspaceLayoutInput {
   rightPrefOpen: boolean;
   /** On compact desktop (1024-1279px), which side holds the single open slot (or null when explicitly closed). */
   compactPreferredSide: 'left' | 'right' | null;
+  /** Whether the global AppRail is collapsed (56px) vs expanded (200px); defaults to true (collapsed). */
+  appRailCollapsed?: boolean | undefined;
 }
 
 export interface VyWorkspaceLayoutState {
@@ -85,13 +92,14 @@ export interface VyWorkspaceLayoutState {
 
 /**
  * Pure responsive layout resolver for the 3-column Vy Workspace v2 shell (#13277):
- * - >= 1280px (wide-desktop): Left Sidebar + Center Stream + Right Rail can all stay open together.
- * - 1024-1279px (compact-desktop): auto-collapses Left Sidebar when Right Rail is open (or vice versa)
+ * - >= 1280px AND available width after AppRail >= 1116px (wide-desktop): Left Sidebar + Center Stream + Right Rail
+ *   can all stay open together while preserving >= 520px for the center conversation stream.
+ * - >= 1024px otherwise (compact-desktop): auto-collapses Left Sidebar when Right Rail is open (or vice versa)
  *   so the center conversation stream stays >= 520px wide; closing the open side keeps both closed.
  * - < 1024px (mobile): single-column chat with slide-over Sheets for Left Sidebar and Right Rail.
  */
 export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorkspaceLayoutState {
-  const { viewportWidth, leftPrefOpen, rightPrefOpen, compactPreferredSide } = input;
+  const { viewportWidth, leftPrefOpen, rightPrefOpen, compactPreferredSide, appRailCollapsed = true } = input;
   if (viewportWidth < VY_DESKTOP_COMPACT_MIN_PX) {
     return {
       mode: 'mobile',
@@ -99,7 +107,8 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
       showDesktopRight: false,
     };
   }
-  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX) {
+  const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : APP_RAIL_EXPANDED_WIDTH_PX);
+  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < VY_WIDE_AVAILABLE_MIN_PX) {
     if (compactPreferredSide === null) {
       return {
         mode: 'compact-desktop',
@@ -204,8 +213,10 @@ export function VyWorkspacePage() {
   // Respect an already-persisted expanded preference across reloads/remounts (default is collapsed=true).
   const [briefPinnedOpen, setBriefPinnedOpen] = useState(() => !briefCollapsed);
 
-  // Collapsible 3-column state persisted in shell-cache.ts + responsive auto-collapse on 1024-1279px.
+  // Collapsible 3-column state persisted in shell-cache.ts + responsive auto-collapse on 1024-1279px
+  // (or when an expanded AppRail leaves < 520px for the center conversation stream).
   const viewportWidth = useViewportWidth();
+  const [appRailCollapsed] = useAppRailCollapsed();
   const [leftPrefOpen, setLeftPrefOpen] = useVyLeftSidebarOpen();
   const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
   const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
@@ -239,6 +250,7 @@ export function VyWorkspacePage() {
     leftPrefOpen,
     rightPrefOpen,
     compactPreferredSide,
+    appRailCollapsed,
   });
 
   // Dismiss mobile slide-over Sheets when viewport grows into desktop so modal overlay/focus trap cannot lock desktop.
@@ -378,7 +390,8 @@ export function VyWorkspacePage() {
   useModulesVersion();
   let modules: readonly string[] = [];
   try {
-    modules = installedModules();
+    const rawModules = installedModules();
+    modules = Array.isArray(rawModules) ? rawModules : [];
   } catch {
     modules = [];
   }
@@ -572,7 +585,6 @@ export function VyWorkspacePage() {
           <button
             type="button"
             onClick={() => setMobileSidebarOpen(true)}
-            aria-label={t('sidebar.expand')}
             data-testid="vy-mobile-sidebar-trigger"
             className={cn(
               'inline-flex items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors motion-reduce:transition-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
@@ -586,7 +598,6 @@ export function VyWorkspacePage() {
           <button
             type="button"
             onClick={() => setMobileRailOpen(true)}
-            aria-label={t('layout.openTasksRail')}
             data-testid="vy-mobile-rail-trigger"
             className={cn(
               'inline-flex items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors motion-reduce:transition-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
@@ -596,7 +607,10 @@ export function VyWorkspacePage() {
             <NavIcon name="tasks" className="size-4 text-muted-foreground" />
             <span>{t('layout.mobileTasksTrigger')}</span>
             {railItems.length > 0 ? (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums">
+              <span
+                aria-hidden="true"
+                className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums"
+              >
                 {railItems.length}
               </span>
             ) : null}
@@ -646,7 +660,9 @@ export function VyWorkspacePage() {
               >
                 <NavIcon name="tasks" className="size-3.5" />
                 {railItems.length > 0 ? (
-                  <span className="font-mono text-xs tabular-nums">{railItems.length}</span>
+                  <span aria-hidden="true" className="font-mono text-xs tabular-nums">
+                    {railItems.length}
+                  </span>
                 ) : null}
               </button>
             ) : null
