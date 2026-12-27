@@ -240,6 +240,13 @@ export {
 } from './ai-budget.ts';
 export { buildMemberVyCommands, buildMemberVyQueries } from './member-vy.ts';
 export {
+  VY_ACTIVITY_SUMMARY_MAX,
+  appendVyActivityStep,
+  lockVyActivityParent,
+  type AppendVyActivityStepInput,
+  type VyActivityStepRow,
+} from './vy-activity.ts';
+export {
   EXTERNAL_CONNECTOR_ID_RE,
   externalConnectorCommands,
   externalConnectorConnectStart,

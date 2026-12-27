@@ -469,6 +469,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.tenant_member': KernelTenantMemberTable;
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
+  'ludy_kernel.vy_activity_step': KernelVyActivityStepTable;
   'ludy_kernel.web_chat_widget': KernelWebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
@@ -8674,6 +8675,9 @@ export interface KernelMemberCoworkerThreadTable {
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  pinned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  task_id: string | null;
+  proposal_id: string | null;
 }
 
 /** ludy_kernel.member_home_layout */
@@ -9288,6 +9292,23 @@ export interface KernelUsageDeferralTable {
   retry_at: ColumnType<Date, Date | string, NotGranted>;
   notified: ColumnType<boolean, boolean | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.vy_activity_step */
+export interface KernelVyActivityStepTable {
+  org_id: string;
+  id: Generated<string>;
+  subject_type: string;
+  subject_id: string;
+  step_order: number;
+  kind: string;
+  status: string;
+  coworker_key: string | null;
+  actor_type: string;
+  actor_id: string | null;
+  summary: string;
+  detail: ColumnType<unknown, string | undefined, string>;
+  occurred_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.web_chat_widget */
