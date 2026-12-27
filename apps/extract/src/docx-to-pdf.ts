@@ -13,7 +13,15 @@ import {
   type DocxToPdfWarning,
 } from '@ludy/extract-contract';
 import { DocxError } from './docx-text.ts';
-import { PdfFontContext, tokenizeBreakableText, type FontWeight } from './fonts.ts';
+import {
+  PdfFontContext,
+  isAsciiOpenPunctuation,
+  isCjkBreakableCodePoint,
+  isNoLineEndPunctuation,
+  isNoLineStartPunctuation,
+  tokenizeBreakableText,
+  type FontWeight,
+} from './fonts.ts';
 import { extractPdfPagesText } from './pdf-pages-text.ts';
 import { inspectPdf } from './seal.ts';
 import { ArchiveError, readZipParts, type ZipLimits } from './zip.ts';
@@ -52,7 +60,9 @@ const TABLE_CELL_PAD_Y = 5;
 const TEXT_COLOR = rgb(0.09, 0.11, 0.14);
 const BORDER_COLOR = rgb(0.75, 0.78, 0.83);
 const HYPERLINK_DEFAULT_COLOR = '0563C1';
+const AUTO_COLOR_SENTINEL = 'AUTO';
 const HEX_RGB_PATTERN = /^[0-9a-fA-F]{6}$/;
+const TOKEN_WIDTH_CACHE_LIMIT = 4096;
 
 const TRACK_CHANGE_TAGS = new Set([
   'w:ins',
@@ -711,9 +721,10 @@ function parseParagraphPropsMeta(pPr: XmlElement | undefined): {
   };
 }
 
-function parseHexColorRgb(val: string | undefined): string | undefined {
+function parseColorAttr(val: string | undefined): string | undefined {
   if (val === undefined) return undefined;
   const trimmed = val.trim();
+  if (trimmed.toLowerCase() === 'auto') return AUTO_COLOR_SENTINEL;
   if (!HEX_RGB_PATTERN.test(trimmed)) return undefined;
   return trimmed.toUpperCase();
 }
@@ -733,6 +744,11 @@ function hexToPdfColor(hex: string): Color {
     return TEXT_COLOR;
   }
   return rgb(r, g, b);
+}
+
+function resolvePdfColor(color: string | undefined): Color {
+  if (!color || color === AUTO_COLOR_SENTINEL) return TEXT_COLOR;
+  return hexToPdfColor(color);
 }
 
 function parseUnderline(uNode: XmlElement | undefined): boolean | undefined {
@@ -756,7 +772,7 @@ function parseRunPropsMeta(rPr: XmlElement | undefined): {
   const bold = boldNode ? isOoxmlBoolTrue(boldNode.attrs['w:val'], true) : undefined;
   const szHalfPt = parseIntAttr(findChild(rPr, 'w:sz')?.attrs['w:val']);
   const fontSizePt = szHalfPt !== undefined && szHalfPt > 0 ? clampFontSizePt(szHalfPt / 2) : undefined;
-  const color = parseHexColorRgb(findChild(rPr, 'w:color')?.attrs['w:val']);
+  const color = parseColorAttr(findChild(rPr, 'w:color')?.attrs['w:val']);
   const underline = parseUnderline(findChild(rPr, 'w:u'));
   const vanishNode = findChild(rPr, 'w:vanish') ?? findChild(rPr, 'w:specVanish');
   const vanish = vanishNode ? isOoxmlBoolTrue(vanishNode.attrs['w:val'], true) : undefined;
@@ -1482,14 +1498,79 @@ function findTagIntervals(text: string): Array<[number, number]> {
   return intervals;
 }
 
-function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
+function firstCodePointChar(text: string): string {
+  for (const ch of text) return ch;
+  return '';
+}
+
+function isOnlyNoLineStartPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isNoLineStartPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isOnlyNoLineEndPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isNoLineEndPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isOnlyAsciiOpenPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isAsciiOpenPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isTrimmedWhitespaceToken(tok: RenderToken): boolean {
+  return tok.whitespace && !tok.underline;
+}
+
+async function preSanitizeParagraph(fonts: PdfFontContext, paragraph: DocParagraph): Promise<DocParagraph> {
+  let rawChars = 0;
+  for (const run of paragraph.runs) {
+    rawChars += run.text.length;
+  }
+  if (rawChars > MAX_DOCX_PARAGRAPH_CHARS) {
+    throw new DocxError('Đoạn văn bản trong tệp Word vượt quá giới hạn độ dài cho phép (100.000 ký tự)');
+  }
+  if (rawChars === 0) return { ...paragraph, runs: [] };
+
+  const sanitizedRuns: RawRun[] = [];
+  for (const run of paragraph.runs) {
+    const weight: FontWeight = run.bold ? 'bold' : 'regular';
+    const expanded = run.text.includes('\t') ? run.text.replace(/\t/g, '    ') : run.text;
+    const sanitizedText = await fonts.sanitize(expanded, weight, true);
+    if (sanitizedText.length === 0) continue;
+    const prev = sanitizedRuns[sanitizedRuns.length - 1];
+    if (
+      prev &&
+      prev.bold === run.bold &&
+      prev.fontSizePt === run.fontSizePt &&
+      prev.color === run.color &&
+      Boolean(prev.underline) === Boolean(run.underline)
+    ) {
+      prev.text += sanitizedText;
+    } else {
+      sanitizedRuns.push({ ...run, text: sanitizedText });
+    }
+  }
+  return { ...paragraph, runs: sanitizedRuns };
+}
+
+function buildLineTokens(paragraph: DocParagraph, checkParagraphLength = true): RenderToken[][] {
   if (paragraph.runs.length === 0) return [[]];
 
   let totalChars = 0;
   for (const run of paragraph.runs) {
     totalChars += run.text.length;
   }
-  if (totalChars > MAX_DOCX_PARAGRAPH_CHARS) {
+  if (checkParagraphLength && totalChars > MAX_DOCX_PARAGRAPH_CHARS) {
     throw new DocxError('Đoạn văn bản trong tệp Word vượt quá giới hạn độ dài cho phép (100.000 ký tự)');
   }
   if (totalChars === 0) return [[]];
@@ -1515,6 +1596,32 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
     for (let i = start; i < end; i++) charStyles[i] = baseStyle;
     tagEndAt.set(start, end);
   }
+
+  let cachedTrailingScanEnd = -1;
+  let cachedTrailingScanResult = false;
+  const isTrailingOpenBeforeCjk = (afterIdx: number): boolean => {
+    if (afterIdx <= cachedTrailingScanEnd) return cachedTrailingScanResult;
+    let pos = afterIdx;
+    while (pos < fullText.length) {
+      if (tagEndAt.has(pos)) {
+        cachedTrailingScanEnd = pos;
+        cachedTrailingScanResult = false;
+        return false;
+      }
+      const cp = fullText.codePointAt(pos)!;
+      const ch = String.fromCodePoint(cp);
+      if (isNoLineEndPunctuation(ch) || isAsciiOpenPunctuation(ch)) {
+        pos += ch.length;
+        continue;
+      }
+      cachedTrailingScanEnd = pos;
+      cachedTrailingScanResult = isCjkBreakableCodePoint(cp);
+      return cachedTrailingScanResult;
+    }
+    cachedTrailingScanEnd = fullText.length;
+    cachedTrailingScanResult = false;
+    return false;
+  };
 
   const lines: RenderToken[][] = [];
   let curTokens: RenderToken[] = [];
@@ -1548,7 +1655,15 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
       const style = charStyles[i]!;
       let j = i;
       let text = '';
-      while (j < fullText.length && (fullText[j] === ' ' || fullText[j] === '\t')) {
+      while (
+        j < fullText.length &&
+        (fullText[j] === ' ' || fullText[j] === '\t') &&
+        !tagEndAt.has(j) &&
+        charStyles[j]!.weight === style.weight &&
+        charStyles[j]!.sizePt === style.sizePt &&
+        charStyles[j]!.color === style.color &&
+        charStyles[j]!.underline === style.underline
+      ) {
         text += fullText[j] === '\t' ? '    ' : ' ';
         j++;
       }
@@ -1581,7 +1696,8 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
       j++;
     }
     const segmentText = fullText.slice(i, j);
-    for (const piece of tokenizeBreakableText(segmentText)) {
+    const trailingNextIsCjk = isAsciiOpenPunctuation(fullText[j - 1]!) && isTrailingOpenBeforeCjk(j);
+    for (const piece of tokenizeBreakableText(segmentText, trailingNextIsCjk)) {
       curTokens.push({
         text: piece,
         weight: style.weight,
@@ -1626,15 +1742,15 @@ function mergeLineSpans(tokens: RenderToken[]): { spans: RenderSpan[]; hasTag: b
   return { spans, hasTag };
 }
 
-async function fitTagFontSize(
+function fitTagFontSize(
   fonts: PdfFontContext,
   text: string,
   weight: FontWeight,
   sizePt: number,
   maxWidthPt: number,
-): Promise<number> {
+): number {
   let candidate = sizePt;
-  while (candidate > 6 && (await fonts.measureWidth(text, weight, candidate)) > maxWidthPt) {
+  while (candidate > 6 && fonts.measureSanitizedWidth(text, weight, candidate) > maxWidthPt) {
     candidate = Math.max(6, candidate - 1);
   }
   return candidate;
@@ -1647,8 +1763,21 @@ async function wrapParagraphLayout(
 ): Promise<ParagraphLayout> {
   const minFloor = Math.min(Math.max(1, maxWidthPt), 24);
   const safeMax = Math.max(minFloor, maxWidthPt - paragraph.indentLeftPt - paragraph.indentRightPt);
-  const rawLines = buildLineTokens(paragraph);
+  const sanitizedParagraph = await preSanitizeParagraph(fonts, paragraph);
+  const rawLines = buildLineTokens(sanitizedParagraph, false);
   const wrappedLines: WrappedLine[] = [];
+  const widthCache = new Map<string, number>();
+
+  const measureTokenWidth = (text: string, weight: FontWeight, sizePt: number): number => {
+    const key = `${weight}:${sizePt}:${text}`;
+    const cached = widthCache.get(key);
+    if (cached !== undefined) return cached;
+    const width = fonts.measureSanitizedWidth(text, weight, sizePt);
+    if (widthCache.size < TOKEN_WIDTH_CACHE_LIMIT) {
+      widthCache.set(key, width);
+    }
+    return width;
+  };
 
   for (const rawTokens of rawLines) {
     if (rawTokens.length === 0) {
@@ -1664,11 +1793,15 @@ async function wrapParagraphLayout(
     let lineTokens: Array<{ token: RenderToken; widthPt: number }> = [];
     let lineWidth = 0;
 
-    const flushLine = () => {
-      while (lineTokens.length > 0 && lineTokens[lineTokens.length - 1]!.token.whitespace) {
+    const trimTrailingWhitespace = () => {
+      while (lineTokens.length > 0 && isTrimmedWhitespaceToken(lineTokens[lineTokens.length - 1]!.token)) {
         const popped = lineTokens.pop()!;
         lineWidth = Math.max(0, lineWidth - popped.widthPt);
       }
+    };
+
+    const flushLine = () => {
+      trimTrailingWhitespace();
       const trimmedWidth = lineTokens.reduce((sum, item) => sum + item.widthPt, 0);
       const { spans, hasTag } = mergeLineSpans(lineTokens.map((item) => item.token));
       let maxFont = paragraph.defaultFontSizePt;
@@ -1686,32 +1819,99 @@ async function wrapParagraphLayout(
     };
 
     for (const tok of rawTokens) {
-      if (tok.whitespace && lineTokens.length === 0) {
+      if (isTrimmedWhitespaceToken(tok) && lineTokens.length === 0) {
         continue;
       }
+      // Cross-run {{...}} tags unify onto the opening run's weight, so ensure that weight's subsets are loaded.
+      const tokText = tok.isTag ? await fonts.sanitize(tok.text, tok.weight, false) : tok.text;
       let tokSize = tok.sizePt;
-      let tokWidth = await fonts.measureWidth(tok.text, tok.weight, tokSize);
+      let tokWidth = measureTokenWidth(tokText, tok.weight, tokSize);
 
       if (tok.isTag && tokWidth > safeMax) {
-        tokSize = await fitTagFontSize(fonts, tok.text, tok.weight, tokSize, safeMax);
-        tokWidth = await fonts.measureWidth(tok.text, tok.weight, tokSize);
+        tokSize = fitTagFontSize(fonts, tokText, tok.weight, tokSize, safeMax);
+        tokWidth = measureTokenWidth(tokText, tok.weight, tokSize);
       }
 
       if (lineTokens.length > 0 && lineWidth + tokWidth > safeMax) {
-        // Trim width before flushing if trailing whitespace exists.
-        while (lineTokens.length > 0 && lineTokens[lineTokens.length - 1]!.token.whitespace) {
-          const popped = lineTokens.pop()!;
-          lineWidth = Math.max(0, lineWidth - popped.widthPt);
+        const endsWithWhitespace = lineTokens[lineTokens.length - 1]!.token.whitespace;
+        let carried: Array<{ token: RenderToken; widthPt: number }> = [];
+
+        if (!tok.whitespace && !tok.isTag && !endsWithWhitespace) {
+          let splitIdx = lineTokens.length;
+          if (isNoLineStartPunctuation(firstCodePointChar(tok.text))) {
+            while (
+              splitIdx > 0 &&
+              !lineTokens[splitIdx - 1]!.token.whitespace &&
+              isOnlyNoLineStartPunctuation(lineTokens[splitIdx - 1]!.token.text)
+            ) {
+              splitIdx -= 1;
+            }
+            if (splitIdx > 0 && !lineTokens[splitIdx - 1]!.token.whitespace) {
+              splitIdx -= 1;
+            }
+          }
+
+          const firstCarriedOrIncoming =
+            splitIdx < lineTokens.length ? lineTokens[splitIdx]!.token.text : tok.text;
+          const carryingCjkChain = isCjkBreakableCodePoint(
+            firstCodePointChar(firstCarriedOrIncoming).codePointAt(0) ?? 0,
+          );
+
+          while (splitIdx > 0 && !lineTokens[splitIdx - 1]!.token.whitespace) {
+            const prevText = lineTokens[splitIdx - 1]!.token.text;
+            if (isOnlyNoLineEndPunctuation(prevText)) {
+              splitIdx -= 1;
+              continue;
+            }
+            if (carryingCjkChain && isOnlyAsciiOpenPunctuation(prevText)) {
+              splitIdx -= 1;
+              continue;
+            }
+            break;
+          }
+
+          if (splitIdx < lineTokens.length) {
+            const hasContentBeforeSplit = lineTokens
+              .slice(0, splitIdx)
+              .some((item) => !isTrimmedWhitespaceToken(item.token));
+            if (hasContentBeforeSplit) {
+              const candidateCarry = lineTokens.slice(splitIdx);
+              const carriedWidth = candidateCarry.reduce((sum, item) => sum + item.widthPt, 0);
+              if (carriedWidth + tokWidth <= safeMax) {
+                carried = candidateCarry;
+                lineTokens = lineTokens.slice(0, splitIdx);
+              }
+            }
+          }
         }
+
+        trimTrailingWhitespace();
         if (lineTokens.length > 0) flushLine();
-        if (tok.whitespace) continue;
+        if (carried.length > 0) {
+          lineTokens = carried;
+          lineWidth = carried.reduce((sum, item) => sum + item.widthPt, 0);
+        }
+        if (isTrimmedWhitespaceToken(tok)) continue;
+      }
+
+      if (!tok.isTag && tok.whitespace && tok.underline && tokWidth > safeMax && lineTokens.length === 0) {
+        const spaceW = measureTokenWidth(' ', tok.weight, tokSize);
+        const maxSpaces = spaceW > 0 ? Math.max(1, Math.floor(safeMax / spaceW)) : tok.text.length;
+        for (let sIdx = 0; sIdx < tok.text.length; sIdx += maxSpaces) {
+          const chunk = tok.text.slice(sIdx, sIdx + maxSpaces);
+          const chunkWidth = measureTokenWidth(chunk, tok.weight, tokSize);
+          lineTokens = [{ token: { ...tok, text: chunk }, widthPt: chunkWidth }];
+          lineWidth = chunkWidth;
+          if (sIdx + maxSpaces < tok.text.length) flushLine();
+        }
+        continue;
       }
 
       if (!tok.isTag && !tok.whitespace && tokWidth > safeMax && lineTokens.length === 0) {
         const pieces = await fonts.wrapLines(tok.text, tok.weight, tokSize, safeMax);
         for (let pIdx = 0; pIdx < pieces.length; pIdx++) {
           const piece = pieces[pIdx]!;
-          const pieceWidth = await fonts.measureWidth(piece, tok.weight, tokSize);
+          const pieceWidth = measureTokenWidth(piece, tok.weight, tokSize);
           lineTokens = [
             {
               token: {
@@ -1732,7 +1932,8 @@ async function wrapParagraphLayout(
         continue;
       }
 
-      const sizedTok = tokSize === tok.sizePt ? tok : { ...tok, sizePt: tokSize };
+      const sizedTok =
+        tokSize === tok.sizePt && tokText === tok.text ? tok : { ...tok, text: tokText, sizePt: tokSize };
       lineTokens.push({ token: sizedTok, widthPt: tokWidth });
       lineWidth += tokWidth;
     }
@@ -1832,7 +2033,7 @@ class PdfPaginator {
   }
 
   private async drawStyledSpan(page: PDFPage, span: RenderSpan, x: number, baselineY: number): Promise<number> {
-    const color = span.color ? hexToPdfColor(span.color) : TEXT_COLOR;
+    const color = resolvePdfColor(span.color);
     const drawnW = await this.fonts.drawText(page, span.text, {
       weight: span.weight,
       sizePt: span.sizePt,
