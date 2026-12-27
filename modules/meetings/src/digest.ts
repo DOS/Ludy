@@ -37,6 +37,10 @@ export const DIGEST_FEATURE = 'meetings.digest';
 export const DIGEST_START_LOCK_PREFIX = 'meetings.digest.start';
 /** Maximum JSONB decision entries scanned per meeting so pathological arrays stay bounded. */
 export const DIGEST_DECISIONS_SCAN_MAX = DIGEST_DECISIONS_MAX * 4;
+/** Candidate meetings fetched per keyset-paginated batch (DIGEST_MEETINGS_MAX + 1 for cut detection). */
+export const DIGEST_SCAN_BATCH = DIGEST_MEETINGS_MAX + 1;
+/** Maximum keyset batches scanned so invisible-only rows cannot starve real meetings or scan unboundedly. */
+export const DIGEST_SCAN_BATCHES_MAX = 6;
 
 /** Require a direct authenticated user actor, rejecting system/agent actors and delegated MCP grants. */
 function directUserOf(actor: QueryContext['actor']): string {
@@ -107,6 +111,44 @@ export function safeStartedAtIso(raw: unknown, fallback: Date): string {
   return Number.isFinite(fallback.getTime()) ? fallback.toISOString() : new Date(0).toISOString();
 }
 
+export interface DigestCandidate {
+  meetingId: string;
+  title: string;
+  startedAt: string;
+  decisions: readonly string[];
+  items: readonly DigestMeeting['items'][number][];
+}
+
+/** Applies global meeting/decision/item caps to already-filtered candidates and computes accurate `cut` and `empty` flags. */
+export function assembleDigestWindow(
+  candidates: readonly DigestCandidate[],
+  scanCut = false,
+): { meetings: DigestMeeting[]; cut: boolean; empty: boolean } {
+  const window = candidates.slice(0, DIGEST_MEETINGS_MAX);
+  const out: DigestMeeting[] = [];
+  let decisionsLeft = DIGEST_DECISIONS_MAX;
+  let itemsLeft = DIGEST_ITEMS_MAX;
+  let cut = candidates.length > DIGEST_MEETINGS_MAX || scanCut;
+  for (const meeting of window) {
+    if (meeting.decisions.length === 0 && meeting.items.length === 0) continue;
+    const decisions = meeting.decisions.slice(0, decisionsLeft);
+    const items = meeting.items.slice(0, itemsLeft);
+    if (decisions.length < meeting.decisions.length || items.length < meeting.items.length) cut = true;
+    decisionsLeft -= decisions.length;
+    itemsLeft -= items.length;
+    if (decisions.length > 0 || items.length > 0) {
+      out.push({
+        meetingId: meeting.meetingId,
+        title: meeting.title,
+        startedAt: meeting.startedAt,
+        decisions,
+        items,
+      });
+    }
+  }
+  return { meetings: out, cut, empty: out.length === 0 };
+}
+
 export const digestFacts = defineQuery({
   name: 'meetings.digest.facts',
   input: zDigestAsk,
@@ -117,84 +159,120 @@ export const digestFacts = defineQuery({
     // The window is Vietnam calendar days, as the card's date is: "7 days" is today and the 6 days before it, from the start of that day, so a meeting at 08:00 last Friday is still there on Friday afternoon (#7313).
     const now = clockNow(ctx);
     const since = new Date(vnDayStart(dayAfter(now, -(input.days - 1))));
-    // The meetings the caller reads (row security), not yet past their text date, that have something to show (a published decision, or a published item still open: the same rules the facts below keep), newest first.
-    // A meeting whose published result holds no decision, or whose items are all finished, takes no place: the limit counts the meetings that can show something, so older meetings with a decision are not pushed out
-    // by minutes-only ones. A meeting with only a draft, or still being recorded, takes none either. One more than the limit is read, to know whether the limit cut.
-    const readable = await ctx.trx
-      .selectFrom('ludy_meetings.meeting as m')
-      .select(['m.id', 'm.title', 'm.started_at'])
-      .where('m.org_id', '=', ctx.orgId)
-      .where('m.started_at', '>=', since)
-      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(now))]))
-      .where((eb) =>
-        eb.or([
-          eb.exists(
-            eb
-              .selectFrom('ludy_meetings.meeting_result as r')
-              .select('r.id')
-              .whereRef('r.org_id', '=', 'm.org_id')
-              .whereRef('r.meeting_id', '=', 'm.id')
-              .where('r.stage', '=', 'published')
-              // At least one decision that is text with something in it (the facts drop a blank one: any white space only, as the weekly notice's count reads it).
-              .where(sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(v) WHERE pg_catalog.jsonb_typeof(d.v) = 'string' AND (d.v #>> '{}') ~ '[^[:space:]]')`),
-          ),
-          eb.exists(
-            eb
-              .selectFrom('ludy_meetings.action_item as a')
-              // The task an accepted item is with, read in the caller's own context as openItemsOfBatch does: no visible task, or one still in play, leaves the item open.
-              .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
-              .select('a.id')
-              .whereRef('a.org_id', '=', 'm.org_id')
-              .whereRef('a.meeting_id', '=', 'm.id')
-              .where('a.stage', '=', 'published')
-              .where('a.status', '<>', 'dismissed')
-              .where((eb2) => eb2.or([eb2('t.status', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
-          ),
-        ]),
-      )
-      .orderBy('m.started_at', 'desc')
-      .orderBy('m.id')
-      .limit(DIGEST_MEETINGS_MAX + 1)
-      .execute();
-    const meetings = readable.slice(0, DIGEST_MEETINGS_MAX);
-    if (meetings.length === 0) return zDigestFacts.parse({ days: input.days, meetings: [], cut: false, empty: true });
-    const ids = meetings.map((m) => m.id);
-    // Published decisions only, read under the caller's own row security (a published result is read by the readers of its meeting).
-    const results = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_result')
-      .select(['meeting_id', 'decisions'])
-      .where('org_id', '=', ctx.orgId)
-      .where('stage', '=', 'published')
-      .where('meeting_id', 'in', ids)
-      .orderBy('meeting_id')
-      .orderBy('id')
-      .limit(DIGEST_MEETINGS_MAX)
-      .execute();
-    const decisionsOf = new Map<string, string[]>();
-    for (const r of results) {
-      const cleaned = extractDigestDecisions(r.decisions);
-      if (cleaned.length > 0) decisionsOf.set(r.meeting_id, cleaned);
-    }
-    const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
-    const out: DigestMeeting[] = [];
-    let decisionsLeft = DIGEST_DECISIONS_MAX;
-    let itemsLeft = DIGEST_ITEMS_MAX;
-    // Meetings left unread because of the limit are a cut too.
-    let cut = readable.length > DIGEST_MEETINGS_MAX;
-    for (const meeting of meetings) {
-      const allDecisions = decisionsOf.get(meeting.id) ?? [];
-      const allItems = openByMeeting.get(meeting.id) ?? [];
-      if (allDecisions.length === 0 && allItems.length === 0) continue;
-      const decisions = allDecisions.slice(0, decisionsLeft);
-      const items = allItems.slice(0, itemsLeft);
-      if (decisions.length < allDecisions.length || items.length < allItems.length) cut = true;
-      decisionsLeft -= decisions.length;
-      itemsLeft -= items.length;
-      if (decisions.length > 0 || items.length > 0) {
-        out.push({ meetingId: meeting.id, title: meeting.title, startedAt: safeStartedAtIso(meeting.started_at, now), decisions, items });
+    const today = vnDay(now);
+    // Meetings with NULL started_at (imported or manual notes) are dated by created_at, matching series and customer voice (#10502).
+    const effectiveAt = sql<Date | string>`coalesce(m.started_at, m.created_at)`;
+    const effectiveAtRaw = sql<string>`coalesce(m.started_at, m.created_at)::text`;
+    // Scan candidate meetings in bounded keyset-paginated batches so invisible-only decisions (BOM, NBSP, BiDi, zero-width)
+    // stripped in JS never starve DIGEST_MEETINGS_MAX slots or falsely flip `cut: true` (#10502).
+    const kept: DigestCandidate[] = [];
+    let cursor: { startedAtRaw: string; id: string } | null = null;
+    let scanCut = false;
+
+    for (let page = 0; page < DIGEST_SCAN_BATCHES_MAX; page += 1) {
+      // The meetings the caller reads (row security), not yet past their text date, that have something to show (a published decision, or a published item still open: the same rules the facts below keep), newest first.
+      // A meeting whose published result holds no decision, or whose items are all finished, takes no place: the limit counts the meetings that can show something, so older meetings with a decision are not pushed out
+      // by minutes-only ones. A meeting with only a draft, or still being recorded, takes none either.
+      let query = ctx.trx
+        .selectFrom('ludy_meetings.meeting as m')
+        .select([
+          'm.id',
+          'm.title',
+          effectiveAt.as('started_at'),
+          effectiveAtRaw.as('started_at_raw'),
+        ])
+        .where('m.org_id', '=', ctx.orgId)
+        .where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${since}`)
+        .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
+        .where((eb) =>
+          eb.or([
+            eb.exists(
+              eb
+                .selectFrom('ludy_meetings.meeting_result as r')
+                .select('r.id')
+                .whereRef('r.org_id', '=', 'm.org_id')
+                .whereRef('r.meeting_id', '=', 'm.id')
+                .where('r.stage', '=', 'published')
+                // Guard with jsonb_typeof inside CASE WHEN before jsonb_array_elements so non-array JSONB never raises Postgres 22023 regardless of plan order.
+                .where(
+                  sql<boolean>`pg_catalog.jsonb_typeof(r.decisions) = 'array' AND EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(r.decisions) = 'array' THEN r.decisions ELSE '[]'::jsonb END) AS d(v) WHERE pg_catalog.jsonb_typeof(d.v) = 'string' AND (d.v #>> '{}') ~ '[^[:space:]]')`,
+                ),
+            ),
+            eb.exists(
+              eb
+                .selectFrom('ludy_meetings.action_item as a')
+                // The task an accepted item is with, read in the caller's own context as openItemsOfBatch does: no visible task, or one still in play, leaves the item open.
+                .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
+                .select('a.id')
+                .whereRef('a.org_id', '=', 'm.org_id')
+                .whereRef('a.meeting_id', '=', 'm.id')
+                .where('a.stage', '=', 'published')
+                .where('a.status', '<>', 'dismissed')
+                .where((eb2) => eb2.or([eb2('t.status', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
+            ),
+          ]),
+        )
+        .orderBy(effectiveAt, 'desc')
+        .orderBy('m.id', 'asc')
+        .limit(DIGEST_SCAN_BATCH);
+
+      if (cursor !== null) {
+        query = query.where(
+          sql<boolean>`(coalesce(m.started_at, m.created_at) < ${cursor.startedAtRaw}::timestamptz OR (coalesce(m.started_at, m.created_at) = ${cursor.startedAtRaw}::timestamptz AND m.id > ${cursor.id}::uuid))`,
+        );
       }
+
+      const rows = await query.execute();
+      if (rows.length === 0) break;
+
+      const ids = rows.map((m) => m.id);
+      // Published decisions only, read under the caller's own row security (meeting_result_stage_uq guarantees at most one published row per meeting, so ids.length <= DIGEST_SCAN_BATCH is exact and strictly bounded).
+      const results = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_result')
+        .select(['meeting_id', 'decisions'])
+        .where('org_id', '=', ctx.orgId)
+        .where('stage', '=', 'published')
+        .where('meeting_id', 'in', ids)
+        .orderBy('meeting_id')
+        .orderBy('id')
+        .limit(ids.length)
+        .execute();
+      const decisionsOf = new Map<string, string[]>();
+      for (const r of results) {
+        const cleaned = extractDigestDecisions(r.decisions);
+        if (cleaned.length > 0) decisionsOf.set(r.meeting_id, cleaned);
+      }
+      const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
+
+      for (const meeting of rows) {
+        const allDecisions = decisionsOf.get(meeting.id) ?? [];
+        const allItems = openByMeeting.get(meeting.id) ?? [];
+        if (allDecisions.length === 0 && allItems.length === 0) continue;
+        kept.push({
+          meetingId: meeting.id,
+          title: meeting.title,
+          startedAt: safeStartedAtIso(meeting.started_at, now),
+          decisions: allDecisions,
+          items: allItems,
+        });
+        if (kept.length > DIGEST_MEETINGS_MAX) break;
+      }
+
+      if (kept.length > DIGEST_MEETINGS_MAX || rows.length < DIGEST_SCAN_BATCH) break;
+      if (page === DIGEST_SCAN_BATCHES_MAX - 1) {
+        scanCut = true;
+        break;
+      }
+      const last = rows[rows.length - 1];
+      if (!last || typeof last.started_at_raw !== 'string' || last.started_at_raw.trim() === '') {
+        scanCut = true;
+        break;
+      }
+      cursor = { startedAtRaw: last.started_at_raw, id: last.id };
     }
-    return zDigestFacts.parse({ days: input.days, meetings: out, cut, empty: out.length === 0 });
+
+    const assembled = assembleDigestWindow(kept, scanCut);
+    return zDigestFacts.parse({ days: input.days, ...assembled });
   },
 });
 
@@ -227,6 +305,11 @@ export const digestStart = defineCommand({
     await lockDigestStart(ctx.trx, ctx.orgId, userId);
     // Re-check under the advisory lock so a kill switch, permission change, or budget exhaustion while waiting cannot start a run.
     assertDigestVyAllowed(await vyReason(ctx));
+    // Reject while a digest run is already live for this member so concurrent clicks never supersede an active run or double-spend AI budget (#10502).
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: DIGEST_FEATURE });
+    if (live.status !== 'ok' || live.value.live) {
+      throw new DomainError('VY_RUN_BUSY', 409, 'Vy is already writing a weekly digest for you; wait for it to finish');
+    }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: DIGEST_FEATURE, subjectType: DIGEST_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });
     return zAskStarted.parse({ runId: started.runId });

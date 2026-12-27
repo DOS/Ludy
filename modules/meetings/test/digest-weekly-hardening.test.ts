@@ -22,7 +22,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Database } from '@ludy/db';
 import {
   DIGEST_DECISIONS_MAX,
-  DIGEST_MEETINGS_MAX,
   digestLines,
   zWeeklyMail,
 } from '@ludy/kernel-contract';
@@ -88,6 +87,8 @@ interface MockDbState {
   vyUse?: boolean;
   killSwitch?: boolean;
   budgetExhausted?: boolean;
+  digestRunLive?: boolean;
+  digestRunLiveError?: boolean;
   digestMeetings?: MockDigestMeetingRow[];
   digestResults?: MockDigestResultRow[];
   openActionRows?: Array<Record<string, unknown>>;
@@ -323,6 +324,16 @@ function createHarness(
       events.push('audit');
       audits.push(detail);
     },
+    query: async (name: string) => {
+      events.push(`query:${name}`);
+      if (name === 'kernel.member_vy.run.live') {
+        if (state.digestRunLiveError) {
+          return { status: 'error' as const, error: new DomainError('INTERNAL', 500, 'query failed') };
+        }
+        return { status: 'ok' as const, value: { live: state.digestRunLive ?? false } };
+      }
+      return { status: 'ok' as const, value: null };
+    },
     run: async (name: string, input: unknown) => {
       events.push(`run:${name}`);
       runCalls.push({ name, input });
@@ -444,6 +455,7 @@ describe('meetings digest and weekly hardening (#11239)', () => {
         'vy_use',
         'kill_switch',
         'budget_check',
+        'query:kernel.member_vy.run.live',
         'run:kernel.member_vy.run.start',
         'audit',
       ]);
@@ -718,7 +730,7 @@ describe('meetings digest and weekly hardening (#11239)', () => {
   });
 
   describe('5. digestFacts bounded reads, invisible-decision scrubbing, and invalid started_at guard', () => {
-    it('applies explicit .limit(DIGEST_MEETINGS_MAX) on ludy_meetings.meeting_result and keeps queries strictly sequential', async () => {
+    it('applies explicit .limit(ids.length) on ludy_meetings.meeting_result and keeps queries strictly sequential', async () => {
       const h = createHarness({
         digestMeetings: [{ id: meetingId(1), title: 'Họp tuần', started_at: new Date('2026-11-15T02:00:00.000Z') }],
         digestResults: [{ meeting_id: meetingId(1), decisions: ['Chốt lịch triển khai'] }],
@@ -732,7 +744,7 @@ describe('meetings digest and weekly hardening (#11239)', () => {
         q.sql.toLowerCase().startsWith('select "meeting_id", "decisions" from "ludy_meetings"."meeting_result"'),
       );
       expect(resultsQuery).toBeDefined();
-      expect(extractLimit(resultsQuery!)).toBe(DIGEST_MEETINGS_MAX);
+      expect(extractLimit(resultsQuery!)).toBe(1);
     });
 
     it('scrubs invisible/control/BiDi-only decision strings, bounds per-meeting JSONB scans, and preserves cut detection', async () => {
