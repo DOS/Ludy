@@ -1022,14 +1022,26 @@ export const adsAutopilotRun = defineCommand({
             let resultsTotal = new Decimal(0);
             let impressionsTotal = 0;
             let clicksTotal = 0;
-            let reachTotal = 0;
+            // Daily ad_spend_day.reach is unique per day, never across days: compute exact per-day frequency
+            // (peak daily frequency and sustained >= 2.0/day count) instead of summing daily reach.
+            let maxDailyReach = 0;
+            let peakDailyFreq: Decimal | null = null;
+            let highFreqDays = 0;
             for (const row of spendDaysByCampaign.get(campaignObj.externalId) ?? []) {
               if (resumedOn !== null && row.day <= resumedOn) continue;
+              const dayImpressions = Number(row.impressions);
+              const dayClicks = Number(row.clicks);
+              const dayReach = Number(row.reach);
               spendTotal = spendTotal.plus(row.spend);
               resultsTotal = resultsTotal.plus(row.results);
-              impressionsTotal += Number(row.impressions);
-              clicksTotal += Number(row.clicks);
-              reachTotal += Number(row.reach);
+              impressionsTotal += dayImpressions;
+              clicksTotal += dayClicks;
+              if (dayReach > maxDailyReach) maxDailyReach = dayReach;
+              if (dayReach > 0 && dayImpressions > 0) {
+                const dayFreq = new Decimal(dayImpressions).div(dayReach);
+                if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) peakDailyFreq = dayFreq;
+                if (dayFreq.gte(2)) highFreqDays++;
+              }
             }
             launchObjectsById.set(launch.id, {
               campaign: { externalId: campaignObj.externalId, level: campaignObj.level, name: campaignObj.name },
@@ -1046,7 +1058,9 @@ export const adsAutopilotRun = defineCommand({
               revenue: null,
               impressions: impressionsTotal,
               clicks: clicksTotal,
-              reach: reachTotal,
+              reach: maxDailyReach,
+              peakDailyFrequency: peakDailyFreq?.toFixed(2) ?? null,
+              highFreqDays,
               campaignStatus: effectiveStatus,
               hasOpenPauseChange: campStatus.pending !== null,
               hasOpenBudgetChange:

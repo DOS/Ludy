@@ -308,6 +308,28 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     for (const d of decisions) {
       expect(d.spendDelta).toBe('0.00');
     }
+
+    // Sustained multi-day daily repetition (e.g. 2.0/day for 7 days) also triggers creative_fatigue
+    // without summing daily reach across days.
+    const sustained = evaluateAutopilotAccount({
+      policy: basePolicy({ weeklyCap: '5000000', monthlyCap: '15000000', targetCpa: '100000' }),
+      windowDay: '2027-06-15',
+      weeklySpend: '500000',
+      monthlySpend: '1000000',
+      launches: [
+        baseLaunch({
+          spend: '200000',
+          results: '4',
+          impressions: 14000,
+          reach: 1000,
+          peakDailyFrequency: '2.00',
+          highFreqDays: 7,
+          clicks: 280, // healthy 2% CTR
+        }),
+      ],
+    });
+    expect(sustained.map((d) => d.actionKind)).toEqual(['escalate_fatigue']);
+    expect(sustained[0]?.metricsSnapshot).toMatchObject({ frequency: '2.00', highFreqDays: 7 });
   });
 
   it('skips paused campaigns and respects separate pause vs budget open-change flags', () => {

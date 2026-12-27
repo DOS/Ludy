@@ -18,10 +18,11 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { AdsAutopilotPolicyProposeInput } from '@ludy/kernel-contract';
-import { CredentialVault, mintContextToken, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsManifest, adsQueries, autopilotPolicyHash, todayIn } from '@ludy/mod-ads';
 import { makeWakeSecret } from '../../src/mcp-wake-setup.ts';
 import { createSessionStatusSource } from '../../src/sessions.ts';
+import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -83,8 +84,8 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       if (actor.type === 'system') {
         await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
       } else {
-        const token = mintContextToken({ orgId: org.orgId, userId: actor.userId, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) });
-        await client.query('SELECT ludy_kernel.enter_user_context($1::text)', [token]);
+        const token = contextToken(actor.userId, org.orgId, { aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) });
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, token]);
       }
       const res = await fn(client);
       await client.query('COMMIT');
@@ -374,6 +375,26 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
         ),
       ),
     ).resolves.toBeDefined();
+
+    // 5. Reassigning ad_account.legal_entity_id via ads.account.configure cascades into ad_autopilot_policy,
+    //    auto-pauses the policy, and immediately invalidates ludy_ads.autopilot_standing_now() so approval from LE A never carries into LE B.
+    const entityB = (
+      await rows<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+        [o.orgId, o.owner],
+      )
+    )[0]?.id as string;
+    await rt.execute('ads.account.configure', { adAccountId: o.accountId, legalEntityId: entityB }, { actor: asUser(o.owner), orgId: o.orgId });
+    const [afterMove] = await withTenantContext(o, { type: 'system', component: 'ads' }, async (c) => {
+      const res = await c.query<{ status: string; legal_entity_id: string; standing: boolean }>(
+        'SELECT status, legal_entity_id, ludy_ads.autopilot_standing_now(id) AS standing FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1 AND id = $2',
+        [o.orgId, policyId],
+      );
+      return res.rows;
+    });
+    expect(afterMove?.legal_entity_id).toBe(entityB);
+    expect(afterMove?.status).toBe('paused');
+    expect(afterMove?.standing).toBe(false);
   });
 
   it('enforces cross-org RLS isolation and ads.wake.autopilot caller boundaries', async () => {

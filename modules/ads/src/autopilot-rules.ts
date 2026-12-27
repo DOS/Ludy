@@ -81,7 +81,12 @@ export interface AutopilotLaunchMetric {
   revenue: string | null;
   impressions: number;
   clicks: number;
+  // Single-period unique reach (or peak single-day reach when sourced from daily ad_spend_day rows; never sum daily reach across days).
   reach: number;
+  // Exact peak single-day frequency (impressions / reach on any single day) when sourced from daily rows.
+  peakDailyFrequency?: string | null;
+  // Number of days in the window where single-day frequency >= 2.0 (catches sustained multi-day repetition without summing daily reach).
+  highFreqDays?: number;
   campaignStatus: 'active' | 'paused' | 'archived';
   hasOpenPauseChange: boolean;
   hasOpenBudgetChange: boolean;
@@ -158,6 +163,7 @@ const ROAS_LOWER_MULTIPLIER = new Decimal('0.75');
 const RELATIVE_LOSER_CPA_RATIO = new Decimal('1.5');
 const CAP_PRESSURE_RATIO = new Decimal('0.85');
 const FATIGUE_FREQUENCY_THRESHOLD = new Decimal('3.5');
+const FATIGUE_SUSTAINED_DAILY_DAYS = 3;
 const FATIGUE_MIN_IMPRESSIONS = 1000;
 const FATIGUE_LOW_CTR_THRESHOLD = new Decimal('0.006');
 
@@ -515,10 +521,20 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
       });
     }
 
-    // 4b. Creative fatigue escalation (high frequency or very low CTR on meaningful impressions).
-    const frequency = item.metric.reach > 0 ? new Decimal(item.metric.impressions).div(item.metric.reach) : null;
+    // 4b. Creative fatigue escalation (exact single-day peak frequency, sustained multi-day daily repetition, or very low CTR).
+    const frequency =
+      item.metric.peakDailyFrequency !== undefined
+        ? item.metric.peakDailyFrequency !== null
+          ? new Decimal(item.metric.peakDailyFrequency)
+          : null
+        : item.metric.reach > 0
+          ? new Decimal(item.metric.impressions).div(item.metric.reach)
+          : null;
+    const highFreqDays = item.metric.highFreqDays ?? 0;
     const ctr = item.metric.impressions >= FATIGUE_MIN_IMPRESSIONS ? new Decimal(item.metric.clicks).div(item.metric.impressions) : null;
-    const highFreq = frequency !== null && frequency.gte(FATIGUE_FREQUENCY_THRESHOLD);
+    const highFreq =
+      (frequency !== null && frequency.gte(FATIGUE_FREQUENCY_THRESHOLD)) ||
+      highFreqDays >= FATIGUE_SUSTAINED_DAILY_DAYS;
     const lowCtr = ctr !== null && ctr.lt(FATIGUE_LOW_CTR_THRESHOLD);
     if (highFreq || lowCtr) {
       decisions.push({
@@ -535,6 +551,7 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
           clicks: item.metric.clicks,
           reach: item.metric.reach,
           frequency: frequency?.toFixed(2) ?? null,
+          highFreqDays,
           ctrPct: ctr !== null ? ctr.mul(100).toFixed(2) : null,
           currency: policy.currency,
         },

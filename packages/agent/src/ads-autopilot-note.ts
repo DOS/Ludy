@@ -111,6 +111,7 @@ const ALLOWED_METRIC_KEYS = new Set([
   'clicks',
   'reach',
   'frequency',
+  'highFreqDays',
   'ctrPct',
 ]);
 
@@ -167,32 +168,32 @@ export function buildDeterministicAutopilotNote(input: AdsAutopilotNoteInput): s
       const monthlySpend = readSnapshotString(input.metricsSnapshot, 'monthlySpend') ?? '0';
       const monthlyCap = readSnapshotString(input.metricsSnapshot, 'monthlyCap') ?? '0';
       return plainLine(
-        `Uy Autopilot đã tạm dừng chiến dịch vì chi tiêu đã chạm trần ngân sách đã duyệt (tuần ${weeklySpend}/${weeklyCap} ${currency}, tháng ${monthlySpend}/${monthlyCap} ${currency}).`,
+        `Uy Autopilot đã xếp hàng lệnh tạm dừng chiến dịch vì chi tiêu đã chạm trần ngân sách đã duyệt (tuần ${weeklySpend}/${weeklyCap} ${currency}, tháng ${monthlySpend}/${monthlyCap} ${currency}).`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     }
     case 'zero_result_bleeder':
       return plainLine(
-        `Uy Autopilot đã tạm dừng chiến dịch vì đã chi ${spend ?? '0'} ${currency} mà chưa có kết quả (0 chuyển đổi) theo ngưỡng cắt lỗ đã duyệt.`,
+        `Uy Autopilot đã xếp hàng lệnh tạm dừng chiến dịch vì đã chi ${spend ?? '0'} ${currency} mà chưa có kết quả (0 chuyển đổi) theo ngưỡng cắt lỗ đã duyệt.`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     case 'cpa_stop_loss':
       return plainLine(
         input.actionKind === 'auto_pause'
-          ? `Uy Autopilot đã tạm dừng chiến dịch vì CPA thực tế (${cpa ?? '0'} ${currency}) vượt xa mục tiêu (${targetCpa ?? '0'} ${currency}).`
-          : `Uy Autopilot đã hạ ngân sách ngày (biến động ${input.spendDelta} ${currency}) vì CPA thực tế (${cpa ?? '0'} ${currency}) vượt mục tiêu (${targetCpa ?? '0'} ${currency}).`,
+          ? `Uy Autopilot đã xếp hàng lệnh tạm dừng chiến dịch vì CPA thực tế (${cpa ?? '0'} ${currency}) vượt xa mục tiêu (${targetCpa ?? '0'} ${currency}).`
+          : `Uy Autopilot đã xếp hàng lệnh hạ ngân sách ngày (dự kiến ${input.spendDelta} ${currency}) vì CPA thực tế (${cpa ?? '0'} ${currency}) vượt mục tiêu (${targetCpa ?? '0'} ${currency}).`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     case 'roas_stop_loss':
       return plainLine(
         input.actionKind === 'auto_pause'
-          ? `Uy Autopilot đã tạm dừng chiến dịch vì ROAS thực tế (${roas ?? '0'}) thấp hơn sâu so với mục tiêu (${targetRoas ?? '0'}).`
-          : `Uy Autopilot đã hạ ngân sách ngày (biến động ${input.spendDelta} ${currency}) vì ROAS thực tế (${roas ?? '0'}) thấp hơn mục tiêu (${targetRoas ?? '0'}).`,
+          ? `Uy Autopilot đã xếp hàng lệnh tạm dừng chiến dịch vì ROAS thực tế (${roas ?? '0'}) thấp hơn sâu so với mục tiêu (${targetRoas ?? '0'}).`
+          : `Uy Autopilot đã xếp hàng lệnh hạ ngân sách ngày (dự kiến ${input.spendDelta} ${currency}) vì ROAS thực tế (${roas ?? '0'}) thấp hơn mục tiêu (${targetRoas ?? '0'}).`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     case 'loser_to_winner_rebalance':
       return plainLine(
-        `Uy Autopilot đã kích hoạt chuyển dịch ngân sách theo cơ chế hạ trước tăng sau: giảm tối đa ${shiftAmount ?? '0'} ${currency}/ngày từ nhóm kém hiệu quả để dồn sang nhóm tốt hơn (tổng chi ròng không tăng).`,
+        `Uy Autopilot đã xếp hàng bước hạ ngân sách theo cơ chế hạ trước tăng sau: giảm tối đa ${shiftAmount ?? '0'} ${currency}/ngày từ nhóm kém hiệu quả trước khi dồn sang nhóm tốt hơn (tổng chi ròng không tăng).`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     case 'cap_constrained_winner':
@@ -234,7 +235,7 @@ export function buildAdsAutopilotNotePrompt(input: AdsAutopilotNoteInput): AdsAu
   return {
     system: [
       'You are Uy, Ludy operational marketing coworker writing a concise 1-to-2 sentence Vietnamese (tiếng Việt có dấu) activity log explanation for an Ads Autopilot guardrail event.',
-      'Rules: cite ONLY numbers present in the JSON telemetry below; never invent figures, dates, URLs, emails, phone numbers, or campaign names; never claim you changed caps or bypassed approval; never use em dashes.',
+      'Rules: cite ONLY numbers present in the JSON telemetry below; never invent figures, dates, URLs, emails, phone numbers, or campaign names; describe autonomous pause, budget lower, or rebalance actions as queued requests awaiting platform confirmation rather than already applied; never claim you changed caps or bypassed approval; never use em dashes.',
     ].join(' '),
     prompt: `Write a short Vietnamese explanation (under 360 characters) for this Ads Autopilot action:\n<<<\n${JSON.stringify(payload)}\n>>>`,
   };

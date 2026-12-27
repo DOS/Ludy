@@ -44,7 +44,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { contextBase } from './campaign-draft.ts';
-import { todayIn } from './domain.ts';
+import { addDays, todayIn } from './domain.ts';
 import { committedLaunches, lockedLaunch, ownCommitments } from './launch-ledger.ts';
 import { committedProblems } from './launch-caps.ts';
 import { applyConnectionNote, launchAccountOf, launchSelect, requireSystem, zConnectionNote, type Db } from './launch-run.ts';
@@ -639,6 +639,54 @@ function workOf(
   };
 }
 
+async function autopilotPolicyAllowsChange(
+  ctx: Db,
+  autopilotActionId: string,
+  change: { kind: AdsManageKind; adAccountId: string; fromBudget: string | null; toBudget: string | null },
+  timeZone: string | null,
+): Promise<{ allowed: true } | { allowed: false; code: 'autopilot_stopped' | 'autopilot_cap_reached' }> {
+  const { rows } = await sql<{ standing: boolean; weekly_cap: string; monthly_cap: string }>`
+    SELECT (
+      ludy_ads.autopilot_standing_now(ap.id)
+      AND aa.policy_hash = ap.policy_hash
+      AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
+    ) AS standing,
+    ap.weekly_cap::text AS weekly_cap,
+    ap.monthly_cap::text AS monthly_cap
+    FROM ludy_ads.ad_autopilot_action aa
+    JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
+    WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${autopilotActionId}::uuid`.execute(ctx.trx);
+  const policy = rows[0];
+  if (!policy || policy.standing !== true) return { allowed: false, code: 'autopilot_stopped' };
+
+  if (change.kind === 'budget_raise') {
+    if (!zoneKnown(timeZone)) return { allowed: false, code: 'autopilot_stopped' };
+    const today = todayIn(timeZone, ctx.now);
+    const weekStart = addDays(today, -6);
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const { rows: spendRows } = await sql<{ weekly_spend: string; monthly_spend: string }>`
+      SELECT
+        COALESCE(SUM(CASE WHEN day >= ${weekStart}::date THEN spend ELSE 0 END), 0)::text AS weekly_spend,
+        COALESCE(SUM(CASE WHEN day >= ${monthStart}::date THEN spend ELSE 0 END), 0)::text AS monthly_spend
+      FROM ludy_ads.ad_spend_day
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND ad_account_id = ${change.adAccountId}::uuid
+        AND level = 'campaign'
+        AND day >= ${monthStart < weekStart ? monthStart : weekStart}::date
+        AND day <= ${today}::date`.execute(ctx.trx);
+    const raiseDelta =
+      change.fromBudget !== null && change.toBudget !== null
+        ? Decimal.max(new Decimal(0), new Decimal(change.toBudget).minus(change.fromBudget))
+        : new Decimal(0);
+    const weeklyUsed = new Decimal(spendRows[0]?.weekly_spend ?? '0');
+    const monthlyUsed = new Decimal(spendRows[0]?.monthly_spend ?? '0');
+    if (weeklyUsed.plus(raiseDelta).gt(policy.weekly_cap) || monthlyUsed.plus(raiseDelta).gt(policy.monthly_cap)) {
+      return { allowed: false, code: 'autopilot_cap_reached' };
+    }
+  }
+  return { allowed: true };
+}
+
 export const adsManageBegin = defineCommand({
   name: 'ads.manage.begin',
   // Begins a change that may raise spend, which a switch-off must not overtake: it holds the tenant row, as the switch does (ADR-0053).
@@ -710,18 +758,15 @@ export const adsManageBegin = defineCommand({
       if (change.kind === 'pause') return settle('failed', 'connection_closed');
       return settle('cancelled', stops.find((s) => stopsChange(s, change.kind)) as string);
     }
-    // Every autonomous Uy Autopilot change (pause, budget_lower, and budget_raise) stops immediately if its policy is paused, revoked, expired, or replaced.
+    // Every autonomous Uy Autopilot change stops immediately if its policy loses standing or (for budget_raise) exceeds policy caps.
     if (seen.autopilot_action_id !== null && !begun) {
-      const { rows: apRows } = await sql<{ allowed: boolean }>`
-        SELECT (
-          ludy_ads.autopilot_standing_now(ap.id)
-          AND aa.policy_hash = ap.policy_hash
-          AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
-        ) AS allowed
-        FROM ludy_ads.ad_autopilot_action aa
-        JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
-        WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${seen.autopilot_action_id}::uuid`.execute(ctx.trx);
-      if (apRows[0]?.allowed !== true) return settle('cancelled', 'autopilot_stopped');
+      const apCheck = await autopilotPolicyAllowsChange(
+        ctx,
+        seen.autopilot_action_id,
+        { kind: change.kind, adAccountId: launch.ad_account_id, fromBudget: change.fromBudget, toBudget: change.toBudget },
+        account.time_zone,
+      );
+      if (!apCheck.allowed) return settle('cancelled', apCheck.code);
     }
     if (!connection) return none('no_manager');
     if (!zoneKnown(account.time_zone)) return begun ? none('zone_unknown') : settle('cancelled', 'zone_unknown');
@@ -792,7 +837,23 @@ export const adsManageRecord = defineCommand({
     const seen = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'launch_id', 'ad_account_id', 'kind', 'slot', 'state']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).executeTakeFirst();
     if (!seen) return { recorded: false, reason: 'not_found' };
     const setting = await lockedSetting(ctx);
-    const change = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'state', 'kind', 'launch_id', 'ad_account_id', 'slot', 'autopilot_action_id']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).forUpdate().executeTakeFirst();
+    const change = await ctx.trx
+      .selectFrom('ludy_ads.ad_manage_change')
+      .select([
+        'id',
+        'state',
+        'kind',
+        'launch_id',
+        'ad_account_id',
+        'slot',
+        'autopilot_action_id',
+        sql<string | null>`from_budget::text`.as('from_budget'),
+        sql<string | null>`to_budget::text`.as('to_budget'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', changeId)
+      .forUpdate()
+      .executeTakeFirst();
     const row = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls', 'updated_at']).where('org_id', '=', ctx.orgId).where('key', '=', input.callKey).forUpdate().executeTakeFirst();
     if (!change || !row) return { recorded: false, reason: 'stale' };
     if (input.phase === 'settle' ? change.state !== 'unclear' : change.state !== 'queued') return { recorded: false, reason: 'settled' };
@@ -842,16 +903,13 @@ export const adsManageRecord = defineCommand({
       if (!launch || !found || stopsChange(stopConditions(setting, found.account, found.connection), change.kind)) why = 'stopped';
       else if (launch.state !== 'live' && !(change.kind === 'pause' && launch.state === 'needs_attention')) why = 'stopped';
       else if (change.autopilot_action_id !== null) {
-        const { rows: apRows } = await sql<{ allowed: boolean }>`
-          SELECT (
-            ludy_ads.autopilot_standing_now(ap.id)
-            AND aa.policy_hash = ap.policy_hash
-            AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
-          ) AS allowed
-          FROM ludy_ads.ad_autopilot_action aa
-          JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
-          WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${change.autopilot_action_id}::uuid`.execute(ctx.trx);
-        if (apRows[0]?.allowed !== true) why = 'autopilot_stopped';
+        const apCheck = await autopilotPolicyAllowsChange(
+          ctx,
+          change.autopilot_action_id,
+          { kind: change.kind as AdsManageKind, adAccountId: change.ad_account_id, fromBudget: change.from_budget, toBudget: change.to_budget },
+          found.account.time_zone,
+        );
+        if (!apCheck.allowed) why = apCheck.code;
       }
       if (why === null && launch && found && OPENING_KINDS.includes(change.kind)) {
         // What can raise spend is judged again before the call is made once more (a cap lowered, or the flight over, since the first call): the read showed the platform unchanged, so

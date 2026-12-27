@@ -194,6 +194,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
       AND ap.proposal_id IS NOT DISTINCT FROM p_proposal
       AND p.command = 'ads.autopilot.policy_activate'
       AND p.status IN ('approved', 'executed')
+      AND p.legal_entity_id = ap.legal_entity_id
       AND p.payload ->> 'policyHash' = ap.policy_hash
       AND s.write_enabled IS TRUE
       AND s.launches_blocked IS FALSE
@@ -259,6 +260,12 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id
        AND (pg_catalog.to_jsonb(NEW) - 'legal_entity_id') = (pg_catalog.to_jsonb(OLD) - 'legal_entity_id') THEN
+      -- Reassigning an ad account to another legal entity must invalidate any standing approval from the old entity.
+      IF OLD.status = 'active' THEN
+        NEW.status := 'paused';
+        NEW.paused_reason := 'account_disabled';
+        NEW.updated_at := pg_catalog.clock_timestamp();
+      END IF;
       RETURN NEW;
     END IF;
     IF NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.id IS DISTINCT FROM OLD.id
