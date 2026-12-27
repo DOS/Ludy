@@ -1526,6 +1526,75 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     );
     expect(dispatched2.sent).toBe(0);
 
+    // Earlier zero_result_bleeder pause on the same day must NEVER hide a later budget_cap_reached pause (#13256).
+    const oMixed = await createTestOrg();
+    await activatePolicy(oMixed, {
+      weeklyCap: '1000000',
+      monthlyCap: '5000000',
+      targetCpa: '100000',
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+    });
+    await seedLiveLaunch(oMixed, { dailyBudget: '200000', campaignExtId: 'camp_mix_bleed', adSetExtId: 'adset_mix_bleed', campaignName: 'Mixed Bleeder' });
+    await seedLiveLaunch(oMixed, { dailyBudget: '150000', campaignExtId: 'camp_mix_win', adSetExtId: 'adset_mix_win', campaignName: 'Mixed Winner' });
+    await seedSpendDay(oMixed, { externalObjectId: 'camp_mix_bleed', objectName: 'Mixed Bleeder', spend: '400000', purchases: null, skipAccountRow: true });
+    await seedSpendDay(oMixed, { externalObjectId: 'camp_mix_win', objectName: 'Mixed Winner', spend: '100000', purchases: '2', skipAccountRow: true });
+    await seedAccountSpendDay(oMixed, { spend: '500000' });
+
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixActions1 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oMixed.owner), orgId: oMixed.orgId });
+    expect(mixActions1).toHaveLength(1);
+    expect(mixActions1[0]?.reasonCode).toBe('zero_result_bleeder');
+    await withTenantContext(oMixed, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oMixed.orgId, mixActions1[0]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixEvents1 = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oMixed.orgId],
+    );
+    expect(mixEvents1).toHaveLength(1);
+    const mixDispatched1 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: mixEvents1[0]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oMixed.orgId },
+    );
+    expect(mixDispatched1.sent).toBe(2);
+
+    // Later the same day, whole-account spend reaches the weekly cap and pauses the remaining winner campaign.
+    await seedAccountSpendDay(oMixed, { spend: '1200000' });
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixActions2 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oMixed.owner), orgId: oMixed.orgId });
+    const capPauseAction = mixActions2.find((a) => a.reasonCode === 'budget_cap_reached');
+    expect(capPauseAction).toBeDefined();
+    await withTenantContext(oMixed, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oMixed.orgId, capPauseAction!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixEvents2 = await rows<{ id: string; payload: Record<string, unknown> }>(
+      "SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oMixed.orgId],
+    );
+    expect(mixEvents2).toHaveLength(2);
+    expect(mixEvents2[1]!.payload).toMatchObject({ noticeKind: 'paused', reasonCode: 'budget_cap_reached' });
+    const mixDispatched2 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: mixEvents2[1]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oMixed.orgId },
+    );
+    expect(mixDispatched2.sent).toBe(2);
+    const mixOwnerList = await rt.query<{ items: Array<{ kind: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oMixed.owner), orgId: oMixed.orgId },
+    );
+    const mixPauseReasons = mixOwnerList.items
+      .filter((n) => n.kind === 'ads.autopilot_paused')
+      .map((n) => n.detail.reasonCode)
+      .sort();
+    expect(mixPauseReasons).toEqual(['budget_cap_reached', 'zero_result_bleeder']);
+
     // Home Today returns deduplicated pause warning for owner/admin and nothing for member.
     const ownerToday = await rt.query<TodayItem[]>('ads.today', {}, { actor: asUser(oPause.owner), orgId: oPause.orgId });
     expect(ownerToday.filter((i) => i.id === `autopilot:pause:${oPause.accountId}`)).toEqual([

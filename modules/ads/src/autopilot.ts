@@ -540,8 +540,7 @@ export const adsAutopilotRun = defineCommand({
       accountTimeZones.set(adAccountId, tz);
       return tz;
     };
-    // Dedupe zero-PII autopilot pause notifications per (adAccountId, day) within one sweep,
-    // preferring `budget_cap_reached` when multiple pause reasons reconcile on the same account.
+    // Dedupe zero-PII autopilot pause notifications per (adAccountId, day, reasonCode) within one sweep.
     const appliedPauseNotices = new Map<
       string,
       { adAccountId: string; legalEntityId: string; reasonCode: AdsAutopilotReasonCode; day: string }
@@ -602,10 +601,9 @@ export const adsAutopilotRun = defineCommand({
         if (nextState === 'applied' && action.action_kind === 'auto_pause') {
           const tz = await timeZoneForAccount(action.ad_account_id);
           const day = todayIn(tz, ctx.now);
-          const noticeKey = `${action.ad_account_id}:${day}`;
           const reasonCode = action.reason_code as AdsAutopilotReasonCode;
-          const prev = appliedPauseNotices.get(noticeKey);
-          if (!prev || reasonCode === 'budget_cap_reached') {
+          const noticeKey = `${action.ad_account_id}:${day}:${reasonCode}`;
+          if (!appliedPauseNotices.has(noticeKey)) {
             appliedPauseNotices.set(noticeKey, {
               adAccountId: action.ad_account_id,
               legalEntityId: action.legal_entity_id,
@@ -1220,7 +1218,7 @@ export const adsAutopilotRun = defineCommand({
             actionsCreated++;
 
             if (initialState === 'escalated') {
-              const escKey = `${policy.ad_account_id}:${today}`;
+              const escKey = `${policy.ad_account_id}:${today}:${decision.reasonCode}`;
               if (!notifiedEscalations.has(escKey)) {
                 notifiedEscalations.add(escKey);
                 ctx.emit('ads.autopilot.notified', {

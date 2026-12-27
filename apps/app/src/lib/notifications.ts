@@ -74,7 +74,7 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'finance.bank_number_changed',
   // The shared monthly Zalo ZNS VND spend cap was reached (#8178): told to owners once per month, never muted.
   'crm.zns_cap_reached',
-  // Uy Autopilot applied a stop-loss/cap auto-pause or raised an escalation (#13256): told once per account per day to owners and admins, never muted.
+  // Uy Autopilot applied a stop-loss/cap auto-pause or raised an escalation (#13256): told once per account, reason, and day to owners and admins, never muted.
   'ads.autopilot_paused',
   'ads.autopilot_escalated',
 ] as const;

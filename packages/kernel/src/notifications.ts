@@ -66,8 +66,8 @@ export const COWORKER_PROVISION_STUCK = 'kernel.coworker_provision_stuck';
 // Commercial monthly/storage soft quota ceiling crossed (#12738 Slice 1E, Section 4.4): told once per month per resource
 // to the org's owners and admins, never muted.
 export const QUOTA_WARNING = 'kernel.quota_warning';
-// Uy Autopilot applied a stop-loss / cap auto-pause or raised an escalation (#13256): told once per account per day to
-// owners and admins, never muted, works with AI off and without MCP grants.
+// Uy Autopilot applied a stop-loss / cap auto-pause or raised an escalation (#13256): told once per account, reason,
+// and day to owners and admins, never muted, works with AI off and without MCP grants.
 export const ADS_AUTOPILOT_PAUSED = 'ads.autopilot_paused';
 export const ADS_AUTOPILOT_ESCALATED = 'ads.autopilot_escalated';
 
@@ -754,7 +754,7 @@ export const notificationDispatch = defineCommand({
         const sent = await notifyMembers(ctx, {
           kind,
           users: await ownersAndAdmins(ctx),
-          key: `${kind}:${e.data.adAccountId}:${e.data.day}`,
+          key: `${kind}:${e.data.adAccountId}:${e.data.day}:${e.data.reasonCode}`,
           subject: { type: 'ads.ad_account', id: e.data.adAccountId },
           legalEntityId: e.data.legalEntityId,
           detail: {
