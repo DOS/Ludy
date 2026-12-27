@@ -1216,6 +1216,7 @@ export const DOCX_TO_PDF_WARNINGS = [
   'images_skipped',
   'headers_footers_simplified',
   'footnotes_skipped',
+  'unsupported_glyphs_replaced',
 ] as const;
 export const zDocxToPdfWarning = z.enum(DOCX_TO_PDF_WARNINGS);
 export type DocxToPdfWarning = z.infer<typeof zDocxToPdfWarning>;

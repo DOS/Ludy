@@ -10,42 +10,94 @@ import { degrees, type Color, type PDFDocument, type PDFFont, type PDFPage } fro
 export type FontWeight = 'regular' | 'bold';
 export type PageRotation = 0 | 90 | 180 | 270;
 
-type FontSubset = 'latin' | 'vietnamese' | 'latin-ext';
+type PrimaryFontSubset = 'latin' | 'vietnamese' | 'latin-ext';
+type CjkFontSubset = 'cjk-sc' | 'cjk-tc' | 'cjk-jp' | 'cjk-kr';
+type FontSubset = PrimaryFontSubset | CjkFontSubset;
 type FontKey = `${FontWeight}:${FontSubset}`;
 type FontkitInstance = Parameters<PDFDocument['registerFontkit']>[0];
 
 interface FontSpec {
+  readonly dir: 'primary' | 'cjk';
   readonly file: string;
   readonly sha256: string;
 }
 
 const FONT_DIR = fileURLToPath(new URL('../assets/fonts/be-vietnam-pro', import.meta.url));
-const SUBSET_ORDER: readonly FontSubset[] = ['latin', 'vietnamese', 'latin-ext'];
+const CJK_FONT_DIR = fileURLToPath(new URL('../assets/fonts/noto-sans-cjk', import.meta.url));
+const PRIMARY_SUBSET_ORDER: readonly PrimaryFontSubset[] = ['latin', 'vietnamese', 'latin-ext'];
+const CJK_SUBSET_ORDER: readonly CjkFontSubset[] = ['cjk-sc', 'cjk-tc', 'cjk-jp', 'cjk-kr'];
+const SUBSET_ORDER: readonly FontSubset[] = [...PRIMARY_SUBSET_ORDER, ...CJK_SUBSET_ORDER];
 
 const FONT_FILES: Record<FontKey, FontSpec> = {
   'regular:latin': {
+    dir: 'primary',
     file: 'be-vietnam-pro-latin-400-normal.woff',
     sha256: 'c0190200223755a3c52bb47b9cf6c3604f19288599cfbbe5026904d5d439f7d7',
   },
   'regular:latin-ext': {
+    dir: 'primary',
     file: 'be-vietnam-pro-latin-ext-400-normal.woff',
     sha256: 'efff7513dcb30c597007e5d55f8fe5563d0023b276b120b711fad71e0845a9d5',
   },
   'regular:vietnamese': {
+    dir: 'primary',
     file: 'be-vietnam-pro-vietnamese-400-normal.woff',
     sha256: '4d50c7991ca377aef28fb1fb24d4ce7ea64d69f6bd2661e7e74fb9d9fef11dc0',
   },
   'bold:latin': {
+    dir: 'primary',
     file: 'be-vietnam-pro-latin-700-normal.woff',
     sha256: 'f44cc3417bd1fcbddaaec0c02d5383dfcf34a16ef1fc32f8cf179ea4a468861b',
   },
   'bold:latin-ext': {
+    dir: 'primary',
     file: 'be-vietnam-pro-latin-ext-700-normal.woff',
     sha256: 'f3e8165ac1f16aa7967f7368ebc2b1189acc54abf540312ff97463ed9205af21',
   },
   'bold:vietnamese': {
+    dir: 'primary',
     file: 'be-vietnam-pro-vietnamese-700-normal.woff',
     sha256: '4fa311d11645e588ac98d0e665920fd55eb0eb624c600d9e5dd007f4b9d5159c',
+  },
+  'regular:cjk-sc': {
+    dir: 'cjk',
+    file: 'noto-sans-sc-chinese-simplified-400-normal.woff',
+    sha256: 'dc20a86875ff056a6332c353bc9a82d199bb2e5aae1d444f912c1fbff783bfa5',
+  },
+  'bold:cjk-sc': {
+    dir: 'cjk',
+    file: 'noto-sans-sc-chinese-simplified-700-normal.woff',
+    sha256: '22c4ff81e88902b3768f2f1d8b5cf8aa7de0bc134e4238792e3ac0a3ecdec11a',
+  },
+  'regular:cjk-tc': {
+    dir: 'cjk',
+    file: 'noto-sans-tc-chinese-traditional-400-normal.woff',
+    sha256: 'e7db2b36ecbc23a70db88a67fc4d21c6d82b4f672e0668b3e1577f4b218f35e0',
+  },
+  'bold:cjk-tc': {
+    dir: 'cjk',
+    file: 'noto-sans-tc-chinese-traditional-700-normal.woff',
+    sha256: '9c47d3457e1fbf9057d48a68d6f176d23cf9c64addf71cc46b930bb2687477fe',
+  },
+  'regular:cjk-jp': {
+    dir: 'cjk',
+    file: 'noto-sans-jp-japanese-400-normal.woff',
+    sha256: '4623842dba69d1ef22e320c24eb9be35aa1e019d20084bb89590275d325b6baf',
+  },
+  'bold:cjk-jp': {
+    dir: 'cjk',
+    file: 'noto-sans-jp-japanese-700-normal.woff',
+    sha256: '25d79d95fa97738e81d9ffa15e242c09c16d4458256de837806c983b7696e30f',
+  },
+  'regular:cjk-kr': {
+    dir: 'cjk',
+    file: 'noto-sans-kr-korean-400-normal.woff',
+    sha256: '07fd06c95c93e8a1a6f5e7044751b8d05b1747a8939f577e738d13876aad2b7b',
+  },
+  'bold:cjk-kr': {
+    dir: 'cjk',
+    file: 'noto-sans-kr-korean-700-normal.woff',
+    sha256: 'ecd9994c8d35fef9b7a411b7593bea2d3ed3556a8515a4011de34cd7070fbcaf',
   },
 };
 
@@ -77,6 +129,170 @@ const FALLBACK_CHAR_MAP: Record<string, string> = {
   '\u2717': 'x',
 };
 
+const NO_LINE_START_PUNCTUATION = new Set([
+  '\uff0c', // ，
+  '\u3002', // 。
+  '\u3001', // 、
+  '\uff1b', // ；
+  '\uff1a', // ：
+  '\uff01', // ！
+  '\uff1f', // ？
+  '\uff09', // ）
+  '\u300b', // 》
+  '\u3011', // 】
+  '\u300d', // 」
+  '\u300f', // 』
+  '\u201d', // ”
+  '\u2019', // ’
+  '\u3009', // 〉
+  '\u3015', // 〕
+  '\u3017', // 〗
+  '\u3019', // 〙
+  '\u301b', // 〛
+  '\uff0e', // ．
+  '\uff3d', // ］
+  '\uff5d', // ｝
+  '\u30fc', // ー
+  '\u3005', // 々
+  '\u309d', // ゝ
+  '\u309e', // ゞ
+  '\u30fd', // ヽ
+  '\u30fe', // ヾ
+  '.',
+  ',',
+  ';',
+  ':',
+  '!',
+  '?',
+  ')',
+  ']',
+  '}',
+]);
+
+const NO_LINE_END_PUNCTUATION = new Set([
+  '\uff08', // （
+  '\u300a', // 《
+  '\u3010', // 【
+  '\u300c', // 「
+  '\u300e', // 『
+  '\u201c', // “
+  '\u2018', // ‘
+  '\u3008', // 〈
+  '\u3014', // 〔
+  '\u3016', // 〖
+  '\u3018', // 〘
+  '\u301a', // 〚
+  '\uff3b', // ［
+  '\uff5b', // ｛
+]);
+
+function isPrivateUseCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0xe000 && cp <= 0xf8ff) ||
+    (cp >= 0xf0000 && cp <= 0xffffd) ||
+    (cp >= 0x100000 && cp <= 0x10fffd)
+  );
+}
+
+function isHangulCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x11ff) ||
+    (cp >= 0x3130 && cp <= 0x318f) ||
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xac00 && cp <= 0xd7ff)
+  );
+}
+
+export function isCjkBreakableCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x2e80 && cp <= 0x312f) ||
+    (cp >= 0x3190 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xffef) ||
+    (cp >= 0x20000 && cp <= 0x323af) ||
+    isHangulCodePoint(cp)
+  );
+}
+
+export function isNoLineStartPunctuation(ch: string): boolean {
+  return NO_LINE_START_PUNCTUATION.has(ch);
+}
+
+export function isNoLineEndPunctuation(ch: string): boolean {
+  return NO_LINE_END_PUNCTUATION.has(ch);
+}
+
+function candidateCjkSubsetsForCodePoint(cp: number): readonly CjkFontSubset[] {
+  if (isPrivateUseCodePoint(cp)) return [];
+  if (isHangulCodePoint(cp)) return ['cjk-kr'];
+  if (isCjkBreakableCodePoint(cp)) return ['cjk-sc', 'cjk-tc', 'cjk-jp'];
+  if (cp >= 0x0080 && cp <= 0xffff) return ['cjk-sc'];
+  return [];
+}
+
+export function tokenizeBreakableText(raw: string): string[] {
+  const chars = Array.from(raw);
+  if (chars.length === 0) return [];
+  const tokens: string[] = [];
+  let pendingPrefix = '';
+  let current = '';
+
+  const flushCurrent = (): void => {
+    if (current.length > 0) {
+      tokens.push(current);
+      current = '';
+    }
+  };
+
+  for (const ch of chars) {
+    const cp = ch.codePointAt(0) ?? 0;
+
+    if (isNoLineEndPunctuation(ch)) {
+      flushCurrent();
+      pendingPrefix += ch;
+      continue;
+    }
+
+    if (isNoLineStartPunctuation(ch)) {
+      if (current.length > 0) {
+        current += ch;
+      } else if (pendingPrefix.length > 0) {
+        current = pendingPrefix + ch;
+        pendingPrefix = '';
+      } else if (tokens.length > 0) {
+        const lastIdx = tokens.length - 1;
+        tokens[lastIdx] = `${tokens[lastIdx]!}${ch}`;
+      } else {
+        current = ch;
+      }
+      continue;
+    }
+
+    if (isCjkBreakableCodePoint(cp)) {
+      flushCurrent();
+      tokens.push(pendingPrefix + ch);
+      pendingPrefix = '';
+      continue;
+    }
+
+    if (pendingPrefix.length > 0) {
+      flushCurrent();
+      current = pendingPrefix + ch;
+      pendingPrefix = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  if (pendingPrefix.length > 0) {
+    current += pendingPrefix;
+  }
+  flushCurrent();
+  return tokens;
+}
+
 const ROTATION_TRIG: Record<PageRotation, { readonly cos: number; readonly sin: number }> = {
   0: { cos: 1, sin: 0 },
   90: { cos: 0, sin: 1 },
@@ -98,10 +314,12 @@ interface FontkitFace {
   readonly unitsPerEm?: number;
   readonly capHeight?: number;
   readonly ascent?: number;
+  readonly characterSet?: readonly number[];
   glyphForCodePoint?(codePoint: number): FontkitGlyph;
 }
 
 const cachedFontkitFaces = new Map<FontKey, FontkitFace>();
+const cachedCodePoints = new Map<FontKey, Set<number>>();
 
 interface FontkitModuleShape {
   create?: FontkitInstance['create'];
@@ -220,18 +438,26 @@ function unwrapWoffToSfnt(woff: Uint8Array, fileName: string): Uint8Array {
   return sfnt;
 }
 
-function loadSfntBytes(key: FontKey): Uint8Array {
+function readVerifiedSfnt(key: FontKey): Uint8Array {
   const existing = cachedSfnt.get(key);
   if (existing) return existing;
 
   const spec = FONT_FILES[key];
-  const filePath = join(FONT_DIR, spec.file);
+  const baseDir = spec.dir === 'cjk' ? CJK_FONT_DIR : FONT_DIR;
+  const filePath = join(baseDir, spec.file);
   const woff = new Uint8Array(readFileSync(filePath));
   const digest = createHash('sha256').update(woff).digest('hex');
   if (digest !== spec.sha256) {
     throw new Error(`Font integrity check failed for ${spec.file}`);
   }
-  const sfnt = unwrapWoffToSfnt(woff, spec.file);
+  return unwrapWoffToSfnt(woff, spec.file);
+}
+
+function loadSfntBytes(key: FontKey): Uint8Array {
+  const existing = cachedSfnt.get(key);
+  if (existing) return existing;
+
+  const sfnt = readVerifiedSfnt(key);
   cachedSfnt.set(key, sfnt);
   return sfnt;
 }
@@ -243,6 +469,23 @@ function loadFontkitFace(key: FontKey): FontkitFace {
   const face = resolveFontkit().create(sfnt) as unknown as FontkitFace;
   cachedFontkitFaces.set(key, face);
   return face;
+}
+
+function loadSubsetCodePoints(key: FontKey): Set<number> {
+  const existing = cachedCodePoints.get(key);
+  if (existing) return existing;
+  const cachedFace = cachedFontkitFaces.get(key);
+  if (cachedFace) {
+    const codePoints = new Set<number>(cachedFace.characterSet ?? []);
+    cachedCodePoints.set(key, codePoints);
+    return codePoints;
+  }
+  // Probe via a temporary buffer/face so unused CJK subsets are not pinned in process memory.
+  const sfnt = readVerifiedSfnt(key);
+  const face = resolveFontkit().create(sfnt) as unknown as FontkitFace;
+  const codePoints = new Set<number>(face.characterSet ?? []);
+  cachedCodePoints.set(key, codePoints);
+  return codePoints;
 }
 
 interface LoadedSubsetFont {
@@ -273,9 +516,18 @@ export interface DrawTextOptions {
 export class PdfFontContext {
   private readonly pdfDoc: PDFDocument;
   private readonly fonts = new Map<FontKey, LoadedSubsetFont>();
+  private readonly replacedCodePoints = new Set<number>();
 
   private constructor(pdfDoc: PDFDocument) {
     this.pdfDoc = pdfDoc;
+  }
+
+  getUnsupportedCodePoints(): number[] {
+    return [...this.replacedCodePoints].sort((a, b) => a - b);
+  }
+
+  hasUnsupportedGlyphs(): boolean {
+    return this.replacedCodePoints.size > 0;
   }
 
   static async create(pdfDoc: PDFDocument): Promise<PdfFontContext> {
@@ -297,15 +549,49 @@ export class PdfFontContext {
     const font = await this.pdfDoc.embedFont(sfnt, { subset: true });
     const face = loadFontkitFace(key);
     const codePoints = new Set(font.getCharacterSet());
+    cachedCodePoints.set(key, codePoints);
     const loaded: LoadedSubsetFont = { font, face, codePoints };
     this.fonts.set(key, loaded);
     return loaded;
   }
 
   async preloadWeight(weight: FontWeight): Promise<void> {
-    for (const subset of SUBSET_ORDER) {
+    // Only preload primary Be Vietnam Pro subsets; CJK fallback fonts load lazily on demand.
+    for (const subset of PRIMARY_SUBSET_ORDER) {
       await this.getSubset(weight, subset);
     }
+  }
+
+  private pickPrimarySubsetForCodePoint(weight: FontWeight, codePoint: number): LoadedSubsetFont | undefined {
+    for (const subset of PRIMARY_SUBSET_ORDER) {
+      const loaded = this.fonts.get(`${weight}:${subset}`);
+      if (loaded && loaded.codePoints.has(codePoint)) {
+        return loaded;
+      }
+    }
+    return undefined;
+  }
+
+  private async ensureCjkSubsetForCodePoint(weight: FontWeight, codePoint: number): Promise<boolean> {
+    // Fast path: check CJK subsets already embedded in this document.
+    for (const subset of CJK_SUBSET_ORDER) {
+      const loaded = this.fonts.get(`${weight}:${subset}`);
+      if (loaded && loaded.codePoints.has(codePoint)) {
+        return true;
+      }
+    }
+
+    // Probe candidate CJK fontkit faces lazily without embedding unused fonts into the PDF.
+    const candidates = candidateCjkSubsetsForCodePoint(codePoint);
+    for (const subset of candidates) {
+      const key: FontKey = `${weight}:${subset}`;
+      if (this.fonts.has(key)) continue;
+      if (loadSubsetCodePoints(key).has(codePoint)) {
+        await this.getSubset(weight, subset);
+        return true;
+      }
+    }
+    return false;
   }
 
   private pickSubsetForCodePoint(weight: FontWeight, codePoint: number): LoadedSubsetFont | undefined {
@@ -375,7 +661,7 @@ export class PdfFontContext {
       }
       const cp = ch.codePointAt(0);
       if (cp === undefined) continue;
-      if (this.pickFontForCodePoint(weight, cp)) {
+      if (this.pickPrimarySubsetForCodePoint(weight, cp)) {
         out += ch;
         continue;
       }
@@ -384,6 +670,11 @@ export class PdfFontContext {
         out += mapped;
         continue;
       }
+      if (await this.ensureCjkSubsetForCodePoint(weight, cp)) {
+        out += ch;
+        continue;
+      }
+      this.replacedCodePoints.add(cp);
       out += '?';
     }
     return out;
@@ -480,32 +771,49 @@ export class PdfFontContext {
       const words = trimmed.split(/\s+/);
       let current = '';
 
-      for (const word of words) {
-        const candidate = current.length === 0 ? word : `${current} ${word}`;
-        if ((await this.measureWidth(candidate, weight, sizePt)) <= safeMax) {
-          current = candidate;
-          continue;
-        }
-        if (current.length > 0) {
-          lines.push(current);
-          current = '';
-        }
-        if ((await this.measureWidth(word, weight, sizePt)) <= safeMax) {
-          current = word;
-          continue;
-        }
-        // Break an unbroken token (for example a SHA-256 hex digest) on codepoint boundaries.
-        let chunk = '';
-        for (const ch of word) {
-          const next = chunk + ch;
-          if (chunk.length > 0 && (await this.measureWidth(next, weight, sizePt)) > safeMax) {
-            lines.push(chunk);
-            chunk = ch;
-          } else {
-            chunk = next;
+      for (let wIdx = 0; wIdx < words.length; wIdx++) {
+        const word = words[wIdx]!;
+        const tokens = tokenizeBreakableText(word);
+        for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+          const token = tokens[tIdx]!;
+          const needsSpace = current.length > 0 && tIdx === 0;
+          const candidate = needsSpace ? `${current} ${token}` : current + token;
+          if ((await this.measureWidth(candidate, weight, sizePt)) <= safeMax) {
+            current = candidate;
+            continue;
           }
+          if (current.length > 0) {
+            lines.push(current);
+            current = '';
+          }
+          if ((await this.measureWidth(token, weight, sizePt)) <= safeMax) {
+            current = token;
+            continue;
+          }
+          // Break an unbroken token (for example a SHA-256 hex digest) on codepoint boundaries.
+          let chunk = '';
+          for (const ch of token) {
+            const next = chunk + ch;
+            if (chunk.length > 0 && (await this.measureWidth(next, weight, sizePt)) > safeMax) {
+              const chunkChars = Array.from(chunk);
+              if (
+                isNoLineStartPunctuation(ch) &&
+                chunkChars.length > 1 &&
+                !isNoLineEndPunctuation(chunkChars[chunkChars.length - 1]!)
+              ) {
+                const carry = chunkChars.pop()!;
+                lines.push(chunkChars.join(''));
+                chunk = carry + ch;
+              } else {
+                lines.push(chunk);
+                chunk = ch;
+              }
+            } else {
+              chunk = next;
+            }
+          }
+          current = chunk;
         }
-        current = chunk;
       }
 
       if (current.length > 0) {

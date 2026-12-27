@@ -3765,6 +3765,7 @@ export const SIGN_DOCX_TO_PDF_WARNINGS = [
   'images_skipped',
   'headers_footers_simplified',
   'footnotes_skipped',
+  'unsupported_glyphs_replaced',
 ] as const;
 export type SignDocxToPdfWarning = (typeof SIGN_DOCX_TO_PDF_WARNINGS)[number];
 

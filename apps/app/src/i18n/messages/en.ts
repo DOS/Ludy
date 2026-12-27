@@ -67387,6 +67387,7 @@ export const en = {
       images_skipped: 'Embedded images were omitted to preserve clean text-first signature inspection.',
       headers_footers_simplified: 'Document headers and footers were simplified.',
       footnotes_skipped: 'Footnotes or endnotes were omitted during PDF conversion.',
+      unsupported_glyphs_replaced: 'Some rare or unsupported characters were replaced with "?". Please review the converted PDF carefully before sending for signature.',
     },
     createSubmit: 'Create draft',
     createdToast: 'Created new signing envelope.',
