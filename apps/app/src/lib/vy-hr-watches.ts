@@ -105,6 +105,18 @@ export const HR_CERTIFICATE_WATCH_HREFS: Readonly<Record<string, string>> = {
   'certificates-expired': '/hr/employees?tab=records&section=certificates',
 };
 
+// Stage 47 S47-4 (#13213): Performance-linked compensation watches (#13211) jump directly to Stage 43 queues.
+export const HR_PERF_COMP_WATCH_HREFS: Readonly<Record<string, string>> = {
+  'hr-perf-comp-pending-proposal': '/hr/employees?tab=approvals&section=job_pay_changes',
+  'hr-perf-comp-unsigned-addendum': '/hr/employees?tab=directory&filter=scheduled_changes',
+};
+
+export function hrPerfCompWatchHref(id: string): string | null {
+  if (!Object.hasOwn(HR_PERF_COMP_WATCH_HREFS, id)) return null;
+  const canonical = HR_PERF_COMP_WATCH_HREFS[id] ?? null;
+  return canonical === null ? null : safeHrHref(canonical);
+}
+
 export function hrRecruitingPipelineWatchHref(id: string): string | null {
   if (!Object.hasOwn(HR_RECRUITING_PIPELINE_WATCH_HREFS, id)) return null;
   const canonical = HR_RECRUITING_PIPELINE_WATCH_HREFS[id] ?? null;
@@ -118,6 +130,8 @@ export function hrTodayWatchHref(id: string, rawHref?: string | null): string | 
   if (Object.hasOwn(HR_CERTIFICATE_WATCH_HREFS, id)) {
     return safeHrHref(HR_CERTIFICATE_WATCH_HREFS[id] ?? '');
   }
+  const perfCompHref = hrPerfCompWatchHref(id);
+  if (perfCompHref !== null) return perfCompHref;
   const attendanceHref = hrAttendanceWorkbenchWatchHref(id, rawHref);
   if (attendanceHref !== null) return attendanceHref;
   return hrRecruitingPipelineWatchHref(id);

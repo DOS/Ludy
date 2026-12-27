@@ -3,7 +3,7 @@
 // (HrAppraisalCyclesPanel, HrEmployeeAppraisalPanel, HrSelfAppraisalCard)
 // with grounded OKR/recognition/Projects evidence and optional Ly qualitative draft.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_REVIEW_FINAL_OUTCOMES,
@@ -27,6 +27,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
+import { HrPerformanceCompWorkbench } from './hr/hr-performance-comp-workbench.tsx';
 import { currentDefaultQuarter } from './hr-okr-panel.tsx';
 import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -442,12 +443,15 @@ function ParticipantDetailCard({
   p,
   allowFinalize,
   onDone,
+  onOpenPerfComp,
 }: {
   p: HrAppraisalParticipantView;
   allowFinalize: boolean;
   onDone: () => void;
+  onOpenPerfComp?: ((participantId: string) => void) | undefined;
 }) {
   const t = useTranslations('hrEmployees.appraisal');
+  const tp = useTranslations('hrEmployees.appraisal.perfComp');
   return (
     <div
       className="space-y-3 rounded-lg border bg-card p-3"
@@ -535,20 +539,61 @@ function ParticipantDetailCard({
       )}
 
       <ManagerAndFinalizeForms p={p} allowFinalize={allowFinalize} onDone={onDone} />
+
+      {allowFinalize && p.stepStatus === 'finalized' && onOpenPerfComp && (
+        <div className="flex flex-wrap items-center justify-end border-t border-border pt-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => onOpenPerfComp(p.id)}
+            data-testid={`hr-appraisal-open-perf-comp-${p.id}`}
+          >
+            {tp('participantCta')}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
 
 export function HrAppraisalCyclesPanel({
   entities,
+  orgSlug,
+  orgName,
+  orgTaxCode,
+  orgAddress,
+  signEnabled = false,
 }: {
   entities?: readonly LegalEntity[];
+  orgSlug?: string | undefined;
+  orgName?: string | null | undefined;
+  orgTaxCode?: string | null | undefined;
+  orgAddress?: string | null | undefined;
+  signEnabled?: boolean | undefined;
 }) {
   const t = useTranslations('hrEmployees.appraisal');
+  const tp = useTranslations('hrEmployees.appraisal.perfComp');
   const f = useFormat();
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [perfCompOpen, setPerfCompOpen] = useState(false);
+  const [perfCompParticipantId, setPerfCompParticipantId] = useState<string | undefined>(undefined);
+  const [perfCompFocusNonce, setPerfCompFocusNonce] = useState(0);
   const [selectedCycleId, setSelectedCycleId] = useState<string>('');
+
+  useEffect(() => {
+    if (!perfCompOpen || perfCompFocusNonce === 0 || typeof document === 'undefined') return;
+    const el = document.getElementById('hr-perf-comp-workbench');
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    el.focus?.({ preventScroll: true });
+  }, [perfCompOpen, perfCompFocusNonce]);
   const [title, setTitle] = useState('');
   const [periodLabel, setPeriodLabel] = useState(() => currentDefaultQuarter());
   const [okrQuarter, setOkrQuarter] = useState(() => currentDefaultQuarter());
@@ -613,7 +658,7 @@ export function HrAppraisalCyclesPanel({
   const participants = participantsQ.data?.participants ?? [];
 
   return (
-    <Card className="mt-6 space-y-4 p-4" data-testid="hr-appraisal-cycles-panel">
+    <Card id="hr-appraisal-cycles-panel" tabIndex={-1} className="mt-6 space-y-4 p-4 outline-none" data-testid="hr-appraisal-cycles-panel">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">{t('workspaceTitle')}</h3>
@@ -776,7 +821,10 @@ export function HrAppraisalCyclesPanel({
                 id="appraisal-cycle-select"
                 className={PHONE_SELECT}
                 value={activeCycleId}
-                onChange={(ev) => setSelectedCycleId(ev.target.value)}
+                onChange={(ev) => {
+                  setSelectedCycleId(ev.target.value);
+                  setPerfCompParticipantId(undefined);
+                }}
               >
                 {cycles.map((c) => (
                   <NativeSelectOption key={c.id} value={c.id}>
@@ -822,11 +870,40 @@ export function HrAppraisalCyclesPanel({
                     {t('closeCycleBtn')}
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={perfCompOpen ? 'outline' : 'secondary'}
+                  className={PHONE_TARGET}
+                  aria-expanded={perfCompOpen}
+                  onClick={() => {
+                    setPerfCompOpen((v) => !v);
+                    if (perfCompOpen) setPerfCompParticipantId(undefined);
+                  }}
+                  data-testid="hr-perf-comp-workbench-toggle"
+                >
+                  {perfCompOpen ? tp('closeCta') : tp('entryCta')}
+                </Button>
               </div>
             )}
           </div>
 
           {setStatus.error && <ErrorText>{errorMessage(setStatus.error)}</ErrorText>}
+
+          {perfCompOpen && activeCycle && (
+            <HrPerformanceCompWorkbench
+              key={`${activeCycle.id}:${perfCompParticipantId ?? 'auto'}`}
+              cycleId={activeCycle.id}
+              cycleTitle={activeCycle.title}
+              entities={entities}
+              orgSlug={orgSlug}
+              orgName={orgName}
+              orgTaxCode={orgTaxCode}
+              orgAddress={orgAddress}
+              signEnabled={signEnabled}
+              initialSelectedParticipantId={perfCompParticipantId}
+            />
+          )}
 
           {participantsQ.isPending ? (
             <TableSkeleton rows={3} />
@@ -842,6 +919,11 @@ export function HrAppraisalCyclesPanel({
                   p={p}
                   allowFinalize={true}
                   onDone={() => void refresh()}
+                  onOpenPerfComp={(participantId) => {
+                    setPerfCompParticipantId(participantId);
+                    setPerfCompOpen(true);
+                    setPerfCompFocusNonce((n) => n + 1);
+                  }}
                 />
               ))}
             </div>
