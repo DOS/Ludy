@@ -22,8 +22,10 @@ import {
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
   YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   parseAccountingPartnerDirectory,
+  zAiPriceCurrency,
   zExtensionId,
   type AccountingPartnerDirectory,
+  type AiPriceCurrency,
   type ModuleId,
   type TranslationFlaggedTarget,
 } from '@ludy/kernel-contract';
@@ -449,6 +451,10 @@ const schema = z.object({
   ORG_LIMIT_AI_COST_PER_DAY: z.string().regex(/^\d{1,9}(\.\d{1,6})?$/).default('20'),
   AI_PRICE_INPUT_PER_MTOK: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
   AI_PRICE_OUTPUT_PER_MTOK: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
+  // Currency unit of AI_PRICE_INPUT_PER_MTOK, AI_PRICE_OUTPUT_PER_MTOK, AI_PRICE_AUDIO_PER_MIN, and org AI budget
+  // limits (#7351): 'VND' or 'USD'. Unset by default so self-hosted deployments run with zero extra config; falls back
+  // to BILLING_AI_CURRENCY when set, and fails fast if both are explicitly set to different values.
+  AI_PRICE_CURRENCY: optional.pipe(zAiPriceCurrency.optional()),
   // The monthly AI budget (#2382) an org with none of its own gets, in the unit of the AI_PRICE_* prices: at 100% new model
   // calls are refused while the books keep working, and an owner can raise it for their org (an R3 command with a fresh
   // second factor). Unset: no default budget, so an org has none until an owner sets one. It counts only with prices set.
@@ -1218,7 +1224,7 @@ const schema = z.object({
   BILLING_ENTITLEMENTS_SECRET: optional,
   BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: optional,
   BILLING_ENTITLEMENTS_PREVIOUS_SECRET: optional,
-  BILLING_AI_CURRENCY: optional.pipe(z.enum(['VND', 'USD']).optional()),
+  BILLING_AI_CURRENCY: optional.pipe(zAiPriceCurrency.optional()),
   BILLING_USAGE_REPORT_URL: optional,
   // Role passwords applied by `migrate` (self-host).
   LUDY_APP_DB_PASSWORD: optional,
@@ -1239,7 +1245,25 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   ADS_SANDBOX: 'true' | 'false';
   externalAgentGateway: ExternalAgentHttpConfig | null;
   accountingPartnerDirectory: AccountingPartnerDirectory;
+  // Resolved currency unit of the AI_PRICE_* table and org AI budgets (AI_PRICE_CURRENCY ?? BILLING_AI_CURRENCY ?? null, #7351).
+  aiPriceCurrency: AiPriceCurrency | null;
 };
+
+export function resolveAiPriceCurrency(values: {
+  AI_PRICE_CURRENCY?: AiPriceCurrency | undefined;
+  BILLING_AI_CURRENCY?: AiPriceCurrency | undefined;
+}): AiPriceCurrency | null {
+  if (
+    values.AI_PRICE_CURRENCY !== undefined &&
+    values.BILLING_AI_CURRENCY !== undefined &&
+    values.AI_PRICE_CURRENCY !== values.BILLING_AI_CURRENCY
+  ) {
+    throw new Error(
+      `AI_PRICE_CURRENCY (${values.AI_PRICE_CURRENCY}) and BILLING_AI_CURRENCY (${values.BILLING_AI_CURRENCY}) must match when both are set`,
+    );
+  }
+  return values.AI_PRICE_CURRENCY ?? values.BILLING_AI_CURRENCY ?? null;
+}
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
   ['CROVE_APP_DB_PASSWORD', 'LUDY_APP_DB_PASSWORD', 'local-app-password'],
@@ -1327,6 +1351,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     externalAgentGateway,
     accountingPartnerDirectory,
+    aiPriceCurrency: resolveAiPriceCurrency(raw),
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {

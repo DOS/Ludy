@@ -8,6 +8,7 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MODULE_IDS } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { COWORKERS } from '../src/i18n/brand.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
@@ -59,7 +60,7 @@ vi.mock('../src/lib/auth.ts', () => ({
   authFailure: () => ({}),
 }));
 
-const { AgentsPage, AddPositionDialog, BudgetDialog } = await import('../src/routes/agents.tsx');
+const { AgentsPage, AddPositionDialog, BudgetDialog, Budgets } = await import('../src/routes/agents.tsx');
 
 const member = { userId: 'u1', email: 'an@example.com', displayName: 'An' };
 const chart = {
@@ -356,5 +357,83 @@ describe('AgentsPage', () => {
     expect(html).not.toContain(`>${en.agents.budgetTarget}<`);
     expect(html).toContain(en.agents.hardStop);
     expect(html).toContain(`aria-label="${en.agents.setBudget}"`);
+  });
+
+  it('shows the active AI price unit in the budget dialog for VND, USD, and unset in vi and en (#7351)', () => {
+    const cases: Array<{
+      currency: 'VND' | 'USD' | null;
+      expectedUnit: { vi: string; en: string };
+      expectedHint: { vi: string; en: string };
+    }> = [
+      {
+        currency: 'VND',
+        expectedUnit: { vi: 'VND', en: 'VND' },
+        expectedHint: { vi: viMessages.agents.budgetLimitHintVnd, en: en.agents.budgetLimitHintVnd },
+      },
+      {
+        currency: 'USD',
+        expectedUnit: { vi: 'USD', en: 'USD' },
+        expectedHint: { vi: viMessages.agents.budgetLimitHintUsd, en: en.agents.budgetLimitHintUsd },
+      },
+      {
+        currency: null,
+        expectedUnit: { vi: viMessages.agents.budgetUnitDefault, en: en.agents.budgetUnitDefault },
+        expectedHint: { vi: viMessages.agents.budgetLimitHintDefault, en: en.agents.budgetLimitHintDefault },
+      },
+    ];
+
+    for (const locale of ['vi', 'en'] as const) {
+      for (const c of cases) {
+        const html = renderToStaticMarkup(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale={locale} messages={catalog(locale)}>
+              <BudgetDialog agents={chart.agents as never} currency={c.currency} onClose={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        expect(html).toContain(`data-testid="budget-limit-unit"`);
+        expect(html).toContain(`>${c.expectedUnit[locale]}<`);
+        expect(html).toContain(`(${c.expectedUnit[locale]})`);
+        expect(html).toContain(c.expectedHint[locale]);
+      }
+    }
+  });
+
+  it('shows the unit next to monthly limits and spend in the budgets list across all 3 currency modes (#7351)', () => {
+    const qc = client.current;
+    const perms = { stop: true, manage: true, budgets: true, tasks: true };
+    const cases: Array<{ currency: 'VND' | 'USD' | null; expectedUnit: { vi: string; en: string } }> = [
+      { currency: 'VND', expectedUnit: { vi: 'VND', en: 'VND' } },
+      { currency: 'USD', expectedUnit: { vi: 'USD', en: 'USD' } },
+      { currency: null, expectedUnit: { vi: viMessages.agents.budgetUnitDefault, en: en.agents.budgetUnitDefault } },
+    ];
+
+    for (const locale of ['vi', 'en'] as const) {
+      for (const c of cases) {
+        qc.clear();
+        qc.setQueryData(['agents', 'budgets'], [
+          {
+            id: 'b1',
+            scope: 'org',
+            target: '*',
+            monthlyLimit: '5000000',
+            spent: '100000',
+            warnPercent: 80,
+            hardStop: true,
+            updatedAt: '2026-12-01T00:00:00Z',
+            currency: c.currency,
+          },
+        ]);
+        const html = renderToStaticMarkup(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale={locale} messages={catalog(locale)}>
+              <Budgets agents={chart.agents as never} perms={perms} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        expect(html).toContain('data-testid="budget-row-unit"');
+        expect(html).toContain(`>${c.expectedUnit[locale]}<`);
+      }
+    }
   });
 });
