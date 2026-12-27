@@ -1030,6 +1030,7 @@ describe('the whole launch plan on the approval card (#3296)', () => {
         variants: [
           { headline: 'Ad 1', primaryText: 'Body 1', callToAction: 'shop_now', mediaFileId: '00000000-0000-4000-8000-000000000002' },
           { headline: 'Ad 2', primaryText: 'Body 2', callToAction: 'learn_more' },
+          { headline: 'Ad 3', primaryText: 'Body 3', callToAction: 'learn_more', mediaFileId: null },
         ],
       }),
       translatorFor('en'),
@@ -1037,6 +1038,7 @@ describe('the whole launch plan on the approval card (#3296)', () => {
     )!;
     expect(withMedia.ads[0]?.mediaFileId).toBe('00000000-0000-4000-8000-000000000002');
     expect(withMedia.ads[1]?.mediaFileId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(withMedia.ads[2]?.mediaFileId).toBeUndefined();
   });
 
   it('reads the same plan in Vietnamese', () => {

@@ -65,7 +65,8 @@ export interface VariantForm {
   primaryText: string;
   callToAction: AdsCallToAction;
   creativeAssetId?: string | undefined;
-  mediaFileId?: string | undefined;
+  // `null` means explicitly detached (do not inherit campaign-level mediaFileId); `undefined` means inherit.
+  mediaFileId?: string | null | undefined;
 }
 export interface LocationForm {
   country: string;
@@ -156,7 +157,7 @@ export function planToForm(plan: AdsCampaignPlanDraft, provider?: string | null)
             primaryText: v.primaryText,
             callToAction: v.callToAction,
             ...(v.creativeAssetId ? { creativeAssetId: v.creativeAssetId } : {}),
-            ...(v.mediaFileId ? { mediaFileId: v.mediaFileId } : {}),
+            ...(v.mediaFileId !== undefined ? { mediaFileId: v.mediaFileId } : {}),
           }))
         : base.variants,
   };
@@ -224,7 +225,7 @@ export function formToPlan(form: CampaignForm, provider?: string | null): AdsCam
       primaryText: v.primaryText.trim(),
       callToAction: !rules.supportsCallToAction && !rules.callsToAction.includes(v.callToAction) ? defaultCallToAction(form.objective, provider) : v.callToAction,
       ...(v.creativeAssetId ? { creativeAssetId: v.creativeAssetId } : {}),
-      ...(v.mediaFileId ? { mediaFileId: v.mediaFileId } : {}),
+      ...(v.mediaFileId !== undefined ? { mediaFileId: v.mediaFileId } : {}),
     }));
   return {
     name: form.name.trim(),

@@ -220,7 +220,8 @@ export function adsChangePlan(change: AdsChange, t: Translate, fmt: AdsPlanForma
     // plan text; a change without one (an older server, a Page no longer connected) keeps the general words.
     destination: plan.linkUrl === null ? { shown: pageName ? t('ads.change.plan.messengerPage', { name: visibleBidi(pageName) }) : t('ads.change.plan.messenger'), full: null } : clampText(plan.linkUrl),
     ads: plan.variants.map((v) => {
-      const mediaFileId = v.mediaFileId ?? plan.mediaFileId ?? undefined;
+      const resolvedMedia = v.mediaFileId === undefined ? plan.mediaFileId : v.mediaFileId;
+      const mediaFileId = resolvedMedia ?? undefined;
       return {
         headline: clampText(v.headline),
         primaryText: clampText(v.primaryText),

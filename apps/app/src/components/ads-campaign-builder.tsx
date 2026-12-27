@@ -500,7 +500,7 @@ export function CampaignBuilder({
                         variant="ghost"
                         className={TOUCH_BUTTON}
                         onClick={() => {
-                          const nextVariants = form.variants.map((v, i) => (i === index ? { ...v, creativeAssetId: undefined, mediaFileId: undefined } : v));
+                          const nextVariants = form.variants.map((v, i) => (i === index ? { ...v, creativeAssetId: undefined, mediaFileId: null } : v));
                           const keepCampaignMedia =
                             !variant.mediaFileId || variant.mediaFileId !== form.mediaFileId || nextVariants.some((v) => v.mediaFileId === form.mediaFileId);
                           set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });

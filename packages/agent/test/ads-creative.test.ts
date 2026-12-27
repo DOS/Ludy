@@ -163,6 +163,36 @@ describe('generateDeterministicCreative (AI-off fallback)', () => {
       expect(validateCreativeCopyVariants(creative.variants, BRIEF)).toEqual({ ok: true });
     }
   });
+
+  it('never leaves lone UTF-16 surrogates when truncating briefs with emoji right on headline/primaryText boundaries', () => {
+    // 66 ASCII chars + emoji puts a surrogate pair directly across the 67-unit baseSnippet cut,
+    // and repeating emoji past 500 units hits the primaryText / promptSummary cuts as well.
+    const emojiBrief = `${'a'.repeat(66)}🚀 ${'b'.repeat(420)}☕🎉`.repeat(2);
+    const creative = generateDeterministicCreative({
+      objective: 'traffic',
+      aspectRatio: '1:1',
+      brief: emojiBrief,
+      orgName: 'Cà phê Mộc ☕',
+    });
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) return true;
+          i += 1;
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+    expect(hasLoneSurrogate(creative.promptSummary)).toBe(false);
+    for (const variant of creative.variants) {
+      expect(hasLoneSurrogate(variant.headline)).toBe(false);
+      expect(hasLoneSurrogate(variant.primaryText)).toBe(false);
+    }
+  });
 });
 
 describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
@@ -234,6 +264,8 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     expect(imageRequestOptionsFor('gpt-image-1', '1.91:1')).toEqual({ size: '1536x1024', includeResponseFormat: false });
     expect(imageRequestOptionsFor('dall-e-3', '1.91:1')).toEqual({ size: '1792x1024', includeResponseFormat: true });
     expect(imageRequestOptionsFor('dall-e-3', '4:5')).toEqual({ size: '1024x1792', includeResponseFormat: true });
+    expect(imageRequestOptionsFor('dall-e-2', '1:1')).toEqual({ size: '1024x1024', includeResponseFormat: true });
+    expect(imageRequestOptionsFor('dall-e-2', '9:16')).toBeNull();
     expect(imageRequestOptionsFor('flux-schnell', '4:5')).toEqual({ size: '1024x1280', includeResponseFormat: true });
 
     const landscapePng = renderTemplateBannerPng('1.91:1', 'traffic', 'ratio-mismatch');
@@ -307,6 +339,43 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
       const imgRecord = recorded.find((r) => r.feature === 'ads.creative_image');
       expect(imgRecord?.usage, tc.label).toEqual({ inputTokens: 0, outputTokens: 0, imageCount: 1 });
     }
+  });
+
+  it('falls back to template banner without billing ads.creative_image when image model does not support the requested aspect ratio', async () => {
+    const recorded: string[] = [];
+    let imageFetchCalled = false;
+    const meter: AiMeter = {
+      admit: async () => undefined,
+      record: async (call) => {
+        recorded.push(call.feature);
+      },
+      release: async () => undefined,
+    };
+    const writer = new AdsCreativeWriter({
+      baseURL: 'https://ai.example.test/v1',
+      apiKey: 'test-key',
+      model: 'gpt-test',
+      imageModel: 'dall-e-2',
+      copyGenerator: async () => ({
+        output: {
+          promptSummary: 'Tóm tắt cà phê Mộc',
+          visualPrompt: 'Coffee cup on table',
+          variants: [{ headline: 'Cà phê Mộc', primaryText: 'Cà phê rang mộc Đà Lạt cho khách văn phòng.', callToAction: 'learn_more' }],
+        },
+        usage: { inputTokens: 80, outputTokens: 50 },
+      }),
+      fetchImpl: async () => {
+        imageFetchCalled = true;
+        return new Response('{}', { status: 200 });
+      },
+    });
+
+    const res = await withAiScope({ orgId: 'org-1', meter }, () =>
+      writer.generate({ objective: 'traffic', aspectRatio: '9:16', brief: BRIEF }),
+    );
+    expect(res.kind).toBe('creative');
+    expect(imageFetchCalled).toBe(false);
+    expect(recorded).toEqual(['ads.creative_copy']);
   });
 
   it('rejects tainted SVG bytes returned by an image provider', async () => {

@@ -157,6 +157,20 @@ describe('AdsCreativeStudio', () => {
     const roundTrip = planToForm(plan, 'sandbox_ads');
     expect(roundTrip.variants[0]).toMatchObject({ creativeAssetId: ASSET_ID, mediaFileId: FILE_ID });
 
+    // Detaching one of three variants explicitly sets mediaFileId: null so it does not inherit plan.mediaFileId at launch.
+    const detachedForm = {
+      ...roundTrip,
+      variants: roundTrip.variants.map((v, i) => (i === 0 ? { ...v, creativeAssetId: undefined, mediaFileId: null } : v)),
+    };
+    const detachedPlan = formToPlan(detachedForm, 'sandbox_ads');
+    expect(detachedPlan.mediaFileId).toBe(FILE_ID);
+    expect(detachedPlan.variants?.[0]?.mediaFileId).toBeNull();
+    expect(detachedPlan.variants?.[0]?.creativeAssetId).toBeUndefined();
+    expect(detachedPlan.variants?.[1]?.mediaFileId).toBe(FILE_ID);
+    const detachedRoundTrip = planToForm(detachedPlan, 'sandbox_ads');
+    expect(detachedRoundTrip.variants[0]?.mediaFileId).toBeNull();
+    expect(detachedRoundTrip.variants[1]?.mediaFileId).toBe(FILE_ID);
+
     // Text-only platforms (e.g. Google Ads) receive copy variants only without unsupported media IDs.
     const googleForm = formFromCreative(sampleAssets[0]!, 0, 'traffic', 'google_ads');
     expect(googleForm.mediaFileId).toBe('');

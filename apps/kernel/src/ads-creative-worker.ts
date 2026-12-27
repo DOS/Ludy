@@ -27,6 +27,13 @@ import { photoType, storePhoto } from './image-ingest.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'ads' };
 
+function safeErrorTag(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const code = 'code' in error && typeof error.code === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(error.code) ? `:${error.code}` : '';
+  const name = /^[A-Za-z0-9_.-]{1,40}$/.test(error.name) ? error.name : 'Error';
+  return `${name}${code}`;
+}
+
 export type AdsCreativeJob = { orgId: string; requestId: string };
 
 export interface AdsCreativeWorkerDeps {
@@ -83,6 +90,9 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
         : await writer.generate(request);
     } catch (error) {
       budgetSpent = error instanceof AiBudgetExhaustedError;
+      if (!budgetSpent) {
+        console.error('[ads-creative] generation failed', { requestId: job.requestId, error: safeErrorTag(error) });
+      }
     } finally {
       ticket?.release();
     }
@@ -151,7 +161,8 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       return await persistOnce();
-    } catch {
+    } catch (error) {
+      console.error('[ads-creative] persist failed', { requestId: job.requestId, attempt: attempt + 1, error: safeErrorTag(error) });
       if (attempt === 1) {
         try {
           await none('STORAGE_ERROR');

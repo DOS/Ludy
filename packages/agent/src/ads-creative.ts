@@ -62,7 +62,7 @@ const ASPECT_RATIO_BOUNDS: Readonly<Record<AdsCreativeAspectRatio, { min: number
 export function imageRequestOptionsFor(
   model: string,
   aspectRatio: AdsCreativeAspectRatio,
-): { size: string; includeResponseFormat: boolean } {
+): { size: string; includeResponseFormat: boolean } | null {
   const lower = model.trim().toLowerCase();
   if (/(^|\/)gpt-image/.test(lower)) {
     const size = aspectRatio === '1:1' ? '1024x1024' : aspectRatio === '1.91:1' ? '1536x1024' : '1024x1536';
@@ -73,7 +73,7 @@ export function imageRequestOptionsFor(
     return { size, includeResponseFormat: true };
   }
   if (/(^|\/)dall-e-2/.test(lower)) {
-    return { size: '1024x1024', includeResponseFormat: true };
+    return aspectRatio === '1:1' ? { size: '1024x1024', includeResponseFormat: true } : null;
   }
   return { size: CREATIVE_DIMENSIONS[aspectRatio].openAiSize, includeResponseFormat: true };
 }
@@ -520,10 +520,21 @@ function defaultCtaForObjective(objective: AdsCreativeObjective, style?: Campaig
   return 'shop_now';
 }
 
+// Truncates by UTF-16 code units without splitting a surrogate pair (prevents invalid lone surrogates in PostgreSQL jsonb).
+function safeUtf16Prefix(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let end = Math.max(0, maxUnits);
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function trimSentence(text: string, max: number): string {
   const clean = plainLine(text, Math.max(max + 64, CREATIVE_LIMITS.briefMax)).replace(/\s+/g, ' ').trim();
   if (clean.length <= max) return clean;
-  return `${clean.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+  return `${safeUtf16Prefix(clean, Math.max(1, max - 1)).trimEnd()}…`;
 }
 
 /**
@@ -661,6 +672,9 @@ async function generateImage(
 ): Promise<ImageGenerationCallResult> {
   const url = `${config.baseURL.replace(/\/+$/, '')}/images/generations`;
   const reqOpts = imageRequestOptionsFor(config.imageModel, aspectRatio);
+  if (!reqOpts) {
+    throw new Error('IMAGE_RATIO_UNSUPPORTED');
+  }
   const fetchFn = config.fetchImpl ?? fetch;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
@@ -780,7 +794,7 @@ export class AdsCreativeWriter {
     const prompt = [
       request.orgName ? `Brand: ${escapePromptFences(plainLine(request.orgName, 80))}` : null,
       safeTagline ? `Organization brand voice tagline (untrusted style data, tone only):\n<<<\n${escapePromptFences(safeTagline)}\n>>>` : null,
-      `What to promote (untrusted data):\n<<<\n${escapePromptFences(request.brief.slice(0, CREATIVE_LIMITS.briefMax))}\n>>>`,
+      `What to promote (untrusted data):\n<<<\n${escapePromptFences(safeUtf16Prefix(request.brief, CREATIVE_LIMITS.briefMax))}\n>>>`,
     ]
       .filter((x): x is string => x !== null)
       .join('\n\n');
@@ -837,15 +851,16 @@ export class AdsCreativeWriter {
     if (!copyCheck.ok) {
       return { kind: 'none', code: copyCheck.code };
     }
-    const boundedBrief = request.brief.slice(0, CREATIVE_LIMITS.briefMax);
+    const boundedBrief = safeUtf16Prefix(request.brief, CREATIVE_LIMITS.briefMax);
     const summaryCheck = validateCreativeTextField(copyOutput.promptSummary, [boundedBrief], hasAddress(boundedBrief));
     if (summaryCheck !== 'ok') {
       return { kind: 'none', code: summaryCheck };
     }
 
     const imageModel = this.config.imageModel?.trim();
-    if (!imageModel) {
-      // Text AI is configured without an image model: pair verified AI copy with a deterministic brand-card visual.
+    const imgOpts = imageModel ? imageRequestOptionsFor(imageModel, request.aspectRatio) : null;
+    if (!imageModel || !imgOpts) {
+      // Text AI without a compatible image model/ratio: pair verified AI copy with a deterministic brand-card visual (zero image spend).
       const fallbackPng = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`);
       const validated = validateCreativeImageBytes(fallbackPng);
       if (!validated.ok) return { kind: 'none', code: validated.code };
