@@ -4,7 +4,7 @@
 // the plan on the server against the dates, the spend caps and the switches of running ads, and the list says what is still to fix; the largest amount the
 // plan can spend is one sentence under the form, the same one the approver signs. Owners and admins ask for approval; until it is approved nothing is sent to an ad platform (an approved plan is launched paused and switched on from its first day, #3639).
 // The form is the person's own until they save: a draft someone else saved meanwhile never replaces their edits (the save is refused as stale instead).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
@@ -13,9 +13,12 @@ import {
   ADS_GENDERS,
   ADS_PLAN_LIMITS,
   adProviderCampaignRules,
+  adProviderRequiresFacebookPage,
+  isSafeAdsHttpsUrl,
   type AdAccountView,
   type AdsCampaignDraftView,
   type AdsCampaignPlanDraft,
+  type AdsCapView,
   type AdsLaunchView,
   type AdsObjective,
 } from '@ludy/kernel-contract';
@@ -30,8 +33,10 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import type { Translate } from '../i18n/runtime.ts';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { adProviderName, isSandboxProvider, keyFor, type KeyHolder } from '../lib/ads.ts';
+import { visibleBidi } from '../lib/ads-change.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { tidyMoneyInput } from '../lib/money-input.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import {
@@ -65,9 +70,11 @@ import {
 } from '../lib/ads-campaigns.ts';
 import { toast } from '../lib/toast.ts';
 import { ManageSection } from './ads-manage.tsx';
+import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
-import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
+import { StepUpDialog } from './two-factor.tsx';
+import { CardSkeleton, ErrorText, Field, focusFirstInvalid } from './ui.tsx';
 
 const H2 = 'text-base font-semibold text-foreground';
 const H3 = 'text-sm font-medium text-foreground';
@@ -128,9 +135,48 @@ function Labelled({ text, ai }: { text: string; ai: boolean }) {
 
 const counterClass = (counter: TextCounterSpec): string => (counter.over ? (counter.hard ? 'font-medium text-destructive' : 'text-warning') : '');
 
+export const ADS_BUNDLE_MAX_ACCOUNTS = 10;
+
+// Validate the form against the union of selected accounts' rules so multi-platform bundles never skip link checks
+// (e.g. Meta Messenger primary + Google/TikTok) or validate against the wrong provider when primary is deselected.
+export function multiAccountFormProblems(
+  form: CampaignForm,
+  selectedAccounts: readonly Pick<AdAccountView, 'provider'>[],
+): ReturnType<typeof formProblems> {
+  const primaryProvider = selectedAccounts[0]?.provider;
+  const out = formProblems(form, primaryProvider);
+  if (selectedAccounts.length > 1) {
+    const anyRequiresLinkAlways = selectedAccounts.some((a) => adProviderCampaignRules(a.provider).requiresLinkUrlAlways);
+    if ((anyRequiresLinkAlways || form.objective !== 'messenger') && form.linkUrl.trim() !== '' && !isSafeAdsHttpsUrl(form.linkUrl)) {
+      out.linkUrl = 'linkFormat';
+    }
+  }
+  return out;
+}
+
+// Build the bundle plan preserving the union of fields needed across selected accounts (Facebook Page if any account
+// requires it, destination link if any account requires it); the server's `adaptPlanForProvider` strips what each
+// individual platform does not use.
+export function buildCampaignBundlePlan(
+  form: CampaignForm,
+  selectedAccounts: readonly Pick<AdAccountView, 'provider'>[],
+): AdsCampaignPlanDraft {
+  const primaryProvider = selectedAccounts[0]?.provider;
+  const base = formToPlan(form, primaryProvider);
+  if (selectedAccounts.length <= 1) return base;
+  const anyRequiresFacebookPage = selectedAccounts.some((a) => adProviderRequiresFacebookPage(a.provider));
+  const anyRequiresLinkUrlAlways = selectedAccounts.some((a) => adProviderCampaignRules(a.provider).requiresLinkUrlAlways);
+  return {
+    ...base,
+    linkUrl: (!anyRequiresLinkUrlAlways && form.objective === 'messenger') || form.linkUrl.trim() === '' ? null : form.linkUrl.trim(),
+    pageConnectionId: !anyRequiresFacebookPage || form.pageConnectionId === '' ? null : form.pageConnectionId,
+  };
+}
+
 export function CampaignBuilder({
   slug,
   account,
+  accounts,
   draft,
   seed,
   canManage,
@@ -141,6 +187,8 @@ export function CampaignBuilder({
 }: {
   slug: string;
   account: AdAccountView;
+  // Connected ad accounts available for multi-platform bundle creation (Wave K3, #13208).
+  accounts?: readonly AdAccountView[] | undefined;
   draft: AdsCampaignDraftView | null;
   // The form of a new draft that starts from a post; a draft that exists starts from its own plan.
   seed: CampaignForm | null;
@@ -154,11 +202,26 @@ export function CampaignBuilder({
   const root = useTranslations();
   const f = useFormat();
   const headingId = useId();
-  const rules = adProviderCampaignRules(account.provider);
+  const availableAccounts = accounts && accounts.length > 1 ? accounts : [];
+  const sameCurrencyAsPrimary = (item: Pick<AdAccountView, 'currency'>): boolean =>
+    account.currency === null ? item.currency === null : item.currency === account.currency;
+  const hasDifferentCurrencyAccount = availableAccounts.some((item) => !sameCurrencyAsPrimary(item));
+  const [selectedAccountIds, setSelectedAccountIds] = useState<readonly string[]>(() => [account.id]);
+  const activeSelectedIds = draft
+    ? [draft.adAccountId]
+    : selectedAccountIds.filter((id) => availableAccounts.some((a) => a.id === id && sameCurrencyAsPrimary(a)));
+  const targetAccountIds = draft ? [draft.adAccountId] : activeSelectedIds.length > 0 ? activeSelectedIds : [account.id];
+  const selectedAccounts = availableAccounts.length > 0 ? availableAccounts.filter((a) => targetAccountIds.includes(a.id)) : [account];
+  const effectiveProvider = !draft && selectedAccounts.length === 1 ? (selectedAccounts[0]?.provider ?? account.provider) : account.provider;
+  const rules = adProviderCampaignRules(effectiveProvider);
+  const anyRequiresFacebookPage = selectedAccounts.some((a) => adProviderRequiresFacebookPage(a.provider));
+  const anyRequiresLinkUrlAlways = selectedAccounts.some((a) => adProviderCampaignRules(a.provider).requiresLinkUrlAlways);
+  const isMultiAccount = !draft && targetAccountIds.length > 1;
   const [form, setForm] = useState<CampaignForm>(() => (draft ? planToForm(draft.plan, account.provider) : (seed ?? emptyForm(undefined, account.provider))));
   const [loaded, setLoaded] = useState<Loaded | null>(() => (draft ? loadedOf(draft) : null));
   const [attempted, setAttempted] = useState(false);
   const saveAttempt = useRef<KeyHolder | null>(null);
+  const bundleAttempt = useRef<KeyHolder | null>(null);
   const submitAttempt = useRef<KeyHolder | null>(null);
   const discardAttempt = useRef<KeyHolder | null>(null);
   const set = (patch: Partial<CampaignForm>) => setForm((current) => ({ ...current, ...patch }));
@@ -170,7 +233,7 @@ export function CampaignBuilder({
   // The draft moved on since the form was loaded (someone saved it, or this save was read back): a form with no edits of its own follows it at once,
   // a form with edits keeps them and says so.
   const moved = draft !== null && loaded !== null && draft.revision !== loaded.revision;
-  const dirty = loaded === null || isDirty(form, loaded.plan, account.provider);
+  const dirty = loaded === null || isDirty(form, loaded.plan, effectiveProvider);
   useEffect(() => {
     if (draft && loaded && draft.revision !== loaded.revision && !isDirty(form, loaded.plan, account.provider)) {
       setForm(planToForm(draft.plan, account.provider));
@@ -179,7 +242,7 @@ export function CampaignBuilder({
   }, [draft, loaded, form, account.provider]);
   const drafted: readonly AiField[] = loaded ? draftedFields(form, loaded, account.provider) : [];
   const ai = (field: AiField) => drafted.includes(field);
-  const problems = attempted ? formProblems(form, account.provider) : {};
+  const problems = attempted ? multiAccountFormProblems(form, selectedAccounts) : {};
   const badLocation = problems.locations ? badLocationIndex(form) : -1;
   const spend = maxSpendOf(form);
 
@@ -194,6 +257,24 @@ export function CampaignBuilder({
         await refreshCampaigns();
         toast(t('campaigns.saved'));
         onSaved(saved);
+      },
+    }),
+  );
+  const saveBundle = useMutation(
+    orpc.ads.saveCampaignBundle.mutationOptions({
+      onSuccess: async (saved) => {
+        bundleAttempt.current = null;
+        for (const item of saved.drafts) {
+          queryClient.setQueryData(orpc.ads.campaignDraft.queryOptions({ input: { draftId: item.id } }).queryKey, item);
+        }
+        const primary = saved.drafts.find((d) => d.adAccountId === account.id) ?? saved.drafts[0];
+        await refreshCampaigns();
+        toast(t('campaigns.bundleSaved', { count: String(saved.drafts.length) }));
+        if (primary) {
+          setForm(planToForm(primary.plan, account.provider));
+          setLoaded(loadedOf(primary));
+          onSaved(primary);
+        }
       },
     }),
   );
@@ -219,18 +300,42 @@ export function CampaignBuilder({
 
   const onSave = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (event.target !== event.currentTarget || frozen) return;
     const target = event.currentTarget;
     flushSync(() => setAttempted(true));
     // A field marked invalid (a format problem of this form, or a half-typed date) holds the save back and takes the focus.
-    if (Object.keys(formProblems(form, account.provider)).length > 0 || target.querySelector('[aria-invalid="true"]')) {
+    if (Object.keys(multiAccountFormProblems(form, selectedAccounts)).length > 0 || target.querySelector('[aria-invalid="true"]')) {
       focusFirstInvalid(target);
       return;
     }
+    if (isMultiAccount) {
+      const bundleInput = { adAccountIds: [...targetAccountIds], plan: buildCampaignBundlePlan(form, selectedAccounts) };
+      bundleAttempt.current = keyFor(bundleAttempt.current, JSON.stringify(bundleInput));
+      saveBundle.mutate({ ...bundleInput, idempotencyKey: bundleAttempt.current.key });
+      return;
+    }
     // An edit names the draft's own account, never the one the screen happens to show.
-    const input = { ...(draft && loaded ? { draftId: draft.id, expectedRevision: loaded.revision } : {}), adAccountId: draft?.adAccountId ?? account.id, plan: formToPlan(form, account.provider) };
+    const singleAccountId = draft?.adAccountId ?? targetAccountIds[0] ?? account.id;
+    const input = {
+      ...(draft && loaded ? { draftId: draft.id, expectedRevision: loaded.revision } : {}),
+      adAccountId: singleAccountId,
+      plan: formToPlan(form, effectiveProvider),
+    };
     // A retry of the same form after a lost answer is the same request; a changed form is another.
     saveAttempt.current = keyFor(saveAttempt.current, JSON.stringify(input));
     save.mutate({ ...input, idempotencyKey: saveAttempt.current.key });
+  };
+
+  const toggleAccount = (accountId: string) => {
+    const candidate = availableAccounts.find((item) => item.id === accountId);
+    if (!candidate || !sameCurrencyAsPrimary(candidate)) return;
+    setSelectedAccountIds((current) => {
+      if (current.includes(accountId)) {
+        return current.length > 1 ? current.filter((id) => id !== accountId) : current;
+      }
+      if (current.length >= ADS_BUNDLE_MAX_ACCOUNTS) return current;
+      return [...current, accountId];
+    });
   };
 
   const onSubmit = () => {
@@ -278,30 +383,41 @@ export function CampaignBuilder({
   );
 
   return (
-    <form className="space-y-5" onSubmit={onSave} aria-labelledby={inSheet ? undefined : headingId} aria-label={inSheet ? (draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')) : undefined} data-testid="campaign-builder">
+    <div className="space-y-5" data-testid="campaign-builder">
       {!inSheet && (
         <div className="flex flex-wrap items-center gap-2">
           <h2 id={headingId} className={H2}>
             {draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')}
           </h2>
-          {!isSandboxProvider(account.provider) && (
+          {!isSandboxProvider(effectiveProvider) && (
             <Badge variant="outline" data-testid="campaign-platform-badge">
-              {adProviderName(account.provider)}
+              {adProviderName(effectiveProvider)}
             </Badge>
           )}
           {draft && <Badge variant={approved ? 'success' : 'outline'}>{approved ? t('campaigns.status.approved') : t('campaigns.status.draft')}</Badge>}
           {draft?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
         </div>
       )}
-      {waiting && draft && (
-        <Alert role="status">
-          <span>{t('campaigns.waiting')} </span>
-          <Link to="/$slug/inbox/$id" params={{ slug, id: draft.pendingProposalId ?? '' }} className="text-link hover:underline">
-            {t('campaigns.openInbox')}
-          </Link>
-        </Alert>
+      {waiting && draft && draft.pendingProposalId && (
+        <div className="space-y-3">
+          <Alert role="status">
+            <span>{t('campaigns.waiting')} </span>
+            <Link to="/$slug/inbox/$id" params={{ slug, id: draft.pendingProposalId }} className="text-link hover:underline">
+              {t('campaigns.openInbox')}
+            </Link>
+          </Alert>
+          {canManage && (
+            <InlineCampaignApproval
+              slug={slug}
+              proposalId={draft.pendingProposalId}
+              fallbackTitle={draft.plan.name}
+              adAccountId={draft.adAccountId}
+            />
+          )}
+        </div>
       )}
       {approved && draft && <LaunchNote draft={draft} canManage={canManage} slug={slug} />}
+      <form className="space-y-5" onSubmit={onSave} aria-labelledby={inSheet ? undefined : headingId} aria-label={inSheet ? (draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')) : undefined}>
       {draft?.origin === 'ai' && !frozen && <p className="text-sm text-muted-foreground">{t('campaigns.draftedHint')}</p>}
       {moved && dirty && !frozen && draft && (
         <Alert role="status" data-testid="campaign-moved">
@@ -320,7 +436,55 @@ export function CampaignBuilder({
         </Alert>
       )}
 
-      <fieldset disabled={frozen || save.isPending} className="m-0 min-w-0 space-y-6 border-0 p-0">
+      <fieldset disabled={frozen || save.isPending || saveBundle.isPending} className="m-0 min-w-0 space-y-6 border-0 p-0">
+        {!draft && availableAccounts.length > 1 &&
+          section(
+            t('campaigns.multiPlatformTitle'),
+            <div className="space-y-2" data-testid="campaign-multi-platform">
+              <p className="text-xs text-muted-foreground">{t('campaigns.multiPlatformHint')}</p>
+              <div className="flex flex-wrap gap-2" role="group" aria-label={t('campaigns.multiPlatformTitle')}>
+                {availableAccounts.map((item) => {
+                  const selected = targetAccountIds.includes(item.id);
+                  const onlyOne = selected && targetAccountIds.length === 1;
+                  const sameCurrency = sameCurrencyAsPrimary(item);
+                  const atMax = !selected && targetAccountIds.length >= ADS_BUNDLE_MAX_ACCOUNTS;
+                  return (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      variant={selected ? 'default' : 'outline'}
+                      className={TOUCH_BUTTON}
+                      aria-pressed={selected}
+                      disabled={onlyOne || (!selected && (!sameCurrency || atMax))}
+                      data-testid={`campaign-account-toggle-${item.id}`}
+                      onClick={() => toggleAccount(item.id)}
+                    >
+                      <span>{item.name}</span>
+                      {!isSandboxProvider(item.provider) && (
+                        <Badge variant={selected ? 'secondary' : 'outline'}>{adProviderName(item.provider)}</Badge>
+                      )}
+                      {!sameCurrency && item.currency && <Badge variant="outline">{item.currency}</Badge>}
+                    </Button>
+                  );
+                })}
+              </div>
+              {hasDifferentCurrencyAccount && (
+                <p className="text-xs text-subtle-foreground" data-testid="campaign-multi-platform-currency-note">
+                  {t('campaigns.multiPlatformDifferentCurrency')}
+                </p>
+              )}
+              {targetAccountIds.length >= ADS_BUNDLE_MAX_ACCOUNTS && (
+                <p className="text-xs text-subtle-foreground" data-testid="campaign-multi-platform-max-note">
+                  {t('campaigns.multiPlatformMaxReached', { max: String(ADS_BUNDLE_MAX_ACCOUNTS) })}
+                </p>
+              )}
+            </div>,
+          )}
+        {draft?.bundleId && (
+          <p className="text-xs text-muted-foreground" data-testid="campaign-bundle-badge">
+            {t('campaigns.bundleLinked')}
+          </p>
+        )}
         {section(
           t('campaigns.sectionBasics'),
           <div className="flex flex-wrap items-start gap-3">
@@ -427,7 +591,7 @@ export function CampaignBuilder({
         )}
 
         {/* Meta and sandbox ads run as a Facebook Page; Google Ads, TikTok Ads and X Ads launch directly to linkUrl without a Page. */}
-        {rules.requiresFacebookPage &&
+        {anyRequiresFacebookPage &&
           section(
             t('campaigns.sectionPage'),
             <Field label={t('campaigns.page')} hint={t('campaigns.pageHint')} error={pageError} className="max-w-sm">
@@ -444,13 +608,13 @@ export function CampaignBuilder({
             </Field>,
           )}
 
-        {(rules.requiresLinkUrlAlways || form.objective !== 'messenger') &&
+        {(anyRequiresLinkUrlAlways || form.objective !== 'messenger') &&
           section(
             t('campaigns.sectionLink'),
             // Not a url field: the browser's own check would refuse a link with its own words, and this form words its problems itself.
             <Field
               label={<Labelled text={t('campaigns.link')} ai={ai('linkUrl')} />}
-              hint={rules.requiresLinkUrlAlways ? t('campaigns.linkHintRequired') : undefined}
+              hint={anyRequiresLinkUrlAlways ? t('campaigns.linkHintRequired') : undefined}
               error={problems.linkUrl ? problemText(problems.linkUrl, root) : undefined}
               className="max-w-xl"
             >
@@ -577,8 +741,8 @@ export function CampaignBuilder({
       {!frozen && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Button loading={save.isPending} type="submit" size="lg" className={TOUCH_BUTTON}>
-              {t('campaigns.save')}
+            <Button loading={save.isPending || saveBundle.isPending} type="submit" size="lg" className={TOUCH_BUTTON}>
+              {isMultiAccount ? t('campaigns.saveBundle', { count: String(targetAccountIds.length) }) : t('campaigns.save')}
             </Button>
             {canManage && (
               <Button type="button" size="lg" variant="outline" className={TOUCH_BUTTON} loading={submit.isPending} disabled={!canSubmit} onClick={onSubmit}>
@@ -605,9 +769,173 @@ export function CampaignBuilder({
         </div>
       )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+      {saveBundle.error && <ErrorText>{errorMessage(saveBundle.error)}</ErrorText>}
       {submit.error && <ErrorText>{errorMessage(submit.error)}</ErrorText>}
       {discard.error && <ErrorText>{errorMessage(discard.error)}</ErrorText>}
-    </form>
+      </form>
+    </div>
+  );
+}
+
+function relevantCampaignCaps(caps: readonly AdsCapView[], adAccountId: string): AdsCapView[] {
+  return caps.filter((c) => c.scope === 'org' || (c.scope === 'account' && c.adAccountId === adAccountId));
+}
+
+// 1-tap inline approval inside the Campaign Builder (Wave K3, #13208), reusing the proven BoostPanel (#8207) pattern:
+// AdsProposalCard + org/account spend caps + StepUpDialog -> kernel.proposal.approve. Nothing is auto-approved.
+function InlineCampaignApproval({
+  slug,
+  proposalId,
+  fallbackTitle,
+  adAccountId,
+}: {
+  slug: string;
+  proposalId: string;
+  fallbackTitle: string;
+  adAccountId: string;
+}) {
+  const t = useTranslations('ads');
+  const tInbox = useTranslations('inboxDetail');
+  const coworkerNames = useCoworkerNames();
+  const f = useFormat();
+  const [approvedInline, setApprovedInline] = useState(false);
+  const approveAttempt = useRef<KeyHolder | null>(null);
+  const approveRef = useRef<HTMLButtonElement>(null);
+
+  const detail = useQuery(orpc.inbox.get.queryOptions({ input: { id: proposalId } }));
+  const adsView = useQuery(orpc.ads.proposal.queryOptions({ input: { id: proposalId } }));
+  const writeState = useQuery(orpc.ads.writeState.queryOptions());
+
+  const item = detail.data ?? null;
+  const adsLaunch = adsView.data?.change?.change === 'campaign_launch' ? adsView.data.change : null;
+  const adsHeldOnly = adsLaunch !== null && adsView.data?.canLaunch === false;
+  const pending = item?.status === 'pending' && !approvedInline;
+  const eligible = pending && item.canApprove;
+
+  const approve = useMutation(
+    orpc.inbox.approve.mutationOptions({
+      onError: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.inbox.get.key() });
+      },
+      onSuccess: async () => {
+        approveAttempt.current = null;
+        setApprovedInline(true);
+        await Promise.all([
+          refreshCampaigns(),
+          queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+          queryClient.invalidateQueries({ queryKey: orpc.inbox.get.key() }),
+        ]);
+        toast(
+          adsLaunch
+            ? tInbox(adsHeldOnly ? 'approvedCampaignHeldToast' : 'approvedCampaignToast', {
+                name: visibleBidi(adsLaunch.plan.name),
+                amount: f.money(adsLaunch.amount, adsLaunch.currency),
+                from: f.date(adsLaunch.plan.startOn),
+              })
+            : tInbox('approvedAdsToast'),
+          'success',
+        );
+      },
+    }),
+  );
+
+  const stepUp = isStepUpRequired(approve.error);
+  const askedStepUp = useRef(false);
+  useEffect(() => {
+    if (stepUp) askedStepUp.current = true;
+    else if (!approve.isPending && askedStepUp.current) {
+      askedStepUp.current = false;
+      approveRef.current?.focus();
+    }
+  }, [stepUp, approve.isPending]);
+
+  const submitApproval = () => {
+    if (!item || !item.canApprove || item.status !== 'pending' || !adsLaunch) return;
+    approveAttempt.current = keyFor(approveAttempt.current, `${proposalId}:${item.revision}`);
+    approve.mutate({ id: proposalId, revision: item.revision, idempotencyKey: approveAttempt.current.key });
+  };
+  const retryApproval = () => {
+    if (approve.variables) approve.mutate(approve.variables);
+  };
+
+  if (detail.isLoading) return <CardSkeleton />;
+  if (detail.error) return <ErrorText>{errorMessage(detail.error)}</ErrorText>;
+
+  const caps = writeState.data ? relevantCampaignCaps(writeState.data.caps, adsLaunch?.adAccountId ?? adAccountId) : [];
+  const approveReady = eligible && adsLaunch !== null && !approve.isPending;
+  const isApproved = approvedInline || item?.status === 'executed';
+  const approveLabel = adsLaunch
+    ? t(adsHeldOnly ? 'boost.approveSpendHeldOnly' : 'boost.approveSpend', { amount: f.money(adsLaunch.amount, adsLaunch.currency) })
+    : tInbox('approveAds');
+
+  return (
+    <>
+      <section aria-label={t('campaigns.inlineApproveRegion')} className="space-y-3" data-testid="campaign-inline-approval">
+        {(item?.requestedByAgent || item?.requestedByMcp) && (
+          <div className="flex flex-wrap items-center gap-2" data-testid="campaign-inline-provenance">
+            {item.requestedByAgent && <Badge variant="proposal">{tInbox('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
+            {item.requestedByMcp && (
+              <Badge variant="proposal">
+                {item.requestedByMcp.coworker
+                  ? tInbox('mcpCoworkerProposed', { name: coworkerNames[item.requestedByMcp.coworker] })
+                  : tInbox('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}
+              </Badge>
+            )}
+          </div>
+        )}
+        {pending && item && !item.canApprove && item.approveReason === 'four_eyes' && (
+          <Alert role="status" data-testid="campaign-inline-four-eyes">
+            {tInbox('adsFourEyes')}
+          </Alert>
+        )}
+        <AdsProposalCard id={proposalId} title={item?.title ?? fallbackTitle} slug={slug} />
+        {writeState.data && (
+          <Card className="block space-y-1.5 p-3" data-testid="campaign-spend-caps">
+            <p className="text-xs font-medium text-muted-foreground">{t('boost.spendCapTitle')}</p>
+            {caps.length === 0 ? (
+              <p className="text-xs text-subtle-foreground">{t('boost.spendCapNone')}</p>
+            ) : (
+              <ul className="space-y-1 text-xs text-foreground">
+                {caps.map((cap) => {
+                  const period = cap.period === 'daily' ? t('write.capDaily') : t('write.capMonthly');
+                  const amount = f.money(cap.amount, cap.currency);
+                  return (
+                    <li key={`${cap.scope}:${cap.adAccountId ?? 'org'}:${cap.period}`}>
+                      {cap.scope === 'org' ? t('boost.spendCapOrg', { period, amount }) : t('boost.spendCapAccount', { period, amount })}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+        )}
+        {eligible && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              ref={approveRef}
+              type="button"
+              size="lg"
+              className={TOUCH_BUTTON}
+              loading={approve.isPending}
+              disabled={!approveReady}
+              onClick={submitApproval}
+              data-testid="campaign-inline-approve"
+            >
+              {approve.isPending ? t('boost.approving') : approveLabel}
+            </Button>
+          </div>
+        )}
+        {isApproved && <Badge variant="success">{tInbox('status.approved')}</Badge>}
+        {approve.error && !stepUp && <ErrorText>{errorMessage(approve.error)}</ErrorText>}
+      </section>
+      <StepUpDialog
+        open={stepUp}
+        action={tInbox('stepUpApproveAds')}
+        onVerified={retryApproval}
+        onCancel={() => approve.reset()}
+        returnFocus={() => approveRef.current}
+      />
+    </>
   );
 }
 

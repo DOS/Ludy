@@ -25,7 +25,7 @@ import { coworkerNames } from './coworker-names.ts';
 import { uploaderEntity } from './extraction.ts';
 import { APPROVAL_WAITING, MCP_ENGAGE_READS_NOTICE, notifyMembers } from './notifications.ts';
 import { approversNow } from './proposal-reminders.ts';
-import { PROPOSAL_PREPARERS } from './proposal-resubmit.ts';
+import { PROPOSAL_PREPARERS, zPreparedProposal, type RequestableCommand } from './proposal-resubmit.ts';
 import { resolvePartyReferralCounts, ZERO_REFERRAL_COUNTS } from './referral-counts.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
 import { mcpConversationQueries } from './mcp-conversations.ts';
@@ -503,7 +503,11 @@ export const mcpMemberGrantsGet = defineQuery({
 const PROPOSAL_PAYLOAD_MAX_BYTES = 64 * 1024;
 export const mcpPropose = defineCommand({
   name: MCP_PROPOSE_COMMAND,
-  input: z.strictObject({ command: z.string().min(1).max(200), payload: z.record(z.string(), z.unknown()) }),
+  input: z.strictObject({
+    command: z.string().min(1).max(200),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    prepareInput: z.record(z.string(), z.unknown()).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: GRANTORS,
@@ -514,65 +518,103 @@ export const mcpPropose = defineCommand({
     const info = ctx.command(input.command);
     // The command must be reachable by a grant as a proposal under a scope this grant holds (the runtime checked the scope against the command's own declaration; this checks it is that command), run
     // through a proposal, and have an approval policy that names an approver. R3 without one is refused (the database refuses the same row).
-    // A command that has a preparer (the deterministic step that builds the payload the approver signs from the books: payees, amounts, checks) is not proposable by a client's raw payload: the call would skip it
-    // (review of slice d, B2). Such a command reaches MCP only through its preparer, in a later slice that builds that path; every other command is listed by a migration (ludy_kernel.mcp_proposal_command) first.
-    // The purchase invoice's payload is the extraction's (its checks, its lines), so it is no client's either.
-    if (Object.hasOwn(PROPOSAL_PREPARERS, input.command) || input.command === 'finance.purchase.record') throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
-    if (!info || info.mcp?.mode !== 'proposal' || info.access !== 'proposal' || !mcp.scopes.includes(info.mcp.scope) || !hasApprovalPolicy(input.command)) {
-      throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
-    }
-    if (Buffer.byteLength(JSON.stringify(input.payload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
-    if (input.command === 'kernel.zalo.broadcast_send_approved') {
-      const broadcastId = typeof input.payload.broadcastId === 'string' ? input.payload.broadcastId : '';
-      const revision = typeof input.payload.revision === 'number' ? input.payload.revision : undefined;
-      await preflightZaloBroadcastSendProposal(ctx, broadcastId, revision, ctx.now);
-    }
-    let storedPayload: Record<string, unknown> = input.payload;
-    if (input.command === 'crm.gift_card.send_expiry_reminder_approved') {
-      const giftCardId = typeof input.payload.giftCardId === 'string' ? input.payload.giftCardId : '';
-      const { rows: cardRows } = await sql<{ party_id: string | null; party_email: string | null }>`
-        SELECT gc.party_id,
-               pt.email AS party_email
-          FROM ludy_crm.gift_card gc
-          LEFT JOIN ludy_kernel.party pt0
-            ON pt0.org_id = gc.org_id
-           AND pt0.id = gc.party_id
-           AND pt0.erased_at IS NULL
-          LEFT JOIN ludy_kernel.party pt
-            ON pt.org_id = pt0.org_id
-           AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
-           AND pt.erased_at IS NULL
-         WHERE gc.org_id = ${ctx.orgId}::uuid
-           AND gc.id = ${giftCardId}::uuid
-           AND gc.erased_at IS NULL
-         LIMIT 1
-      `.execute(ctx.trx);
-      const cardRow = cardRows[0];
-      if (!cardRow) {
-        throw new DomainError('GIFT_CARD_NOT_FOUND', 404, 'Không tìm thấy thẻ quà tặng');
+    // Raw `mode: 'proposal'` commands never accept a command that has a server-side preparer (PROPOSAL_PREPARERS) or finance.purchase.record.
+    // Server-prepared `mode: 'prepared_proposal'` commands (Wave K3, #13208) never accept a client payload: they run their server-side preparer (`PROPOSAL_PREPARERS[input.command]`)
+    // so amounts, plan hashes, caps, and legalEntityId are computed and locked exclusively server-side.
+    const mode = info?.mcp?.mode;
+    let storedPayload: Record<string, unknown>;
+    let legalEntityId: string | undefined;
+    if (mode === 'prepared_proposal') {
+      if (input.prepareInput === undefined || input.payload !== undefined) {
+        throw new DomainError('INVALID', 422, 'Nội dung đề xuất không hợp lệ');
       }
-      if (!cardRow.party_id) {
-        throw new DomainError('GIFT_CARD_NO_PARTY', 422, 'Thẻ quà tặng chưa gắn khách hàng nên không có địa chỉ email nhận nhắc hạn');
+      if (
+        !info ||
+        !info.mcp ||
+        !Object.hasOwn(PROPOSAL_PREPARERS, input.command) ||
+        input.command === 'finance.purchase.record' ||
+        info.access !== 'proposal' ||
+        !mcp.scopes.includes(info.mcp.scope) ||
+        !hasApprovalPolicy(input.command)
+      ) {
+        throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
       }
-      const normalizedEmail = cardRow.party_email?.trim().toLowerCase() ?? '';
-      if (!normalizedEmail || !normalizedEmail.includes('@')) {
-        throw new DomainError('GIFT_CARD_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi nhắc hạn thẻ');
+      const prepared = zPreparedProposal.parse(await ctx.run(PROPOSAL_PREPARERS[input.command as RequestableCommand], input.prepareInput));
+      if (prepared.command !== input.command || prepared.kind !== info.proposalKind) {
+        throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       }
-      const requestedEmail =
-        typeof input.payload.expectedRecipientEmail === 'string'
-          ? input.payload.expectedRecipientEmail.trim().toLowerCase()
-          : undefined;
-      if (requestedEmail !== undefined && requestedEmail !== normalizedEmail) {
-        throw new DomainError(
-          'GIFT_CARD_RECIPIENT_CHANGED',
-          409,
-          'Địa chỉ email nhận nhắc hạn của khách hàng đã thay đổi; vui lòng tải lại và thử lại',
-        );
-      }
-      storedPayload = { ...input.payload, expectedRecipientEmail: normalizedEmail };
+      storedPayload = prepared.payload;
+      legalEntityId = prepared.legalEntityId;
       if (Buffer.byteLength(JSON.stringify(storedPayload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) {
         throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
       }
+    } else if (mode === 'proposal') {
+      if (Object.hasOwn(PROPOSAL_PREPARERS, input.command) || input.command === 'finance.purchase.record') {
+        throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
+      }
+      if (!info || !info.mcp || info.access !== 'proposal' || !mcp.scopes.includes(info.mcp.scope) || !hasApprovalPolicy(input.command)) {
+        throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
+      }
+      if (input.payload === undefined || input.prepareInput !== undefined) {
+        throw new DomainError('INVALID', 422, 'Nội dung đề xuất không hợp lệ');
+      }
+      if (Buffer.byteLength(JSON.stringify(input.payload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) {
+        throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
+      }
+      if (input.command === 'kernel.zalo.broadcast_send_approved') {
+        const broadcastId = typeof input.payload.broadcastId === 'string' ? input.payload.broadcastId : '';
+        const revision = typeof input.payload.revision === 'number' ? input.payload.revision : undefined;
+        await preflightZaloBroadcastSendProposal(ctx, broadcastId, revision, ctx.now);
+      }
+      storedPayload = input.payload;
+      if (input.command === 'crm.gift_card.send_expiry_reminder_approved') {
+        const giftCardId = typeof input.payload.giftCardId === 'string' ? input.payload.giftCardId : '';
+        const { rows: cardRows } = await sql<{ party_id: string | null; party_email: string | null }>`
+          SELECT gc.party_id,
+                 pt.email AS party_email
+            FROM ludy_crm.gift_card gc
+            LEFT JOIN ludy_kernel.party pt0
+              ON pt0.org_id = gc.org_id
+             AND pt0.id = gc.party_id
+             AND pt0.erased_at IS NULL
+            LEFT JOIN ludy_kernel.party pt
+              ON pt.org_id = pt0.org_id
+             AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+             AND pt.erased_at IS NULL
+           WHERE gc.org_id = ${ctx.orgId}::uuid
+             AND gc.id = ${giftCardId}::uuid
+             AND gc.erased_at IS NULL
+           LIMIT 1
+        `.execute(ctx.trx);
+        const cardRow = cardRows[0];
+        if (!cardRow) {
+          throw new DomainError('GIFT_CARD_NOT_FOUND', 404, 'Không tìm thấy thẻ quà tặng');
+        }
+        if (!cardRow.party_id) {
+          throw new DomainError('GIFT_CARD_NO_PARTY', 422, 'Thẻ quà tặng chưa gắn khách hàng nên không có địa chỉ email nhận nhắc hạn');
+        }
+        const normalizedEmail = cardRow.party_email?.trim().toLowerCase() ?? '';
+        if (!normalizedEmail || !normalizedEmail.includes('@')) {
+          throw new DomainError('GIFT_CARD_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi nhắc hạn thẻ');
+        }
+        const requestedEmail =
+          typeof input.payload.expectedRecipientEmail === 'string'
+            ? input.payload.expectedRecipientEmail.trim().toLowerCase()
+            : undefined;
+        if (requestedEmail !== undefined && requestedEmail !== normalizedEmail) {
+          throw new DomainError(
+            'GIFT_CARD_RECIPIENT_CHANGED',
+            409,
+            'Địa chỉ email nhận nhắc hạn của khách hàng đã thay đổi; vui lòng tải lại và thử lại',
+          );
+        }
+        storedPayload = { ...input.payload, expectedRecipientEmail: normalizedEmail };
+        if (Buffer.byteLength(JSON.stringify(storedPayload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) {
+          throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
+        }
+      }
+    } else {
+      throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
     }
     const kind = info.proposalKind;
     // The Inbox renders a proposal by its kind and a title built here from the client's self-declared name (marked as such), never from text the call supplied.
@@ -583,6 +625,7 @@ export const mcpPropose = defineCommand({
         .insertInto('ludy_kernel.proposal')
         .values({
           org_id: ctx.orgId,
+          ...(legalEntityId ? { legal_entity_id: legalEntityId } : {}),
           kind,
           command: input.command,
           title,

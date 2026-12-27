@@ -730,3 +730,47 @@ describe('the Outbound Ad Conversions API destination action proposal tool (#131
     }
   });
 });
+
+describe('the server-prepared campaign launch proposal tool (#13208, Wave K3)', () => {
+  const draftId = '00000000-0000-4000-8000-000000013208';
+  const tool = () => listed(grant(['ludy.read', 'ludy.ads.draft'])).find((t) => t.name === 'ludy_ads_campaign_launch_propose');
+
+  it('requires only draftId under strict schema, refuses client spend/hash/approval smuggling, and delegates directly to ads.campaign.launch for server preparation', async () => {
+    const t = tool();
+    expect(t).toBeDefined();
+    expect(t?.module).toBe('ads');
+    expect(t?.writeScope).toBe('ludy.ads.draft');
+    expect(t?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(t?.description).toMatch(/does NOT do this/);
+    expect(t?.description).toMatch(/waits in Ludy for a person/);
+    expect(t?.description).toMatch(/server-side/);
+    expect(t?.argsSchema.safeParse({ draftId }).success).toBe(true);
+    for (const bad of [
+      {},
+      { draftId: 'not-a-uuid' },
+      { draftId, amount: '100000' },
+      { draftId, maxSpend: '100000' },
+      { draftId, planHash: '0'.repeat(64) },
+      { draftId, payload: { draftId } },
+      { draftId, acceptFailedChecks: true },
+      { draftId, approved: true },
+    ]) {
+      expect(t?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await t?.read({ draftId })).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'ads.campaign.launch', input: { draftId } }]);
+  });
+
+  it('is offered only to company grants with ludy.ads.draft, never to read-only, engage-write, member-bound, or browser actors', () => {
+    for (const actor of [
+      grant(['ludy.read']),
+      grant(['ludy.read', 'ludy.engage.write']),
+      grant(['ludy.read', 'ludy.ads.draft'], 'member'),
+      { type: 'user' as const, userId: 'u1', aal: 'aal1' as const },
+    ]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_ads_campaign_launch_propose')).toBe(false);
+    }
+    expect(tool()).toBeDefined();
+  });
+});

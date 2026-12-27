@@ -52,6 +52,7 @@ const draftSelect = (db: Db['trx']) =>
     .select([
       'd.id',
       'd.ad_account_id',
+      'd.bundle_id',
       'd.name',
       'd.objective',
       'd.status',
@@ -79,6 +80,7 @@ const draftSelect = (db: Db['trx']) =>
 export interface DraftRow {
   id: string;
   ad_account_id: string;
+  bundle_id: string | null;
   name: string;
   objective: string;
   status: string;
@@ -224,6 +226,7 @@ export async function viewOf(ctx: Db & Pick<CommandContext, 'role'>, row: DraftR
     id: row.id,
     adAccountId: row.ad_account_id,
     adAccountName: row.account_name,
+    bundleId: row.bundle_id,
     currency: account.currency,
     status: row.status as AdsCampaignDraftView['status'],
     revision: row.revision,
@@ -307,7 +310,13 @@ export interface BoostFacts {
 }
 // `origin` 'ai' is the draft an AI app made over MCP (ads.mcp.campaign_draft_save): a new draft only, marked as the AI's with the plan fields it set (a person's edit then takes a field out of that list, as
 // the database's draft guard allows, and never puts one in).
-export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignDraftSave, boost: BoostFacts | null = null, origin: 'human' | 'ai' = 'human'): Promise<AdsCampaignDraftView> {
+export async function saveCampaignDraft(
+  ctx: CommandContext,
+  input: AdsCampaignDraftSave,
+  boost: BoostFacts | null = null,
+  origin: 'human' | 'ai' = 'human',
+  options?: { skipAudit?: boolean },
+): Promise<AdsCampaignDraftView> {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới lưu được bản nháp chiến dịch');
   const userId = ctx.actor.userId;
   const adAccountId = input.adAccountId.toLowerCase();
@@ -347,12 +356,14 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
   } else {
     const merged = input.plan;
     const maxSpend = merged.dailyBudget && days ? maxSpendOf(merged.dailyBudget, days) : null;
+    const bundleId = input.bundleId ? input.bundleId.toLowerCase() : null;
     const inserted = await ctx.trx
       .insertInto('ludy_ads.ad_campaign_draft')
       .values({
         org_id: ctx.orgId,
         ad_account_id: adAccountId,
         legal_entity_id: account.legalEntityId,
+        bundle_id: bundleId,
         ...columns,
         max_spend: maxSpend,
         created_by: userId,
@@ -365,16 +376,18 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
   const [saved] = await rows(ctx, { id: draftId }).execute();
   if (!saved) throw draftMissing();
   // The audit row has the ids, the amounts and the state, never the creative text (plan section 3.5).
-  ctx.audit({
-    draftId,
-    adAccountId,
-    objective: saved.objective,
-    revision: saved.revision,
-    maxSpend: saved.max_spend,
-    edited: input.draftId !== undefined,
-    ...(learnedStyleHints.length > 0 ? { learnedStyleHints } : {}),
-    ...(boost === null ? {} : { boost: true, postId: boost.postId, goal: boost.goal, audience: boost.audience, days: boost.days, budget: boost.budget }),
-  });
+  if (!options?.skipAudit) {
+    ctx.audit({
+      draftId,
+      adAccountId,
+      objective: saved.objective,
+      revision: saved.revision,
+      maxSpend: saved.max_spend,
+      edited: input.draftId !== undefined,
+      ...(learnedStyleHints.length > 0 ? { learnedStyleHints } : {}),
+      ...(boost === null ? {} : { boost: true, postId: boost.postId, goal: boost.goal, audience: boost.audience, days: boost.days, budget: boost.budget }),
+    });
+  }
   return viewOf(ctx, saved, ctx.now);
 }
 
@@ -478,6 +491,7 @@ export const adsCampaignLaunch = defineCommand({
   sideEffect: 'financial',
   access: 'proposal',
   proposalKind: ADS_CAMPAIGN_LAUNCH_KIND,
+  mcp: { scope: 'ludy.ads.draft', mode: 'prepared_proposal' },
   target: (input) => ({ type: 'ads.ad_account', id: input.payload.adAccountId }),
   handler: async (ctx, { payload }): Promise<{ draftId: string; launchId: string; approved: true; maxSpend: string; currency: string }> => {
     if (!ctx.proposalId) throw onlyApproved();

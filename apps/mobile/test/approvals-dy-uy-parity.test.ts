@@ -4,7 +4,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { AdsProposalView } from '@ludy/kernel-contract';
 import { createTranslator } from '../src/i18n.ts';
+import {
+  buildAdsProposalCardView,
+  formatAdsPlatformLabel,
+} from '../src/screens/approvals/ads-format.ts';
 import {
   buildEngageProposalCardView,
   formatEngageKindLabel,
@@ -371,5 +376,148 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     );
     expect(detailSrc).toContain('if (inboxGuards.hasEngageBlockingFlag) return;');
     expect(detailSrc).toContain('!inboxGuards.hasEngageBlockingFlag');
+  });
+});
+
+describe('Wave K3 Uy ads.campaign_launch mobile approvals parity', () => {
+  const makeLaunchAdsView = (
+    overrides: Partial<AdsProposalView> & {
+      mediaFileId?: string | null;
+      sourcePostId?: string | null;
+      origin?: 'human' | 'ai';
+    } = {},
+  ): AdsProposalView => ({
+    platform: overrides.platform ?? 'tiktok_ads',
+    canLaunch: overrides.canLaunch === undefined ? true : overrides.canLaunch,
+    change: {
+      change: 'campaign_launch',
+      draftId: SAMPLE_UUID,
+      adAccountId: SAMPLE_UUID_2,
+      adAccountName: 'TikTok Shop Cua Hang',
+      amount: '1500000',
+      currency: 'VND',
+      days: 5,
+      origin: overrides.origin ?? 'ai',
+      aiFields: ['name', 'dailyBudget', 'variants'],
+      plan: {
+        name: 'Khuyen mai Tet 2027',
+        objective: 'traffic',
+        dailyBudget: '300000',
+        startOn: '2027-01-10',
+        endOn: '2027-01-14',
+        targeting: {
+          locations: [{ country: 'VN', region: 'Ho Chi Minh' }],
+          ageMin: 22,
+          ageMax: 45,
+          gender: 'female',
+          interests: ['Coffee', 'Gift'],
+        },
+        linkUrl: 'https://example.com/tet-2027',
+        pageConnectionId: null,
+        sourcePostId: overrides.sourcePostId ?? null,
+        mediaFileId: overrides.mediaFileId === undefined ? SAMPLE_UUID : overrides.mediaFileId,
+        variants: [
+          {
+            headline: 'Uu dai qua Tet',
+            primaryText: 'Giam 20% cho don dau tien trong tuan nay.',
+            callToAction: 'shop_now',
+          },
+        ],
+      },
+    },
+  });
+
+  it('renders localized VI/EN platform, objective, budget, max spend, schedule, creative preview, and CTA without raw UUIDs', () => {
+    const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
+
+    const viCard = buildAdsProposalCardView(makeLaunchAdsView({ platform: 'tiktok_ads' }), {
+      locale: 'vi',
+      t: tVi,
+    });
+    expect(viCard).not.toBeNull();
+    expect(viCard!.title).toBe('Chạy chiến dịch quảng cáo');
+    expect(viCard!.title).not.toContain('campaign_launch');
+    expect(viCard!.platformLabel).toBe('TikTok Ads');
+    expect(viCard!.accountLine).toContain('TikTok Shop Cua Hang');
+    expect(viCard!.amountText).toBe('1.500.000 ₫');
+    expect(viCard!.showNoLauncherWarning).toBe(false);
+    expect(viCard!.campaign!.objectiveLine).toBe('Mục tiêu: Lượt truy cập');
+    expect(viCard!.campaign!.dailyBudgetLine).toContain('300.000 ₫');
+    expect(viCard!.campaign!.dailyBudgetLine).toContain('5 ngày');
+    expect(viCard!.campaign!.maxSpendLine).toBe('Chi tiêu tối đa: 1.500.000 ₫');
+    expect(viCard!.campaign!.scheduleLine).toContain('10/01/2027 -> 14/01/2027');
+    expect(viCard!.campaign!.audienceLine).toContain('Nữ');
+    expect(viCard!.campaign!.destinationLine).toContain('https://example.com/tet-2027');
+    expect(viCard!.campaign!.creativePreviewLine).toBe(
+      'Tài nguyên mẫu quảng cáo: Đính kèm hình ảnh hoặc video từ thư viện',
+    );
+    expect(viCard!.campaign!.creativePreviewLine).not.toContain(SAMPLE_UUID);
+    expect(viCard!.campaign!.aiDraftedBadge).toBe('Bản nháp AI (3 trường)');
+    expect(viCard!.campaign!.variants[0]?.ctaLabel).toBe('Mua ngay');
+
+    const enCard = buildAdsProposalCardView(
+      makeLaunchAdsView({ platform: 'google_ads', canLaunch: false, mediaFileId: null, sourcePostId: SAMPLE_UUID_2 }),
+      { locale: 'en', t: tEn },
+    );
+    expect(enCard!.title).toBe('Launch ad campaign');
+    expect(enCard!.platformLabel).toBe('Google Ads');
+    expect(enCard!.showNoLauncherWarning).toBe(true);
+    expect(enCard!.campaign!.objectiveLine).toBe('Objective: Traffic');
+    expect(enCard!.campaign!.creativePreviewLine).toBe(
+      'Creative preview: Uses published Social post creative',
+    );
+    expect(enCard!.campaign!.variants[0]?.ctaLabel).toBe('Shop now');
+
+    expect(formatAdsPlatformLabel('meta_ads')).toBe('Meta Ads');
+    expect(formatAdsPlatformLabel('google_ads')).toBe('Google Ads');
+    expect(formatAdsPlatformLabel('tiktok_ads')).toBe('TikTok Ads');
+  });
+
+  it('attributes ads.campaign_launch to Uy and gates 1-tap approval until ads detail is loaded', () => {
+    expect(inferCoworkerKeyFromKind('ads.campaign_launch')).toBe('marketing');
+    expect(isSupportedMobileInboxKind('ads.campaign_launch')).toBe(true);
+
+    const detail = {
+      id: SAMPLE_UUID,
+      kind: 'ads.campaign_launch',
+      status: 'pending',
+      title: 'Launch ad campaign',
+      revision: 1,
+      canApprove: true,
+      canEdit: false,
+      canReject: true,
+      approveReason: null,
+      failedChecks: 0,
+      warnChecks: 0,
+      unclassifiedLines: 0,
+      signatureStatus: null,
+      extraction: null,
+      payload: null,
+      voucher: null,
+      journalVoucher: null,
+      reversal: null,
+      supplierPayment: null,
+      engage: null,
+    } as unknown as InboxDetail;
+
+    const waitingGuards = resolveInboxActionGuards(detail, {
+      isOffline: false,
+      editingAccounts: false,
+      acceptFailedChecks: false,
+      acceptUnverifiedSig: false,
+      adsLoaded: false,
+    });
+    expect(waitingGuards.canApproveNow).toBe(false);
+
+    const readyGuards = resolveInboxActionGuards(detail, {
+      isOffline: false,
+      editingAccounts: false,
+      acceptFailedChecks: false,
+      acceptUnverifiedSig: false,
+      adsLoaded: true,
+    });
+    expect(readyGuards.canApproveNow).toBe(true);
+    expect(readyGuards.canRejectNow).toBe(true);
   });
 });

@@ -1455,14 +1455,35 @@
       },
       "inputProperties": [
         "adAccountId",
+        "bundleId",
+        "creativeAssetId",
         "plan"
       ],
       "required": [
         "adAccountId",
         "plan"
       ],
-      "inputSchemaSha256": "c976e0bf837832e12255f3e59f5c5583e9f4e60679dd0195aa60943629bf9706",
+      "inputSchemaSha256": "33852368c342def1a4daab4ee0f3beeb4968fb2abc352f303f0ecdd1f4a4a250",
       "outputSchemaSha256": "95e8c163ea4cc869ec5c07e5b12c6e35508e70fb6d0868fdaa0fafaf7c8933f4"
+    },
+    {
+      "name": "ludy_ads_campaign_launch_propose",
+      "module": "ads",
+      "writeScope": "ludy.ads.draft",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "draftId"
+      ],
+      "required": [
+        "draftId"
+      ],
+      "inputSchemaSha256": "16484fe53863bdaee46d7a25ba2db67369895c7c35da3ff317b6c43652c174b9",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
       "name": "ludy_ads_change_cancel",

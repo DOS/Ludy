@@ -32,7 +32,7 @@ export const adsManifest = defineModule({
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
       ad_campaign_draft: columns([
-        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'name', 'objective', 'status', 'revision', 'daily_budget', 'start_on', 'end_on', 'targeting', 'link_url',
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'bundle_id', 'name', 'objective', 'status', 'revision', 'daily_budget', 'start_on', 'end_on', 'targeting', 'link_url',
         'page_connection_id', 'source_post_id', 'media_file_id', 'variants', 'origin', 'ai_fields', 'max_spend', 'proposal_id', 'approved_at', 'created_by', 'updated_by',
         'created_at', 'updated_at',
       ]),
