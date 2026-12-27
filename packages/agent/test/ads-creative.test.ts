@@ -410,7 +410,7 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     let imageCalled = false;
     const meter: AiMeter = {
       admit: async (call) => {
-        if (call.feature === 'ads.creative_image') throw new AiBudgetExhaustedError('ads.creative_image', 'ads');
+        if (call.feature === 'ads.creative_image') throw new AiBudgetExhaustedError('module', 'ads');
       },
       record: async () => undefined,
       release: async () => undefined,
@@ -444,7 +444,61 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     const first = generateDeterministicCreative({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF, requestId: 'req-alpha' });
     const second = generateDeterministicCreative({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF, requestId: 'req-beta' });
     expect(Buffer.compare(Buffer.from(first.imageBytes), Buffer.from(second.imageBytes))).not.toBe(0);
-    expect(validateCreativeImageBytes(first.imageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
-    expect(validateCreativeImageBytes(second.imageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
+    expect(validateCreativeImageBytes(first.imageBytes, CREATIVE_LIMITS.maxImageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
+    expect(validateCreativeImageBytes(second.imageBytes, CREATIVE_LIMITS.maxImageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
+  });
+
+  it('records image spend even when HTTP 200 returns JSON null', async () => {
+    const recorded: Array<{ feature: string; usage: AiUsage }> = [];
+    const meter: AiMeter = {
+      admit: async () => undefined,
+      record: async (call, usage) => {
+        recorded.push({ feature: call.feature, usage });
+      },
+      release: async () => undefined,
+    };
+    const writer = new AdsCreativeWriter({
+      baseURL: 'https://ai.example.test/v1',
+      apiKey: 'test-key',
+      model: 'gpt-test',
+      imageModel: 'gpt-image-test',
+      copyGenerator: async () => ({
+        output: {
+          promptSummary: 'Tóm tắt cà phê Mộc',
+          visualPrompt: 'Coffee cup on table',
+          variants: [{ headline: 'Cà phê Mộc', primaryText: 'Cà phê rang mộc Đà Lạt cho khách văn phòng.', callToAction: 'learn_more' }],
+        },
+        usage: { inputTokens: 80, outputTokens: 50 },
+      }),
+      fetchImpl: async () =>
+        new Response('null', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+
+    const res = await withAiScope({ orgId: 'org-1', meter }, () =>
+      writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF }),
+    );
+    expect(res).toEqual({ kind: 'none', code: 'IMAGE_INVALID_RESPONSE' });
+    expect(recorded).toContainEqual({ feature: 'ads.creative_image', usage: { inputTokens: 0, outputTokens: 0, imageCount: 1 } });
+  });
+
+  it('allows exact numeric brand names in copy while still rejecting numeric discounts', () => {
+    expect(
+      validateCreativeCopyVariants(
+        [{ headline: 'Studio 24', primaryText: 'Ghé Studio 24 trải nghiệm dịch vụ chụp ảnh tại Đà Lạt.', callToAction: 'learn_more' }],
+        'Dịch vụ chụp ảnh tại Đà Lạt cho nhóm bạn.',
+        'Studio 24',
+      ),
+    ).toEqual({ ok: true });
+
+    expect(
+      validateCreativeCopyVariants(
+        [{ headline: 'Studio 24 giảm 24%', primaryText: 'Ghé Studio 24 trải nghiệm dịch vụ chụp ảnh tại Đà Lạt.', callToAction: 'learn_more' }],
+        'Dịch vụ chụp ảnh tại Đà Lạt cho nhóm bạn.',
+        'Studio 24',
+      ),
+    ).toEqual({ ok: false, code: 'COPY_UNGROUNDED' });
   });
 });

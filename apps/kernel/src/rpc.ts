@@ -16557,7 +16557,7 @@ export function createRpcHandler(
                   // let missing/non-social IDs or Social-off orgs fall through to ads.campaign.draft_save.
                   await runtime.query('social.media.draft_images', { fileIds: newlyAdded.slice(i, i + 4) }, { actor, orgId });
                 } catch (err) {
-                  if (!(err instanceof DomainError && (err.code === 'MEDIA_NOT_FOUND' || err.code === 'APP_OFF'))) throw err;
+                  if (!(err instanceof DomainError && (err.code === 'MEDIA_NOT_FOUND' || err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) throw err;
                 }
               }
             }
@@ -16672,8 +16672,9 @@ export function createRpcHandler(
           const limit = input.limit ?? 50;
           if (social) {
             // Respect Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) via social.media.list.
+            // Filter images in SQL (imagesOnly: true) and paginate across pages so newer videos/GIFs cannot hide usable images.
             const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
-            const page = await runtime.query<{
+            type SocialLibraryPage = {
               items: Array<{
                 fileId: string;
                 filename: string;
@@ -16683,19 +16684,46 @@ export function createRpcHandler(
                 height: number | null;
                 createdAt: string;
               }>;
-            }>('social.media.list', { usable: true, limit: Math.min(100, limit * 2) }, { actor, orgId });
-            return page.items
-              .filter((item) => allowedImageTypes.has(item.mime))
-              .slice(0, limit)
-              .map((item) => ({
-                fileId: item.fileId,
-                filename: item.filename,
-                contentType: item.mime,
-                sizeBytes: item.sizeBytes,
-                imageWidth: item.width,
-                imageHeight: item.height,
-                createdAt: item.createdAt,
-              }));
+              more: boolean;
+            };
+            const collected: Array<{
+              fileId: string;
+              filename: string;
+              contentType: string;
+              sizeBytes: number;
+              imageWidth: number | null;
+              imageHeight: number | null;
+              createdAt: string;
+            }> = [];
+            let before: { createdAt: string; fileId: string } | undefined;
+            try {
+              for (let pageIndex = 0; pageIndex < 5 && collected.length < limit; pageIndex += 1) {
+                const page = await runtime.query<SocialLibraryPage>(
+                  'social.media.list',
+                  { usable: true, imagesOnly: true, limit: Math.min(100, Math.max(limit, 50)), ...(before ? { before } : {}) },
+                  { actor, orgId },
+                );
+                for (const item of page.items) {
+                  if (!allowedImageTypes.has(item.mime)) continue;
+                  collected.push({
+                    fileId: item.fileId,
+                    filename: item.filename,
+                    contentType: item.mime,
+                    sizeBytes: item.sizeBytes,
+                    imageWidth: item.width,
+                    imageHeight: item.height,
+                    createdAt: item.createdAt,
+                  });
+                  if (collected.length >= limit) break;
+                }
+                const last = page.items[page.items.length - 1];
+                if (!page.more || !last) break;
+                before = { createdAt: last.createdAt, fileId: last.fileId };
+              }
+              return collected;
+            } catch (err) {
+              if (!(err instanceof DomainError && (err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) throw err;
+            }
           }
           return runtime.query('ads.creative.media_library', { limit }, { actor, orgId });
         }),
@@ -16720,8 +16748,13 @@ export function createRpcHandler(
         inAds(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           if (!rest.assetId && rest.fileId && social) {
-            // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) before binding a library file.
-            await runtime.query('social.media.draft_images', { fileIds: [rest.fileId.toLowerCase()] }, { actor, orgId });
+            // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) before binding a library file;
+            // fall through to ads.creative.save when Social is disabled for this org.
+            try {
+              await runtime.query('social.media.draft_images', { fileIds: [rest.fileId.toLowerCase()] }, { actor, orgId });
+            } catch (err) {
+              if (!(err instanceof DomainError && (err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) throw err;
+            }
           }
           return runtime.execute('ads.creative.save', rest, { actor, orgId, idempotencyKey });
         }),

@@ -30,7 +30,6 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { callToActionText, cutAt, objectiveText } from '../lib/ads-campaigns.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -338,7 +337,6 @@ export function AdsCreativeStudio({
 }) {
   const t = useTranslations('ads');
   const root = useTranslations();
-  const coworkerNames = useCoworkerNames();
   const headingId = useId();
   const rules = adProviderCampaignRules(account.provider);
 
@@ -536,7 +534,7 @@ export function AdsCreativeStudio({
                     value={effectiveMode}
                     onChange={(e) => setMode(e.target.value as AdsCreativeMode)}
                   >
-                    {aiOn && <NativeSelectOption value="ai">{t('creative.modes.ai', { marketing: coworkerNames.marketing })}</NativeSelectOption>}
+                    {aiOn && <NativeSelectOption value="ai">{t('creative.modes.ai')}</NativeSelectOption>}
                     <NativeSelectOption value="template">{t('creative.modes.template')}</NativeSelectOption>
                   </NativeSelect>
                 )}
@@ -628,7 +626,7 @@ export function AdsCreativeStudio({
                 )}
               </Field>
             </div>
-            <Field label={t('creative.libraryHeadlineLabel')} error={libError && libHeadline.trim() === '' ? t('creative.libraryFieldsRequired') : undefined}>
+            <Field label={t('creative.libraryHeadlineLabel')} error={libError && libHeadline.trim() === '' ? t('creative.libraryMissing') : undefined}>
               {(control) => (
                 <Input
                   {...control}
@@ -639,7 +637,7 @@ export function AdsCreativeStudio({
                 />
               )}
             </Field>
-            <Field label={t('creative.libraryPrimaryTextLabel')} error={libError && libPrimaryText.trim() === '' ? t('creative.libraryFieldsRequired') : undefined}>
+            <Field label={t('creative.libraryPrimaryTextLabel')} error={libError && libPrimaryText.trim() === '' ? t('creative.libraryMissing') : undefined}>
               {(control) => (
                 <Textarea
                   {...control}

@@ -321,24 +321,41 @@ function safeBrandTaglineOf(raw: string | null | undefined): string | null {
   return cleaned;
 }
 
-function validateCreativeTextField(text: string, trusted: readonly string[], briefHasAddress: boolean): 'ok' | 'COPY_EMPTY' | 'COPY_INJECTION' | 'COPY_UNGROUNDED' {
+function stripExactBrandName(text: string, orgName: string | null | undefined): string {
+  const brand = orgName ? plainLine(orgName, 80) : '';
+  if (!brand) return text;
+  const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Strip exact brand-name mentions only when not attached to a percent, currency, or suffix letter/digit
+  // so e.g. brand "Studio 24" does not excuse "Studio 24%" or "24k".
+  return text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}%])`, 'gu'), ' ');
+}
+
+function validateCreativeTextField(
+  text: string,
+  trusted: readonly string[],
+  briefHasAddress: boolean,
+  orgName?: string | null,
+): 'ok' | 'COPY_EMPTY' | 'COPY_INJECTION' | 'COPY_UNGROUNDED' {
   if (text.trim().length === 0) return 'COPY_EMPTY';
   if (
     hasStealthControls(text) ||
     hasInvisibleFormat(text) ||
     hasPromptMarkupLeak(text) ||
-    hasAutonomousActionDirective(text) ||
-    hasObfuscatedContactOrLink(text, trusted)
+    hasAutonomousActionDirective(text)
   ) {
     return 'COPY_INJECTION';
   }
+  const figureText = stripExactBrandName(text, orgName);
   if (
-    draftFiguresOutside(text, trusted).length > 0 ||
+    draftFiguresOutside(figureText, trusted).length > 0 ||
     draftLinksOutside(text, trusted).length > 0 ||
     (hasUngroundedMoneyOrScaleWords(text) && trusted.every((t) => !hasUngroundedMoneyOrScaleWords(t))) ||
     (!briefHasAddress && hasAddress(text))
   ) {
     return 'COPY_UNGROUNDED';
+  }
+  if (hasObfuscatedContactOrLink(text, trusted)) {
+    return 'COPY_INJECTION';
   }
   return 'ok';
 }
@@ -350,6 +367,7 @@ function validateCreativeTextField(text: string, trusted: readonly string[], bri
 export function validateCreativeCopyVariants(
   variants: readonly AdsCreativeCopyVariant[],
   sourceBrief: string,
+  orgName?: string | null,
 ): { ok: true } | { ok: false; code: 'COPY_EMPTY' | 'COPY_INJECTION' | 'COPY_UNGROUNDED' } {
   if (variants.length === 0 || variants.length > CREATIVE_LIMITS.variantsMax) {
     return { ok: false, code: 'COPY_EMPTY' };
@@ -359,7 +377,7 @@ export function validateCreativeCopyVariants(
   const briefHasAddress = hasAddress(boundedBrief);
   for (const variant of variants) {
     for (const text of [variant.headline, variant.primaryText]) {
-      const check = validateCreativeTextField(text, trusted, briefHasAddress);
+      const check = validateCreativeTextField(text, trusted, briefHasAddress, orgName);
       if (check !== 'ok') return { ok: false, code: check };
     }
   }
@@ -726,17 +744,22 @@ async function generateImage(
     const code = error instanceof Error && error.message === 'IMAGE_TOO_LARGE' ? 'IMAGE_TOO_LARGE' : 'IMAGE_INVALID_RESPONSE';
     return { ok: false, code, usage: billedUsage, response: { modelId: config.imageModel } };
   }
-  let json: { id?: unknown; data?: Array<{ b64_json?: unknown }> };
+  let parsed: unknown;
   try {
-    json = JSON.parse(rawText) as { id?: unknown; data?: Array<{ b64_json?: unknown }> };
+    parsed = JSON.parse(rawText);
   } catch {
     return { ok: false, code: 'IMAGE_INVALID_RESPONSE', usage: billedUsage, response: { modelId: config.imageModel } };
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, code: 'IMAGE_INVALID_RESPONSE', usage: billedUsage, response: { modelId: config.imageModel } };
+  }
+  const json = parsed as { id?: unknown; data?: unknown };
   const response = {
     ...(typeof json.id === 'string' ? { id: json.id } : {}),
     modelId: config.imageModel,
   };
-  const b64 = json.data?.[0]?.b64_json;
+  const firstEntry = Array.isArray(json.data) ? json.data[0] : undefined;
+  const b64 = firstEntry !== null && typeof firstEntry === 'object' ? (firstEntry as { b64_json?: unknown }).b64_json : undefined;
   if (typeof b64 !== 'string' || b64.length === 0) {
     return { ok: false, code: 'IMAGE_EMPTY', usage: billedUsage, response };
   }
@@ -866,12 +889,12 @@ export class AdsCreativeWriter {
       return { kind: 'none', code: 'COPY_EMPTY' };
     }
 
-    const copyCheck = validateCreativeCopyVariants(copyOutput.variants, request.brief);
+    const copyCheck = validateCreativeCopyVariants(copyOutput.variants, request.brief, request.orgName);
     if (!copyCheck.ok) {
       return { kind: 'none', code: copyCheck.code };
     }
     const boundedBrief = safeUtf16Prefix(request.brief, CREATIVE_LIMITS.briefMax);
-    const summaryCheck = validateCreativeTextField(copyOutput.promptSummary, [boundedBrief], hasAddress(boundedBrief));
+    const summaryCheck = validateCreativeTextField(copyOutput.promptSummary, [boundedBrief], hasAddress(boundedBrief), request.orgName);
     if (summaryCheck !== 'ok') {
       return { kind: 'none', code: summaryCheck };
     }

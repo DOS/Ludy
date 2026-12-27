@@ -480,7 +480,10 @@ export function CampaignBuilder({
                         onClick={() => {
                           const nextVariants = form.variants.filter((_, i) => i !== index);
                           const removedMedia = variant.mediaFileId;
-                          const keepCampaignMedia = !removedMedia || removedMedia !== form.mediaFileId || nextVariants.some((v) => v.mediaFileId === form.mediaFileId);
+                          const keepCampaignMedia =
+                            !removedMedia ||
+                            removedMedia !== form.mediaFileId ||
+                            nextVariants.some((v) => v.mediaFileId === form.mediaFileId || v.mediaFileId === undefined);
                           set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
                         }}
                       >
@@ -502,7 +505,9 @@ export function CampaignBuilder({
                         onClick={() => {
                           const nextVariants = form.variants.map((v, i) => (i === index ? { ...v, creativeAssetId: undefined, mediaFileId: null } : v));
                           const keepCampaignMedia =
-                            !variant.mediaFileId || variant.mediaFileId !== form.mediaFileId || nextVariants.some((v) => v.mediaFileId === form.mediaFileId);
+                            !variant.mediaFileId ||
+                            variant.mediaFileId !== form.mediaFileId ||
+                            nextVariants.some((v) => v.mediaFileId === form.mediaFileId || v.mediaFileId === undefined);
                           set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
                         }}
                       >

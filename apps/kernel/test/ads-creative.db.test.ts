@@ -90,12 +90,12 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
 
   async function seedFile(o: Org, source: 'social' | 'upload', contentType = 'image/png'): Promise<string> {
     const id = randomUUID();
-    const key = `test/${o.orgId}/${id}.png`;
     const sha256 = createHash('sha256').update(id).digest('hex');
+    const key = `org/${o.orgId}/${sha256}`;
     await rows(
-      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, content_type, size_bytes, created_by, source)
-       VALUES ($1, $2, $3, $4, 'banner.png', $5, 1024, $6, $7)`,
-      [o.orgId, id, key, sha256, contentType, o.member, source],
+      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, filename, content_type, size_bytes, created_by, source)
+       VALUES ($1, $2, $3, $4, $5, 'banner.png', $6, 1024, $7, $8)`,
+      [o.orgId, id, key, `content:${sha256}`, sha256, contentType, o.member, source],
     );
     return id;
   }

@@ -2383,8 +2383,10 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
-      fetchImpl: async () => {
-        const png = renderTemplateBannerPng('4:5', 'traffic', 'coworker-eval');
+      fetchImpl: async (_url, init) => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { size?: string }) : {};
+        const ratio = body.size === '1024x1536' ? '4:5' : body.size === '1536x1024' ? '1.91:1' : '1:1';
+        const png = renderTemplateBannerPng(ratio, 'traffic', 'coworker-eval');
         return new Response(JSON.stringify({ id: 'img-eval', data: [{ b64_json: Buffer.from(png).toString('base64') }] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },

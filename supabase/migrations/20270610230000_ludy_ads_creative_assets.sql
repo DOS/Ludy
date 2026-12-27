@@ -61,13 +61,6 @@ BEGIN
     IF v_actor IS NOT NULL AND v_actor NOT IN ('user', 'system') THEN
       RAISE EXCEPTION 'ADS_CREATIVE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'only a member or the system writes a creative asset';
     END IF;
-    -- migration-lint: cross-module #13207 verify creative file belongs to org media library (source = social), never an accounting or eSign document
-    IF NOT EXISTS (
-      SELECT 1 FROM ludy_kernel.file f
-      WHERE f.org_id = NEW.org_id AND f.id = NEW.file_id AND f.source = 'social'
-    ) THEN
-      RAISE EXCEPTION 'ADS_CREATIVE_FILE_INVALID' USING ERRCODE = '23503', DETAIL = 'creative asset file must be an org social media file';
-    END IF;
     NEW.created_by := COALESCE(v_user, NEW.created_by);
     IF v_actor = 'system' AND NOT EXISTS (
       SELECT 1 FROM ludy_kernel.tenant_member m
@@ -109,6 +102,27 @@ DROP TRIGGER IF EXISTS creative_asset_guard ON ludy_ads.ad_creative_asset;
 CREATE TRIGGER creative_asset_guard BEFORE INSERT OR UPDATE ON ludy_ads.ad_creative_asset
   FOR EACH ROW EXECUTE FUNCTION ludy_ads.creative_asset_guard();
 ALTER TABLE ludy_ads.ad_creative_asset ENABLE ALWAYS TRIGGER creative_asset_guard;
+
+-- Run the ludy_kernel.file source check in an AFTER INSERT trigger so PostgreSQL evaluates tenant RLS WITH CHECK first
+-- (returning 42501 rather than 23503 for cross-org or no-context probes in the RLS matrix).
+CREATE OR REPLACE FUNCTION ludy_ads.creative_asset_file_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- migration-lint: cross-module #13207 verify creative file belongs to org media library (source = social), never an accounting or eSign document
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.file f
+    WHERE f.org_id = NEW.org_id AND f.id = NEW.file_id AND f.source = 'social'
+  ) THEN
+    RAISE EXCEPTION 'ADS_CREATIVE_FILE_INVALID' USING ERRCODE = '23503', DETAIL = 'creative asset file must be an org social media file';
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_ads.creative_asset_file_guard() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS creative_asset_file_guard ON ludy_ads.ad_creative_asset;
+CREATE TRIGGER creative_asset_file_guard AFTER INSERT ON ludy_ads.ad_creative_asset
+  FOR EACH ROW EXECUTE FUNCTION ludy_ads.creative_asset_file_guard();
+ALTER TABLE ludy_ads.ad_creative_asset ENABLE ALWAYS TRIGGER creative_asset_file_guard;
 
 -- ============================================================================
 -- 2. ludy_ads.ad_creative_request: async AI / deterministic template request
