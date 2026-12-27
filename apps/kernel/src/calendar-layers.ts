@@ -578,13 +578,38 @@ export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
 export const hrHolidayOverridesProvider: CalendarHolidayOverridesProvider = {
   module: 'hr',
   async readOverrides(ctx: QueryContext, input: CalendarLayerReadInput): Promise<OrgHolidayOverrideEntry[]> {
+    let legalEntityId = input.legalEntityId;
+    if (!legalEntityId) {
+      const selfEmp = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select('legal_entity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .where('erased_at', 'is', null)
+        .executeTakeFirst();
+      if (selfEmp?.legal_entity_id) {
+        legalEntityId = selfEmp.legal_entity_id;
+      } else {
+        const defaultLe = await ctx.trx
+          .selectFrom('ludy_kernel.legal_entity')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('is_default', 'desc')
+          .orderBy('id', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+        legalEntityId = defaultLe?.id;
+      }
+    }
+    if (!legalEntityId) return [];
+
     const startYear = Number(input.fromDate.slice(0, 4));
     const endYear = Number(input.toDate.slice(0, 4));
     const rows = await ctx.trx
       .selectFrom('ludy_hr.org_holiday_override')
       .select(['id', 'override_date', 'kind', 'label', 'note'])
       .where('org_id', '=', ctx.orgId)
-      .$if(input.legalEntityId !== undefined, (q) => q.where('legal_entity_id', '=', input.legalEntityId as string))
+      .where('legal_entity_id', '=', legalEntityId)
       .where('override_date', '>=', `${startYear}-01-01`)
       .where('override_date', '<=', `${endYear}-12-31`)
       .orderBy('override_date', 'asc')

@@ -92,14 +92,23 @@ export function calendarLayerPrefsKey(scope: CalendarLayerPrefsScope | null | un
   return `${CALENDAR_LAYER_PREFS_PREFIX}${userPart}:${encodeURIComponent(orgPart)}`;
 }
 
+function safeLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readCalendarLayerPrefs(
   scope: CalendarLayerPrefsScope | null | undefined,
   storage?: Pick<Storage, 'getItem'> | null,
 ): CalendarLayerId[] {
   const key = calendarLayerPrefsKey(scope);
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-  if (!key || !store) return [...DEFAULT_ON_CALENDAR_LAYERS];
+  if (!key) return [...DEFAULT_ON_CALENDAR_LAYERS];
   try {
+    const store = storage === undefined ? safeLocalStorage() : storage;
+    if (!store) return [...DEFAULT_ON_CALENDAR_LAYERS];
     const raw = store.getItem(key);
     if (!raw) return [...DEFAULT_ON_CALENDAR_LAYERS];
     const parsed: unknown = JSON.parse(raw);
@@ -124,9 +133,10 @@ export function writeCalendarLayerPrefs(
   storage?: Pick<Storage, 'setItem'> | null,
 ): void {
   const key = calendarLayerPrefsKey(scope);
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-  if (!key || !store) return;
+  if (!key) return;
   try {
+    const store = storage === undefined ? safeLocalStorage() : storage;
+    if (!store) return;
     const unique = Array.from(new Set(layers.filter((id) => LAYER_ID_SET.has(id))));
     store.setItem(key, JSON.stringify(unique));
   } catch {
