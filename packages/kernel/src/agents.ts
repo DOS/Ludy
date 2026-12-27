@@ -703,15 +703,21 @@ export const createTask = defineCommand({
   handler: async (ctx, input) => {
     requireUser(ctx);
     let sourceRef: Record<string, unknown> | null = null;
+    let tainted = false;
     if (input.proposalId !== undefined) {
-      // Verify the proposal exists and is visible under caller RLS before linking source_ref (#13279).
+      // Verify the proposal exists and is visible under caller RLS before linking source_ref (#13279),
+      // and inherit its taint flag (including extraction taint) so AI-authored proposals remain tainted.
       const proposal = await ctx.trx
-        .selectFrom('ludy_kernel.proposal')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.proposalId)
+        .selectFrom('ludy_kernel.proposal as p')
+        .leftJoin('ludy_kernel.extraction as e', (j) =>
+          j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.extraction_id'),
+        )
+        .select(['p.id', 'p.tainted as proposal_tainted', 'p.extraction_id', 'e.tainted as extraction_tainted'])
+        .where('p.org_id', '=', ctx.orgId)
+        .where('p.id', '=', input.proposalId)
         .executeTakeFirst();
       if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất liên kết');
+      tainted = proposal.proposal_tainted || (proposal.extraction_id !== null ? proposal.extraction_tainted !== false : false);
       sourceRef = { type: 'kernel.proposal', id: proposal.id };
     }
     return insertHumanTask(ctx, {
@@ -721,7 +727,7 @@ export const createTask = defineCommand({
       due: input.due ?? null,
       checklist: input.checklist ?? [],
       sourceRef,
-      tainted: false,
+      tainted,
     });
   },
 });

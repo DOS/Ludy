@@ -148,7 +148,7 @@ function viewToPendingAttachment(view: CoworkerAttachmentView): PendingVyAttachm
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text?: string) => boolean;
-  sendToThread: (threadId: string, text: string) => boolean;
+  sendToThread: (threadId: string, text: string) => Promise<boolean>;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
   removeAttachment: (localId: string) => void;
@@ -310,6 +310,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const threadCreateControllerRef = useRef<AbortController | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
+  const isStreamingRef = useRef(false);
+  isStreamingRef.current = isStreaming;
   const pendingAttachmentsRef = useRef<PendingVyAttachment[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
   const hydratedThreadRef = useRef<string | null>(null);
@@ -382,6 +384,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const clearPendingAttachmentsState = useCallback(() => {
     resetPendingAttachmentResources();
     hydratedAttachmentsThreadRef.current = null;
+    pendingAttachmentsRef.current = [];
     setPendingAttachments([]);
     setAttachmentErrorText(null);
     setAttachmentLiveAnnouncement('');
@@ -424,6 +427,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       appliedEventsRef.current = null;
       pendingServerResyncThreadRef.current = null;
       clearPendingAttachmentsState();
+      isStreamingRef.current = false;
       setIsStreaming(false);
       setActivePromptSnippet(null);
       setTurnErrorCode(null);
@@ -450,6 +454,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     clearPendingAttachmentsState();
     setDispatchedTargets({});
     setDispatchingKey(null);
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
     lastSyncedThreadIdRef.current = null;
@@ -545,6 +550,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     appliedEventsRef.current = null;
     pendingServerResyncThreadRef.current = null;
     clearPendingAttachmentsState();
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setChatState(createInitialChatState());
@@ -949,6 +955,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     clearPendingAttachmentsState();
     threadSelectedAtRef.current = Date.now();
     void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
     lastSyncedThreadIdRef.current = threadId;
@@ -974,6 +981,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     appliedEventsRef.current = null;
     pendingServerResyncThreadRef.current = null;
     clearPendingAttachmentsState();
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
     lastSyncedThreadIdRef.current = null;
@@ -1328,6 +1336,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     const interruptScopeVersion = scopeVersionRef.current;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setInterruptedNotice(true);
@@ -1369,8 +1378,17 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     trimmed: string;
     overrideText: string | undefined;
     readyAttachments: Array<PendingVyAttachment & { serverId: string }>;
+    forceThreadId?: string | undefined;
+    onAccepted?: ((accepted: boolean) => void) | undefined;
   }) => {
-    const { trimmed, overrideText, readyAttachments } = input;
+    const { trimmed, overrideText, readyAttachments, forceThreadId, onAccepted } = input;
+    let settledAccepted = false;
+    const settleAccepted = (ok: boolean) => {
+      if (!settledAccepted) {
+        settledAccepted = true;
+        onAccepted?.(ok);
+      }
+    };
     const attachmentIds = readyAttachments.map((item) => item.serverId);
     const sentPills: MessageAttachmentPill[] = readyAttachments.map((item) => ({
       id: item.serverId,
@@ -1387,6 +1405,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setTurnErrorCode(null);
     setInterruptedNotice(false);
     setActivePromptSnippet(formatBackgroundPromptLabel(trimmed || sentPills[0]?.filename || ''));
+    isStreamingRef.current = true;
     setIsStreaming(true);
 
     if (attachmentIds.length > 0) {
@@ -1415,7 +1434,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     let hadServerHydration = false;
     let submittedThreadId: string | null = null;
     try {
-      let threadId = activeThreadIdRef.current;
+      let threadId = forceThreadId ?? activeThreadIdRef.current;
       let createdNewThread = false;
       if (!threadId) {
         const created = await createThreadMutation.mutateAsync({
@@ -1425,7 +1444,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           signal: controller.signal,
           scopeVersion: submitScopeVersion,
         });
-        if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) return;
+        if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) {
+          settleAccepted(false);
+          return;
+        }
         threadId = created.thread.id;
         createdNewThread = true;
       }
@@ -1473,6 +1495,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         if (!receivedStreamEvent) {
           receivedStreamEvent = true;
           revokeSentPreviews();
+          settleAccepted(true);
         }
         setChatState((prev) => applyStreamEventToChatState(prev, event));
         if (event.type === 'session.error' && PROMOTABLE_STATUS_CODES.has(event.code)) {
@@ -1484,6 +1507,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         revokeSentPreviews();
       }
       if (!controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
+        settleAccepted(true);
         void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
         if (hadServerHydration) {
           // Mark cached events stale without refetching mid-session so remounting or re-selecting
@@ -1497,8 +1521,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         if (attachmentIds.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', submitOrgId, threadId] });
         }
+      } else {
+        settleAccepted(false);
       }
     } catch (err) {
+      settleAccepted(false);
       if (!isAbortError(err) && !controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
         const code = errorCodeOf(err);
         const isPromotableStatus = code !== null && PROMOTABLE_STATUS_CODES.has(code);
@@ -1548,8 +1575,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         }
       }
     } finally {
+      settleAccepted(false);
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
+        isStreamingRef.current = false;
         setIsStreaming(false);
         setActivePromptSnippet(null);
       }
@@ -1573,7 +1602,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
     if (
       (trimmed === '' && readyAttachments.length === 0) ||
-      isStreaming ||
+      isStreamingRef.current ||
       status !== 'ready' ||
       coworkersQuery.data?.enabled !== true
     ) {
@@ -1648,12 +1677,26 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     ref,
     () => ({
       submitMessage: (text?: string) => submitMessage(text),
-      sendToThread: (threadId: string, text: string) => {
+      sendToThread: (threadId: string, text: string): Promise<boolean> => {
+        const trimmed = text.trim();
+        if (!trimmed) return Promise.resolve(false);
         if (activeThreadIdRef.current !== threadId || draftNewThread) {
           handleSelectThread(threadId);
           activeThreadIdRef.current = threadId;
         }
-        return submitMessage(text);
+        if (isStreamingRef.current || status !== 'ready' || coworkersQuery.data?.enabled !== true) {
+          return Promise.resolve(false);
+        }
+        onChatActivityRef.current?.();
+        return new Promise<boolean>((resolve) => {
+          void runSubmitMessage({
+            trimmed,
+            overrideText: trimmed,
+            readyAttachments: [],
+            forceThreadId: threadId,
+            onAccepted: resolve,
+          });
+        });
       },
       interrupt: () => void handleInterrupt(),
       attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
@@ -1661,7 +1704,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       dispatchAttachment: (attachmentId: string, target: CoworkerAttachmentWorkflowTarget) =>
         void handleDispatchAttachment(attachmentId, target),
     }),
-    [submitMessage, handleSelectThread, draftNewThread, handleInterrupt, handleAttachFiles, handleRemoveAttachment, handleDispatchAttachment],
+    [submitMessage, handleSelectThread, draftNewThread, status, coworkersQuery.data?.enabled, runSubmitMessage, handleInterrupt, handleAttachFiles, handleRemoveAttachment, handleDispatchAttachment],
   );
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

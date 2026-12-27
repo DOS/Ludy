@@ -121,6 +121,7 @@ export const zVyTimelineStep = z.object({
   coworkerKey: zActivityCoworkerKey.nullable(),
   coworkerName: z.string().max(100).nullable(),
   actorType: z.enum(['user', 'system', 'agent']),
+  isCurrentUser: z.boolean().optional(),
   summary: z.string().min(1).max(300),
   occurredAt: z.string(),
   source: z.enum(['step', 'task', 'comment', 'ai_run', 'proposal_activity', 'external_mcp']),
@@ -129,7 +130,7 @@ export type VyTimelineStep = z.infer<typeof zVyTimelineStep>;
 
 export const zVySourceRecord = z.object({
   id: z.string().min(1).max(120),
-  label: z.string().min(1).max(200),
+  label: z.string().min(1).max(300),
   kind: z.string().min(1).max(64),
   href: z.string().max(300).nullable(),
 });

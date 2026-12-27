@@ -2,14 +2,15 @@
 // Vy Workspace v2 Slice 2 API & lifecycle integration tests (#13279, Refs #13271):
 // - kernel.vy.activity.list & kernel.vy.activity.detail (unified tasks, proposals, external MCP actions, timeline steps)
 // - automatic vy_activity_step emission on kernel.task.create, kernel.task.set_status, kernel.proposal.approve/reject
-// - verified proposalId linking on kernel.task.create (AI-off Reply-to-task fallback)
+// - verified proposalId linking on kernel.task.create (AI-off Reply-to-task fallback + taint inheritance)
+// - viewer exclusion on external_mcp_action in both list & detail (404)
 // - DB-backed thread pinning (pinned_at) and taskId/proposalId binding with 42501 -> 404 non-existence parity
 // - cross-org RLS isolation
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool } from '@ludy/db';
+import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
   createOrg,
@@ -19,7 +20,7 @@ import {
   type CoworkerThreadView,
 } from '@ludy/kernel';
 import type { VyActivityDetailResult, VyActivityListResult } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -27,29 +28,22 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const noBlobs: BlobStore = {
-  put: async () => {
-    throw new Error('not used');
-  },
-  get: async () => {
-    throw new Error('not used');
-  },
-  delete: async () => {},
-};
-
 suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding (#13279)', () => {
   const dbName = `ludy_test_vy_act_api_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appPool: pg.Pool;
+  let db: Db;
   let rt: Runtime;
 
   let orgA = '';
   let orgB = '';
   let ownerA = '';
   let adminA = '';
+  let viewerA = '';
   let ownerB = '';
   let entityA = '';
   let entityB = '';
+  let extMcpActionA = '';
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const asMfa = (userId: string): UserActor => ({
@@ -59,6 +53,16 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     sessionId: randomUUID(),
     mfaAt: Math.floor(Date.now() / 1000),
   });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
 
   async function expectDomainError(
     promise: Promise<unknown>,
@@ -88,69 +92,82 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
 
     const appPass = `p_${randomUUID().replace(/-/g, '')}`;
     const workerPass = `w_${randomUUID().replace(/-/g, '')}`;
-    const authPass = `a_${randomUUID().replace(/-/g, '')}`;
-    await setRolePasswords(adminUrl, { app: appPass, worker: workerPass, auth: authPass });
+    await setRolePasswords(adminUrl, { ludy_app: appPass, ludy_worker: workerPass });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = appPass;
-    appPool = createPool(appUrl.toString());
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    db = createDb(appPool);
 
-    const db = createDb(appPool);
-    rt = new Runtime({ db, blobs: noBlobs, manifests: TEST_MANIFESTS });
-    for (const c of [...kernelCommands, ...financeCommands]) rt.register(c);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
 
-    const idA = await upsertIdentity(db, {
+    ownerA = await upsertIdentity(db, {
       issuer: 'vy-act-test',
       subject: `owner-a-${randomUUID()}`,
       email: `owner-a-${randomUUID().slice(0, 8)}@vy-act.test`,
       name: 'Owner A',
     });
-    const idAdminA = await upsertIdentity(db, {
+    adminA = await upsertIdentity(db, {
       issuer: 'vy-act-test',
       subject: `admin-a-${randomUUID()}`,
       email: `admin-a-${randomUUID().slice(0, 8)}@vy-act.test`,
       name: 'Admin A',
     });
-    const idB = await upsertIdentity(db, {
+    viewerA = await upsertIdentity(db, {
+      issuer: 'vy-act-test',
+      subject: `viewer-a-${randomUUID()}`,
+      email: `viewer-a-${randomUUID().slice(0, 8)}@vy-act.test`,
+      name: 'Viewer A',
+    });
+    ownerB = await upsertIdentity(db, {
       issuer: 'vy-act-test',
       subject: `owner-b-${randomUUID()}`,
       email: `owner-b-${randomUUID().slice(0, 8)}@vy-act.test`,
       name: 'Owner B',
     });
-    ownerA = idA.userId;
-    adminA = idAdminA.userId;
-    ownerB = idB.userId;
 
-    const createdA = await createOrg(db, { name: 'Vy Org A', ownerUserId: ownerA });
+    const createdA = await createOrg(rt, asUser(ownerA), 'Vy Org A', randomUUID());
     orgA = createdA.orgId;
-    const createdB = await createOrg(db, { name: 'Vy Org B', ownerUserId: ownerB });
+    const createdB = await createOrg(rt, asUser(ownerB), 'Vy Org B', randomUUID());
     orgB = createdB.orgId;
 
-    // Add adminA to orgA (needed for four-eyes approval checks) and fetch default legal entities.
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      await adminClient.query(
-        `INSERT INTO ludy_kernel.membership (org_id, user_id, role, status)
-         VALUES ($1::uuid, $2::uuid, 'admin', 'active')`,
-        [orgA, adminA],
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1::uuid, $2::uuid, 'admin'), ($1::uuid, $3::uuid, 'viewer')`,
+        [orgA, adminA, viewerA],
       );
-      const leA = await adminClient.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid ORDER BY created_at ASC LIMIT 1`,
+      const leA = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default = true LIMIT 1`,
         [orgA],
       );
-      const leB = await adminClient.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid ORDER BY created_at ASC LIMIT 1`,
+      const leB = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default = true LIMIT 1`,
         [orgB],
       );
       entityA = leA.rows[0]!.id;
       entityB = leB.rows[0]!.id;
-    } finally {
-      await adminClient.end();
-    }
-  }, 120_000);
+
+      const serverId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.external_mcp_server (org_id, name, server_url, auth_mode, created_by, updated_by)
+           VALUES ($1::uuid, 'Test MCP', 'https://mcp.example.test', 'none', $2::uuid, $2::uuid) RETURNING id`,
+          [orgA, ownerA],
+        )
+      ).rows[0]!.id;
+      extMcpActionA = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.external_mcp_action_proposal (org_id, server_id, tool_name, arguments, summary, proposed_by)
+           VALUES ($1::uuid, $2::uuid, 'crm.sync', '{"contact":"acme"}'::jsonb, 'Sync lead to external CRM', $3::uuid) RETURNING id`,
+          [orgA, serverId, ownerA],
+        )
+      ).rows[0]!.id;
+    });
+  }, 180_000);
 
   afterAll(async () => {
     await appPool?.end();
@@ -162,15 +179,14 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     }
   });
 
-  it('emits monotonic vy_activity_step rows across task create/status changes and returns them in list + detail', async () => {
+  it('emits monotonic vy_activity_step rows across task create/status changes and enforces cross-org + viewer isolation', async () => {
     const created = await rt.execute<{ taskId: string }>(
       'kernel.task.create',
       {
         title: 'Kiem tra doi chieu cong no thang 12',
         assigneePositionId: null,
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
 
     const listActive = await rt.query<VyActivityListResult>(
@@ -183,17 +199,34 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     expect(taskItem?.group).toBe('active');
     expect(taskItem?.lifecycleStatus).toBe('started');
     expect(taskItem?.inspectable).toBe(true);
+    // Owner sees external_mcp_action in list & detail, while viewer is excluded from both (404 on detail).
+    expect(listActive.items.some((i) => i.subjectType === 'external_mcp_action' && i.subjectId === extMcpActionA)).toBe(true);
+    const viewerList = await rt.query<VyActivityListResult>(
+      'kernel.vy.activity.list',
+      { filter: 'all', limit: 50 },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(viewerList.items.some((i) => i.subjectType === 'external_mcp_action')).toBe(false);
+    await expectDomainError(
+      rt.query(
+        'kernel.vy.activity.detail',
+        { subjectType: 'external_mcp_action', subjectId: extMcpActionA },
+        { actor: asUser(viewerA), orgId: orgA },
+      ),
+      'NOT_FOUND',
+      404,
+    );
 
-    // Move task through in_progress -> done and verify step_order ordering.
+    // Move task through in_progress -> done and verify step_order ordering + isCurrentUser attribution.
     await rt.execute(
       'kernel.task.set_status',
-      { id: created.taskId, status: 'in_progress', idempotencyKey: randomUUID() },
-      { actor: asUser(ownerA), orgId: orgA },
+      { id: created.taskId, status: 'in_progress' },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'kernel.task.set_status',
-      { id: created.taskId, status: 'done', idempotencyKey: randomUUID() },
-      { actor: asUser(ownerA), orgId: orgA },
+      { id: created.taskId, status: 'done' },
+      { actor: asUser(adminA), orgId: orgA, idempotencyKey: randomUUID() },
     );
 
     const detail = await rt.query<VyActivityDetailResult>(
@@ -206,6 +239,8 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     const explicitSteps = detail.steps.filter((s) => s.source === 'step');
     expect(explicitSteps.map((s) => s.stepOrder)).toEqual([1, 2, 3]);
     expect(explicitSteps.map((s) => s.kind)).toEqual(['started', 'checkpoint', 'completed']);
+    expect(explicitSteps[0]?.isCurrentUser).toBe(true);
+    expect(explicitSteps[2]?.isCurrentUser).toBe(false);
 
     const listCompleted = await rt.query<VyActivityListResult>(
       'kernel.vy.activity.list',
@@ -238,18 +273,16 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
       {
         title: 'Task gan luong Vy',
         assigneePositionId: null,
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     const taskB = await rt.execute<{ taskId: string }>(
       'kernel.task.create',
       {
         title: 'Task cua Org B',
         assigneePositionId: null,
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerB), orgId: orgB },
+      { actor: asUser(ownerB), orgId: orgB, idempotencyKey: randomUUID() },
     );
 
     // Create two threads; bind second one to taskA.
@@ -277,7 +310,7 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     expect(t2.taskId).toBe(taskA.taskId);
     expect(t2.pinnedAt).toBeNull();
 
-    // Detail & list now surface linkedThreadId for taskA.
+    // Detail surfaces linkedThreadId for taskA.
     const detailA = await rt.query<VyActivityDetailResult>(
       'kernel.vy.activity.detail',
       { subjectType: 'task', subjectId: taskA.taskId },
@@ -294,7 +327,7 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     expect(pinnedT1.pinnedAt).not.toBeNull();
     expect(pinnedT1.updatedAt).toBe(t1.updatedAt);
 
-    const listed = await rt.query<CoworkerThreadView[]>(
+    const { threads: listed } = await rt.query<{ threads: CoworkerThreadView[] }>(
       'kernel.coworker.thread.list',
       { coworkerKey: 'gm' },
       { actor: asUser(ownerA), orgId: orgA },
@@ -310,7 +343,7 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     expect(unpinnedT1.pinnedAt).toBeNull();
 
     // Filter threads by taskId returns only t2.
-    const byTask = await rt.query<CoworkerThreadView[]>(
+    const { threads: byTask } = await rt.query<{ threads: CoworkerThreadView[] }>(
       'kernel.coworker.thread.list',
       { coworkerKey: 'gm', taskId: taskA.taskId },
       { actor: asUser(ownerA), orgId: orgA },
@@ -334,7 +367,7 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
       404,
     );
 
-    // Setting both taskId and proposalId is rejected with VALIDATION (400).
+    // Setting both taskId and proposalId is rejected with VALIDATION (422).
     await expectDomainError(
       rt.execute(
         'kernel.coworker.thread.update',
@@ -342,28 +375,26 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
         { actor: asUser(ownerA), orgId: orgA },
       ),
       'VALIDATION',
-      400,
+      422,
     );
   });
 
-  it('links proposal review tasks under RLS and emits human_decision vy_activity_step on proposal reject', async () => {
+  it('links proposal review tasks under RLS, preserves pending proposals when a review task closes, and emits human_decision step on reject', async () => {
     const requestedA = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',
       {
         command: 'finance.voucher.record',
         input: {
-          legalEntityId: entityA,
-          kind: 'cash_payment',
+          type: 'cash_payment',
           date: '2026-12-20',
-          currency: 'VND',
           cashAccount: '1111',
-          counterAccount: '6421',
-          amount: '1500000',
+          partyId: null,
           description: 'Chi phi van phong pham',
+          lines: [{ account: '6421', amount: '1500000' }],
+          legalEntityId: entityA,
         },
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
 
     const requestedB = await rt.execute<{ proposalId: string }>(
@@ -371,21 +402,19 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
       {
         command: 'finance.voucher.record',
         input: {
-          legalEntityId: entityB,
-          kind: 'cash_payment',
+          type: 'cash_payment',
           date: '2026-12-20',
-          currency: 'VND',
           cashAccount: '1111',
-          counterAccount: '6421',
-          amount: '500000',
+          partyId: null,
           description: 'Org B voucher',
+          lines: [{ account: '6421', amount: '500000' }],
+          legalEntityId: entityB,
         },
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerB), orgId: orgB },
+      { actor: asUser(ownerB), orgId: orgB, idempotencyKey: randomUUID() },
     );
 
-    // Proposal appears in vy.activity.list & vy.activity.detail with embeddedProposal + four-eyes for author.
+    // Proposal appears in vy.activity.detail with embeddedProposal + four-eyes for author.
     const propDetailAuthor = await rt.query<VyActivityDetailResult>(
       'kernel.vy.activity.detail',
       { subjectType: 'proposal', subjectId: requestedA.proposalId },
@@ -410,9 +439,8 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
         title: 'Ghi chu ra soat phieu chi',
         assigneePositionId: null,
         proposalId: requestedA.proposalId,
-        idempotencyKey: randomUUID(),
       },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     await expectDomainError(
       rt.execute(
@@ -421,9 +449,8 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
           title: 'Cross org proposal link',
           assigneePositionId: null,
           proposalId: requestedB.proposalId,
-          idempotencyKey: randomUUID(),
         },
-        { actor: asUser(ownerA), orgId: orgA },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
       ),
       'NOT_FOUND',
       404,
@@ -436,6 +463,23 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     );
     expect(taskWithProp.proposalId).toBe(requestedA.proposalId);
     expect(taskWithProp.embeddedProposal?.id).toBe(requestedA.proposalId);
+
+    // Closing the linked review task must NOT hide the still-pending proposal from the active feed.
+    await rt.execute(
+      'kernel.task.set_status',
+      { id: reviewTask.taskId, status: 'done' },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const activeAfterTaskDone = await rt.query<VyActivityListResult>(
+      'kernel.vy.activity.list',
+      { filter: 'active', limit: 50 },
+      { actor: asUser(adminA), orgId: orgA },
+    );
+    expect(
+      activeAfterTaskDone.items.some(
+        (i) => i.subjectType === 'proposal' && i.subjectId === requestedA.proposalId && i.group === 'active',
+      ),
+    ).toBe(true);
 
     // Rejecting proposal emits human_decision vy_activity_step with zero PII in detail.
     await rt.execute(

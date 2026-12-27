@@ -2,10 +2,19 @@
 // Runtime commands and queries for org coworker entitlements and per-member external coworker chat threads (#5682, Refs #5673).
 // One write path: every entitlement and thread mutation runs through Runtime.execute(), with member-scoped RLS and
 // ID/code-only audit payloads (never message text or client-supplied subjects).
-import { sql } from 'kysely';
+import { sql, type UpdateObject } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { COWORKER_ATTACHMENT_EXTRACTION_STATUSES, ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type CoworkerAttachmentExtractionStatus, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
+import {
+  COWORKER_ATTACHMENT_EXTRACTION_STATUSES,
+  ORG_COWORKER_ENTITLEMENT_GRANT_MODES,
+  ORG_COWORKER_KEYS,
+  contextTaint,
+  type CoworkerAttachmentExtractionStatus,
+  type Database,
+  type MemberRole,
+  type OrgCoworkerKey,
+} from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
@@ -260,9 +269,11 @@ function pgErrorCodeOf(error: unknown): string | null {
   return null;
 }
 
-function mapThreadSubjectWriteError(error: unknown): never {
+function mapThreadSubjectWriteError(error: unknown, hasSubjectLink: boolean): never {
+  // Never mask context-seal / re-entry security faults (which also raise SQLSTATE 42501).
+  if (contextTaint(error)) throw error;
   const code = pgErrorCodeOf(error);
-  if (code === '42501' || code === '23503') {
+  if (hasSubjectLink && (code === '42501' || code === '23503')) {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy công việc hoặc đề xuất liên kết');
   }
   if (code === '23514') {
@@ -1332,7 +1343,7 @@ export const coworkerThreadCreate = defineCommand({
         .returning(THREAD_SELECT_COLUMNS)
         .executeTakeFirstOrThrow();
     } catch (error) {
-      mapThreadSubjectWriteError(error);
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
     }
     ctx.audit({
       thread_id: row.id,
@@ -1394,7 +1405,7 @@ export const coworkerThreadUpdate = defineCommand({
       input.taskId !== undefined ||
       input.proposalId !== undefined ||
       input.touch === true;
-    const setValues: Record<string, unknown> = {
+    const setValues: UpdateObject<Database, 'ludy_kernel.member_coworker_thread'> = {
       ...(input.title !== undefined ? { title: sanitizeCoworkerThreadTitle(input.title) } : {}),
       ...(input.archived !== undefined
         ? { archived_at: input.archived ? sql<Date>`COALESCE(archived_at, pg_catalog.now())` : null }
@@ -1402,8 +1413,12 @@ export const coworkerThreadUpdate = defineCommand({
       ...(input.pinned !== undefined
         ? { pinned_at: input.pinned ? sql<Date>`COALESCE(pinned_at, pg_catalog.now())` : null }
         : {}),
-      ...(input.taskId !== undefined ? { task_id: input.taskId, ...(input.taskId !== null && input.proposalId === undefined ? { proposal_id: null } : {}) } : {}),
-      ...(input.proposalId !== undefined ? { proposal_id: input.proposalId, ...(input.proposalId !== null && input.taskId === undefined ? { task_id: null } : {}) } : {}),
+      ...(input.taskId !== undefined
+        ? { task_id: input.taskId, ...(input.taskId !== null && input.proposalId === undefined ? { proposal_id: null } : {}) }
+        : {}),
+      ...(input.proposalId !== undefined
+        ? { proposal_id: input.proposalId, ...(input.proposalId !== null && input.taskId === undefined ? { task_id: null } : {}) }
+        : {}),
       ...(shouldBumpUpdatedAt ? { updated_at: sql<Date>`pg_catalog.now()` } : {}),
     };
     let updateQuery = ctx.trx
@@ -1419,7 +1434,7 @@ export const coworkerThreadUpdate = defineCommand({
     try {
       row = await updateQuery.returning(THREAD_SELECT_COLUMNS).executeTakeFirst();
     } catch (error) {
-      mapThreadSubjectWriteError(error);
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
     }
     if (!row) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');

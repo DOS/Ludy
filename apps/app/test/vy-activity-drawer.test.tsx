@@ -54,7 +54,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryKey') return () => path;
+        if (prop === 'key' || prop === 'queryKey') return () => path;
         if (prop === 'queryOptions') {
           return () => {
             if (path[0] === 'vy' && path[1] === 'activity' && path[2] === 'detail') {
@@ -147,7 +147,16 @@ function makeInboxDetail(overrides: Partial<InboxDetail> = {}): InboxDetail {
     expiredAfterDays: null,
     payload: null,
     reversal: null,
-    voucher: null,
+    voucher: {
+      type: 'cash_payment',
+      date: '2026-12-20',
+      cashAccount: '1111',
+      party: { id: '33333333-3333-4333-8333-333333333333', name: 'Cong ty A', taxCode: '0101234567' },
+      personName: null,
+      description: 'Thanh toan hoa don nha cung cap A',
+      lines: [{ account: '6421', amount: '2500000' }],
+      total: '2500000',
+    },
     journalVoucher: null,
     engage: null,
     error: null,
@@ -212,25 +221,27 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
     return container;
   }
 
-  it('renders VyProgressTimeline steps and collapses/expands when there are more than 4 steps', async () => {
+  it('renders VyProgressTimeline steps, distinguishes current user vs other member, and collapses/expands leading done steps', async () => {
     const steps: VyTimelineStep[] = [1, 2, 3, 4, 5, 6].map((n) => ({
       id: `step-${n}`,
       stepOrder: n,
       kind: n === 6 ? 'proposal_created' : 'checkpoint',
       status: n === 6 ? 'needs_attention' : 'done',
-      coworkerKey: 'finance',
-      coworkerName: 'Ly',
-      actorType: 'agent',
+      coworkerKey: n === 6 ? null : 'finance',
+      coworkerName: n === 6 ? null : 'Ly',
+      actorType: n === 6 ? 'user' : 'agent',
+      isCurrentUser: n === 6 ? false : undefined,
       summary: `Buoc ${n}`,
       occurredAt: `2026-12-27T08:0${n}:00Z`,
       source: 'step',
     }));
 
     const container = await mountNode(<VyProgressTimeline steps={steps} />);
-    expect(container.querySelectorAll('[data-testid="vy-timeline-step"]').length).toBe(4);
-    const toggle = container.querySelector('[data-testid="vy-timeline-expand"]')!;
+    expect(container.querySelectorAll('[data-testid="vy-timeline-step"]').length).toBe(2);
+    expect(container.textContent).toContain('Thành viên');
+    const toggle = container.querySelector('[data-testid="vy-timeline-toggle-earlier"]')!;
     expect(toggle).not.toBeNull();
-    expect(toggle.textContent).toContain('2');
+    expect(toggle.textContent).toContain('4');
 
     await act(async () => {
       clickNode(toggle);
@@ -309,6 +320,39 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
       id: '11111111-1111-4111-8111-111111111111',
       reason: 'Sai ma so thue',
     });
+    await domHarness.teardownScopedDom();
+
+    // 4. External MCP proposal shows arguments + tainted warning and hides approve/reject for non-admin members.
+    const c4 = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="gm"
+        coworkerName="Vy"
+        proposal={null}
+        canDecideExternalMcp={false}
+        externalMcpProposal={{
+          id: '44444444-4444-4444-8444-444444444444',
+          serverId: '55555555-5555-4555-8555-555555555555',
+          serverName: 'CRM',
+          toolName: 'crm.sync',
+          arguments: { contact: 'acme' },
+          summary: 'Sync contact to CRM',
+          tainted: true,
+          status: 'pending',
+          proposedBy: '66666666-6666-4666-8666-666666666666',
+          decidedBy: null,
+          decidedAt: null,
+          decisionNote: null,
+          executedAt: null,
+          resultPreview: null,
+          errorMessage: null,
+          createdAt: '2026-12-27T08:00:00Z',
+        }}
+      />,
+    );
+    expect(c4.querySelector('[data-testid="vy-embedded-mcp-arguments"]')?.textContent).toContain('acme');
+    expect(c4.querySelector('[data-testid="vy-embedded-mcp-approve"]')).toBeNull();
+    expect(c4.querySelector('[data-testid="vy-embedded-mcp-admin-only"]')).not.toBeNull();
   });
 
   it('routes Reply-to-task through bound Vy thread when AI is on, and falls back deterministically to review task + comment when AI is off', async () => {
@@ -377,6 +421,27 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
       });
     });
     expect(onReplyWithVy).toHaveBeenCalledWith(mockState.detail, 'Kiem tra lai thue GTGT');
+
+    // If AI-on Reply-to-task fails (returns false), show error and NEVER fall through to public kernel.task.comment!
+    onReplyWithVy.mockResolvedValueOnce(false);
+    await act(async () => {
+      typeInput(input, 'Thu gui lai khi stream loi');
+    });
+    await act(async () => {
+      cAiOn.querySelector('[data-testid="vy-activity-reply-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(mockState.createTaskHandler).not.toHaveBeenCalled();
+    expect(mockState.commentTaskHandler).not.toHaveBeenCalled();
+    expect(cAiOn.querySelector('[data-testid="vy-activity-reply-error"]')).not.toBeNull();
 
     await act(async () => {
       cAiOn.querySelector('[data-testid="vy-activity-drawer"]')!.dispatchEvent({

@@ -27,7 +27,17 @@ export interface VyEmbeddedProposalCardProps {
   coworkerName?: string | null | undefined;
   proposal: InboxDetail | null;
   externalMcpProposal: ExternalMcpProposalView | null;
+  /** Only org owners and admins may decide external MCP action proposals (apps/kernel/src/rpc.ts). */
+  canDecideExternalMcp?: boolean | undefined;
+  /** Org book currency (e.g. 'VND', 'USD') used when a proposal has no explicit foreign currency or is already converted. */
+  orgBookCurrency?: string | undefined;
   onDecided?: (() => void) | undefined;
+}
+
+interface PreviewFact {
+  key: string;
+  label: string;
+  value: string;
 }
 
 function toNamedCoworker(
@@ -37,15 +47,124 @@ function toNamedCoworker(
   return 'gm';
 }
 
-function resolveProposalCurrency(proposal: InboxDetail): string {
+function resolveProposalCurrency(proposal: InboxDetail, orgBookCurrency: string): string {
+  if (proposal.payload) {
+    if (proposal.payload.invoice.foreign) return orgBookCurrency;
+    return proposal.payload.invoice.currency || orgBookCurrency;
+  }
   return (
-    proposal.payload?.currency ??
-    proposal.voucher?.currency ??
     proposal.supplierPayment?.currency ??
     proposal.advanceRequest?.currency ??
     proposal.advanceRefund?.currency ??
-    'VND'
+    orgBookCurrency
   );
+}
+
+function buildProposalPreviewFacts(
+  proposal: InboxDetail,
+  t: (key: string, values?: Record<string, string | number>) => string,
+  formatDate: (iso: string) => string,
+): { facts: PreviewFact[]; hasStructuredPreview: boolean } {
+  const facts: PreviewFact[] = [];
+
+  if (proposal.payload) {
+    const isSale = proposal.payload.direction === 'sale';
+    const party = isSale ? proposal.payload.buyer : proposal.payload.seller;
+    if (party.name) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: party.name });
+    }
+    const ref = [proposal.payload.invoice.series, proposal.payload.invoice.number].filter(Boolean).join('-');
+    facts.push({
+      key: 'invoice',
+      label: t('previewDate'),
+      value: ref ? `${formatDate(proposal.payload.invoice.issueDate)} · ${ref}` : formatDate(proposal.payload.invoice.issueDate),
+    });
+    facts.push({
+      key: 'lines',
+      label: t('previewLines', { count: proposal.payload.lines.length }),
+      value: proposal.payload.lines[0]?.description.slice(0, 120) ?? '',
+    });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.voucher) {
+    if (proposal.voucher.party?.name) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.voucher.party.name });
+    }
+    facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.voucher.date) });
+    facts.push({
+      key: 'account',
+      label: t('previewVoucherAccount'),
+      value: `${proposal.voucher.cashAccount} · ${t('previewLines', { count: proposal.voucher.lines.length })}`,
+    });
+    facts.push({ key: 'desc', label: t('previewReason'), value: proposal.voucher.description.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.journalVoucher) {
+    facts.push({
+      key: 'date',
+      label: t('previewDate'),
+      value: `${formatDate(proposal.journalVoucher.date)} · ${t('previewLines', { count: proposal.journalVoucher.lines.length })}`,
+    });
+    facts.push({ key: 'desc', label: t('previewReason'), value: proposal.journalVoucher.description.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.reversal) {
+    facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.reversal.entryDate) });
+    facts.push({ key: 'reason', label: t('previewReason'), value: proposal.reversal.reason.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.supplierPayment) {
+    if (proposal.supplierPayment.partyName) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.supplierPayment.partyName });
+    }
+    facts.push({
+      key: 'bank',
+      label: t('previewBank'),
+      value: `${proposal.supplierPayment.bankName} ••••${proposal.supplierPayment.last4}`,
+    });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.advanceRequest) {
+    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRequest.partyName });
+    facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.advanceRequest.date) });
+    facts.push({ key: 'purpose', label: t('previewReason'), value: proposal.advanceRequest.purpose.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.advanceRefund) {
+    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRefund.partyName });
+    facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.advanceRefund.date) });
+    facts.push({ key: 'note', label: t('previewReason'), value: proposal.advanceRefund.note.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.expenseClaim) {
+    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.expenseClaim.partyName });
+    facts.push({
+      key: 'date',
+      label: t('previewDate'),
+      value: `${formatDate(proposal.expenseClaim.date)} · ${t('previewLines', { count: proposal.expenseClaim.lineCount })}`,
+    });
+    facts.push({ key: 'title', label: t('previewReason'), value: proposal.expenseClaim.title.slice(0, 160) });
+    return { facts, hasStructuredPreview: true };
+  }
+
+  if (proposal.engage) {
+    for (const item of proposal.engage.about.slice(0, 3)) {
+      facts.push({ key: `about:${item.label}`, label: item.label, value: item.value.slice(0, 160) });
+    }
+    for (const field of proposal.engage.fields.slice(0, 3)) {
+      facts.push({ key: `field:${field.key}`, label: field.key, value: field.value.slice(0, 200) });
+    }
+    return { facts, hasStructuredPreview: facts.length > 0 };
+  }
+
+  return { facts, hasStructuredPreview: false };
 }
 
 export function VyEmbeddedProposalCard({
@@ -54,6 +173,8 @@ export function VyEmbeddedProposalCard({
   coworkerName,
   proposal,
   externalMcpProposal,
+  canDecideExternalMcp = false,
+  orgBookCurrency = 'VND',
   onDecided,
 }: VyEmbeddedProposalCardProps) {
   const t = useTranslations('vyWorkspace.embeddedProposal');
@@ -62,19 +183,18 @@ export function VyEmbeddedProposalCard({
 
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
-  const [acceptUnverifiedSignature, setAcceptUnverifiedSignature] = useState(false);
-  const [acceptFailedChecks, setAcceptFailedChecks] = useState(false);
+  const [confirmedSignatureKey, setConfirmedSignatureKey] = useState<string | null>(null);
+  const [confirmedFailedChecksKey, setConfirmedFailedChecksKey] = useState<string | null>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const mcpApproveRef = useRef<HTMLButtonElement>(null);
   const askedStepUp = useRef(false);
 
   const invalidateAll = () => {
-    void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
-    void qc.invalidateQueries({ queryKey: ['vy'] });
-    void qc.invalidateQueries({ queryKey: orpc.inbox.list.queryKey({ input: { status: 'pending' } }) });
-    void qc.invalidateQueries({ queryKey: orpc.today.list.queryKey() });
-    void qc.invalidateQueries({ queryKey: orpc.tasks.list.queryKey({ input: {} }) });
-    void qc.invalidateQueries();
+    void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
+    void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
+    void qc.invalidateQueries({ queryKey: orpc.today.list.key() });
+    void qc.invalidateQueries({ queryKey: orpc.tasks.list.key() });
     onDecided?.();
   };
 
@@ -126,14 +246,24 @@ export function VyEmbeddedProposalCard({
   }, [stepUpOpen, approveProposal.isPending, decideExternalMcp.isPending, proposal]);
 
   if (proposal) {
+    const confirmKey = `${proposal.id}:${proposal.revision}`;
+    const acceptUnverifiedSignature = confirmedSignatureKey === confirmKey;
+    const acceptFailedChecks = confirmedFailedChecksKey === confirmKey;
     const isPending = proposal.status === 'pending';
+    const extractionInFlight = Boolean(proposal.extraction?.inFlight);
     const warnChecks = proposal.warnChecks;
     const failedChecks = proposal.failedChecks;
-    const proposalCurrency = resolveProposalCurrency(proposal);
+    const proposalCurrency = resolveProposalCurrency(proposal, orgBookCurrency);
     const needsUnverifiedSignature = proposal.signatureStatus === 'unverified';
+    const { facts: previewFacts, hasStructuredPreview } = buildProposalPreviewFacts(
+      proposal,
+      (key, values) => t(key as never, values as never),
+      (iso) => f.date(iso),
+    );
+    const canInlineApprove = proposal.canApprove && hasStructuredPreview && !extractionInFlight;
     const canSubmitApprove =
       isPending &&
-      proposal.canApprove &&
+      canInlineApprove &&
       (!needsUnverifiedSignature || acceptUnverifiedSignature) &&
       (failedChecks === 0 || acceptFailedChecks);
 
@@ -178,6 +308,20 @@ export function VyEmbeddedProposalCard({
             ) : null}
           </div>
 
+          {previewFacts.length > 0 ? (
+            <dl
+              data-testid="vy-embedded-proposal-preview"
+              className="space-y-1 rounded-md border border-border/60 bg-background/70 px-2.5 py-2 text-xs"
+            >
+              {previewFacts.map((fact) => (
+                <div key={fact.key} className="flex items-baseline justify-between gap-2">
+                  <dt className="shrink-0 text-muted-foreground">{fact.label}</dt>
+                  <dd className="min-w-0 truncate text-right text-foreground">{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+
           {failedChecks > 0 || warnChecks > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {warnChecks > 0 ? (
@@ -192,12 +336,26 @@ export function VyEmbeddedProposalCard({
 
         {isPending ? (
           <div className="space-y-2.5">
-            {!proposal.canApprove ? (
+            {extractionInFlight ? (
+              <p
+                data-testid="vy-embedded-proposal-inflight"
+                className="rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground"
+              >
+                {t('extractionInFlightNotice')}
+              </p>
+            ) : !proposal.canApprove ? (
               <p
                 data-testid="vy-embedded-proposal-ineligible"
                 className="rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground"
               >
                 {proposal.approveReason === 'four_eyes' ? t('fourEyesNotice') : t('notEligibleNotice')}
+              </p>
+            ) : !hasStructuredPreview ? (
+              <p
+                data-testid="vy-embedded-proposal-open-full-notice"
+                className="rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground"
+              >
+                {t('openFullToApproveNotice')}
               </p>
             ) : (
               <>
@@ -205,7 +363,7 @@ export function VyEmbeddedProposalCard({
                   <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
                     <Checkbox
                       checked={acceptUnverifiedSignature}
-                      onCheckedChange={(next) => setAcceptUnverifiedSignature(Boolean(next))}
+                      onCheckedChange={(next) => setConfirmedSignatureKey(next ? confirmKey : null)}
                       data-testid="vy-embedded-proposal-signature-check"
                       className="mt-0.5"
                     />
@@ -216,7 +374,7 @@ export function VyEmbeddedProposalCard({
                   <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
                     <Checkbox
                       checked={acceptFailedChecks}
-                      onCheckedChange={(next) => setAcceptFailedChecks(Boolean(next))}
+                      onCheckedChange={(next) => setConfirmedFailedChecksKey(next ? confirmKey : null)}
                       data-testid="vy-embedded-proposal-failed-check"
                       className="mt-0.5"
                     />
@@ -241,7 +399,7 @@ export function VyEmbeddedProposalCard({
                     type="button"
                     size="sm"
                     variant="destructive"
-                    disabled={rejectProposal.isPending}
+                    disabled={rejectProposal.isPending || extractionInFlight}
                     onClick={sendReject}
                     data-testid="vy-embedded-proposal-reject-confirm"
                     className={PHONE_TARGET}
@@ -265,7 +423,7 @@ export function VyEmbeddedProposalCard({
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                {proposal.canApprove ? (
+                {canInlineApprove ? (
                   <Button
                     ref={approveRef}
                     type="button"
@@ -278,7 +436,7 @@ export function VyEmbeddedProposalCard({
                     {approveProposal.isPending ? t('approving') : t('approve')}
                   </Button>
                 ) : null}
-                {proposal.canReject ? (
+                {proposal.canReject && !extractionInFlight ? (
                   <Button
                     type="button"
                     size="sm"
@@ -338,6 +496,12 @@ export function VyEmbeddedProposalCard({
 
   if (externalMcpProposal) {
     const isPending = externalMcpProposal.status === 'pending';
+    const hasArguments =
+      externalMcpProposal.arguments !== null &&
+      typeof externalMcpProposal.arguments === 'object' &&
+      Object.keys(externalMcpProposal.arguments).length > 0;
+    const serializedArgs = hasArguments ? JSON.stringify(externalMcpProposal.arguments, null, 2) : null;
+
     const sendMcpDecision = (decision: 'approve' | 'reject') => {
       decideExternalMcp.mutate({
         proposalId: externalMcpProposal.id,
@@ -352,7 +516,7 @@ export function VyEmbeddedProposalCard({
         data-testid="vy-embedded-mcp-proposal-card"
         className="space-y-3 p-3"
       >
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <CoworkerAttribution
             coworker="gm"
             badgeLabel={t('badge')}
@@ -366,43 +530,119 @@ export function VyEmbeddedProposalCard({
                 : externalMcpProposal.toolName,
             })}
           </p>
+          <p className="rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-foreground">
+            {t('externalMcpTaintedNotice')}
+          </p>
+          {serializedArgs ? (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t('externalMcpArgumentsHeading')}
+              </p>
+              <pre
+                data-testid="vy-embedded-mcp-arguments"
+                className="max-h-36 overflow-auto rounded-md border border-border/70 bg-background p-2 font-mono text-xs whitespace-pre-wrap break-all text-foreground"
+              >
+                {serializedArgs}
+              </pre>
+            </div>
+          ) : null}
         </div>
 
         {isPending ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              ref={mcpApproveRef}
-              type="button"
-              size="sm"
-              disabled={decideExternalMcp.isPending}
-              onClick={() => sendMcpDecision('approve')}
-              data-testid="vy-embedded-mcp-approve"
-              className={PHONE_TARGET}
-            >
-              {decideExternalMcp.isPending ? t('approving') : t('externalMcpApprove')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={decideExternalMcp.isPending}
-              onClick={() => sendMcpDecision('reject')}
-              data-testid="vy-embedded-mcp-reject"
-              className={PHONE_TARGET}
-            >
-              {t('externalMcpReject')}
-            </Button>
-            <Link
-              to="/$slug/ai-connections"
-              params={{ slug }}
-              className={cn(
-                'inline-flex items-center text-xs font-medium text-primary underline-offset-4 hover:underline',
-                PHONE_TARGET,
-              )}
-            >
-              {t('externalMcpOpenSettings')}
-            </Link>
-          </div>
+          canDecideExternalMcp ? (
+            rejectOpen ? (
+              <div className="space-y-2 rounded-md border border-border bg-background p-2.5">
+                <Input
+                  value={rejectReason}
+                  onChange={(event) => setRejectReason(event.target.value)}
+                  placeholder={t('rejectReasonPlaceholder')}
+                  maxLength={500}
+                  data-testid="vy-embedded-mcp-reject-reason"
+                  className={cn('h-9 text-xs', PHONE_TARGET)}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={decideExternalMcp.isPending}
+                    onClick={() => sendMcpDecision('reject')}
+                    data-testid="vy-embedded-mcp-reject-confirm"
+                    className={PHONE_TARGET}
+                  >
+                    {decideExternalMcp.isPending ? t('rejecting') : t('confirmReject')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={decideExternalMcp.isPending}
+                    onClick={() => {
+                      setRejectOpen(false);
+                      setRejectReason('');
+                    }}
+                    className={PHONE_TARGET}
+                  >
+                    {t('cancelReject')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  ref={mcpApproveRef}
+                  type="button"
+                  size="sm"
+                  disabled={decideExternalMcp.isPending}
+                  onClick={() => sendMcpDecision('approve')}
+                  data-testid="vy-embedded-mcp-approve"
+                  className={PHONE_TARGET}
+                >
+                  {decideExternalMcp.isPending ? t('approving') : t('externalMcpApprove')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={decideExternalMcp.isPending}
+                  onClick={() => setRejectOpen(true)}
+                  data-testid="vy-embedded-mcp-reject"
+                  className={PHONE_TARGET}
+                >
+                  {t('externalMcpReject')}
+                </Button>
+                <Link
+                  to="/$slug/ai-connections"
+                  params={{ slug }}
+                  className={cn(
+                    'inline-flex items-center text-xs font-medium text-primary underline-offset-4 hover:underline',
+                    PHONE_TARGET,
+                  )}
+                >
+                  {t('externalMcpOpenSettings')}
+                </Link>
+              </div>
+            )
+          ) : (
+            <div className="space-y-2">
+              <p
+                data-testid="vy-embedded-mcp-admin-only"
+                className="rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground"
+              >
+                {t('externalMcpAdminOnlyNotice')}
+              </p>
+              <Link
+                to="/$slug/ai-connections"
+                params={{ slug }}
+                className={cn(
+                  'inline-flex items-center text-xs font-medium text-primary underline-offset-4 hover:underline',
+                  PHONE_TARGET,
+                )}
+              >
+                {t('externalMcpOpenSettings')}
+              </Link>
+            </div>
+          )
         ) : (
           <p className="text-xs text-muted-foreground">
             {t('alreadyDecided', { status: externalMcpProposal.status })}

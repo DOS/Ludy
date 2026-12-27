@@ -13,6 +13,7 @@ import {
   type TodayCoworkers,
   type TodayItem,
   type VyActivityDetailResult,
+  type VyActivityFilter,
 } from '@ludy/kernel-contract';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import {
@@ -30,6 +31,7 @@ import { getConfig } from '../lib/auth.ts';
 import {
   createIdempotencyKey,
   createThread,
+  listThreads,
   updateThread,
   type CoworkerThreadView,
 } from '../lib/coworker-chat.ts';
@@ -454,8 +456,11 @@ export function VyWorkspacePage() {
     [orgId, slug, pinnedThreadIds, activeQueryClient, hasServerPinMetadata],
   );
 
+  const serverActivityFilter: VyActivityFilter =
+    filter === 'active' || filter === 'suggested' || filter === 'completed' ? filter : 'all';
+
   const vyActivityQuery = useQuery({
-    ...orpc.vy.activity.list.queryOptions({ input: { filter: 'all', limit: 60 } }),
+    ...orpc.vy.activity.list.queryOptions({ input: { filter: serverActivityFilter, limit: 60 } }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
@@ -692,20 +697,49 @@ export function VyWorkspacePage() {
   );
 
   const canCreateTask = Boolean(orgId) && roleHere !== 'viewer';
+  const canDecideExternalMcp = roleHere === 'owner' || roleHere === 'admin';
+  const orgBookCurrency = orgDetail.data?.baseCurrency ?? 'VND';
+  const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
 
   const handleQuickCreateTask = useCallback(
     async (title: string) => {
-      await orpc.tasks.create.call({
+      const created = await orpc.tasks.create.call({
         title,
         assigneePositionId: null,
         idempotencyKey: createIdempotencyKey(),
       });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.list.queryKey({ input: {} }) });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.queryKey() });
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.list.key() });
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
       toast(t('tasksRail.quickCreate.createdToast'), 'success');
+
+      if (canUseVy && aiOn && threadsSnapshot.canCreate) {
+        try {
+          const { thread } = await createThread({
+            orgId,
+            orgSlug: slug,
+            coworkerKey: 'gm',
+            title: title.slice(0, 80),
+            taskId: created.taskId,
+          });
+          const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
+          activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
+            threads: [thread, ...(cur?.threads ?? []).filter((th) => th.id !== thread.id)],
+          }));
+          setThreadsSnapshot((prev) => ({
+            ...prev,
+            threads: [thread, ...prev.threads.filter((th) => th.id !== thread.id)],
+          }));
+          handleChatActivity();
+          setDraftNewThread(false);
+          setActiveThreadId(thread.id);
+          void chatPanelRef.current?.sendToThread(thread.id, title);
+        } catch {
+          // Task is already persisted deterministically; ignore best-effort chat dispatch failure.
+        }
+      }
     },
-    [activeQueryClient, t],
+    [activeQueryClient, t, canUseVy, aiOn, threadsSnapshot.canCreate, orgId, slug, handleChatActivity],
   );
 
   const handleStartSuggestedItem = useCallback(
@@ -716,9 +750,9 @@ export function VyWorkspacePage() {
           assigneePositionId: null,
           idempotencyKey: createIdempotencyKey(),
         });
-        void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
-        void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.list.queryKey({ input: {} }) });
-        void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.queryKey() });
+        void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+        void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.list.key() });
+        void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
         toast(t('tasksRail.startedToast'), 'success');
         setSelectedActivity({
           subjectType: 'task',
@@ -733,14 +767,45 @@ export function VyWorkspacePage() {
   );
 
   const ensureBoundVyThread = useCallback(
-    async (detail: VyActivityDetailResult): Promise<string> => {
-      if (detail.linkedThreadId) return detail.linkedThreadId;
+    async (detail: VyActivityDetailResult): Promise<{ threadId: string; isNew: boolean }> => {
+      const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
+      if (detail.linkedThreadId) {
+        const inSnapshot = threadsSnapshot.threads.some((th) => th.id === detail.linkedThreadId);
+        if (!inSnapshot) {
+          try {
+            const fetched = await listThreads({
+              orgId,
+              orgSlug: slug,
+              coworkerKey: 'gm',
+              ...(detail.taskId
+                ? { taskId: detail.taskId }
+                : detail.proposalId
+                  ? { proposalId: detail.proposalId }
+                  : {}),
+              limit: 5,
+            });
+            const matched = fetched.threads.find((th) => th.id === detail.linkedThreadId) ?? fetched.threads[0];
+            if (matched) {
+              activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
+                threads: [matched, ...(cur?.threads ?? []).filter((th) => th.id !== matched.id)],
+              }));
+              setThreadsSnapshot((prev) => ({
+                ...prev,
+                threads: [matched, ...prev.threads.filter((th) => th.id !== matched.id)],
+              }));
+            }
+          } catch {
+            // Fall through and select linkedThreadId even if sidebar cache refresh fails.
+          }
+        }
+        return { threadId: detail.linkedThreadId, isNew: false };
+      }
       const existing = threadsSnapshot.threads.find(
         (th) =>
           (detail.taskId && th.taskId === detail.taskId) ||
           (!detail.taskId && detail.proposalId && th.proposalId === detail.proposalId),
       );
-      if (existing) return existing.id;
+      if (existing) return { threadId: existing.id, isNew: false };
 
       const { thread: created } = await createThread({
         orgId,
@@ -753,7 +818,6 @@ export function VyWorkspacePage() {
             ? { proposalId: detail.proposalId }
             : {}),
       });
-      const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
       activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
         threads: [created, ...(cur?.threads ?? []).filter((th) => th.id !== created.id)],
       }));
@@ -761,20 +825,16 @@ export function VyWorkspacePage() {
         ...prev,
         threads: [created, ...prev.threads.filter((th) => th.id !== created.id)],
       }));
-      void activeQueryClient.invalidateQueries({
-        queryKey: orpc.vy.activity.detail.queryKey({
-          input: { subjectType: detail.subjectType, subjectId: detail.subjectId },
-        }),
-      });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
-      return created.id;
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+      return { threadId: created.id, isNew: true };
     },
     [orgId, slug, threadsSnapshot.threads, activeQueryClient],
   );
 
   const handleOpenActivityChatThread = useCallback(
     async (detail: VyActivityDetailResult) => {
-      const threadId = await ensureBoundVyThread(detail);
+      const { threadId } = await ensureBoundVyThread(detail);
       handleChatActivity();
       setDraftNewThread(false);
       setActiveThreadId(threadId);
@@ -785,16 +845,16 @@ export function VyWorkspacePage() {
 
   const handleReplyWithVy = useCallback(
     async (detail: VyActivityDetailResult, text: string): Promise<boolean> => {
-      const threadId = await ensureBoundVyThread(detail);
+      const { threadId, isNew } = await ensureBoundVyThread(detail);
+      const messageText = isNew ? `[${detail.title}]\n${text}` : text;
       handleChatActivity();
       setDraftNewThread(false);
       setActiveThreadId(threadId);
-      return chatPanelRef.current?.sendToThread(threadId, text) ?? false;
+      return (await chatPanelRef.current?.sendToThread(threadId, messageText)) ?? false;
     },
     [ensureBoundVyThread, handleChatActivity],
   );
 
-  const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
   const railPending =
     (!orgId && me.isPending) ||
     (Boolean(orgId) && !vyActivityQuery.isSuccess && (todayQuery.isPending || tasksQuery.isPending));
@@ -976,6 +1036,8 @@ export function VyWorkspacePage() {
             canUseVy={canUseVy}
             canOpenVyThread={canUseVy && aiOn && threadsSnapshot.canCreate}
             canMutateTasks={canCreateTask}
+            canDecideExternalMcp={canDecideExternalMcp}
+            orgBookCurrency={orgBookCurrency}
             onBack={handleCloseActivityDrawer}
             onOpenChatThread={handleOpenActivityChatThread}
             onReplyWithVy={handleReplyWithVy}
@@ -1029,6 +1091,8 @@ export function VyWorkspacePage() {
               canUseVy={canUseVy}
               canOpenVyThread={canUseVy && aiOn && threadsSnapshot.canCreate}
               canMutateTasks={canCreateTask}
+              canDecideExternalMcp={canDecideExternalMcp}
+              orgBookCurrency={orgBookCurrency}
               onBack={handleCloseActivityDrawer}
               onOpenChatThread={handleOpenActivityChatThread}
               onReplyWithVy={handleReplyWithVy}

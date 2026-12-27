@@ -2,7 +2,7 @@
 // Non-blocking Right-Side Lifecycle Drawer (Mode B) for Vy Workspace v2 (#13279, docs/plan/vy-workspace-v2.md section 3.2).
 // Renders full end-to-end progress timeline, embedded proposal approval (preserving R2/R3 MFA & four-eyes),
 // validated source record links, and inline Reply-to-task (Vy bound thread when AI is on, deterministic task comment when AI is off).
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -43,6 +43,8 @@ export interface VyActivityDrawerProps {
   canUseVy: boolean;
   canOpenVyThread: boolean;
   canMutateTasks?: boolean | undefined;
+  canDecideExternalMcp?: boolean | undefined;
+  orgBookCurrency?: string | undefined;
   onBack: () => void;
   onOpenChatThread: (detail: VyActivityDetailResult) => Promise<void> | void;
   onReplyWithVy: (detail: VyActivityDetailResult, text: string) => Promise<boolean>;
@@ -79,6 +81,8 @@ export function VyActivityDrawer({
   canUseVy,
   canOpenVyThread,
   canMutateTasks = true,
+  canDecideExternalMcp = false,
+  orgBookCurrency = 'VND',
   onBack,
   onOpenChatThread,
   onReplyWithVy,
@@ -88,9 +92,9 @@ export function VyActivityDrawer({
 }: VyActivityDrawerProps) {
   const t = useTranslations('vyWorkspace.drawer');
   const tRail = useTranslations('vyWorkspace.tasksRail');
-  const tc = useTranslations('common');
   const f = useFormat();
   const qc = useQueryClient();
+  const replyInputId = useId();
 
   const backButtonRef = useRef<HTMLButtonElement>(null);
   const [replyText, setReplyText] = useState('');
@@ -125,13 +129,9 @@ export function VyActivityDrawer({
   };
 
   const invalidateActivity = () => {
-    void qc.invalidateQueries({
-      queryKey: orpc.vy.activity.detail.queryKey({
-        input: { subjectType: selected.subjectType, subjectId: selected.subjectId },
-      }),
-    });
-    void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
-    void qc.invalidateQueries({ queryKey: orpc.tasks.list.queryKey({ input: {} }) });
+    void qc.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+    void qc.invalidateQueries({ queryKey: orpc.tasks.list.key() });
   };
 
   const setTaskStatusMutation = useMutation(
@@ -171,14 +171,17 @@ export function VyActivityDrawer({
 
     try {
       // When Vy chat is enabled and ready, route Reply-to-task through the bound Vy thread (Vy is the single chat interface).
+      // Never silently fall back to public kernel.task.comment if the Vy thread reply fails.
       if (canUseVy && canOpenVyThread && (detail.taskId || detail.proposalId)) {
         const sent = await onReplyWithVy(detail, trimmed);
         if (sent) {
           setReplyText('');
           toast(t('replyChatSuccess', { name: gmName }), 'success');
           invalidateActivity();
-          return;
+        } else {
+          setReplyError(t('replyChatFailed'));
         }
+        return;
       }
 
       // Deterministic AI-off (or non-chat) fallback: persist note via kernel.task.comment.
@@ -394,11 +397,18 @@ export function VyActivityDrawer({
             {/* Embedded Proposal / External MCP Action Approval Card */}
             {detail.embeddedProposal || detail.externalMcpProposal ? (
               <VyEmbeddedProposalCard
+                key={
+                  detail.embeddedProposal
+                    ? `proposal:${detail.embeddedProposal.id}:${detail.embeddedProposal.revision}`
+                    : `mcp:${detail.externalMcpProposal?.id ?? 'none'}`
+                }
                 slug={slug}
                 coworkerKey={detail.coworkerKey}
                 coworkerName={detail.coworkerName}
                 proposal={detail.embeddedProposal}
                 externalMcpProposal={detail.externalMcpProposal}
+                canDecideExternalMcp={canDecideExternalMcp}
+                orgBookCurrency={orgBookCurrency}
                 onDecided={invalidateActivity}
               />
             ) : null}
@@ -457,12 +467,12 @@ export function VyActivityDrawer({
           data-testid="vy-activity-reply-form"
           className="shrink-0 space-y-1.5 border-t border-border bg-background px-3 py-2.5"
         >
-          <label htmlFor="vy-activity-reply-input" className="sr-only">
+          <label htmlFor={replyInputId} className="sr-only">
             {t('replyLabel')}
           </label>
           <div className="flex items-center gap-1.5">
             <Input
-              id="vy-activity-reply-input"
+              id={replyInputId}
               value={replyText}
               onChange={(event) => setReplyText(event.target.value)}
               onKeyDown={handleReplyKeyDown}
@@ -494,8 +504,6 @@ export function VyActivityDrawer({
           ) : null}
         </form>
       ) : null}
-
-      <span className="sr-only">{tc('close')}</span>
     </aside>
   );
 }

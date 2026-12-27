@@ -124,7 +124,10 @@ export function VyProgressTimeline({ steps }: VyProgressTimelineProps) {
         {visibleSteps.map((step, index) => {
           const isLast = index === visibleSteps.length - 1;
           const actorLabel =
-            step.coworkerName ?? t(`stepActors.${step.actorType}`);
+            step.coworkerName ??
+            (step.actorType === 'user' && step.isCurrentUser === false
+              ? t('stepActors.member')
+              : t(`stepActors.${step.actorType}`));
           return (
             <li
               key={step.id}

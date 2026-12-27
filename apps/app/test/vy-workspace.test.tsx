@@ -35,7 +35,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
-  useOrgPermissions: () => ({ orgDetail: { isSuccess: true }, canUseVy: state.canUseVy }),
+  useOrgPermissions: () => ({ orgDetail: { isSuccess: true, data: { baseCurrency: 'VND' } }, canUseVy: state.canUseVy }),
 }));
 
 vi.mock('../src/lib/auth.ts', async (importOriginal) => {
@@ -155,7 +155,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryKey') return () => path;
+        if (prop === 'key' || prop === 'queryKey') return () => path;
         if (prop === 'call') {
           return (input: unknown) => {
             if (path[0] === 'tasks' && path[1] === 'create') {

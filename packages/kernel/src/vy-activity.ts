@@ -43,6 +43,7 @@ import type {
 } from '@ludy/db';
 import { DomainError, defineQuery, type CommandContext, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import { proposalOfApp } from './org-apps.ts';
 
 export const VY_ACTIVITY_SUMMARY_MAX = 300;
 export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
@@ -363,8 +364,24 @@ function parseTaskProposalRef(sourceRef: unknown): string | null {
 
 function safeInAppPath(href: string | null | undefined): string | null {
   if (!href) return null;
-  if (!href.startsWith('/') || href.startsWith('//') || href.includes('\\')) return null;
+  if (!href.startsWith('/') || href.startsWith('//') || href.includes('\\')) {
+    return null;
+  }
+  for (let i = 0; i < href.length; i += 1) {
+    const code = href.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
   return href;
+}
+
+async function queryOk<T>(ctx: QueryContext, name: string, input: unknown): Promise<T | null> {
+  const res = await ctx.query<T>(name, input);
+  return res.status === 'ok' ? res.value : null;
+}
+
+function normalizeBookCurrency(raw: string | null | undefined): string {
+  const trimmed = raw?.trim().toUpperCase();
+  return trimmed && /^[A-Z]{3}$/.test(trimmed) ? trimmed : 'VND';
 }
 
 export const vyActivityList = defineQuery({
@@ -376,10 +393,19 @@ export const vyActivityList = defineQuery({
     const filter = input.filter ?? 'all';
     const limit = input.limit ?? 50;
 
+    // 0. Read org book currency and disabled apps (ADR-0053) in one primary-key lookup.
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['apps_off', 'base_currency'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const offApps = tenant?.apps_off ?? [];
+    const orgBookCurrency = normalizeBookCurrency(tenant?.base_currency);
+
     // 1. Read deterministic Today brief items & coworker roster under caller RLS.
     let todayData: TodayList | null = null;
     try {
-      todayData = await ctx.query<TodayList>('kernel.today', {});
+      todayData = await queryOk<TodayList>(ctx, 'kernel.today', {});
     } catch {
       todayData = null;
     }
@@ -406,7 +432,7 @@ export const vyActivityList = defineQuery({
       SELECT t.id, t.title, t.status, t.due, t.source_ref, t.created_at, t.updated_at, t.done_at,
              t.assignee_position_id,
              p.module AS position_module,
-             a.name AS agent_name,
+             a.display_name AS agent_name,
              r.status AS run_status
         FROM ludy_kernel.task t
         LEFT JOIN ludy_kernel.position p
@@ -429,109 +455,152 @@ export const vyActivityList = defineQuery({
     // 3. Read pending proposals via kernel.inbox.list (enforcing proposal RLS + decimal amounts) and recent decided proposals.
     let pendingProposals: InboxItem[] = [];
     try {
-      pendingProposals = (await ctx.query<InboxItem[]>('kernel.inbox.list', { status: 'pending' })).slice(
-        0,
-        ACTIVITY_PROPOSAL_LIMIT,
-      );
+      const listed = await queryOk<InboxItem[]>(ctx, 'kernel.inbox.list', { status: 'pending' });
+      pendingProposals = (listed ?? []).slice(0, ACTIVITY_PROPOSAL_LIMIT);
     } catch {
       pendingProposals = [];
     }
 
-    const { rows: decidedProposals } = await sql<{
-      id: string;
-      kind: string;
-      title: string;
-      status: string;
-      created_at: Date;
-      decided_at: Date | null;
-    }>`
-      SELECT id, kind, title, status, created_at, decided_at
-        FROM ludy_kernel.proposal
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND status IN ('executed', 'rejected', 'expired')
-         AND COALESCE(decided_at, created_at) >= pg_catalog.now() - interval '7 days'
-       ORDER BY COALESCE(decided_at, created_at) DESC, id DESC
-       LIMIT ${ACTIVITY_DECIDED_PROPOSAL_LIMIT}`.execute(ctx.trx);
-
-    // 4. Read external MCP action proposals (pending + recent 7 days) under caller RLS.
-    const { rows: externalMcpRows } = await sql<{
-      id: string;
-      server_name: string | null;
-      tool_name: string;
-      summary: string;
-      status: string;
-      created_at: Date;
-      updated_at: Date;
-    }>`
-      SELECT p.id, s.name AS server_name, p.tool_name, p.summary, p.status, p.created_at, p.updated_at
-        FROM ludy_kernel.external_mcp_action_proposal p
-        LEFT JOIN ludy_kernel.external_mcp_server s
-          ON s.org_id = p.org_id AND s.id = p.server_id
-       WHERE p.org_id = ${ctx.orgId}::uuid
-         AND (
-           p.status IN ('pending', 'approved')
-           OR (
-             p.status IN ('executed', 'failed', 'rejected')
-             AND p.updated_at >= pg_catalog.now() - interval '7 days'
-           )
-         )
-       ORDER BY p.updated_at DESC, p.id DESC
-       LIMIT ${ACTIVITY_EXTERNAL_MCP_LIMIT}`.execute(ctx.trx);
-
-    // 5. Batch-resolve caller's active Vy threads linked to any visible task or proposal in one query (zero N+1).
-    const taskIds = taskRows.map((row) => row.id);
-    const proposalIds = new Set<string>();
-    for (const p of pendingProposals) proposalIds.add(p.id);
-    for (const p of decidedProposals) proposalIds.add(p.id);
-    for (const t of taskRows) {
-      const refId = parseTaskProposalRef(t.source_ref);
-      if (refId) proposalIds.add(refId);
+    // Batch-read payload currency hints for pending proposals so non-VND invoices/vouchers display accurate currency.
+    const pendingCurrencyById = new Map<string, string>();
+    if (pendingProposals.length > 0) {
+      const pendingIds = pendingProposals.map((p) => p.id);
+      const { rows: currencyRows } = await sql<{
+        id: string;
+        kind: string;
+        payload_currency: string | null;
+        has_converted_foreign: boolean;
+      }>`
+        SELECT id,
+               kind,
+               CASE
+                 WHEN kind = 'finance.purchase' THEN payload->'invoice'->>'currency'
+                 ELSE payload->>'currency'
+               END AS payload_currency,
+               (kind = 'finance.purchase' AND payload->'invoice'->'foreign' IS NOT NULL) AS has_converted_foreign
+          FROM ludy_kernel.proposal
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ANY(${pendingIds}::uuid[])`.execute(ctx.trx);
+      for (const cr of currencyRows) {
+        if (cr.kind === 'finance.purchase') {
+          pendingCurrencyById.set(
+            cr.id,
+            cr.has_converted_foreign ? orgBookCurrency : normalizeBookCurrency(cr.payload_currency ?? orgBookCurrency),
+          );
+        } else {
+          pendingCurrencyById.set(cr.id, normalizeBookCurrency(cr.payload_currency ?? orgBookCurrency));
+        }
+      }
     }
-    const proposalIdList = [...proposalIds];
+
+    let decidedQuery = ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', 'kind', 'title', 'status', 'created_at', 'decided_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', 'in', ['executed', 'rejected', 'expired'])
+      .where(sql<boolean>`COALESCE(decided_at, created_at) >= pg_catalog.now() - interval '7 days'`)
+      .orderBy(sql`COALESCE(decided_at, created_at) DESC`)
+      .orderBy('id', 'desc')
+      .limit(ACTIVITY_DECIDED_PROPOSAL_LIMIT);
+    if (offApps.length > 0) {
+      decidedQuery = decidedQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
+    }
+    const decidedProposals = await decidedQuery.execute();
+
+    // 4. Read external MCP action proposals (pending + recent 7 days) matching externalMcpProposalList role access (owner/admin/member only).
+    const externalMcpRows =
+      ctx.role !== 'viewer'
+        ? (
+            await sql<{
+              id: string;
+              server_name: string | null;
+              tool_name: string;
+              summary: string;
+              status: string;
+              created_at: Date;
+              updated_at: Date;
+            }>`
+              SELECT p.id, s.name AS server_name, p.tool_name, p.summary, p.status, p.created_at, p.updated_at
+                FROM ludy_kernel.external_mcp_action_proposal p
+                LEFT JOIN ludy_kernel.external_mcp_server s
+                  ON s.org_id = p.org_id AND s.id = p.server_id
+               WHERE p.org_id = ${ctx.orgId}::uuid
+                 AND (
+                   p.status IN ('pending', 'approved')
+                   OR (
+                     p.status IN ('executed', 'failed', 'rejected')
+                     AND p.updated_at >= pg_catalog.now() - interval '7 days'
+                   )
+                 )
+               ORDER BY p.updated_at DESC, p.id DESC
+               LIMIT ${ACTIVITY_EXTERNAL_MCP_LIMIT}`.execute(ctx.trx)
+          ).rows
+        : [];
+
+    // 5. Batch-resolve caller's newest active Vy thread linked to any visible task or verified-visible proposal (bounded, zero N+1).
+    const pendingProposalById = new Map<string, InboxItem>(pendingProposals.map((p) => [p.id, p]));
+    const decidedProposalById = new Map(decidedProposals.map((p) => [p.id, p]));
+    const taskIds = taskRows.map((row) => row.id);
+    const verifiedProposalIds = new Set<string>();
+    for (const p of pendingProposals) verifiedProposalIds.add(p.id);
+    for (const p of decidedProposals) verifiedProposalIds.add(p.id);
+    const proposalIdList = [...verifiedProposalIds];
 
     const threadByTaskId = new Map<string, string>();
     const threadByProposalId = new Map<string, string>();
-    if (taskIds.length > 0 || proposalIdList.length > 0) {
-      const { rows: threadRows } = await sql<{
-        id: string;
-        task_id: string | null;
-        proposal_id: string | null;
-      }>`
-        SELECT id, task_id, proposal_id
+    if (taskIds.length > 0) {
+      const { rows: taskThreadRows } = await sql<{ id: string; task_id: string }>`
+        SELECT DISTINCT ON (task_id) id, task_id
           FROM ludy_kernel.member_coworker_thread
          WHERE org_id = ${ctx.orgId}::uuid
            AND member_user_id = ${userId}::uuid
            AND coworker_key = 'gm'
            AND archived_at IS NULL
-           AND (
-             (task_id IS NOT NULL AND task_id = ANY(${taskIds}::uuid[]))
-             OR (proposal_id IS NOT NULL AND proposal_id = ANY(${proposalIdList}::uuid[]))
-           )
-         ORDER BY updated_at DESC, id DESC`.execute(ctx.trx);
-      for (const row of threadRows) {
-        if (row.task_id && !threadByTaskId.has(row.task_id)) {
-          threadByTaskId.set(row.task_id, row.id);
-        }
-        if (row.proposal_id && !threadByProposalId.has(row.proposal_id)) {
-          threadByProposalId.set(row.proposal_id, row.id);
-        }
+           AND task_id = ANY(${taskIds}::uuid[])
+         ORDER BY task_id, updated_at DESC, id DESC
+         LIMIT ${ACTIVITY_TASK_LIMIT}`.execute(ctx.trx);
+      for (const row of taskThreadRows) {
+        threadByTaskId.set(row.task_id, row.id);
+      }
+    }
+    if (proposalIdList.length > 0) {
+      const { rows: propThreadRows } = await sql<{ id: string; proposal_id: string }>`
+        SELECT DISTINCT ON (proposal_id) id, proposal_id
+          FROM ludy_kernel.member_coworker_thread
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND member_user_id = ${userId}::uuid
+           AND coworker_key = 'gm'
+           AND archived_at IS NULL
+           AND proposal_id = ANY(${proposalIdList}::uuid[])
+         ORDER BY proposal_id, updated_at DESC, id DESC
+         LIMIT ${ACTIVITY_PROPOSAL_LIMIT + ACTIVITY_DECIDED_PROPOSAL_LIMIT}`.execute(ctx.trx);
+      for (const row of propThreadRows) {
+        threadByProposalId.set(row.proposal_id, row.id);
       }
     }
 
-    const pendingProposalById = new Map<string, InboxItem>(pendingProposals.map((p) => [p.id, p]));
     const coveredProposalIds = new Set<string>();
     const items: VyActivityItem[] = [];
 
     for (const row of taskRows) {
-      const linkedProposalId = parseTaskProposalRef(row.source_ref);
-      const linkedPendingProposal = linkedProposalId ? pendingProposalById.get(linkedProposalId) ?? null : null;
-      if (linkedProposalId) coveredProposalIds.add(linkedProposalId);
+      const rawProposalRefId = parseTaskProposalRef(row.source_ref);
+      const linkedPendingProposal = rawProposalRefId ? pendingProposalById.get(rawProposalRefId) ?? null : null;
+      const verifiedProposalId =
+        rawProposalRefId && (pendingProposalById.has(rawProposalRefId) || decidedProposalById.has(rawProposalRefId))
+          ? rawProposalRefId
+          : null;
 
       const { group, lifecycleStatus } = mapTaskLifecycle(
         row.status,
         row.run_status,
         linkedPendingProposal !== null,
       );
+      // Only hide the standalone proposal card when the linked task itself is still open/active;
+      // closing a review task must never bury a still-pending proposal inside the completed tab.
+      if (verifiedProposalId && group !== 'completed') {
+        coveredProposalIds.add(verifiedProposalId);
+      }
+
       const coworkerKey: CoworkerKey =
         row.position_module !== null
           ? coworkerKeyForModule(row.position_module)
@@ -551,13 +620,14 @@ export const vyActivityList = defineQuery({
         coworkerName,
         severity: lifecycleStatus === 'failed' ? 'block' : lifecycleStatus === 'ready_for_review' ? 'warn' : null,
         amount: linkedPendingProposal?.total ?? null,
-        currency: linkedPendingProposal?.total ? 'VND' : null,
+        currency: linkedPendingProposal?.total ? pendingCurrencyById.get(linkedPendingProposal.id) ?? orgBookCurrency : null,
         dueAt: toIsoOrNull(row.due),
         updatedAt: toIso(row.done_at ?? row.updated_at ?? row.created_at),
-        hasProposal: linkedProposalId !== null,
-        proposalId: linkedProposalId,
+        hasProposal: verifiedProposalId !== null,
+        proposalId: verifiedProposalId,
         taskId: row.id,
-        linkedThreadId: threadByTaskId.get(row.id) ?? (linkedProposalId ? threadByProposalId.get(linkedProposalId) ?? null : null),
+        linkedThreadId:
+          threadByTaskId.get(row.id) ?? (verifiedProposalId ? threadByProposalId.get(verifiedProposalId) ?? null : null),
         deepLink: `/tasks/${encodeURIComponent(row.id)}`,
         inspectable: true,
       });
@@ -578,7 +648,7 @@ export const vyActivityList = defineQuery({
         coworkerName: resolveCoworkerName(coworkerKey, roster),
         severity: p.failedChecks > 0 ? 'block' : 'warn',
         amount: p.total ?? null,
-        currency: p.total ? 'VND' : null,
+        currency: p.total ? pendingCurrencyById.get(p.id) ?? orgBookCurrency : null,
         dueAt: p.issueDate ?? null,
         updatedAt: p.createdAt,
         hasProposal: true,
@@ -680,7 +750,7 @@ export const vyActivityList = defineQuery({
 
     if (ctx.installed('hr')) {
       try {
-        const hrFeed = await ctx.query<HrActionFeedResult>('hr.action_feed', { windowDays: 30 });
+        const hrFeed = await queryOk<HrActionFeedResult>(ctx, 'hr.action_feed', { windowDays: 30 });
         for (const watch of hrFeed?.items ?? []) {
           const isSuggested = watch.severity === 'info';
           const mappedSeverity = watch.severity === 'critical' ? 'block' : watch.severity;
@@ -734,18 +804,22 @@ async function loadVyActivitySteps(
   ctx: QueryContext,
   subjectType: VyActivitySubjectType,
   subjectId: string,
+  userId: string,
   roster: Readonly<Record<string, string>>,
 ): Promise<VyTimelineStep[]> {
-  const rows = await ctx.trx
-    .selectFrom('ludy_kernel.vy_activity_step')
-    .select(['id', 'step_order', 'kind', 'status', 'coworker_key', 'actor_type', 'summary', 'occurred_at'])
-    .where('org_id', '=', ctx.orgId)
-    .where('subject_type', '=', subjectType)
-    .where('subject_id', '=', subjectId)
-    .orderBy('step_order', 'asc')
-    .orderBy('occurred_at', 'asc')
-    .limit(ACTIVITY_TIMELINE_LIMIT)
-    .execute();
+  // Fetch the newest ACTIVITY_TIMELINE_LIMIT steps, then reverse so display stays chronological.
+  const rows = (
+    await ctx.trx
+      .selectFrom('ludy_kernel.vy_activity_step')
+      .select(['id', 'step_order', 'kind', 'status', 'coworker_key', 'actor_type', 'actor_id', 'summary', 'occurred_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('subject_type', '=', subjectType)
+      .where('subject_id', '=', subjectId)
+      .orderBy('step_order', 'desc')
+      .orderBy('occurred_at', 'desc')
+      .limit(ACTIVITY_TIMELINE_LIMIT)
+      .execute()
+  ).reverse();
 
   return rows.map((row) => {
     const coworkerKey = (row.coworker_key as CoworkerKey | null) ?? null;
@@ -757,6 +831,7 @@ async function loadVyActivitySteps(
       coworkerKey,
       coworkerName: resolveCoworkerName(coworkerKey, roster),
       actorType: row.actor_type,
+      ...(row.actor_type === 'user' ? { isCurrentUser: row.actor_id === userId } : {}),
       summary: truncateSummary(row.summary),
       occurredAt: toIso(row.occurred_at),
       source: 'step',
@@ -764,34 +839,40 @@ async function loadVyActivitySteps(
   });
 }
 
-function mapProposalActivityKind(action: string): { kind: VyActivityStepKind; status: VyActivityStepStatus } {
-  if (action === 'proposal.approved') return { kind: 'human_decision', status: 'done' };
-  if (action === 'proposal.rejected') return { kind: 'human_decision', status: 'done' };
-  if (action === 'proposal.expired') return { kind: 'failed', status: 'failed' };
-  if (action === 'proposal.created') return { kind: 'proposal_created', status: 'done' };
+function mapProposalActivityKind(kind: string): { kind: VyActivityStepKind; status: VyActivityStepStatus } {
+  if (kind === 'proposal.approved' || kind === 'approved') return { kind: 'human_decision', status: 'done' };
+  if (kind === 'proposal.rejected' || kind === 'rejected') return { kind: 'human_decision', status: 'done' };
+  if (kind === 'proposal.expired' || kind === 'expired') return { kind: 'failed', status: 'failed' };
+  if (kind === 'proposal.created' || kind === 'proposed' || kind === 'created') {
+    return { kind: 'proposal_created', status: 'done' };
+  }
   return { kind: 'checkpoint', status: 'done' };
 }
 
 async function loadProposalActivitySteps(
   ctx: QueryContext,
   proposalId: string,
+  userId: string,
   coworkerKey: CoworkerKey,
   roster: Readonly<Record<string, string>>,
 ): Promise<VyTimelineStep[]> {
-  const rows = await ctx.trx
-    .selectFrom('ludy_kernel.activity')
-    .select(['id', 'actor_type', 'action', 'summary', 'created_at'])
-    .where('org_id', '=', ctx.orgId)
-    .where('subject_type', '=', 'kernel.proposal')
-    .where('subject_id', '=', proposalId)
-    .orderBy('created_at', 'asc')
-    .limit(50)
-    .execute();
+  // Matches ludy_kernel.activity schema in packages/kernel/src/timeline.ts (record_type, record_id, kind, occurred_at).
+  const rows = (
+    await ctx.trx
+      .selectFrom('ludy_kernel.activity')
+      .select(['id', 'kind', 'summary', 'actor_id', 'agent_id', 'occurred_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('record_type', '=', 'kernel.proposal')
+      .where('record_id', '=', proposalId)
+      .orderBy('occurred_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(50)
+      .execute()
+  ).reverse();
 
   return rows.map((row, idx) => {
-    const mapped = mapProposalActivityKind(row.action);
-    const actorType: VyActivityActorType =
-      row.actor_type === 'user' || row.actor_type === 'agent' ? row.actor_type : 'system';
+    const mapped = mapProposalActivityKind(row.kind);
+    const actorType: VyActivityActorType = row.agent_id ? 'agent' : row.actor_id ? 'user' : 'system';
     return {
       id: `activity:${row.id}`,
       stepOrder: 1000 + idx,
@@ -800,8 +881,9 @@ async function loadProposalActivitySteps(
       coworkerKey: actorType === 'user' ? null : coworkerKey,
       coworkerName: actorType === 'user' ? null : resolveCoworkerName(coworkerKey, roster),
       actorType,
+      ...(actorType === 'user' ? { isCurrentUser: row.actor_id === userId } : {}),
       summary: truncateSummary(row.summary),
-      occurredAt: toIso(row.created_at),
+      occurredAt: toIso(row.occurred_at),
       source: 'proposal_activity',
     };
   });
@@ -809,8 +891,6 @@ async function loadProposalActivitySteps(
 
 function sortTimelineSteps(steps: VyTimelineStep[]): VyTimelineStep[] {
   const sorted = [...steps].sort((a, b) => {
-    // Explicit vy_activity_step rows maintain their monotonic stepOrder among themselves;
-    // across mixed sources, order chronologically by occurredAt then stepOrder.
     if (a.source === 'step' && b.source === 'step') {
       if (a.stepOrder !== b.stepOrder) return a.stepOrder - b.stepOrder;
     }
@@ -819,7 +899,7 @@ function sortTimelineSteps(steps: VyTimelineStep[]): VyTimelineStep[] {
     if (a.stepOrder !== b.stepOrder) return a.stepOrder - b.stepOrder;
     return a.id.localeCompare(b.id);
   });
-  return sorted.slice(0, ACTIVITY_TIMELINE_LIMIT);
+  return sorted.length > ACTIVITY_TIMELINE_LIMIT ? sorted.slice(-ACTIVITY_TIMELINE_LIMIT) : sorted;
 }
 
 export const vyActivityDetail = defineQuery({
@@ -851,7 +931,7 @@ export const vyActivityDetail = defineQuery({
         SELECT t.id, t.title, t.description, t.status, t.due, t.source_ref, t.created_at, t.updated_at, t.done_at,
                t.checkout_run_id, t.created_by_run, t.created_by_type,
                p.module AS position_module,
-               a.name AS agent_name
+               a.display_name AS agent_name
           FROM ludy_kernel.task t
           LEFT JOIN ludy_kernel.position p
             ON p.org_id = t.org_id AND p.id = t.assignee_position_id
@@ -864,15 +944,16 @@ export const vyActivityDetail = defineQuery({
         throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hoạt động này');
       }
 
-      const linkedProposalId = parseTaskProposalRef(task.source_ref);
+      const rawLinkedProposalId = parseTaskProposalRef(task.source_ref);
       let embeddedProposal: InboxDetail | null = null;
-      if (linkedProposalId) {
+      if (rawLinkedProposalId) {
         try {
-          embeddedProposal = await ctx.query<InboxDetail>('kernel.inbox.get', { id: linkedProposalId });
+          embeddedProposal = await queryOk<InboxDetail>(ctx, 'kernel.inbox.get', { id: rawLinkedProposalId });
         } catch {
           embeddedProposal = null;
         }
       }
+      const verifiedProposalId = embeddedProposal?.id ?? null;
 
       const coworkerKey: CoworkerKey =
         task.position_module !== null
@@ -882,15 +963,17 @@ export const vyActivityDetail = defineQuery({
             : 'gm';
       const coworkerName = resolveCoworkerName(coworkerKey, roster, task.agent_name);
 
-      const explicitSteps = await loadVyActivitySteps(ctx, 'task', task.id, roster);
-      const comments = await ctx.trx
-        .selectFrom('ludy_kernel.task_comment')
-        .select(['id', 'body', 'author_type', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('task_id', '=', task.id)
-        .orderBy('created_at', 'asc')
-        .limit(50)
-        .execute();
+      const explicitSteps = await loadVyActivitySteps(ctx, 'task', task.id, userId, roster);
+      const comments = (
+        await ctx.trx
+          .selectFrom('ludy_kernel.task_comment')
+          .select(['id', 'body', 'author_type', 'author_id', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('task_id', '=', task.id)
+          .orderBy('created_at', 'desc')
+          .limit(50)
+          .execute()
+      ).reverse();
 
       const runIds = [task.checkout_run_id, task.created_by_run].filter(
         (val): val is string => typeof val === 'string' && val.length > 0,
@@ -962,6 +1045,7 @@ export const vyActivityDetail = defineQuery({
           coworkerKey: actorType === 'agent' ? coworkerKey : null,
           coworkerName: actorType === 'agent' ? coworkerName : null,
           actorType,
+          ...(actorType === 'user' ? { isCurrentUser: comment.author_id === userId } : {}),
           summary: truncateSummary(comment.body),
           occurredAt: toIso(comment.created_at),
           source: 'comment',
@@ -969,10 +1053,10 @@ export const vyActivityDetail = defineQuery({
       }
 
       if (embeddedProposal) {
-        const proposalSteps = await loadVyActivitySteps(ctx, 'proposal', embeddedProposal.id, roster);
+        const proposalSteps = await loadVyActivitySteps(ctx, 'proposal', embeddedProposal.id, userId, roster);
         mergedSteps.push(...proposalSteps);
         if (proposalSteps.length === 0) {
-          const proposalActivity = await loadProposalActivitySteps(ctx, embeddedProposal.id, coworkerKey, roster);
+          const proposalActivity = await loadProposalActivitySteps(ctx, embeddedProposal.id, userId, coworkerKey, roster);
           mergedSteps.push(...proposalActivity);
         }
       }
@@ -985,8 +1069,8 @@ export const vyActivityDetail = defineQuery({
         .where('coworker_key', '=', 'gm')
         .where('archived_at', 'is', null)
         .where((eb) =>
-          linkedProposalId
-            ? eb.or([eb('task_id', '=', task.id), eb('proposal_id', '=', linkedProposalId)])
+          verifiedProposalId
+            ? eb.or([eb('task_id', '=', task.id), eb('proposal_id', '=', verifiedProposalId)])
             : eb('task_id', '=', task.id),
         )
         .orderBy('updated_at', 'desc')
@@ -1023,7 +1107,7 @@ export const vyActivityDetail = defineQuery({
         updatedAt: toIso(task.done_at ?? task.updated_at ?? task.created_at),
         taskId: task.id,
         taskStatus: task.status as TaskStatus,
-        proposalId: embeddedProposal?.id ?? linkedProposalId,
+        proposalId: verifiedProposalId,
         linkedThreadId: linkedThread?.id ?? null,
         deepLink: `/tasks/${encodeURIComponent(task.id)}`,
         steps: sortTimelineSteps(mergedSteps),
@@ -1034,14 +1118,17 @@ export const vyActivityDetail = defineQuery({
     }
 
     if (input.subjectType === 'proposal') {
-      let embeddedProposal: InboxDetail;
+      let embeddedProposal: InboxDetail | null = null;
       try {
-        embeddedProposal = await ctx.query<InboxDetail>('kernel.inbox.get', { id: input.subjectId });
+        embeddedProposal = await queryOk<InboxDetail>(ctx, 'kernel.inbox.get', { id: input.subjectId });
       } catch (error) {
         if (error instanceof DomainError && error.status === 404) {
           throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hoạt động này');
         }
         throw error;
+      }
+      if (!embeddedProposal) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hoạt động này');
       }
 
       const coworkerKey = coworkerKeyForProposalKind(embeddedProposal.kind);
@@ -1059,8 +1146,8 @@ export const vyActivityDetail = defineQuery({
          LIMIT 1`.execute(ctx.trx);
       const linkedTask = linkedTaskRows[0] ?? null;
 
-      const explicitSteps = await loadVyActivitySteps(ctx, 'proposal', embeddedProposal.id, roster);
-      const activitySteps = await loadProposalActivitySteps(ctx, embeddedProposal.id, coworkerKey, roster);
+      const explicitSteps = await loadVyActivitySteps(ctx, 'proposal', embeddedProposal.id, userId, roster);
+      const activitySteps = await loadProposalActivitySteps(ctx, embeddedProposal.id, userId, coworkerKey, roster);
       const mergedSteps: VyTimelineStep[] = [...explicitSteps];
 
       // Avoid duplicating human_decision if explicit vy_activity_step already captured it.
@@ -1071,14 +1158,16 @@ export const vyActivityDetail = defineQuery({
       }
 
       if (linkedTask) {
-        const comments = await ctx.trx
-          .selectFrom('ludy_kernel.task_comment')
-          .select(['id', 'body', 'author_type', 'created_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('task_id', '=', linkedTask.id)
-          .orderBy('created_at', 'asc')
-          .limit(50)
-          .execute();
+        const comments = (
+          await ctx.trx
+            .selectFrom('ludy_kernel.task_comment')
+            .select(['id', 'body', 'author_type', 'author_id', 'created_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('task_id', '=', linkedTask.id)
+            .orderBy('created_at', 'desc')
+            .limit(50)
+            .execute()
+        ).reverse();
         for (const comment of comments) {
           const actorType: VyActivityActorType =
             comment.author_type === 'agent' ? 'agent' : comment.author_type === 'system' ? 'system' : 'user';
@@ -1090,6 +1179,7 @@ export const vyActivityDetail = defineQuery({
             coworkerKey: actorType === 'agent' ? coworkerKey : null,
             coworkerName: actorType === 'agent' ? coworkerName : null,
             actorType,
+            ...(actorType === 'user' ? { isCurrentUser: comment.author_id === userId } : {}),
             summary: truncateSummary(comment.body),
             occurredAt: toIso(comment.created_at),
             source: 'comment',
@@ -1168,7 +1258,10 @@ export const vyActivityDetail = defineQuery({
       };
     }
 
-    // external_mcp_action
+    // external_mcp_action: preserve externalMcpProposalList role gate (owner/admin/member only, never viewer).
+    if (ctx.role === 'viewer') {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hoạt động này');
+    }
     const { rows: mcpRows } = await sql<{
       id: string;
       server_id: string;
@@ -1221,7 +1314,7 @@ export const vyActivityDetail = defineQuery({
       createdAt: toIso(mcp.created_at),
     };
 
-    const explicitSteps = await loadVyActivitySteps(ctx, 'external_mcp_action', mcp.id, roster);
+    const explicitSteps = await loadVyActivitySteps(ctx, 'external_mcp_action', mcp.id, userId, roster);
     const mergedSteps: VyTimelineStep[] = [...explicitSteps];
     if (explicitSteps.length === 0) {
       mergedSteps.push({
@@ -1245,6 +1338,7 @@ export const vyActivityDetail = defineQuery({
           coworkerKey: null,
           coworkerName: null,
           actorType: 'user',
+          isCurrentUser: mcp.decided_by === userId,
           summary: mcp.status === 'rejected' ? 'Đã từ chối hành động MCP ngoài' : 'Đã duyệt hành động MCP ngoài',
           occurredAt: toIso(mcp.decided_at),
           source: 'external_mcp',

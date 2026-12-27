@@ -847,6 +847,7 @@ export const zInboxItem = z.object({
   confidenceScore: zConfidenceScore.optional(),
   confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
+export type InboxItem = z.infer<typeof zInboxItem>;
 
 // Cash and bank vouchers (issue #327; cash-voucher.ts has the rest).
 // cash_receipt: phiếu thu (money into the cash box, 111); cash_payment: phiếu chi (out of it); bank_credit: giấy báo
@@ -1456,6 +1457,7 @@ export const zInboxDetail = zInboxItem.extend({
   // are never changed by it). signature: the result of checking the original's seal, null when it carries none.
   originals: z.array(zInboxOriginal),
 });
+export type InboxDetail = z.infer<typeof zInboxDetail>;
 
 // Rows below the header whose date cell held no digit yet carried an amount (#2188): kept bounded on the summary
 // so the Inbox card and file list stay small while `skippedRowCount` gives the full count.
@@ -2385,6 +2387,7 @@ export const zAgentStatus = z.enum(['active', 'paused', 'retired']);
 export const zPositionStatus = z.enum(['active', 'paused', 'archived']);
 export const zAgentScope = z.enum(['org', 'module', 'agent']);
 export const zTaskStatus = z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled']);
+export type TaskStatus = z.infer<typeof zTaskStatus>;
 // A non-negative amount with up to 6 decimals (ai_run cost), as a decimal string.
 export const zAiAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'decimal string');
 export const zJobDescription = z.record(z.string(), z.unknown());
