@@ -11,6 +11,7 @@ import {
   HR_APPROVAL_WAITING_KIND,
   HR_ATTENDANCE_REMINDER_EVENT,
   HR_ATTENDANCE_REMINDER_KIND,
+  HR_CERTIFICATE_RENEWAL_DUE_KIND,
   HR_CHAT_QUIET_END_HOUR_VN,
   HR_CHAT_QUIET_START_HOUR_VN,
   HR_NOTIFYING_EVENTS,
@@ -22,17 +23,24 @@ import {
   HR_TIMESHEET_PUBLISHED_KIND,
   isEffectiveHoliday,
   isEffectiveWorkday,
+  localDateInTimeZone,
+  resolveOrgTimezone,
   zHrApprovalWaitingEventPayload,
+  zHrCertificateRenewalSweepInput,
+  zHrCertificateRenewalSweepResult,
   zHrNotificationDispatchInput,
   zHrNotificationRemindersSweepInput,
   zHrNotificationRemindersSweepResult,
   zHrPayslipPublishedEventPayload,
   zHrShiftPublishedEventPayload,
   zHrTimesheetPublishedEventPayload,
+  type HrCertificateRenewalSweepInput,
+  type HrCertificateRenewalSweepResult,
   type HrNotificationRemindersSweepInput,
   type HrNotificationRemindersSweepResult,
   type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
+import { diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { isoDate } from './payroll-dates.ts';
@@ -612,4 +620,212 @@ export const hrNotificationRemindersSweep = defineCommand({
   },
 });
 
-export const hrNotificationCommands = [hrNotificationDispatch, hrNotificationRemindersSweep] as const;
+interface CertificateRenewalSnapshot {
+  org: {
+    localization_pack: 'vn' | 'global';
+    country_code: string | null;
+  };
+  members: ReadonlyArray<{ user_id: string; role: MemberRole; le_scope: readonly string[] }>;
+  dueCertificates: ReadonlyArray<{
+    legal_entity_id: string;
+    employee_user_id: string | null;
+    expires_on: string | Date;
+    renewal_reminder_days: number;
+    is_mandatory: boolean;
+  }>;
+}
+
+// Stage 47 S47-1 (#13210): Strictly content-free, PDPL-safe certificate/training renewal reminder sweep.
+// Zero employee names, zero certificate titles, zero certificate numbers, and zero file references enter
+// notification rows. Deduplicates per org-local day (Global timezone parity) and legal entity / user.
+export const hrCertificateRenewalRemindersSweep = defineCommand({
+  name: 'hr.certificates.renewal_reminders_sweep',
+  input: zHrCertificateRenewalSweepInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (
+    ctx: CommandContext,
+    input: HrCertificateRenewalSweepInput,
+  ): Promise<HrCertificateRenewalSweepResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Only a system actor may run HR certificate renewal reminders sweep',
+      );
+    }
+
+    const evaluatedAt = input.atIso ? new Date(input.atIso) : ctx.now;
+    const utcDate = input.asOfDate ?? evaluatedAt.toISOString().slice(0, 10);
+
+    const { rows: snapRows } = await sql<{ snap: CertificateRenewalSnapshot | null }>`
+      SELECT ludy_hr.certificate_renewal_snapshot(${utcDate}::date) AS snap
+    `.execute(ctx.trx);
+    const snap = snapRows[0]?.snap ?? null;
+    if (!snap) {
+      return zHrCertificateRenewalSweepResult.parse({
+        evaluatedAt: evaluatedAt.toISOString(),
+        asOfDate: utcDate,
+        orgTimezone: 'UTC',
+        dueCertificates: 0,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    const localizationPack: 'vn' | 'global' =
+      snap.org.localization_pack === 'global' ? 'global' : 'vn';
+    const orgTimezone = resolveOrgTimezone({
+      localizationPack,
+      countryCode: snap.org.country_code,
+    });
+    const asOfDate = input.asOfDate ?? localDateInTimeZone(evaluatedAt, orgTimezone);
+    const asOfCal = parseIsoCalendarDate(asOfDate);
+    if (asOfCal === null) {
+      return zHrCertificateRenewalSweepResult.parse({
+        evaluatedAt: evaluatedAt.toISOString(),
+        asOfDate,
+        orgTimezone,
+        dueCertificates: 0,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    const roleByUserId = new Map<string, MemberRole>();
+    const leScopeByUserId = new Map<string, readonly string[]>();
+    for (const m of snap.members) {
+      roleByUserId.set(m.user_id, m.role);
+      leScopeByUserId.set(m.user_id, m.le_scope);
+    }
+    const inLeScope = (userId: string, legalEntityId: string): boolean => {
+      const scope = leScopeByUserId.get(userId);
+      if (!scope || scope.length === 0) return false;
+      return scope.includes('*') || scope.includes(legalEntityId);
+    };
+
+    const plannedGroups = new Map<
+      string,
+      { legalEntityId: string; dedupeKey: string; users: Set<string> }
+    >();
+    const candidatePairs: Array<{ userId: string; dedupeKey: string }> = [];
+    const seenPairs = new Set<string>();
+    const addCandidate = (legalEntityId: string, dedupeKey: string, userId: string) => {
+      const pairKey = `${userId}:${dedupeKey}`;
+      if (seenPairs.has(pairKey)) return;
+      seenPairs.add(pairKey);
+      candidatePairs.push({ userId, dedupeKey });
+      const groupKey = `${legalEntityId}:${dedupeKey}`;
+      let group = plannedGroups.get(groupKey);
+      if (!group) {
+        group = { legalEntityId, dedupeKey, users: new Set<string>() };
+        plannedGroups.set(groupKey, group);
+      }
+      group.users.add(userId);
+    };
+
+    let dueCertificates = 0;
+    for (const cert of snap.dueCertificates) {
+      const expiresIso = isoDate(cert.expires_on);
+      const expCal = parseIsoCalendarDate(expiresIso);
+      if (expCal === null) continue;
+      const daysRemaining = diffCalendarDays(asOfCal, expCal);
+      if (daysRemaining > cert.renewal_reminder_days) continue;
+      dueCertificates += 1;
+
+      const mgrKey = `hr_cert_renewal_mgr:${cert.legal_entity_id}:${asOfDate}`;
+      for (const m of snap.members) {
+        if ((m.role === 'owner' || m.role === 'admin') && inLeScope(m.user_id, cert.legal_entity_id)) {
+          addCandidate(cert.legal_entity_id, mgrKey, m.user_id);
+        }
+      }
+      if (
+        cert.employee_user_id &&
+        roleByUserId.has(cert.employee_user_id) &&
+        inLeScope(cert.employee_user_id, cert.legal_entity_id)
+      ) {
+        addCandidate(cert.legal_entity_id, `hr_cert_renewal_self:${asOfDate}`, cert.employee_user_id);
+      }
+    }
+
+    const candidates = candidatePairs.length;
+    if (candidates === 0) {
+      return zHrCertificateRenewalSweepResult.parse({
+        evaluatedAt: evaluatedAt.toISOString(),
+        asOfDate,
+        orgTimezone,
+        dueCertificates,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    const candidateUserIds = [...new Set(candidatePairs.map((c) => c.userId))];
+    const dedupeKeys = [...new Set(candidatePairs.map((c) => c.dedupeKey))];
+    const { rows: existingRows } = await sql<{ user_id: string; dedupe_key: string }>`
+      SELECT user_id, dedupe_key
+      FROM ludy_kernel.notification
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND user_id = ANY(${candidateUserIds}::uuid[])
+        AND dedupe_key = ANY(${dedupeKeys}::text[])
+    `.execute(ctx.trx);
+    const { rows: mutedRows } = await sql<{ user_id: string }>`
+      SELECT user_id
+      FROM ludy_kernel.notification_mute
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND user_id = ANY(${candidateUserIds}::uuid[])
+        AND kind = ${HR_CERTIFICATE_RENEWAL_DUE_KIND}
+    `.execute(ctx.trx);
+
+    const existingSet = new Set(existingRows.map((r) => `${r.user_id}:${r.dedupe_key}`));
+    const mutedSet = new Set(mutedRows.map((r) => r.user_id));
+
+    let notified = 0;
+    for (const group of plannedGroups.values()) {
+      const freshUsers = [...group.users].filter(
+        (uid) => !mutedSet.has(uid) && !existingSet.has(`${uid}:${group.dedupeKey}`),
+      );
+      if (freshUsers.length === 0) continue;
+      notified += await notifyMembers(ctx, {
+        kind: HR_CERTIFICATE_RENEWAL_DUE_KIND,
+        users: freshUsers,
+        key: group.dedupeKey,
+        subject: null,
+        legalEntityId: group.legalEntityId,
+        detail: {},
+        actor: null,
+      });
+    }
+
+    const deduplicated = Math.max(0, candidates - notified);
+    ctx.audit({
+      asOfDate,
+      orgTimezone,
+      dueCertificates,
+      candidates,
+      notified,
+      deduplicated,
+      source: 'worker_sweep',
+    });
+
+    return zHrCertificateRenewalSweepResult.parse({
+      evaluatedAt: evaluatedAt.toISOString(),
+      asOfDate,
+      orgTimezone,
+      dueCertificates,
+      candidates,
+      notified,
+      deduplicated,
+    });
+  },
+});
+
+export const hrNotificationCommands = [
+  hrNotificationDispatch,
+  hrNotificationRemindersSweep,
+  hrCertificateRenewalRemindersSweep,
+] as const;

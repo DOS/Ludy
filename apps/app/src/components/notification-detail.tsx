@@ -304,6 +304,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.hr_shift_published');
       case 'hr.payslip_published':
         return t('text.hr_payslip_published');
+      case 'hr.certificate_renewal_due':
+        return t('text.hr_certificate_renewal_due');
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -430,10 +432,34 @@ export function useNotificationTitle() {
         return titles('hr_shift_published');
       case 'hr.payslip_published':
         return titles('hr_payslip_published');
+      case 'hr.certificate_renewal_due':
+        return titles('hr_certificate_renewal_due');
       default:
         return t('text.other');
     }
   };
+}
+
+function HrCertificatesTargetLink({
+  slug,
+  shared,
+  children,
+}: {
+  slug: string;
+  shared: {
+    className?: string | undefined;
+    onClick?: (() => void) | undefined;
+    'data-testid'?: string | undefined;
+  };
+  children: ReactNode;
+}) {
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const isManager = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
+  return (
+    <Link to={isManager ? '/$slug/hr/employees' : '/$slug/hr/my'} params={{ slug }} {...shared}>
+      {children}
+    </Link>
+  );
 }
 
 export function NotificationTargetLink({
@@ -670,6 +696,12 @@ export function NotificationTargetLink({
         >
           {children}
         </Link>
+      );
+    case 'hrCertificates':
+      return (
+        <HrCertificatesTargetLink slug={slug} shared={shared}>
+          {children}
+        </HrCertificatesTargetLink>
       );
   }
 }
