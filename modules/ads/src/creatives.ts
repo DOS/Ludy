@@ -476,20 +476,85 @@ export const adsCreativeRequests = defineQuery({
   },
 });
 
+async function isChannelRestrictedMember(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>): Promise<boolean> {
+  if (ctx.actor.type !== 'user') return false;
+  if (ctx.role === 'owner' || ctx.role === 'admin') return false;
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.channel_access')
+    .select('channel_connection_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', ctx.actor.userId)
+    .limit(1)
+    .executeTakeFirst();
+  return Boolean(row);
+}
+
 export const adsCreativeMediaLibrary = defineQuery({
   name: 'ads.creative.media_library',
-  input: z.strictObject({ limit: z.number().int().min(1).max(100).optional() }),
+  input: z.strictObject({
+    limit: z.number().int().min(1).max(100).optional(),
+    fileIds: z.array(zId).min(1).max(20).optional(),
+    verifyAccess: z.boolean().optional(),
+  }),
   access: DRAFTERS,
   handler: async (ctx: QueryContext, input): Promise<AdsCreativeMediaItem[]> => {
-    const rows = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'size_bytes', 'image_width', 'image_height', 'created_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('source', '=', 'social')
-      .where('content_type', 'in', [...CREATIVE_IMAGE_TYPES])
-      .where('original_deleted_at', 'is', null)
-      .orderBy('created_at', 'desc')
-      .orderBy('id')
+    const channelRestricted = await isChannelRestrictedMember(ctx);
+    if (input.verifyAccess) {
+      if (!channelRestricted || !input.fileIds || input.fileIds.length === 0) return [];
+      const ids = [...new Set(input.fileIds.map((id) => id.toLowerCase()))];
+      const blocked = await ctx.trx
+        .selectFrom('ludy_kernel.file as f')
+        .select('f.id')
+        .where('f.org_id', '=', ctx.orgId)
+        .where('f.id', 'in', ids)
+        .where('f.source', '=', 'social')
+        .where('f.original_deleted_at', 'is', null)
+        .where(
+          sql<boolean>`NOT EXISTS (
+            SELECT 1 FROM ludy_ads.ad_creative_asset a
+            WHERE a.org_id = f.org_id
+              AND a.file_id = f.id
+              AND a.origin IN ('ai', 'template')
+              AND a.status <> 'archived'
+          )`,
+        )
+        .orderBy('f.id')
+        .executeTakeFirst();
+      if (blocked) {
+        throw new DomainError('MEDIA_NOT_ALLOWED', 403, 'Ảnh này chỉ thuộc riêng một kênh bạn không được dùng', {
+          fileId: blocked.id,
+          reason: 'channel',
+        });
+      }
+      return [];
+    }
+
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.file as f')
+      .select(['f.id', 'f.filename', 'f.content_type', 'f.size_bytes', 'f.image_width', 'f.image_height', 'f.created_at'])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.source', '=', 'social')
+      .where('f.content_type', 'in', [...CREATIVE_IMAGE_TYPES])
+      .where('f.original_deleted_at', 'is', null);
+    if (input.fileIds && input.fileIds.length > 0) {
+      q = q.where('f.id', 'in', [...new Set(input.fileIds.map((id) => id.toLowerCase()))]);
+    }
+    if (channelRestricted) {
+      // Fail closed when Social is off/uninstalled: channel-restricted members only see Ads-generated visuals,
+      // never unverified Social uploads that could belong to a channel outside their scope.
+      q = q.where(
+        sql<boolean>`EXISTS (
+          SELECT 1 FROM ludy_ads.ad_creative_asset a
+          WHERE a.org_id = f.org_id
+            AND a.file_id = f.id
+            AND a.origin IN ('ai', 'template')
+            AND a.status <> 'archived'
+        )`,
+      );
+    }
+    const rows = await q
+      .orderBy('f.created_at', 'desc')
+      .orderBy('f.id')
       .limit(input.limit ?? 50)
       .execute();
     return rows.map((row) => ({

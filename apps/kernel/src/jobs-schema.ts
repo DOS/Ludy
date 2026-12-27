@@ -186,7 +186,7 @@ export const QUEUES = {
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
   adsCampaignDraft: 'ads-campaign-draft',
-  // Created by the AI Creative Asset Studio migration (20270611000000, #13207): metered image + copy generation with deterministic AI-off fallback.
+  // Created by the AI Creative Asset Studio migration (20270611010000, #13207): metered image + copy generation with deterministic AI-off fallback.
   adsCreative: 'ads-creative',
   // Created by the token revoke migration (20261122050000): a sweep on a schedule with no data at all, that removes at the platform the permissions of a
   // closed ads connection's token from its sealed copy, the copy being opened by a worker-only definer (#2296, W2-1).

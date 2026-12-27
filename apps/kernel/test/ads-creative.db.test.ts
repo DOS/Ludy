@@ -66,7 +66,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
   }
   const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<T>(text, params)).rows);
 
-  type Org = { orgId: string; owner: string; member: string; viewer: string; accountId: string };
+  type Org = { orgId: string; owner: string; member: string; viewer: string; connectionId: string; accountId: string };
   const person = async (name: string) =>
     (await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@ads.test`, name: null })) as string;
 
@@ -85,7 +85,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Tài khoản thử', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')",
       [orgId, accountId, connectionId, `act-${randomUUID().slice(0, 8)}`],
     );
-    return { orgId, owner, member, viewer, accountId };
+    return { orgId, owner, member, viewer, connectionId, accountId };
   }
 
   async function seedFile(o: Org, source: 'social' | 'upload', contentType = 'image/png'): Promise<string> {
@@ -316,6 +316,21 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       { actor: asUser(o1.member), orgId: o1.orgId },
     );
     expect(saved).toMatchObject({ fileId: socialFile, aspectRatio: '1.91:1', origin: 'upload', status: 'draft' });
+
+    // Channel-restricted members fail closed in ads.creative.media_library when Social is off:
+    // they cannot list or verify-bind unverified Social uploads (only Ads-generated ai/template visuals).
+    const restrictedMember = await person('restricted-member');
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o1.orgId, restrictedMember]);
+    await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id) VALUES ($1, $2, $3)', [o1.orgId, restrictedMember, o1.connectionId]);
+    const restrictedLib = await rt.query<Array<{ fileId: string }>>('ads.creative.media_library', { limit: 20 }, { actor: asUser(restrictedMember), orgId: o1.orgId });
+    expect(restrictedLib.map((m) => m.fileId)).not.toContain(socialFile);
+    await expect(
+      rt.query('ads.creative.media_library', { fileIds: [socialFile], verifyAccess: true }, { actor: asUser(restrictedMember), orgId: o1.orgId }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_ALLOWED', status: 403 });
+    // Unrestricted members still see the full org media library when Social is off.
+    const unrestrictedLib = await rt.query<Array<{ fileId: string }>>('ads.creative.media_library', { limit: 20 }, { actor: asUser(o1.member), orgId: o1.orgId });
+    expect(unrestrictedLib.map((m) => m.fileId)).toContain(socialFile);
+    expect(await rt.query('ads.creative.media_library', { fileIds: [socialFile], verifyAccess: true }, { actor: asUser(o1.member), orgId: o1.orgId })).toEqual([]);
 
     // Cross-org isolation: o2 cannot see o1's creative or attach it to a campaign draft.
     expect(await rt.query<AdsCreativeAssetView[]>('ads.creative.list', {}, { actor: asUser(o2.member), orgId: o2.orgId })).toHaveLength(0);
