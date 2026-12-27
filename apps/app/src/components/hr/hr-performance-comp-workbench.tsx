@@ -51,7 +51,6 @@ import {
   formatHrCanonicalForLocale,
   hrCurrencyMinorUnits,
   normalizeHrCurrencyInput,
-  normalizeHrRateInput,
   sanitizeHrMoneyInput,
   useHrMoney,
 } from '../../lib/hr-currency.ts';
@@ -97,7 +96,6 @@ const KPI_STATUS_BADGE: Record<'draft' | 'approved' | 'rejected' | 'cancelled', 
 
 const PERCENT_RE = /^-?\d{1,3}(?:\.\d{1,2})?$/;
 const MONEY_POS_RE = /^\d{1,12}(?:\.\d{1,2})?$/;
-const RATE_POS_RE = /^\d{1,12}(?:\.\d{1,4})?$/;
 const PRORATE_DAYS_RE = /^\d{1,2}(?:\.\d)?$/;
 
 type FigureKey = keyof HrPerformanceCompSimulateResult['deltas'];
@@ -178,18 +176,85 @@ function currentRateOf(item: Pick<HrPerformanceCompWorkbenchItem, 'payBasis' | '
   return item.currentBaseWage;
 }
 
+/**
+ * Parses locale-formatted prorate cap days (e.g. `"26,5"` in vi or `"26.5"` in en) into canonical dot decimal.
+ * Returns `null` when invalid or outside `(0, 31]`.
+ */
+export function parseAllowanceCapDays(raw: string): string | null {
+  const trimmed = raw.trim().replaceAll(',', '.');
+  if (!trimmed || !PRORATE_DAYS_RE.test(trimmed)) return null;
+  const dec = money(trimmed);
+  if (dec.lte(0) || dec.gt(31)) return null;
+  return trimmed;
+}
+
+/**
+ * Validates and builds a canonical allowance upsert change payload so edits never silently drop
+ * `namedInContract`, `effectiveFrom`, `effectiveTo`, `taxExemptAmount`, or locale-formatted `prorateCapDays`.
+ */
+export function buildStagedAllowanceUpsert(args: {
+  allowanceId: string | null;
+  code: HrRecurringAllowanceCode;
+  label: string;
+  amountRaw: string;
+  exemptRaw: string;
+  namedInContract: boolean;
+  calcBasis: HrRecurringAllowanceCalcBasis;
+  capDaysRaw: string;
+  effectiveFrom: string;
+  effectiveTo: string;
+  currency: string;
+  localizationPack: 'vn' | 'global';
+  locale: Locale;
+  defaultLabel: string;
+}):
+  | { ok: true; item: HrPerformanceCompAllowanceChange }
+  | { ok: false; error: 'amount' | 'exempt' | 'capDays' | 'dateRange' } {
+  const amountNorm = normalizePositiveMoneyInput(args.amountRaw, args.currency, args.locale);
+  if (!amountNorm) return { ok: false, error: 'amount' };
+
+  let exemptNorm: string | null = null;
+  if (args.localizationPack === 'vn' && args.exemptRaw.trim() !== '') {
+    exemptNorm = normalizeNonNegMoneyInput(args.exemptRaw, args.currency, args.locale);
+    if (exemptNorm === null || money(exemptNorm).gt(amountNorm)) {
+      return { ok: false, error: 'exempt' };
+    }
+  }
+
+  let capDaysNorm: string | null = null;
+  if (args.calcBasis === 'per_worked_day' && args.capDaysRaw.trim() !== '') {
+    capDaysNorm = parseAllowanceCapDays(args.capDaysRaw);
+    if (capDaysNorm === null) {
+      return { ok: false, error: 'capDays' };
+    }
+  }
+
+  const effFrom = args.effectiveFrom.trim();
+  const effTo = args.effectiveTo.trim();
+  if (effFrom && effTo && effTo < effFrom) {
+    return { ok: false, error: 'dateRange' };
+  }
+
+  return {
+    ok: true,
+    item: {
+      op: 'upsert',
+      ...(args.allowanceId ? { allowanceId: args.allowanceId } : {}),
+      code: args.code,
+      label: args.label.trim() || args.defaultLabel,
+      amount: amountNorm,
+      ...(exemptNorm !== null ? { taxExemptAmount: exemptNorm } : {}),
+      namedInContract: args.namedInContract,
+      calcBasis: args.calcBasis,
+      ...(capDaysNorm !== null ? { prorateCapDays: capDaysNorm } : {}),
+      ...(effFrom ? { effectiveFrom: effFrom } : {}),
+      ...(effTo ? { effectiveTo: effTo } : {}),
+    },
+  };
+}
+
 function isPositiveMoney(raw: string): boolean {
   return MONEY_POS_RE.test(raw) && !/^0+(?:\.0+)?$/.test(raw);
-}
-
-function isPositiveRate(raw: string): boolean {
-  return RATE_POS_RE.test(raw) && !/^0+(?:\.0+)?$/.test(raw);
-}
-
-function normalizePositiveRateInput(raw: string, locale: Locale): string | null {
-  if (raw.trim() === '') return null;
-  const normalized = normalizeHrRateInput(raw, locale, 4);
-  return isPositiveRate(normalized) ? normalized : null;
 }
 
 function normalizePositiveMoneyInput(
@@ -566,6 +631,7 @@ function SimulationImpactTable({
 
 function ProposedResultCard({
   result,
+  employeeName,
   currency,
   entities,
   orgSlug,
@@ -578,6 +644,7 @@ function ProposedResultCard({
   onBackToList,
 }: {
   result: HrPerformanceCompProposeResult;
+  employeeName?: string | undefined;
   currency: string;
   entities?: readonly LegalEntity[] | undefined;
   orgSlug?: string | undefined;
@@ -610,6 +677,7 @@ function ProposedResultCard({
     enabled: needsEmployeeLoad,
   });
   const employee = employeeOverride ?? employeeQ.data;
+  const resolvedEmployeeName = employeeName ?? employee?.displayName ?? null;
   const employerMeta = resolveEmployerMeta(
     entities,
     result.legalEntityId,
@@ -630,17 +698,24 @@ function ProposedResultCard({
       data-testid="hr-perf-comp-proposed-result"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h4 className="text-sm font-semibold text-foreground">{t('result.title')}</h4>
-          {result.change && (
-            <Badge variant={JOB_PAY_STATUS_BADGE[result.change.status]}>
-              {tj(`statuses.${result.change.status}`)}
-            </Badge>
-          )}
-          {result.allowanceChangeCount > 0 && (
-            <Badge variant="outline">
-              {t('result.allowanceCount', { count: f.number(result.allowanceChangeCount) })}
-            </Badge>
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-sm font-semibold text-foreground">{t('result.title')}</h4>
+            {result.change && (
+              <Badge variant={JOB_PAY_STATUS_BADGE[result.change.status]}>
+                {tj(`statuses.${result.change.status}`)}
+              </Badge>
+            )}
+            {result.allowanceChangeCount > 0 && (
+              <Badge variant="outline">
+                {t('result.allowanceCount', { count: f.number(result.allowanceChangeCount) })}
+              </Badge>
+            )}
+          </div>
+          {resolvedEmployeeName && (
+            <p className="text-xs font-medium text-muted-foreground [overflow-wrap:anywhere]" data-testid="hr-perf-comp-result-employee">
+              {t('result.forEmployee', { name: resolvedEmployeeName })}
+            </p>
           )}
         </div>
         <Button type="button" size="sm" variant="ghost" className={TARGET} onClick={onBackToList}>
@@ -781,17 +856,22 @@ export function HrPerformanceCompWorkbench({
   const [allowAmountRaw, setAllowAmountRaw] = useState('');
   const [allowExemptRaw, setAllowExemptRaw] = useState('');
   const [allowCapDaysRaw, setAllowCapDaysRaw] = useState('');
+  const [allowNamedInContract, setAllowNamedInContract] = useState(true);
+  const [allowEffectiveFrom, setAllowEffectiveFrom] = useState('');
+  const [allowEffectiveTo, setAllowEffectiveTo] = useState('');
   const [allowEditingId, setAllowEditingId] = useState<string | null>(null);
+  const [meritPctInvalid, setMeritPctInvalid] = useState(false);
 
   const [created, setCreated] = useState<HrPerformanceCompProposeResult | null>(createdOverride ?? null);
   const submittedRef = useRef(false);
+  const activeParticipantIdRef = useRef<string | null>(null);
 
   const workbenchQ = useQuery({
     ...orpc.hr.performanceComp.cycleWorkbench.queryOptions({
       input: {
         cycleId,
         onlyFinalized,
-        limit: 100,
+        limit: 200,
       },
     }),
     ...JOB_PAY_ONCE,
@@ -808,13 +888,29 @@ export function HrPerformanceCompWorkbench({
     ? (entities?.find((row) => row.id === workbench.legalEntityId)?.name ?? null)
     : null;
 
+  const selectedMissingFromList =
+    selectedId !== '' && workbench !== undefined && !items.some((row) => row.reviewParticipantId === selectedId);
+
   const activeParticipant = useMemo(() => {
     if (selectedId) {
-      const found = items.find((row) => row.reviewParticipantId === selectedId);
-      if (found) return found;
+      return items.find((row) => row.reviewParticipantId === selectedId) ?? null;
     }
     return items.find((row) => row.stepStatus === 'finalized') ?? items[0] ?? null;
   }, [items, selectedId]);
+  activeParticipantIdRef.current = activeParticipant?.reviewParticipantId ?? null;
+
+  const resetAllowanceEditor = () => {
+    setAllowCode('lunch');
+    setAllowBasis('flat_monthly');
+    setAllowEditingId(null);
+    setAllowLabel('');
+    setAllowAmountRaw('');
+    setAllowExemptRaw('');
+    setAllowCapDaysRaw('');
+    setAllowNamedInContract(true);
+    setAllowEffectiveFrom('');
+    setAllowEffectiveTo('');
+  };
 
   const clearDraft = (nextParticipant?: HrPerformanceCompWorkbenchItem | null) => {
     const nextMonthDate = firstOfNextMonth(vietnamToday());
@@ -822,6 +918,7 @@ export function HrPerformanceCompWorkbench({
     setChangeKind('raise');
     setEffectiveOn(nextMonthDate);
     setMeritPct('');
+    setMeritPctInvalid(false);
     setTargetAmountRaw('');
     setNewJobTitle(nextParticipant?.jobTitle ?? '');
     setBonusAmountRaw('');
@@ -830,41 +927,34 @@ export function HrPerformanceCompWorkbench({
     setNote('');
     setWithAddendum(false);
     setAllowanceChanges([]);
-    setAllowCode('lunch');
-    setAllowBasis('flat_monthly');
-    setAllowEditingId(null);
-    setAllowLabel('');
-    setAllowAmountRaw('');
-    setAllowExemptRaw('');
-    setAllowCapDaysRaw('');
+    resetAllowanceEditor();
     setAskedKey('');
     setCreated(null);
     submittedRef.current = false;
   };
 
-  const resetDraftForParticipant = (participant: HrPerformanceCompWorkbenchItem) => {
-    clearDraft(participant);
-  };
-
   const activeBasis: HrJobPayChangePayBasis = activeParticipant?.payBasis ?? 'monthly';
-  const isRateBasis = activeBasis === 'hourly' || activeBasis === 'piece_rate';
   const currentRate = activeParticipant ? currentRateOf(activeParticipant) : null;
-  const normalizedTargetAmount = isRateBasis
-    ? normalizePositiveRateInput(targetAmountRaw, locale)
-    : normalizePositiveMoneyInput(targetAmountRaw, currency, locale);
+  // Server `assertCurrencyPrecision` enforces `currency` minor units on base/hourly/piece/bonus alike.
+  const targetPrecision = Math.min(minorUnits, 2);
+  const normalizedTargetAmount = normalizePositiveMoneyInput(targetAmountRaw, currency, locale);
   const normalizedBonusAmount = normalizePositiveMoneyInput(bonusAmountRaw, currency, locale);
 
   const handleMeritPctChange = (raw: string) => {
     const sanitized = raw.replace(/[^\d.,-]/g, '');
     setMeritPct(sanitized);
     if (sanitized.trim() === '') {
+      setMeritPctInvalid(false);
       setTargetAmountRaw('');
       return;
     }
-    const targetPrecision = isRateBasis ? 4 : Math.min(minorUnits, 2);
     const computed = computeMeritTargetAmount(currentRate, sanitized, targetPrecision);
     if (computed !== null) {
+      setMeritPctInvalid(false);
       setTargetAmountRaw(locale === 'vi' ? computed.replace('.', ',') : computed);
+    } else {
+      setMeritPctInvalid(true);
+      setTargetAmountRaw('');
     }
   };
 
@@ -970,13 +1060,22 @@ export function HrPerformanceCompWorkbench({
   const proposeMut = useMutation({
     mutationFn: (payload: HrPerformanceCompProposeInput) => client.hr.performanceComp.propose(payload),
     onSuccess: async (res) => {
-      setCreated(res);
+      if (res.reviewParticipantId === activeParticipantIdRef.current) {
+        setCreated(res);
+      }
       await refreshJobPayChanges();
     },
     onError: () => {
       submittedRef.current = false;
     },
   });
+
+  const resetDraftForParticipant = (participant: HrPerformanceCompWorkbenchItem) => {
+    if (proposeMut.isPending) return;
+    proposeMut.reset();
+    briefMut.reset();
+    clearDraft(participant);
+  };
 
   const sim = simulationOverride ?? (liveAsking ? simQ.data : undefined);
   const activeBrief = briefOverride ?? (briefMut.data?.key === inputKey ? briefMut.data.result : null);
@@ -986,34 +1085,36 @@ export function HrPerformanceCompWorkbench({
   const addendumAllowed = sim === undefined || perfCompAddendumCanState(sim);
   const effectiveAddendum = withAddendum && addendumAllowed;
 
+  const allowAmountNorm = normalizePositiveMoneyInput(allowAmountRaw, currency, locale);
+  const stagedCandidate = buildStagedAllowanceUpsert({
+    allowanceId: allowEditingId,
+    code: allowCode,
+    label: allowLabel,
+    amountRaw: allowAmountRaw,
+    exemptRaw: allowExemptRaw,
+    namedInContract: allowNamedInContract,
+    calcBasis: allowBasis,
+    capDaysRaw: allowCapDaysRaw,
+    effectiveFrom: allowEffectiveFrom,
+    effectiveTo: allowEffectiveTo,
+    currency,
+    localizationPack,
+    locale,
+    defaultLabel: ts(`allowanceCodes.${allowCode}`),
+  });
+  const allowExemptInvalid =
+    localizationPack === 'vn' && allowExemptRaw.trim() !== '' && !stagedCandidate.ok && stagedCandidate.error === 'exempt';
+  const allowCapDaysInvalid =
+    allowBasis === 'per_worked_day' && allowCapDaysRaw.trim() !== '' && !stagedCandidate.ok && stagedCandidate.error === 'capDays';
+  const allowDateRangeInvalid = !stagedCandidate.ok && stagedCandidate.error === 'dateRange';
+
   const handleAddAllowanceUpsert = () => {
-    const amountNorm = normalizePositiveMoneyInput(allowAmountRaw, currency, locale);
-    if (!amountNorm) return;
-    const exemptNorm =
-      localizationPack === 'vn' ? normalizeNonNegMoneyInput(allowExemptRaw, currency, locale) : null;
-    const capTrim = allowCapDaysRaw.trim();
-    const capValid = allowBasis === 'per_worked_day' && capTrim !== '' && PRORATE_DAYS_RE.test(capTrim);
-    const labelText = allowLabel.trim() || ts(`allowanceCodes.${allowCode}`);
-    const nextItem: HrPerformanceCompAllowanceChange = {
-      op: 'upsert',
-      ...(allowEditingId ? { allowanceId: allowEditingId } : {}),
-      code: allowCode,
-      label: labelText,
-      amount: amountNorm,
-      ...(exemptNorm !== null ? { taxExemptAmount: exemptNorm } : {}),
-      namedInContract: true,
-      calcBasis: allowBasis,
-      ...(capValid ? { prorateCapDays: capTrim } : {}),
-    };
+    if (!stagedCandidate.ok) return;
     setAllowanceChanges((prev) => {
       if (prev.length >= 20) return prev;
-      return [...prev, nextItem];
+      return [...prev, stagedCandidate.item];
     });
-    setAllowEditingId(null);
-    setAllowLabel('');
-    setAllowAmountRaw('');
-    setAllowExemptRaw('');
-    setAllowCapDaysRaw('');
+    resetAllowanceEditor();
   };
 
   const handlePropose = () => {
@@ -1073,7 +1174,11 @@ export function HrPerformanceCompWorkbench({
           <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
             <Checkbox
               checked={onlyFinalized}
+              disabled={proposeMut.isPending}
               onCheckedChange={(checked) => {
+                if (proposeMut.isPending) return;
+                proposeMut.reset();
+                briefMut.reset();
                 setOnlyFinalized(Boolean(checked));
                 clearDraft(null);
               }}
@@ -1116,8 +1221,9 @@ export function HrPerformanceCompWorkbench({
                         <button
                           type="button"
                           aria-pressed={selected}
+                          disabled={proposeMut.isPending}
                           onClick={() => resetDraftForParticipant(item)}
-                          className={`flex min-h-11 w-full min-w-0 flex-col gap-2 rounded-lg border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                          className={`flex min-h-11 w-full min-w-0 flex-col gap-2 rounded-lg border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
                             selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-muted/30'
                           }`}
                         >
@@ -1202,6 +1308,7 @@ export function HrPerformanceCompWorkbench({
                 {created !== null ? (
                   <ProposedResultCard
                     result={created}
+                    employeeName={items.find((row) => row.reviewParticipantId === created.reviewParticipantId)?.employeeName}
                     currency={workbench.currency}
                     entities={entities}
                     orgSlug={orgSlug}
@@ -1218,10 +1325,17 @@ export function HrPerformanceCompWorkbench({
                       });
                     }}
                     onBackToList={() => {
+                      proposeMut.reset();
+                      briefMut.reset();
                       setCreated(null);
                       submittedRef.current = false;
                     }}
                   />
+                ) : selectedMissingFromList ? (
+                  <Alert data-testid="hr-perf-comp-participant-not-found">
+                    <AlertTitle>{t('participantNotFoundTitle')}</AlertTitle>
+                    <AlertDescription>{t('participantNotFoundHint')}</AlertDescription>
+                  </Alert>
                 ) : !activeParticipant ? null : (
                   <Card className="space-y-4 p-4" data-testid="hr-perf-comp-simulator">
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1287,9 +1401,11 @@ export function HrPerformanceCompWorkbench({
                           inputMode="decimal"
                           placeholder={t('fields.meritPctPlaceholder')}
                           value={meritPct}
+                          aria-invalid={meritPctInvalid || undefined}
                           onChange={(ev) => handleMeritPctChange(ev.target.value)}
                           data-testid="hr-perf-comp-merit-pct"
                         />
+                        {meritPctInvalid && <ErrorText>{t('fields.invalidMeritPct')}</ErrorText>}
                       </div>
                     </div>
 
@@ -1297,7 +1413,7 @@ export function HrPerformanceCompWorkbench({
                       <div className="space-y-1">
                         <Label htmlFor={`${id}-target-amount`}>
                           {t('fields.targetPay', {
-                            basis: te(`payBases.${(activeParticipant.payBasis ?? 'monthly') as HrJobPayChangePayBasis}`),
+                            basis: te(`payBases.${activeBasis}`),
                             currency: activeParticipant.currency,
                           })}
                         </Label>
@@ -1307,7 +1423,11 @@ export function HrPerformanceCompWorkbench({
                           inputMode="decimal"
                           value={targetAmountRaw}
                           aria-invalid={targetAmountInvalid || undefined}
-                          onChange={(ev) => setTargetAmountRaw(sanitizeHrMoneyInput(ev.target.value))}
+                          onChange={(ev) => {
+                            setMeritPct('');
+                            setMeritPctInvalid(false);
+                            setTargetAmountRaw(sanitizeHrMoneyInput(ev.target.value));
+                          }}
                           data-testid="hr-perf-comp-target-amount"
                         />
                         {targetAmountInvalid && <ErrorText>{t('fields.invalidAmount')}</ErrorText>}
@@ -1365,6 +1485,9 @@ export function HrPerformanceCompWorkbench({
                                     setAllowAmountRaw(formatHrCanonicalForLocale(a.amount, locale, activeParticipant.currency));
                                     setAllowExemptRaw(formatHrCanonicalForLocale(a.taxExemptAmount, locale, activeParticipant.currency));
                                     setAllowCapDaysRaw(a.prorateCapDays ?? '');
+                                    setAllowNamedInContract(a.namedInContract);
+                                    setAllowEffectiveFrom(a.effectiveFrom ?? '');
+                                    setAllowEffectiveTo(a.effectiveTo ?? '');
                                   }}
                                 >
                                   {t('allowances.editBtn')}
@@ -1407,6 +1530,9 @@ export function HrPerformanceCompWorkbench({
                             onChange={(ev) => {
                               setAllowCode(ev.target.value as HrRecurringAllowanceCode);
                               setAllowEditingId(null);
+                              setAllowNamedInContract(true);
+                              setAllowEffectiveFrom('');
+                              setAllowEffectiveTo('');
                             }}
                           >
                             {HR_RECURRING_ALLOWANCE_CODES.map((code) => (
@@ -1454,7 +1580,7 @@ export function HrPerformanceCompWorkbench({
                       </div>
 
                       <div className="flex flex-wrap items-end justify-between gap-2">
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-end gap-2">
                           {localizationPack === 'vn' && (
                             <div className="w-40 space-y-1">
                               <Label htmlFor={`${id}-allow-exempt`} className="text-xs">{t('allowances.exempt')}</Label>
@@ -1463,6 +1589,7 @@ export function HrPerformanceCompWorkbench({
                                 className={`${TARGET} tabular-nums`}
                                 inputMode="decimal"
                                 value={allowExemptRaw}
+                                aria-invalid={allowExemptInvalid || undefined}
                                 onChange={(ev) => setAllowExemptRaw(sanitizeHrMoneyInput(ev.target.value))}
                               />
                             </div>
@@ -1475,35 +1602,84 @@ export function HrPerformanceCompWorkbench({
                                 className={`${TARGET} tabular-nums`}
                                 inputMode="decimal"
                                 value={allowCapDaysRaw}
+                                aria-invalid={allowCapDaysInvalid || undefined}
                                 onChange={(ev) => setAllowCapDaysRaw(sanitizeHrMoneyInput(ev.target.value))}
                               />
                             </div>
                           )}
+                          <div className="w-36 space-y-1">
+                            <Label htmlFor={`${id}-allow-eff-to`} className="text-xs">{t('allowances.effectiveTo')}</Label>
+                            <Input
+                              id={`${id}-allow-eff-to`}
+                              type="date"
+                              className={TARGET}
+                              value={allowEffectiveTo}
+                              aria-invalid={allowDateRangeInvalid || undefined}
+                              onChange={(ev) => setAllowEffectiveTo(ev.target.value)}
+                            />
+                          </div>
+                          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+                            <Checkbox
+                              checked={allowNamedInContract}
+                              onCheckedChange={(checked) => setAllowNamedInContract(Boolean(checked))}
+                              data-testid="hr-perf-comp-allow-in-contract"
+                            />
+                            <span>{t('allowances.namedInContract')}</span>
+                          </label>
                         </div>
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           className={TARGET}
-                          disabled={!normalizePositiveMoneyInput(allowAmountRaw, currency, locale) || allowanceChanges.length >= 20}
+                          disabled={!allowAmountNorm || !stagedCandidate.ok || allowanceChanges.length >= 20}
                           onClick={handleAddAllowanceUpsert}
                           data-testid="hr-perf-comp-add-allowance"
                         >
                           {allowEditingId ? t('allowances.updateStageBtn') : t('allowances.addStageBtn')}
                         </Button>
                       </div>
+                      {allowExemptInvalid && <ErrorText>{t('allowances.invalidExempt')}</ErrorText>}
+                      {allowCapDaysInvalid && <ErrorText>{t('allowances.invalidCapDays')}</ErrorText>}
+                      {allowDateRangeInvalid && <ErrorText>{t('allowances.invalidDateRange')}</ErrorText>}
 
                       {allowanceChanges.length > 0 && (
                         <ul className="space-y-1 text-xs" data-testid="hr-perf-comp-staged-allowances">
                           {allowanceChanges.map((ch, idx) => (
                             <li key={`${ch.op}-${ch.code}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded bg-card px-2.5 py-1.5">
-                              <span>
-                                {ch.op === 'deactivate'
-                                  ? t('allowances.stagedDeactivate', { code: ts(`allowanceCodes.${ch.code}`) })
-                                  : t('allowances.stagedUpsert', {
-                                      label: ch.label,
-                                      amount: hrMoney.format(ch.amount, activeParticipant.currency),
-                                    })}
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                {ch.op === 'deactivate' ? (
+                                  t('allowances.stagedDeactivate', { code: ts(`allowanceCodes.${ch.code}`) })
+                                ) : (
+                                  <>
+                                    <span>
+                                      {t('allowances.stagedUpsert', {
+                                        label: ch.label,
+                                        amount: hrMoney.format(ch.amount, activeParticipant.currency),
+                                      })}
+                                    </span>
+                                    {ch.taxExemptAmount && (
+                                      <Badge variant="outline">
+                                        {t('allowances.stagedExempt', {
+                                          amount: hrMoney.format(ch.taxExemptAmount, activeParticipant.currency),
+                                        })}
+                                      </Badge>
+                                    )}
+                                    {ch.prorateCapDays && (
+                                      <Badge variant="outline">
+                                        {t('allowances.stagedCapDays', { days: ch.prorateCapDays })}
+                                      </Badge>
+                                    )}
+                                    {!ch.namedInContract && (
+                                      <Badge variant="outline">{t('allowances.notInContractTag')}</Badge>
+                                    )}
+                                    {ch.effectiveTo && (
+                                      <Badge variant="outline">
+                                        {t('allowances.stagedUntil', { date: ch.effectiveTo })}
+                                      </Badge>
+                                    )}
+                                  </>
+                                )}
                               </span>
                               <Button
                                 type="button"

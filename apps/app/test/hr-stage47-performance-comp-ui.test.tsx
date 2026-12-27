@@ -92,8 +92,10 @@ const {
   HrPerfCompChecksAndBrief,
   HrPerformanceCompWorkbench,
   buildHrScopedHref,
+  buildStagedAllowanceUpsert,
   computeBudgetEnvelopePct,
   computeMeritTargetAmount,
+  parseAllowanceCapDays,
   perfCompAddendumCanState,
 } = await import('../src/components/hr/hr-performance-comp-workbench.tsx');
 const { HrRaiseSimulatorPanel } = await import('../src/components/hr-stage8c-panels.tsx');
@@ -416,10 +418,12 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
 
   it('computes merit target amounts and budget utilization using decimal.js without float drift', () => {
     expect(computeMeritTargetAmount('20000000', '10', 0)).toBe('22000000');
+    expect(computeMeritTargetAmount('28846', '7.5', 0)).toBe('31009');
+    expect(computeMeritTargetAmount('15.25', '10', 2)).toBe('16.78');
     expect(computeMeritTargetAmount('0.10', '20', 2)).toBe('0.12');
     expect(computeMeritTargetAmount('4000.00', '7.5', 2)).toBe('4300.00');
-    expect(computeMeritTargetAmount('28846.15', '10', 4)).toBe('31730.7650');
     expect(computeMeritTargetAmount('1000', '-100', 0)).toBeNull();
+    expect(computeMeritTargetAmount('1000', '250', 0)).toBeNull();
     expect(computeMeritTargetAmount('1000', 'abc', 0)).toBeNull();
     expect(computeMeritTargetAmount(null, '10', 0)).toBeNull();
 
@@ -541,6 +545,117 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     expect(checksHtml).toContain('0 LLM cost');
   });
 
+  it('preserves namedInContract, effectiveTo, and locale capDays when staging allowance edits and rejects invalid inputs', () => {
+    expect(parseAllowanceCapDays('26,5')).toBe('26.5');
+    expect(parseAllowanceCapDays('31')).toBe('31');
+    expect(parseAllowanceCapDays('0')).toBeNull();
+    expect(parseAllowanceCapDays('32')).toBeNull();
+    expect(parseAllowanceCapDays('abc')).toBeNull();
+
+    const edited = buildStagedAllowanceUpsert({
+      allowanceId: ALLOW_1,
+      code: 'transport',
+      label: 'Fuel stipend',
+      amountRaw: '50000',
+      exemptRaw: '20000',
+      namedInContract: false,
+      calcBasis: 'per_worked_day',
+      capDaysRaw: '26,5',
+      effectiveFrom: '2026-01-01',
+      effectiveTo: '2027-06-30',
+      currency: 'VND',
+      localizationPack: 'vn',
+      locale: 'vi',
+      defaultLabel: 'Transport',
+    });
+    expect(edited).toEqual({
+      ok: true,
+      item: {
+        op: 'upsert',
+        allowanceId: ALLOW_1,
+        code: 'transport',
+        label: 'Fuel stipend',
+        amount: '50000',
+        taxExemptAmount: '20000',
+        namedInContract: false,
+        calcBasis: 'per_worked_day',
+        prorateCapDays: '26.5',
+        effectiveFrom: '2026-01-01',
+        effectiveTo: '2027-06-30',
+      },
+    });
+
+    expect(
+      buildStagedAllowanceUpsert({
+        allowanceId: ALLOW_1,
+        code: 'lunch',
+        label: 'Meal',
+        amountRaw: '700000',
+        exemptRaw: '900000',
+        namedInContract: true,
+        calcBasis: 'flat_monthly',
+        capDaysRaw: '',
+        effectiveFrom: '',
+        effectiveTo: '',
+        currency: 'VND',
+        localizationPack: 'vn',
+        locale: 'vi',
+        defaultLabel: 'Meal',
+      }),
+    ).toEqual({ ok: false, error: 'exempt' });
+
+    expect(
+      buildStagedAllowanceUpsert({
+        allowanceId: null,
+        code: 'lunch',
+        label: 'Meal',
+        amountRaw: '50000',
+        exemptRaw: '',
+        namedInContract: true,
+        calcBasis: 'per_worked_day',
+        capDaysRaw: '35',
+        effectiveFrom: '',
+        effectiveTo: '',
+        currency: 'VND',
+        localizationPack: 'vn',
+        locale: 'vi',
+        defaultLabel: 'Meal',
+      }),
+    ).toEqual({ ok: false, error: 'capDays' });
+
+    expect(
+      buildStagedAllowanceUpsert({
+        allowanceId: null,
+        code: 'lunch',
+        label: 'Meal',
+        amountRaw: '500000',
+        exemptRaw: '',
+        namedInContract: true,
+        calcBasis: 'flat_monthly',
+        capDaysRaw: '',
+        effectiveFrom: '2027-06-01',
+        effectiveTo: '2027-01-01',
+        currency: 'VND',
+        localizationPack: 'vn',
+        locale: 'vi',
+        defaultLabel: 'Meal',
+      }),
+    ).toEqual({ ok: false, error: 'dateRange' });
+  });
+
+  it('shows an explicit alert when selected participant is missing from the loaded list', () => {
+    const html = wrap(
+      <HrPerformanceCompWorkbench
+        cycleId={CYCLE_ID}
+        workbenchOverride={makeWorkbench('vn', true)}
+        initialSelectedParticipantId="00000000-0000-7000-8000-000000009999"
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="hr-perf-comp-participant-not-found"');
+    expect(html).not.toContain('data-testid="hr-perf-comp-simulator"');
+  });
+
   it('renders proposed result with inline R3 MFA actions, eSign handoff waiting, bonus draft, and Payroll/queue links', () => {
     const proposed: HrPerformanceCompProposeResult = {
       reviewParticipantId: RP_1,
@@ -571,6 +686,8 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
       'vi',
     );
     expect(html).toContain('data-testid="hr-perf-comp-proposed-result"');
+    expect(html).toContain('data-testid="hr-perf-comp-result-employee"');
+    expect(html).toContain('Nguyễn Minh Anh');
     expect(html).toContain('data-testid="hr-job-pay-change-approve"');
     expect(html).toContain('data-testid="hr-job-pay-change-addendum-waiting"');
     expect(html).toContain('data-testid="hr-perf-comp-bonus-result"');
