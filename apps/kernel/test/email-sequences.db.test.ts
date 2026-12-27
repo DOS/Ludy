@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EmailSequenceDetail, EmailTopic } from '@ludy/kernel-contract';
+import { vietnamDayBounds, vietnamToday, type EmailSequenceDetail, type EmailTopic } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import {
   EMAIL_DKIM_PROVIDER,
@@ -38,6 +38,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
   const dbName = `ludy_test_email_seq_8770_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   const pools: pg.Pool[] = [];
+  let appPool!: pg.Pool;
+  let workerPool!: pg.Pool;
   let db!: Db;
   let workerDb!: Db;
   let rt!: Runtime;
@@ -127,8 +129,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       u.password = pw;
       return u.toString();
     };
-    const appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
-    const workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
+    appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     db = createDb(appPool);
     workerDb = createDb(workerPool);
@@ -456,7 +458,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     );
     expect(repStatus.rows[0]!.status).toBe('stopped_replied');
 
-    // 4. Marketing guard pause stops subsequent sends (status = 'paused').
+    // 4. Marketing guard pause keeps enrollment active and defers next_send_at instead of dropping it (#13305).
+    const beforeGuardPauseMs = Date.now();
     const grd = await enrollEmail('stop-guard@example.com', 'Khách Guard');
     await admin(async (c) => {
       await c.query(
@@ -472,9 +475,22 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     });
     await sweepEmailSequences(workerDb, worker);
     const grdStatus = await admin((c) =>
-      c.query<{ status: string }>(`SELECT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`, [org.orgId, grd.enrollmentId]),
+      c.query<{ status: string; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT status, next_send_at, stopped_at FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`,
+        [org.orgId, grd.enrollmentId],
+      ),
     );
-    expect(grdStatus.rows[0]!.status).toBe('paused');
+    expect(grdStatus.rows[0]!.status).toBe('active');
+    expect(grdStatus.rows[0]!.stopped_at).toBeNull();
+    expect(grdStatus.rows[0]!.next_send_at).not.toBeNull();
+    expect(grdStatus.rows[0]!.next_send_at!.getTime()).toBeGreaterThanOrEqual(beforeGuardPauseMs + 6 * 60 * 60_000 + 60_000);
+    const grdMails = await admin((c) =>
+      c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.sequence' AND source_id = $2`,
+        [org.orgId, grd.enrollmentId],
+      ),
+    );
+    expect(Number(grdMails.rows[0]!.cnt)).toBe(0);
 
     // 5. Pause & resume sequence + manual enrollment stop.
     const pausedSeq = await org.exec<EmailSequenceDetail>('email.sequence.pause', { id: seq.id });
@@ -566,5 +582,441 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(afterPubUnsub.rows[0]!.status).toBe('stopped_unsubscribed');
     expect(afterPubUnsub.rows[0]!.next_send_at).toBeNull();
     expect(afterPubUnsub.rows[0]!.stopped_at).not.toBeNull();
+  });
+
+  it('keeps guard-paused enrollments active, sends next step once after resume without repeats, and still blocks unsubscribed/replied/suppressed contacts (#13305)', async () => {
+    const org = await makeOrg('guard-resume');
+
+    const seq = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+      name: 'Chuỗi khôi phục sau guard pause',
+      topicId: org.topic.id,
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      steps: [
+        { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1', blocks: [{ type: 'text', text: 'Nội dung bước 1' }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2', blocks: [{ type: 'text', text: 'Nội dung bước 2' }] },
+        { stepOrder: 3, delayHours: 48, locale: 'vi', subject: 'Bước 3', blocks: [{ type: 'text', text: 'Nội dung bước 3' }] },
+      ],
+    });
+    const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: seq.id });
+    await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+      id: seq.id,
+      decision: 'approve',
+      expectedContentHash: sub.currentContentHash,
+    });
+
+    const enrollEmail = async (email: string, name: string) => {
+      const contact = await org.exec<{ id: string; partyId: string }>('email.contact.create', {
+        email,
+        name,
+        topicIds: [org.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      const enr = await admin((c) =>
+        c.query<{ id: string }>(
+          `SELECT id FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+          [org.orgId, seq.id, contact.id],
+        ),
+      );
+      return { contactId: contact.id, partyId: contact.partyId, enrollmentId: enr.rows[0]!.id };
+    };
+
+    // Advance Contact A through Step 1 before the guard pauses.
+    const contactA = await enrollEmail('resume-ok@example.com', 'Khách Tiếp Tục');
+    await sweepEmailSequences(workerDb, worker);
+
+    const aAfterStep1 = await admin(async (c) => {
+      const enr = await c.query<{ status: string; current_step: number }>(
+        `SELECT status, current_step FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`,
+        [org.orgId, contactA.enrollmentId],
+      );
+      const mails = await c.query<{ step_order: string }>(
+        `SELECT payload->>'stepOrder' AS step_order FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.sequence' AND source_id = $2 ORDER BY created_at ASC`,
+        [org.orgId, contactA.enrollmentId],
+      );
+      return { enr: enr.rows[0]!, steps: mails.rows.map((r) => r.step_order) };
+    });
+    expect(aAfterStep1.enr).toEqual({ status: 'active', current_step: 1 });
+    expect(aAfterStep1.steps).toEqual(['1']);
+
+    // Pause marketing guard, enroll 4 more contacts, and make all 5 due (A for Step 2, others for Step 1).
+    const beforePauseMs = Date.now();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, guard_paused_at, guard_pause_reason)
+         VALUES ($1, now(), 'complaint_rate')
+         ON CONFLICT (org_id) DO UPDATE SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'`,
+        [org.orgId],
+      ),
+    );
+    const contactUnsub = await enrollEmail('pause-unsub@example.com', 'Khách Hủy Trong Pause');
+    const contactReply = await enrollEmail('pause-reply@example.com', 'Khách Trả Lời Trong Pause');
+    const contactSup = await enrollEmail('pause-sup@example.com', 'Khách Chặn Trong Pause');
+    const contactFresh = await enrollEmail('pause-fresh@example.com', 'Khách Mới Trong Pause');
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND sequence_id = $2 AND status = 'active'`,
+        [org.orgId, seq.id],
+      ),
+    );
+
+    // Sweep while guard is paused: first enrollment defers itself and bulk-defers all siblings in one tick.
+    const processedDuringPause = await sweepEmailSequences(workerDb, worker);
+    const afterPauseMs = Date.now();
+    expect(processedDuringPause).toBe(1);
+
+    const duringPause = await admin((c) =>
+      c.query<{ id: string; status: string; current_step: number; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT id, status, current_step, next_send_at, stopped_at
+           FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2`,
+        [org.orgId, seq.id],
+      ),
+    );
+    expect(duringPause.rows).toHaveLength(5);
+    for (const row of duringPause.rows) {
+      expect(row.status).toBe('active');
+      expect(row.stopped_at).toBeNull();
+      expect(row.next_send_at).not.toBeNull();
+      expect(row.next_send_at!.getTime()).toBeGreaterThanOrEqual(beforePauseMs + 6 * 60 * 60_000 + 60_000);
+      expect(row.next_send_at!.getTime()).toBeLessThanOrEqual(afterPauseMs + 6 * 60 * 60_000 + 10 * 60_000);
+      expect(row.current_step).toBe(row.id === contactA.enrollmentId ? 1 : 0);
+    }
+
+    // While paused: contactUnsub opts out, contactReply sends an inbound reply, contactSup gets suppressed.
+    await org.exec('email.subscription.change', {
+      contactPointId: contactUnsub.contactId,
+      topicId: org.topic.id,
+      action: 'opt_out',
+      basis: 'in_person',
+      source: 'front_desk',
+    });
+    await admin(async (c) => {
+      const conn = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, 'email', $2, 'Hộp thư', 'active', $3) RETURNING id`,
+        [org.orgId, `acct-${randomUUID().slice(0, 8)}`, org.owner],
+      );
+      const conv = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, party_id)
+         VALUES ($1, $2, 'email', $3, $4) RETURNING id`,
+        [org.orgId, conn.rows[0]!.id, `thread-${randomUUID().slice(0, 8)}`, contactReply.partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message
+           (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, tainted)
+         VALUES ($1, $2, $3, 'email', 1, 'in', now() + interval '1 second', 'contact', 'Xin dừng chuỗi email này', true)`,
+        [org.orgId, conv.rows[0]!.id, conn.rows[0]!.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1, ludy_kernel.mail_address_hash('pause-sup@example.com'), 'marketing', 'hard_bounce')`,
+        [org.orgId],
+      );
+    });
+
+    // Owner resumes the marketing guard, clock advances past deferred next_send_at, worker sweeps.
+    await org.exec('email.guard.resume', { reason: 'Đã dọn danh sách và kiểm tra tỷ lệ trả lại' });
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND sequence_id = $2 AND status = 'active'`,
+        [org.orgId, seq.id],
+      ),
+    );
+    await sweepEmailSequences(workerDb, worker);
+
+    const afterResume = await admin(async (c) => {
+      const enrs = await c.query<{ id: string; status: string; current_step: number }>(
+        `SELECT id, status, current_step
+           FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2`,
+        [org.orgId, seq.id],
+      );
+      const mails = await c.query<{ source_id: string; step_order: string }>(
+        `SELECT source_id, payload->>'stepOrder' AS step_order
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.sequence'
+          ORDER BY created_at ASC`,
+        [org.orgId],
+      );
+      return { enrs: enrs.rows, mails: mails.rows };
+    });
+
+    const byId = new Map(afterResume.enrs.map((r) => [r.id, r]));
+    // Contact A sent Step 2 once and advanced current_step 1 -> 2 with no repeated Step 1.
+    expect(byId.get(contactA.enrollmentId)).toEqual({ id: contactA.enrollmentId, status: 'active', current_step: 2 });
+    expect(afterResume.mails.filter((m) => m.source_id === contactA.enrollmentId).map((m) => m.step_order)).toEqual(['1', '2']);
+    // Contact Fresh sent Step 1 once.
+    expect(byId.get(contactFresh.enrollmentId)).toEqual({ id: contactFresh.enrollmentId, status: 'active', current_step: 1 });
+    expect(afterResume.mails.filter((m) => m.source_id === contactFresh.enrollmentId).map((m) => m.step_order)).toEqual(['1']);
+    // Unsubscribed, replied, and suppressed contacts received nothing after resume.
+    expect(byId.get(contactUnsub.enrollmentId)!.status).toBe('stopped_unsubscribed');
+    expect(afterResume.mails.filter((m) => m.source_id === contactUnsub.enrollmentId)).toHaveLength(0);
+    expect(byId.get(contactReply.enrollmentId)!.status).toBe('stopped_replied');
+    expect(afterResume.mails.filter((m) => m.source_id === contactReply.enrollmentId)).toHaveLength(0);
+    expect(byId.get(contactSup.enrollmentId)!.status).toBe('stopped_suppressed');
+    expect(afterResume.mails.filter((m) => m.source_id === contactSup.enrollmentId)).toHaveLength(0);
+
+    // Pause sequence so remaining active enrollments do not interfere with later tests in this shared DB.
+    await org.exec('email.sequence.pause', { id: seq.id });
+  });
+
+  it('defers sequence enrollments to the next Vietnam day on daily and monthly caps instead of retrying hourly (#13305)', async () => {
+    const org = await makeOrg('cap-defer');
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const nextVnDayStart = vietnamDayBounds(todayVn).end;
+
+    // Fix daily cap to 1 and mark warm-up already checked today so cap stays at 1.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, max_daily_cap, warmup_last_scaled_on)
+         VALUES ($1, 1, 1, $2::date)
+         ON CONFLICT (org_id) DO UPDATE
+           SET warmup_daily_cap = 1, max_daily_cap = 1, warmup_last_scaled_on = $2::date`,
+        [org.orgId, todayVn],
+      ),
+    );
+
+    const seq = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+      name: 'Chuỗi kiểm tra hạn mức ngày/tháng',
+      topicId: org.topic.id,
+      steps: [
+        { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1 hạn mức', blocks: [{ type: 'text', text: 'Nội dung 1' }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2 hạn mức', blocks: [{ type: 'text', text: 'Nội dung 2' }] },
+      ],
+    });
+    const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: seq.id });
+    await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+      id: seq.id,
+      decision: 'approve',
+      expectedContentHash: sub.currentContentHash,
+    });
+
+    for (let i = 1; i <= 3; i += 1) {
+      await org.exec('email.contact.create', {
+        email: `seq-cap-${i}@example.test`,
+        name: `Khách Cap ${i}`,
+        topicIds: [org.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+    }
+
+    // First sweep: 1 email queued, remaining 2 deferred past current Vietnam day end (with 1..10 min jitter).
+    await sweepEmailSequences(workerDb, worker);
+    const afterDailyVnEnd = vietnamDayBounds(vietnamToday(new Date())).end;
+
+    const afterDaily = await admin(async (c) => {
+      const mails = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.sequence'`,
+        [org.orgId],
+      );
+      const enrs = await c.query<{ id: string; status: string; current_step: number; next_send_at: Date | null }>(
+        `SELECT id, status, current_step, next_send_at
+           FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2
+          ORDER BY id ASC`,
+        [org.orgId, seq.id],
+      );
+      return { mails: Number(mails.rows[0]!.cnt), enrs: enrs.rows };
+    });
+
+    expect(afterDaily.mails).toBe(1);
+    const sentOnce = afterDaily.enrs.filter((e) => e.current_step === 1);
+    const deferredDaily = afterDaily.enrs.filter((e) => e.current_step === 0);
+    expect(sentOnce).toHaveLength(1);
+    expect(deferredDaily).toHaveLength(2);
+    for (const row of deferredDaily) {
+      expect(row.status).toBe('active');
+      expect(row.next_send_at).not.toBeNull();
+      const nextMs = row.next_send_at!.getTime();
+      expect(nextMs).toBeGreaterThanOrEqual(nextVnDayStart.getTime() + 60_000);
+      expect(nextMs).toBeLessThanOrEqual(afterDailyVnEnd.getTime() + 10 * 60_000);
+    }
+
+    // Re-trigger both deferred enrollments while still at daily cap: bulk-defer processes only 1 command in the tick.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND sequence_id = $2 AND current_step = 0`,
+        [org.orgId, seq.id],
+      ),
+    );
+    const dailyRetryProcessed = await sweepEmailSequences(workerDb, worker);
+    expect(dailyRetryProcessed).toBe(1);
+
+    // Raise daily cap above 1 and cap monthly sends at 1 -> hits monthly_cap and still defers to next Vietnam day.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_email.marketing_setting
+            SET warmup_daily_cap = 10, max_daily_cap = 10, monthly_send_cap = 1
+          WHERE org_id = $1`,
+        [org.orgId],
+      );
+      await c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND sequence_id = $2 AND current_step = 0`,
+        [org.orgId, seq.id],
+      );
+    });
+    const monthlyProcessed = await sweepEmailSequences(workerDb, worker);
+    const afterMonthlyVnEnd = vietnamDayBounds(vietnamToday(new Date())).end;
+    expect(monthlyProcessed).toBe(1);
+
+    const afterMonthly = await admin(async (c) => {
+      const mails = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.sequence'`,
+        [org.orgId],
+      );
+      const enrs = await c.query<{ id: string; next_send_at: Date | null }>(
+        `SELECT id, next_send_at
+           FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2 AND current_step = 0`,
+        [org.orgId, seq.id],
+      );
+      const audits = await c.query<{ defer_code: string | null }>(
+        `SELECT detail->>'deferCode' AS defer_code
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'email.sequence.dispatch_enrollment'
+          ORDER BY occurred_at DESC
+          LIMIT 1`,
+        [org.orgId],
+      );
+      return { mails: Number(mails.rows[0]!.cnt), enrs: enrs.rows, lastDeferCode: audits.rows[0]?.defer_code ?? null };
+    });
+
+    expect(afterMonthly.mails).toBe(1);
+    expect(afterMonthly.lastDeferCode).toBe('monthly_cap');
+    for (const row of afterMonthly.enrs) {
+      expect(row.next_send_at).not.toBeNull();
+      const nextMs = row.next_send_at!.getTime();
+      expect(nextMs).toBeGreaterThanOrEqual(nextVnDayStart.getTime() + 60_000);
+      expect(nextMs).toBeLessThanOrEqual(afterMonthlyVnEnd.getTime() + 10 * 60_000);
+    }
+
+    await org.exec('email.sequence.pause', { id: seq.id });
+  });
+
+  it('caps per-org due claims so an org with >50 due sequence enrollments cannot starve another org (#13305)', async () => {
+    const orgA = await makeOrg('fair-a');
+    const orgB = await makeOrg('fair-b');
+
+    const createActiveSeq = async (org: Awaited<ReturnType<typeof makeOrg>>, name: string) => {
+      const created = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+        name,
+        topicId: org.topic.id,
+        steps: [
+          {
+            stepOrder: 1,
+            delayHours: 0,
+            locale: 'vi',
+            subject: 'Thư kiểm tra công bằng',
+            blocks: [{ type: 'text', text: 'Nội dung kiểm tra công bằng.' }],
+          },
+        ],
+      });
+      const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: created.id });
+      await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+        id: created.id,
+        decision: 'approve',
+        expectedContentHash: sub.currentContentHash,
+      });
+      return created.id;
+    };
+
+    const seqA = await createActiveSeq(orgA, 'Noisy Org A Sequence');
+    const seqB = await createActiveSeq(orgB, 'Quiet Org B Sequence');
+
+    // Seed 55 due enrollments for Org A with older next_send_at (10 minutes ago).
+    const olderDue = new Date(Date.now() - 10 * 60_000);
+    for (let i = 1; i <= 55; i += 1) {
+      await orgA.exec('email.contact.create', {
+        email: `noisy-seq-${i}@example.test`,
+        name: `Noisy Seq ${i}`,
+        topicIds: [orgA.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+    }
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = $3::timestamptz
+          WHERE org_id = $1 AND sequence_id = $2`,
+        [orgA.orgId, seqA, olderDue],
+      ),
+    );
+
+    // Seed 1 due enrollment for Org B with a newer next_send_at (1 minute ago).
+    const contactB = await orgB.exec<{ id: string }>('email.contact.create', {
+      email: 'quiet-seq-b@example.test',
+      name: 'Khách B',
+      topicIds: [orgB.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const enrBRes = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+        [orgB.orgId, seqB, contactB.id],
+      ),
+    );
+    const enrBId = enrBRes.rows[0]!.id;
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET next_send_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND id = $2`,
+        [orgB.orgId, enrBId],
+      ),
+    );
+
+    // Non-worker role (ludy_app) cannot execute the 2-arg claim helper either.
+    await expect(
+      appPool.query('SELECT * FROM ludy_email.sequence_enrollments_due_claim(50, 10)'),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Worker claim caps Org A at 10 rows and includes Org B's enrollment despite Org A having 55 older rows.
+    const claimedTwoArg = await workerPool.query<{ org_id: string; enrollment_id: string }>(
+      'SELECT org_id, enrollment_id FROM ludy_email.sequence_enrollments_due_claim(50, 10)',
+    );
+    expect(claimedTwoArg.rows.filter((r) => r.org_id === orgA.orgId)).toHaveLength(10);
+    expect(claimedTwoArg.rows.some((r) => r.enrollment_id === enrBId)).toBe(true);
+
+    // 1-arg wrapper applies the same default per-org cap (10).
+    const claimedOneArg = await workerPool.query<{ org_id: string; enrollment_id: string }>(
+      'SELECT org_id, enrollment_id FROM ludy_email.sequence_enrollments_due_claim(50)',
+    );
+    expect(claimedOneArg.rows.filter((r) => r.org_id === orgA.orgId)).toHaveLength(10);
+    expect(claimedOneArg.rows.some((r) => r.enrollment_id === enrBId)).toBe(true);
+
+    // One sweepEmailSequences tick completes Org B's enrollment without starvation.
+    await sweepEmailSequences(workerDb, worker);
+
+    const orgBResult = await admin(async (c) => {
+      const enr = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgB.orgId, enrBId],
+      );
+      const mails = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.sequence'`,
+        [orgB.orgId],
+      );
+      return { status: enr.rows[0]?.status, mails: Number(mails.rows[0]!.cnt) };
+    });
+    expect(orgBResult).toEqual({ status: 'completed', mails: 1 });
+
+    // Clean up remaining Org A sequence so later tests in this shared DB do not sweep it.
+    await orgA.exec('email.sequence.pause', { id: seqA });
   });
 });
