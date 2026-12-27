@@ -52,6 +52,7 @@ export interface CalendarEventModalDraft {
   readonly joinUrl: string;
   readonly syncExternal: boolean;
   readonly attendeeUserIds: readonly string[];
+  readonly preserveMetadata?: boolean | undefined;
 }
 
 export interface CalendarEventModalSubmit {
@@ -65,6 +66,7 @@ export interface CalendarEventModalSubmit {
   readonly joinUrl: string | null;
   readonly syncExternal: boolean;
   readonly attendeeUserIds: readonly string[];
+  readonly preserveMetadata?: boolean | undefined;
 }
 
 export interface CalendarEventModalProps {
@@ -185,6 +187,7 @@ export function CalendarEventModal({
   }, [invitableMembers, memberFilter]);
 
   const isTimeOff = draft?.kind === 'time_off';
+  const preserveMetadata = draft?.preserveMetadata === true;
   const activeExternalConnections = useMemo(
     () => connections.filter((c) => c.provider === 'google' && c.status === 'active'),
     [connections],
@@ -193,7 +196,7 @@ export function CalendarEventModal({
     () => activeExternalConnections.some((c) => c.writeBack && c.canWriteBack),
     [activeExternalConnections],
   );
-  const showExternalSyncSection = !isTimeOff && (activeExternalConnections.length > 0 || syncExternal);
+  const showExternalSyncSection = !isTimeOff && !preserveMetadata && (activeExternalConnections.length > 0 || syncExternal);
 
   const selectedSet = useMemo(() => new Set(attendeeIds), [attendeeIds]);
 
@@ -273,6 +276,7 @@ export function CalendarEventModal({
           ? syncExternal
           : hasWritableExternalConnection && syncExternal,
       attendeeUserIds: attendeeIds,
+      ...(preserveMetadata ? { preserveMetadata: true } : {}),
     });
   };
 
@@ -410,21 +414,23 @@ export function CalendarEventModal({
             </div>
 
             {/* Optional Join URL */}
-            <div className="space-y-1.5">
-              <Label htmlFor={`${idPrefix}-join-url`}>{t('modal.joinUrlLabel')}</Label>
-              <Input
-                id={`${idPrefix}-join-url`}
-                type="url"
-                value={joinUrl}
-                onChange={(e) => setJoinUrl(e.target.value)}
-                placeholder={t('modal.joinUrlPlaceholder')}
-                maxLength={2048}
-                data-testid="calendar-event-join-url-input"
-              />
-            </div>
+            {!preserveMetadata && (
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-join-url`}>{t('modal.joinUrlLabel')}</Label>
+                <Input
+                  id={`${idPrefix}-join-url`}
+                  type="url"
+                  value={joinUrl}
+                  onChange={(e) => setJoinUrl(e.target.value)}
+                  placeholder={t('modal.joinUrlPlaceholder')}
+                  maxLength={2048}
+                  data-testid="calendar-event-join-url-input"
+                />
+              </div>
+            )}
 
             {/* Internal org-member attendee picker */}
-            {invitableMembers.length > 0 && (
+            {!preserveMetadata && invitableMembers.length > 0 && (
               <div className="space-y-2" data-testid="calendar-event-attendees-section">
                 <div className="flex items-center justify-between gap-2">
                   {invitableMembers.length > 6 ? (

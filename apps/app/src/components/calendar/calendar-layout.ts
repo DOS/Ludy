@@ -5,6 +5,8 @@ import {
   DEFAULT_ON_CALENDAR_LAYERS,
   type CalendarGridItem,
   type CalendarLayerId,
+  type CalendarTeammateAvailability,
+  type CalendarTeammateOverlay,
 } from '@ludy/kernel-contract';
 import { fingerprintUserId } from '../../lib/shell-cache.ts';
 
@@ -663,4 +665,127 @@ export function safeInternalDeepLink(slug: string, deepLink: string | null | und
   const trimmed = deepLink.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
   return `/${encodeURIComponent(slug)}${trimmed}`;
+}
+
+export interface TeammateOverlayVisual {
+  readonly dotBg: string;
+  readonly busyBg: string;
+  readonly oooBg: string;
+}
+
+export const TEAMMATE_OVERLAY_VISUALS: readonly TeammateOverlayVisual[] = [
+  {
+    dotBg: 'bg-label-blue',
+    busyBg: 'bg-label-blue/10 border-label-blue/30 text-foreground',
+    oooBg: 'bg-label-blue/18 border-dashed border-label-blue/50 text-foreground',
+  },
+  {
+    dotBg: 'bg-label-purple',
+    busyBg: 'bg-label-purple/10 border-label-purple/30 text-foreground',
+    oooBg: 'bg-label-purple/18 border-dashed border-label-purple/50 text-foreground',
+  },
+  {
+    dotBg: 'bg-label-green',
+    busyBg: 'bg-label-green/10 border-label-green/30 text-foreground',
+    oooBg: 'bg-label-green/18 border-dashed border-label-green/50 text-foreground',
+  },
+  {
+    dotBg: 'bg-warning',
+    busyBg: 'bg-warning/10 border-warning/35 text-foreground',
+    oooBg: 'bg-warning/18 border-dashed border-warning/55 text-foreground',
+  },
+  {
+    dotBg: 'bg-label-pink',
+    busyBg: 'bg-label-pink/10 border-label-pink/30 text-foreground',
+    oooBg: 'bg-label-pink/18 border-dashed border-label-pink/50 text-foreground',
+  },
+];
+
+export function teammateOverlayVisualAt(index: number): TeammateOverlayVisual {
+  const safeIdx = Math.abs(index) % TEAMMATE_OVERLAY_VISUALS.length;
+  return TEAMMATE_OVERLAY_VISUALS[safeIdx]!;
+}
+
+export interface TeammateDayOverlayBand {
+  readonly key: string;
+  readonly userId: string;
+  readonly displayName: string;
+  readonly availability: CalendarTeammateAvailability;
+  readonly startMinute: number;
+  readonly endMinute: number;
+  readonly lane: number;
+  readonly lanes: number;
+  readonly visualIndex: number;
+}
+
+/**
+ * Projects up to 5 teammates' privacy-filtered busy / out-of-office intervals onto day-local minute bands [0..1440].
+ * Each teammate occupies a consistent vertical lane across the day so overlapping teammates stay legible without
+ * obscuring or leaking any private event details.
+ */
+export function packTeammateBusyForDay(
+  teammates: readonly CalendarTeammateOverlay[],
+  dayYmd: string,
+  timeZone: string,
+): TeammateDayOverlayBand[] {
+  if (teammates.length === 0) return [];
+  const { startMs: dayStart, endMs: dayEnd } = dayBoundsUtcMs(dayYmd, timeZone);
+  const lanes = teammates.length;
+  const bands: TeammateDayOverlayBand[] = [];
+
+  for (let lane = 0; lane < teammates.length; lane += 1) {
+    const teammate = teammates[lane]!;
+    for (let idx = 0; idx < teammate.busy.length; idx += 1) {
+      const block = teammate.busy[idx]!;
+      const startMs = Date.parse(block.startsAt);
+      const endMs = Date.parse(block.endsAt);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+      const projected = projectWorkWindowToDisplayDay(startMs, endMs, dayStart, dayEnd, timeZone);
+      if (!projected) continue;
+      bands.push({
+        key: `${teammate.userId}:${idx}:${projected.start}:${projected.end}:${block.availability}`,
+        userId: teammate.userId,
+        displayName: teammate.displayName,
+        availability: block.availability,
+        startMinute: projected.start,
+        endMinute: projected.end,
+        lane,
+        lanes,
+        visualIndex: lane,
+      });
+    }
+  }
+  return bands;
+}
+
+/**
+ * Cheap O(N log N) check for whether the caller has any overlapping non-declined timed events on the current view,
+ * used to trigger the deterministic conflict warning without calling the open-slot RPC when no overlaps exist.
+ */
+export function hasOverlappingTimedItems(items: readonly CalendarGridItem[]): boolean {
+  const timed: Array<{ start: number; end: number }> = [];
+  for (const item of items) {
+    if (item.allDay || item.rsvpStatus === 'declined') continue;
+    if (
+      item.source !== 'calendar_event' &&
+      item.source !== 'external_agenda' &&
+      item.source !== 'meeting' &&
+      item.source !== 'crm_booking' &&
+      item.source !== 'external_busy'
+    ) {
+      continue;
+    }
+    const start = Date.parse(item.startsAt);
+    const end = Date.parse(item.endsAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    timed.push({ start, end });
+  }
+  if (timed.length < 2) return false;
+  timed.sort((a, b) => a.start - b.start || a.end - b.end);
+  let maxEnd = timed[0]!.end;
+  for (let i = 1; i < timed.length; i += 1) {
+    if (timed[i]!.start < maxEnd) return true;
+    if (timed[i]!.end > maxEnd) maxEnd = timed[i]!.end;
+  }
+  return false;
 }

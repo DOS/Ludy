@@ -72,6 +72,7 @@ export {
   type CalendarLayerReadInput,
   type CalendarLayerReadResult,
   type CalendarUnifiedOptions,
+  type CalendarVyScheduleGate,
   type CoveredAgendaInterval,
   type ManagedCalendarEventsResolver,
 } from './calendar.ts';

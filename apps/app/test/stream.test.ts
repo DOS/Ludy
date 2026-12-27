@@ -846,12 +846,24 @@ describe('createHintBatcher', () => {
           layers: ['my_calendar', 'my_tasks', 'social_posts'],
         },
       });
+      const openSlotsKey = orpc.calendar.findOpenSlots.queryKey({
+        input: {
+          from: '2026-06-08T00:00:00.000Z',
+          to: '2026-06-15T00:00:00.000Z',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          durationMin: 30,
+        },
+      });
       const meKey = orpc.me.get.queryKey();
       qc.setQueryData(calKey, {} as never);
+      qc.setQueryData(openSlotsKey, {} as never);
       qc.setQueryData(meKey, {} as never);
 
       await invalidateHint(qc, hint);
       expect(qc.getQueryState(calKey)?.isInvalidated, `${hint.type} calendar.unifiedRange`).toBe(true);
+      expect(qc.getQueryState(openSlotsKey)?.isInvalidated, `${hint.type} calendar.findOpenSlots`).toBe(
+        hint.type === 'todo' || hint.type === 'org_apps',
+      );
       expect(qc.getQueryState(meKey)?.isInvalidated, `${hint.type} me`).toBe(false);
     }
   });
