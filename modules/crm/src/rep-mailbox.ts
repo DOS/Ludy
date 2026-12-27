@@ -753,6 +753,24 @@ export const repMailboxConnect = defineCommand({
       );
     }
 
+    const sandboxTransition = Boolean(existingConn?.sandbox_mode && !input.sandboxMode);
+    let cancelledSandboxReplies = 0;
+    if (sandboxTransition && existingConn) {
+      const cancelledRows = await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_message')
+        .set({
+          delivery_status: 'send_failed',
+          send_error: 'sandbox_transition_cancelled: Mailbox switched from sandbox to live mode before reply was sent',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('connection_id', '=', existingConn.id)
+        .where('delivery_status', '=', 'pending_send')
+        .returning('id')
+        .execute();
+      cancelledSandboxReplies = cancelledRows.length;
+    }
+
     const displayName = plainLine(input.displayName, 200) || mailboxEmail;
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
 
@@ -811,6 +829,7 @@ export const repMailboxConnect = defineCommand({
       connectionId: conn.id,
       provider: input.provider,
       sandboxMode: input.sandboxMode,
+      ...(sandboxTransition ? { sandboxTransition: true, cancelledSandboxReplies } : {}),
     });
     return toConnectionView(conn);
   },
@@ -1150,6 +1169,8 @@ const zIncomingMailboxMessage = z.strictObject({
   direction: z.enum(REP_MAILBOX_DIRECTIONS),
   fromEmail: z.string().min(1).max(512),
   toEmails: z.array(z.string().min(1).max(512)).max(200),
+  bccEmails: z.array(z.string().min(1).max(512)).max(200).optional(),
+  recipientsTruncated: z.boolean().optional(),
   subject: z.string().max(1000).default(''),
   bodyHtml: z.string().max(120_000).nullable().optional(),
   bodyText: z.string().max(120_000).nullable().optional(),
@@ -1176,9 +1197,10 @@ export const repMailboxIngestBatch = defineCommand({
       excluded_domains: unknown;
       default_visibility: string;
       status: string;
+      sandbox_mode: boolean;
       connected_at: Date | string;
     }>`
-      SELECT id, member_id, mailbox_email, excluded_domains, default_visibility, status, connected_at
+      SELECT id, member_id, mailbox_email, excluded_domains, default_visibility, status, sandbox_mode, connected_at
         FROM ludy_crm.rep_mailbox_connection
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.connectionId}::uuid
@@ -1222,12 +1244,24 @@ export const repMailboxIngestBatch = defineCommand({
       counterparties: string[];
     }> = [];
     let dropped = 0;
+    let truncatedDropped = 0;
 
     for (const msg of input.messages) {
+      // Fail closed whenever the provider adapter truncated recipient headers (> MAX_HEADER_PARSE_CHARS
+      // or > 200 unique recipients) so an excluded domain or address beyond the cap can never slip into CRM or LLM.
+      if (msg.recipientsTruncated === true) {
+        dropped += 1;
+        truncatedDropped += 1;
+        continue;
+      }
       const fromEmail = normalizeEmailAddress(msg.fromEmail);
-      // Evaluate privacy exclusions against the FULL normalized recipient list before truncating to 50 for storage.
+      // Evaluate privacy exclusions against the FULL normalized To/Cc AND Bcc lists before truncating
+      // toEmails to 50 for storage. Bcc addresses are NEVER persisted into to_emails or matched as CRM contacts.
       const allToEmails = [
         ...new Set(msg.toEmails.map(normalizeEmailAddress).filter((e): e is string => e !== null)),
+      ];
+      const allBccEmails = [
+        ...new Set((msg.bccEmails ?? []).map(normalizeEmailAddress).filter((e): e is string => e !== null)),
       ];
       if (!fromEmail || allToEmails.length === 0) {
         dropped += 1;
@@ -1235,19 +1269,23 @@ export const repMailboxIngestBatch = defineCommand({
       }
       let counterparties: string[];
       if (msg.direction === 'inbound') {
-        // Inbound: drop if sender is internal/excluded OR if any To/Cc recipient matches the explicit blocklist.
+        // Inbound: drop if sender is internal/excluded OR if any To/Cc/Bcc recipient matches the explicit blocklist.
         if (
           isEmailExcludedByPrivacyFence(fromEmail, internalFence.emails, internalFence.customDomains, excludedEntries) ||
-          allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
+          allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries)) ||
+          allBccEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
         ) {
           dropped += 1;
           continue;
         }
         counterparties = [fromEmail];
       } else {
-        // Outbound: drop if any recipient matches the explicit blocklist; ignore internal colleagues in To/Cc
-        // so customer replies Cc'ing a manager still sync, and drop purely internal emails with no external recipient.
-        if (allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))) {
+        // Outbound: drop if any To/Cc/Bcc recipient matches the explicit blocklist; ignore internal colleagues in To/Cc
+        // so customer replies Cc'ing a manager still sync, and drop purely internal emails with no external To/Cc recipient.
+        if (
+          allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries)) ||
+          allBccEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
+        ) {
           dropped += 1;
           continue;
         }
@@ -1339,6 +1377,38 @@ export const repMailboxIngestBatch = defineCommand({
       }
     }
 
+    interface UnresolvedOutboundRow {
+      id: string;
+      thread_id: string;
+      to_emails: string[];
+      subject: string;
+      body_text: string;
+      visibility: RepMailboxVisibility;
+      created_at: Date | string;
+    }
+    const unresolvedOutbound: UnresolvedOutboundRow[] = [];
+    if (preparedMessages.some((p) => p.msg.direction === 'outbound')) {
+      // Lock unresolved outbound rows FOR UPDATE BEFORE snapshotting existingProviderIds / privateThreadIds so a
+      // concurrent reply_mark settling a private_to_rep reply finishes before we read thread visibility state.
+      const pendingRows = await sql<UnresolvedOutboundRow>`
+        SELECT id, thread_id, to_emails, subject, body_text, visibility, created_at
+          FROM ludy_crm.rep_mailbox_message
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND member_id = ${conn.member_id}::uuid
+           AND connection_id = ${conn.id}::uuid
+           AND direction = 'outbound'
+           AND (
+             delivery_status = 'sending'
+             OR (delivery_status = 'send_failed' AND send_error LIKE 'Delivery status unknown%')
+           )
+           AND provider_message_id LIKE 'pending:%'
+           AND (${conn.sandbox_mode}::boolean OR provider_message_id NOT LIKE 'pending:sandbox:%')
+         ORDER BY created_at ASC, id ASC
+         LIMIT 200
+         FOR UPDATE`.execute(ctx.trx);
+      unresolvedOutbound.push(...pendingRows.rows);
+    }
+
     const batchProviderIds = [...new Set(preparedMessages.map((p) => p.msg.providerMessageId))];
     const existingProviderIds = new Set<string>();
     if (batchProviderIds.length > 0) {
@@ -1365,34 +1435,6 @@ export const repMailboxIngestBatch = defineCommand({
       for (const r of privRows.rows) privateThreadIds.add(r.thread_id);
     }
 
-    interface UnresolvedOutboundRow {
-      id: string;
-      thread_id: string;
-      to_emails: string[];
-      subject: string;
-      body_text: string;
-      visibility: RepMailboxVisibility;
-      created_at: Date | string;
-    }
-    const unresolvedOutbound: UnresolvedOutboundRow[] = [];
-    if (preparedMessages.some((p) => p.msg.direction === 'outbound')) {
-      const pendingRows = await sql<UnresolvedOutboundRow>`
-        SELECT id, thread_id, to_emails, subject, body_text, visibility, created_at
-          FROM ludy_crm.rep_mailbox_message
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND member_id = ${conn.member_id}::uuid
-           AND connection_id = ${conn.id}::uuid
-           AND direction = 'outbound'
-           AND (
-             delivery_status = 'sending'
-             OR (delivery_status = 'send_failed' AND send_error LIKE 'Delivery status unknown%')
-           )
-           AND provider_message_id LIKE 'pending:%'
-         ORDER BY created_at ASC, id ASC
-         LIMIT 200`.execute(ctx.trx);
-      unresolvedOutbound.push(...pendingRows.rows);
-    }
-
     const normalizeSubjectForReconcile = (value: string): string => {
       let s = value.trim().toLowerCase();
       while (/^(?:re|fw|fwd)\s*:\s*/.test(s)) {
@@ -1402,13 +1444,26 @@ export const repMailboxIngestBatch = defineCommand({
     };
     const normalizeBodyForReconcile = (value: string): string => value.replace(/\s+/g, ' ').trim();
 
-    let ingested = 0;
-    let queuedExtract = 0;
+    interface EligibleIngestMessage {
+      msg: z.infer<typeof zIncomingMailboxMessage>;
+      fromEmail: string;
+      toEmails: string[];
+      matchedContactId: string;
+      dealId: string | null;
+      subject: string;
+      bodyText: string;
+      snippet: string;
+      sentAt: Date;
+      reconciled: boolean;
+    }
 
+    const eligibleMessages: EligibleIngestMessage[] = [];
+    const seenBatchProviderIds = new Set<string>();
     for (const { msg, fromEmail, toEmails, counterparties } of preparedMessages) {
-      if (existingProviderIds.has(msg.providerMessageId)) {
+      if (existingProviderIds.has(msg.providerMessageId) || seenBatchProviderIds.has(msg.providerMessageId)) {
         continue;
       }
+      seenBatchProviderIds.add(msg.providerMessageId);
 
       // Contact-only ingestion: must match an existing non-erased canonical CRM Contact.
       let matchedContactId: string | null = null;
@@ -1434,63 +1489,110 @@ export const repMailboxIngestBatch = defineCommand({
         : sanitizePlainEmailText(msg.bodyText ?? '', 20_000);
       const snippet = buildEmailSnippet(bodyText, subject);
       const sentAt = new Date(msg.sentAt);
+      eligibleMessages.push({
+        msg,
+        fromEmail,
+        toEmails,
+        matchedContactId,
+        dealId,
+        subject,
+        bodyText,
+        snippet,
+        sentAt,
+        reconciled: false,
+      });
+    }
 
-      // Reconcile outbound messages against unresolved sending/send_failed pending replies by recipient,
-      // subject, and body so a provider-accepted reply whose reply_mark failed or timed out never creates
-      // a duplicate row or leaks a private_to_rep reply as shared_with_crm.
-      if (msg.direction === 'outbound' && unresolvedOutbound.length > 0) {
-        const normSubj = normalizeSubjectForReconcile(subject);
-        const normBody = normalizeBodyForReconcile(bodyText);
+    let ingested = 0;
+    let queuedExtract = 0;
+
+    // Pass 1: reconcile ALL unresolved outbound messages in the batch BEFORE ingesting any inbound messages
+    // or other thread siblings. This binds provider thread_ids and populates privateThreadIds up front so a
+    // reverse-ordered batch (e.g. Outlook newest-first with an inbound customer reply ahead of an unresolved
+    // private_to_rep outbound message) preserves private_to_rep and never leaks to shared_with_crm or the LLM.
+    if (unresolvedOutbound.length > 0) {
+      for (const item of eligibleMessages) {
+        if (item.msg.direction !== 'outbound' || unresolvedOutbound.length === 0) continue;
+        if (existingProviderIds.has(item.msg.providerMessageId)) continue;
+        const normSubj = normalizeSubjectForReconcile(item.subject);
+        const normBody = normalizeBodyForReconcile(item.bodyText);
         const matchIdx = unresolvedOutbound.findIndex((cand) => {
           if (cand.to_emails.length === 0) return false;
           const createdMs = new Date(cand.created_at).getTime();
-          if (Number.isFinite(createdMs) && sentAt.getTime() < createdMs - 5 * 60_000) return false;
-          if (cand.thread_id && !cand.thread_id.startsWith('ludy-thread-') && cand.thread_id !== msg.threadId) {
+          if (Number.isFinite(createdMs) && item.sentAt.getTime() < createdMs - 5 * 60_000) return false;
+          if (cand.thread_id && !cand.thread_id.startsWith('ludy-thread-') && cand.thread_id !== item.msg.threadId) {
             return false;
           }
-          if (!cand.to_emails.every((e) => toEmails.includes(e.toLowerCase()))) return false;
+          if (!cand.to_emails.every((e) => item.toEmails.includes(e.toLowerCase()))) return false;
           if (normalizeSubjectForReconcile(cand.subject) !== normSubj) return false;
           const candBody = normalizeBodyForReconcile(cand.body_text);
           return candBody === normBody || (candBody.length >= 12 && normBody.startsWith(candBody));
         });
-        if (matchIdx !== -1) {
-          const [matchedPending] = unresolvedOutbound.splice(matchIdx, 1);
-          if (matchedPending) {
-            const reconciledVisibility: RepMailboxVisibility =
-              matchedPending.visibility === 'private_to_rep' || privateThreadIds.has(msg.threadId)
-                ? 'private_to_rep'
-                : matchedPending.visibility;
-            const { rows: reconciledRows } = await sql<{ id: string }>`
-              UPDATE ludy_crm.rep_mailbox_message
-                 SET provider_message_id = ${msg.providerMessageId},
-                     thread_id = ${msg.threadId},
-                     deal_id = COALESCE(deal_id, ${dealId}::uuid),
-                     visibility = ${reconciledVisibility},
-                     delivery_status = 'synced',
-                     send_error = NULL,
-                     updated_at = ${ctx.now}
-               WHERE org_id = ${ctx.orgId}::uuid
-                 AND id = ${matchedPending.id}::uuid
-                 AND provider_message_id LIKE 'pending:%'
-                 AND NOT EXISTS (
-                   SELECT 1
-                     FROM ludy_crm.rep_mailbox_message ex
-                    WHERE ex.org_id = ${ctx.orgId}::uuid
-                      AND ex.member_id = ${conn.member_id}::uuid
-                      AND ex.provider_message_id = ${msg.providerMessageId}
-                 )
-               RETURNING id`.execute(ctx.trx);
-            if (reconciledRows[0]?.id) {
-              existingProviderIds.add(msg.providerMessageId);
-              if (reconciledVisibility === 'private_to_rep') privateThreadIds.add(msg.threadId);
-              ingested += 1;
-              continue;
-            }
+        if (matchIdx === -1) continue;
+        const [matchedPending] = unresolvedOutbound.splice(matchIdx, 1);
+        if (!matchedPending) continue;
+        const reconciledVisibility: RepMailboxVisibility =
+          matchedPending.visibility === 'private_to_rep' || privateThreadIds.has(item.msg.threadId)
+            ? 'private_to_rep'
+            : matchedPending.visibility;
+        const { rows: reconciledRows } = await sql<{ id: string }>`
+          UPDATE ludy_crm.rep_mailbox_message
+             SET provider_message_id = ${item.msg.providerMessageId},
+                 thread_id = ${item.msg.threadId},
+                 deal_id = COALESCE(deal_id, ${item.dealId}::uuid),
+                 visibility = ${reconciledVisibility},
+                 delivery_status = 'synced',
+                 send_error = NULL,
+                 updated_at = ${ctx.now}
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND id = ${matchedPending.id}::uuid
+             AND provider_message_id LIKE 'pending:%'
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM ludy_crm.rep_mailbox_message ex
+                WHERE ex.org_id = ${ctx.orgId}::uuid
+                  AND ex.member_id = ${conn.member_id}::uuid
+                  AND ex.provider_message_id = ${item.msg.providerMessageId}
+             )
+           RETURNING id`.execute(ctx.trx);
+        if (reconciledRows[0]?.id) {
+          existingProviderIds.add(item.msg.providerMessageId);
+          if (reconciledVisibility === 'private_to_rep') privateThreadIds.add(item.msg.threadId);
+          ingested += 1;
+          item.reconciled = true;
+        } else {
+          // Belt-and-suspenders: if a concurrent reply_mark already settled this message, propagate
+          // private_to_rep visibility to privateThreadIds before Pass 2 processes inbound replies.
+          if (reconciledVisibility === 'private_to_rep') {
+            privateThreadIds.add(item.msg.threadId);
+          }
+          const { rows: settledRows } = await sql<{ visibility: RepMailboxVisibility }>`
+            SELECT visibility
+              FROM ludy_crm.rep_mailbox_message
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND member_id = ${conn.member_id}::uuid
+               AND provider_message_id = ${item.msg.providerMessageId}`.execute(ctx.trx);
+          if (settledRows[0]) {
+            existingProviderIds.add(item.msg.providerMessageId);
+            if (settledRows[0].visibility === 'private_to_rep') privateThreadIds.add(item.msg.threadId);
+            item.reconciled = true;
           }
         }
       }
+    }
 
-      const effectiveVisibility: RepMailboxVisibility = privateThreadIds.has(msg.threadId)
+    // Pass 2: insert remaining outbound messages, then inbound messages against the complete privateThreadIds set.
+    const pass2Messages = [
+      ...eligibleMessages.filter((item) => !item.reconciled && item.msg.direction === 'outbound'),
+      ...eligibleMessages.filter((item) => !item.reconciled && item.msg.direction === 'inbound'),
+    ];
+
+    for (const item of pass2Messages) {
+      if (existingProviderIds.has(item.msg.providerMessageId)) {
+        continue;
+      }
+
+      const effectiveVisibility: RepMailboxVisibility = privateThreadIds.has(item.msg.threadId)
         ? 'private_to_rep'
         : (conn.default_visibility as RepMailboxVisibility);
 
@@ -1504,17 +1606,17 @@ export const repMailboxIngestBatch = defineCommand({
           ${ctx.orgId}::uuid,
           ${conn.id}::uuid,
           ${conn.member_id}::uuid,
-          ${msg.providerMessageId},
-          ${msg.threadId},
-          ${matchedContactId}::uuid,
-          ${dealId}::uuid,
-          ${msg.direction},
-          ${fromEmail},
-          ${toEmails}::text[],
-          ${subject},
-          ${snippet},
-          ${bodyText},
-          ${sentAt},
+          ${item.msg.providerMessageId},
+          ${item.msg.threadId},
+          ${item.matchedContactId}::uuid,
+          ${item.dealId}::uuid,
+          ${item.msg.direction},
+          ${item.fromEmail},
+          ${item.toEmails}::text[],
+          ${item.subject},
+          ${item.snippet},
+          ${item.bodyText},
+          ${item.sentAt},
           ${effectiveVisibility},
           'synced',
           ${ctx.now},
@@ -1525,18 +1627,30 @@ export const repMailboxIngestBatch = defineCommand({
 
       const insertedId = insertedRows[0]?.id;
       if (insertedId) {
-        existingProviderIds.add(msg.providerMessageId);
-        if (effectiveVisibility === 'private_to_rep') privateThreadIds.add(msg.threadId);
+        existingProviderIds.add(item.msg.providerMessageId);
+        if (effectiveVisibility === 'private_to_rep') privateThreadIds.add(item.msg.threadId);
         ingested += 1;
         // Private-to-rep emails are never sent to any LLM; only shared_with_crm inbound emails queue Dy extraction.
-        if (msg.direction === 'inbound' && effectiveVisibility === 'shared_with_crm') {
+        if (item.msg.direction === 'inbound' && effectiveVisibility === 'shared_with_crm') {
           await ctx.emit(REP_MAILBOX_MESSAGE_INGESTED_EVENT, {
             messageId: insertedId,
             connectionId: conn.id,
-            contactId: matchedContactId,
-            dealId,
+            contactId: item.matchedContactId,
+            dealId: item.dealId,
           });
           queuedExtract += 1;
+        }
+      } else if (item.msg.direction === 'outbound') {
+        // If a concurrent reply_mark inserted/settled this outbound message right before our INSERT,
+        // inspect its visibility so inbound replies in this batch still inherit private_to_rep.
+        const { rows: conflictRows } = await sql<{ visibility: RepMailboxVisibility }>`
+          SELECT visibility
+            FROM ludy_crm.rep_mailbox_message
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND member_id = ${conn.member_id}::uuid
+             AND provider_message_id = ${item.msg.providerMessageId}`.execute(ctx.trx);
+        if (conflictRows[0]?.visibility === 'private_to_rep') {
+          privateThreadIds.add(item.msg.threadId);
         }
       }
     }
@@ -1553,7 +1667,7 @@ export const repMailboxIngestBatch = defineCommand({
       .where('id', '=', conn.id)
       .execute();
 
-    ctx.audit({ connectionId: conn.id, ingested, dropped, queuedExtract });
+    ctx.audit({ connectionId: conn.id, ingested, dropped, truncatedDropped, queuedExtract });
     return { ingested, dropped, queuedExtract };
   },
 });
@@ -1571,26 +1685,7 @@ export const repMailboxReplySend = defineCommand({
       throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email người nhận không hợp lệ');
     }
 
-    const connQuery = ctx.trx
-      .selectFrom('ludy_crm.rep_mailbox_connection')
-      .select(['id', 'member_id', 'mailbox_email', 'excluded_domains', 'default_visibility', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('member_id', '=', userId)
-      .where('status', '=', 'active');
-    const conn = input.connectionId
-      ? await connQuery.where('id', '=', input.connectionId).executeTakeFirst()
-      : await connQuery.orderBy('connected_at', 'desc').executeTakeFirst();
-
-    if (!conn) {
-      throw new DomainError('MAILBOX_NOT_CONNECTED', 409, 'Bạn cần kết nối hộp thư Gmail hoặc Microsoft 365 đang hoạt động trước khi gửi phản hồi');
-    }
-
-    const excludedEntries = parseExcludedJson(conn.excluded_domains);
-    const internalFence = await loadInternalFenceSets(ctx);
-    if (isEmailExcludedByPrivacyFence(toEmail, internalFence.emails, internalFence.customDomains, excludedEntries)) {
-      throw new DomainError('RECIPIENT_EXCLUDED', 422, 'Địa chỉ người nhận thuộc danh sách loại trừ hoặc tên miền nội bộ');
-    }
-
+    // Lock order: party -> rep_mailbox_connection -> rep_mailbox_message (matches reply_claim & PDPL erasure).
     const { rows: contactRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null; name: string }>`
       SELECT id, duplicate_of, erased_at, name
         FROM ludy_kernel.party
@@ -1614,9 +1709,95 @@ export const repMailboxReplySend = defineCommand({
         throw new DomainError('CONTACT_NOT_FOUND', 404, 'Không tìm thấy liên hệ CRM hợp lệ');
       }
     }
+
+    // Lock connection FOR SHARE after party FOR SHARE so sandbox-to-live upgrades serialize cleanly with reply_send.
+    const { rows: connRows } = input.connectionId
+      ? await sql<{
+          id: string;
+          member_id: string;
+          mailbox_email: string;
+          excluded_domains: unknown;
+          default_visibility: string;
+          status: string;
+          sandbox_mode: boolean;
+        }>`
+          SELECT id, member_id, mailbox_email, excluded_domains, default_visibility, status, sandbox_mode
+            FROM ludy_crm.rep_mailbox_connection
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND member_id = ${userId}::uuid
+             AND status = 'active'
+             AND id = ${input.connectionId}::uuid
+           FOR SHARE`.execute(ctx.trx)
+      : await sql<{
+          id: string;
+          member_id: string;
+          mailbox_email: string;
+          excluded_domains: unknown;
+          default_visibility: string;
+          status: string;
+          sandbox_mode: boolean;
+        }>`
+          SELECT id, member_id, mailbox_email, excluded_domains, default_visibility, status, sandbox_mode
+            FROM ludy_crm.rep_mailbox_connection
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND member_id = ${userId}::uuid
+             AND status = 'active'
+           ORDER BY connected_at DESC
+           LIMIT 1
+           FOR SHARE`.execute(ctx.trx);
+    const conn = connRows[0];
+
+    if (!conn) {
+      throw new DomainError('MAILBOX_NOT_CONNECTED', 409, 'Bạn cần kết nối hộp thư Gmail hoặc Microsoft 365 đang hoạt động trước khi gửi phản hồi');
+    }
+
+    const excludedEntries = parseExcludedJson(conn.excluded_domains);
+    const internalFence = await loadInternalFenceSets(ctx);
+    if (isEmailExcludedByPrivacyFence(toEmail, internalFence.emails, internalFence.customDomains, excludedEntries)) {
+      throw new DomainError('RECIPIENT_EXCLUDED', 422, 'Địa chỉ người nhận thuộc danh sách loại trừ hoặc tên miền nội bộ');
+    }
+
     const contact = { id: canonicalContactId };
     const clusterIds = await resolveCanonicalPartyClusterIds(ctx, contact.id);
     const allowedContactIds = clusterIds.length > 0 ? clusterIds : [contact.id];
+
+    // Verify that toEmail belongs to the target contact (canonical party or non-erased merged duplicate email /
+    // contact_point) so a stale or mismatched client payload can never send email to an unrelated third party.
+    const [partyEmailRows, contactPointRows] = await Promise.all([
+      sql<{ email: string | null }>`
+        SELECT email
+          FROM ludy_kernel.party
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ANY(${allowedContactIds}::uuid[])
+           AND erased_at IS NULL
+           AND email IS NOT NULL`.execute(ctx.trx),
+      sql<{ value_norm: string | null }>`
+        SELECT cp.value_norm
+          FROM ludy_kernel.contact_point cp
+          JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+         WHERE cp.org_id = ${ctx.orgId}::uuid
+           AND cp.party_id = ANY(${allowedContactIds}::uuid[])
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+           AND cp.value_norm IS NOT NULL
+           AND p.erased_at IS NULL`.execute(ctx.trx),
+    ]);
+    const contactKnownEmails = new Set<string>();
+    for (const r of partyEmailRows.rows) {
+      const norm = normalizeEmailAddress(r.email);
+      if (norm) contactKnownEmails.add(norm);
+    }
+    for (const r of contactPointRows.rows) {
+      const norm = normalizeEmailAddress(r.value_norm);
+      if (norm) contactKnownEmails.add(norm);
+    }
+    if (!contactKnownEmails.has(toEmail)) {
+      throw new DomainError(
+        'RECIPIENT_CONTACT_MISMATCH',
+        422,
+        'Địa chỉ email người nhận không thuộc liên hệ CRM đang chọn',
+      );
+    }
 
     let dealId: string | null = input.dealId ?? null;
     if (dealId !== null) {
@@ -1653,7 +1834,12 @@ export const repMailboxReplySend = defineCommand({
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email gốc để phản hồi');
       }
       if (prev.visibility === 'private_to_rep') inheritedPrivateVisibility = true;
-      if (prev.connection_id === conn.id) {
+      const isSyntheticSandboxParent =
+        !conn.sandbox_mode &&
+        (prev.provider_message_id.startsWith('sandbox-') ||
+          prev.provider_message_id.startsWith('pending:sandbox:') ||
+          prev.thread_id.startsWith('sandbox-thread-'));
+      if (prev.connection_id === conn.id && !isSyntheticSandboxParent) {
         threadId = prev.thread_id;
         if (!prev.provider_message_id.startsWith('pending:')) {
           replyToProviderMessageId = prev.provider_message_id;
@@ -1671,6 +1857,8 @@ export const repMailboxReplySend = defineCommand({
     const visibility: RepMailboxVisibility =
       input.visibility ?? (inheritedPrivateVisibility ? 'private_to_rep' : (conn.default_visibility as RepMailboxVisibility));
 
+    const pendingProviderPrefix = conn.sandbox_mode ? 'pending:sandbox:' : 'pending:';
+
     const { rows } = await sql<MessageRow>`
       INSERT INTO ludy_crm.rep_mailbox_message (
         org_id, connection_id, member_id, provider_message_id, reply_to_provider_message_id, thread_id,
@@ -1681,7 +1869,7 @@ export const repMailboxReplySend = defineCommand({
         ${ctx.orgId}::uuid,
         ${conn.id}::uuid,
         ${userId}::uuid,
-        'pending:' || ludy_kernel.uuid_v7()::text,
+        ${pendingProviderPrefix}::text || ludy_kernel.uuid_v7()::text,
         ${replyToProviderMessageId},
         ${threadId},
         ${contact.id}::uuid,
@@ -1725,6 +1913,7 @@ export const repMailboxReplyClaim = defineCommand({
   name: 'crm.rep_mailbox.reply_claim',
   input: z.strictObject({
     messageId: zId,
+    expectedSandboxMode: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -1734,7 +1923,7 @@ export const repMailboxReplyClaim = defineCommand({
     // Lock order: party -> rep_mailbox_connection -> rep_mailbox_message (matches PDPL erasure & disconnect to prevent deadlocks).
     const initial = await ctx.trx
       .selectFrom('ludy_crm.rep_mailbox_message')
-      .select(['id', 'contact_id', 'connection_id'])
+      .select(['id', 'contact_id', 'connection_id', 'provider_message_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .where('delivery_status', '=', 'pending_send')
@@ -1783,19 +1972,40 @@ export const repMailboxReplyClaim = defineCommand({
       ctx.audit({ messageId: input.messageId, claimed: false, connectionInactive: true });
       return { claimed: false, message: null };
     }
-    const { rows: connRows } = await sql<{ status: RepMailboxStatus }>`
-      SELECT status
+    const { rows: connRows } = await sql<{ status: RepMailboxStatus; sandbox_mode: boolean }>`
+      SELECT status, sandbox_mode
         FROM ludy_crm.rep_mailbox_connection
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${initial.connection_id}::uuid
        FOR SHARE`.execute(ctx.trx);
-    if (connRows[0]?.status !== 'active') {
+    const connRow = connRows[0];
+    if (!connRow || connRow.status !== 'active') {
       ctx.audit({ messageId: input.messageId, claimed: false, connectionInactive: true });
+      return { claimed: false, message: null };
+    }
+    if (input.expectedSandboxMode !== undefined && connRow.sandbox_mode !== input.expectedSandboxMode) {
+      ctx.audit({ messageId: input.messageId, claimed: false, sandboxModeMismatch: true });
+      return { claimed: false, message: null };
+    }
+    if (!connRow.sandbox_mode && initial.provider_message_id.startsWith('pending:sandbox:')) {
+      await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_message')
+        .set({
+          delivery_status: 'send_failed',
+          send_error: 'sandbox_transition_cancelled: Sandbox-queued reply cannot be sent through a live mailbox',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.messageId)
+        .where('delivery_status', '=', 'pending_send')
+        .execute();
+      ctx.audit({ messageId: input.messageId, claimed: false, abortedSandboxOnLive: true });
       return { claimed: false, message: null };
     }
 
     const { rows } = await sql<{
       id: string;
+      provider_message_id: string;
       from_email: string;
       to_emails: string[];
       subject: string;
@@ -1810,7 +2020,7 @@ export const repMailboxReplyClaim = defineCommand({
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.messageId}::uuid
          AND delivery_status = 'pending_send'
-      RETURNING id, from_email, to_emails, subject, body_text, thread_id, reply_to_provider_message_id, created_at`.execute(ctx.trx);
+      RETURNING id, provider_message_id, from_email, to_emails, subject, body_text, thread_id, reply_to_provider_message_id, created_at`.execute(ctx.trx);
     const row = rows[0];
     if (!row) {
       ctx.audit({ messageId: input.messageId, claimed: false });
@@ -1820,6 +2030,7 @@ export const repMailboxReplyClaim = defineCommand({
     return {
       claimed: true,
       message: {
+        providerMessageId: row.provider_message_id,
         fromEmail: row.from_email,
         toEmails: row.to_emails,
         subject: row.subject,
@@ -2435,6 +2646,7 @@ export const repMailboxWorkerContext = defineQuery({
         : null,
       pendingReplies: pendingRows.map((r) => ({
         id: r.id,
+        providerMessageId: r.provider_message_id,
         threadId: r.thread_id,
         replyToProviderMessageId: r.reply_to_provider_message_id ?? null,
         fromEmail: r.from_email,
