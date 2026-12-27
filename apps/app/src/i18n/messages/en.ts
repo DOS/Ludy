@@ -56230,6 +56230,38 @@ export const en = {
     oauthSkipped: '{count, number} more accounts were not connected: one grant connects at most {max, number}. Grant access again and pick only the accounts you need.',
     oauthCancelled: 'You cancelled the connection in the platform dialog.',
     oauthLost: 'This connect attempt was not found in this browser (it may have started in another tab). Start again from the Channels page.',
+    oauthError: {
+      codeLabel: 'OAuth error code',
+      remediationTitle: 'OAuth callback checklist',
+      remediationDirect: 'Direct self-hosted mode: verify Valid OAuth Redirect URIs on the platform app matches <APP_URL>{path} exactly.',
+      remediationHub: 'OAuth Hub mode: the platform app must register <HUB_URL>{hubPath}, and the Hub must allow returning to <APP_URL>{appPath}.',
+      category: {
+        redirect_uri_mismatch: {
+          title: 'OAuth redirect URI is blocked or mismatched',
+          body: 'The platform rejected the connection because the OAuth callback address is missing or does not match the registered app.',
+        },
+        app_configuration: {
+          title: 'OAuth app configuration is incomplete or inactive',
+          body: 'The platform app may still be in development mode, missing a required product, or misconfigured for OAuth login.',
+        },
+        scope_permission: {
+          title: 'Requested OAuth permissions were rejected',
+          body: 'The platform rejected the permissions requested for this connection. Check the app permissions and your account role, then try again.',
+        },
+        access_denied: {
+          title: 'Authorization was denied',
+          body: 'The platform or account administrator denied access for this connection. Confirm your permissions and try again.',
+        },
+        provider_unavailable: {
+          title: 'Platform or OAuth service is temporarily unavailable',
+          body: 'The authentication server returned a temporary error. Wait a few minutes and try connecting again.',
+        },
+        unknown: {
+          title: 'Could not complete OAuth authorization',
+          body: 'The platform returned an error during sign-in. Check the error code and OAuth callback configuration, then try again.',
+        },
+      },
+    },
     oauthPickerHint: 'Choose the pages or accounts you want to connect to {brand}.',
     oauthPickerSearchLabel: 'Search by page name',
     oauthPickerSearchPlaceholder: 'Search by page name...',

@@ -15,9 +15,9 @@
 // - `resolveTargeting`, `GET search`, which turns the names of a plan's regions and interests into Meta's ids (a read);
 // - `setStatus`, `POST <object id>` with `PAUSED` or `ARCHIVED` and no other value: nothing here un-pauses an object (W2-4 adds that, behind the caps
 //   re-check and the stop conditions).
-// Budgets go through `metaMinorUnits` (Meta's offset per currency, exact string arithmetic). [U] Meta's exact parameters for the ad set and the creative
-// are written from its documentation, for the Traffic objective only; the live check (W2-5) records what Meta really accepts, and Engagement and
-// Messenger join when it has passed for them.
+// Budgets go through `metaMinorUnits` (Meta's offset per currency, exact string arithmetic). Meta's ODAX parameters cover Traffic
+// (`OUTCOME_TRAFFIC` / `LINK_CLICKS` / `WEBSITE`), Engagement (`OUTCOME_ENGAGEMENT` / `POST_ENGAGEMENT` / `ON_POST`), and Messenger
+// (`OUTCOME_ENGAGEMENT` / `CONVERSATIONS` / `MESSENGER` with Click-to-Messenger `MESSAGE_PAGE` CTA and validated Facebook Page).
 //
 // What `DELETE /me/permissions` does [C: Graph API, user permissions]: with no permission named it unauthorizes the app for the person, which
 // invalidates every token of that person for the app, in every org that uses the app. That is the point (a Meta permission belongs to the pair of
@@ -49,6 +49,7 @@ import {
   type AdWriterAccount,
   type AdWriterCallToAction,
   type AdWriterCapabilities,
+  type AdWriterObjective,
   type AdWriterRevocation,
   type AdWriterVerification,
 } from './writer.ts';
@@ -83,9 +84,13 @@ function graphOrVideoHostOnly(fetchImpl?: Fetch): Fetch {
   };
 }
 
-// What Meta's objects are called and sent as. Traffic is the one objective whose parameters are written (the others join after the live check): a campaign's
-// objective, and the ad set's optimization goal, billing event and destination for it [U].
-const META_OBJECTIVES = { traffic: { objective: 'OUTCOME_TRAFFIC', optimizationGoal: 'LINK_CLICKS', billingEvent: 'IMPRESSIONS', destinationType: 'WEBSITE' } } as const;
+// What Meta's ODAX objects are called and sent as across traffic, engagement, and messenger objectives (#13206):
+// the campaign objective, plus the ad set optimization goal, billing event, and destination type.
+const META_OBJECTIVES = {
+  traffic: { objective: 'OUTCOME_TRAFFIC', optimizationGoal: 'LINK_CLICKS', billingEvent: 'IMPRESSIONS', destinationType: 'WEBSITE' },
+  engagement: { objective: 'OUTCOME_ENGAGEMENT', optimizationGoal: 'POST_ENGAGEMENT', billingEvent: 'IMPRESSIONS', destinationType: 'ON_POST' },
+  messenger: { objective: 'OUTCOME_ENGAGEMENT', optimizationGoal: 'CONVERSATIONS', billingEvent: 'IMPRESSIONS', destinationType: 'MESSENGER' },
+} as const;
 const CALLS_TO_ACTION: Readonly<Record<AdWriterCallToAction, string>> = {
   learn_more: 'LEARN_MORE',
   shop_now: 'SHOP_NOW',
@@ -146,9 +151,44 @@ function pageOf(pageId: string): string {
   return pageId;
 }
 
+function objectiveOf(objective: string): (typeof META_OBJECTIVES)[keyof typeof META_OBJECTIVES] {
+  if (!Object.hasOwn(META_OBJECTIVES, objective)) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
+  return META_OBJECTIVES[objective as keyof typeof META_OBJECTIVES];
+}
+
+function httpsLinkOf(raw: string): URL {
+  let link: URL;
+  try {
+    link = new URL(raw);
+  } catch {
+    throw new AdPlatformError('bad_request', 'BAD_LINK');
+  }
+  if (link.protocol !== 'https:' || link.username !== '' || link.password !== '') {
+    throw new AdPlatformError('bad_request', 'BAD_LINK');
+  }
+  return link;
+}
+
+function creativeCallToActionOf(
+  objective: AdWriterObjective | undefined,
+  callToAction: AdWriterCallToAction,
+  link: string,
+): Record<string, unknown> {
+  if (!Object.hasOwn(CALLS_TO_ACTION, callToAction)) {
+    throw new AdPlatformError('bad_request', 'BAD_CALL_TO_ACTION');
+  }
+  if (objective === 'messenger') {
+    if (callToAction !== 'send_message') {
+      throw new AdPlatformError('bad_request', 'BAD_CALL_TO_ACTION');
+    }
+    return { type: CALLS_TO_ACTION.send_message, value: { app_destination: 'MESSENGER' } };
+  }
+  return { type: CALLS_TO_ACTION[callToAction], value: { link } };
+}
+
 export class MetaAdWriter implements AdWriter {
   readonly provider = META_WRITE_PROVIDER;
-  // Traffic only, in the currencies whose offset is verified, with adimages/advideos media upload (#2557).
+  // Traffic, Engagement, and Messenger in currencies whose offset is verified, with adimages/advideos media upload (#2557, #13206).
   readonly capabilities: AdWriterCapabilities = Object.freeze({ objectives: Object.freeze(Object.keys(META_OBJECTIVES)) as AdWriterCapabilities['objectives'], currencies: META_BUDGET_CURRENCIES, media: true });
   private readonly graph: Graph;
   private readonly now: () => Date;
@@ -225,14 +265,12 @@ export class MetaAdWriter implements AdWriter {
   }
 
   async createCampaign(secret: string, account: AdWriterAccount, input: AdCreateCampaign): Promise<{ id: string }> {
-    const meta = Object.hasOwn(META_OBJECTIVES, input.objective) ? META_OBJECTIVES[input.objective as keyof typeof META_OBJECTIVES] : undefined;
-    if (!meta) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
+    const meta = objectiveOf(input.objective);
     return this.create(secret, account, 'campaign', { name: input.name, objective: meta.objective, special_ad_categories: '[]', buying_type: 'AUCTION' });
   }
 
   async createAdSet(secret: string, account: AdWriterAccount, input: AdCreateAdSet): Promise<{ id: string }> {
-    const meta = Object.hasOwn(META_OBJECTIVES, input.objective) ? META_OBJECTIVES[input.objective as keyof typeof META_OBJECTIVES] : undefined;
-    if (!meta) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
+    const meta = objectiveOf(input.objective);
     if (!OBJECT_ID.test(input.campaignId)) throw new AdPlatformError('bad_request', 'BAD_CAMPAIGN');
     return this.create(secret, account, 'ad_set', {
       name: input.name,
@@ -318,15 +356,11 @@ export class MetaAdWriter implements AdWriter {
   }
 
   async createCreative(secret: string, account: AdWriterAccount, input: AdCreateCreative): Promise<{ id: string }> {
-    let link: URL;
-    try {
-      link = new URL(input.linkUrl);
-    } catch {
-      throw new AdPlatformError('bad_request', 'BAD_LINK');
-    }
-    if (link.protocol !== 'https:') throw new AdPlatformError('bad_request', 'BAD_LINK');
+    if (input.objective !== undefined) objectiveOf(input.objective);
     const pageId = pageOf(input.pageId);
-    const cta = { type: CALLS_TO_ACTION[input.callToAction], value: { link: link.toString() } };
+    const rawLink = input.objective === 'messenger' && input.linkUrl.trim() === '' ? `https://www.facebook.com/${pageId}` : input.linkUrl;
+    const link = httpsLinkOf(rawLink);
+    const cta = creativeCallToActionOf(input.objective, input.callToAction, link.toString());
     let story: Record<string, unknown>;
     if (input.media) {
       const token = tokenOf(secret);

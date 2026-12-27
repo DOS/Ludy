@@ -124,10 +124,121 @@ export interface OAuthFailedAccountResult {
   displayName: string;
   code: string;
 }
+
+export type OAuthCallbackErrorCategory =
+  | 'redirect_uri_mismatch'
+  | 'app_configuration'
+  | 'access_denied'
+  | 'scope_permission'
+  | 'provider_unavailable'
+  | 'unknown';
+
+export interface OAuthCallbackError {
+  category: OAuthCallbackErrorCategory;
+  code: string;
+  providerCode?: string;
+}
+
+const SAFE_OAUTH_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
+const SAFE_OAUTH_PROVIDER_CODE = /^[A-Za-z0-9_.-]{1,32}$/;
+
+const OAUTH_HUB_SLUGS: Readonly<Record<string, string>> = {
+  meta_ads: 'meta-ads',
+  google_ads: 'google-ads',
+  tiktok_ads: 'tiktok-ads',
+  x_ads: 'x-ads',
+  linkedin_ads: 'linkedin-ads',
+  metawrite_ads: 'metawrite-ads',
+  googlewrite_ads: 'googlewrite-ads',
+  tiktokwrite_ads: 'tiktokwrite-ads',
+  xwrite_ads: 'xwrite-ads',
+  facebook_page: 'facebook-page',
+  instagram: 'instagram',
+  zalo_oa: 'zalo-oa',
+  threads: 'threads',
+  linkedin: 'linkedin',
+  linkedin_page: 'linkedin-page',
+  youtube: 'youtube',
+  tiktok: 'tiktok',
+  x: 'x',
+};
+
+export function oauthHubSlugForProvider(provider: string): string | null {
+  return Object.hasOwn(OAUTH_HUB_SLUGS, provider) ? (OAUTH_HUB_SLUGS[provider] ?? null) : null;
+}
+
+// Classifies OAuth callback query errors into safe, structured diagnostics without ever retaining raw
+// provider descriptions, tokens, secrets, or internal host URLs (#13206).
+export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallbackError | null {
+  const rawError = params.get('error')?.trim() ?? '';
+  const rawErrorCode = params.get('error_code')?.trim() ?? '';
+  if (rawError === '' && rawErrorCode === '') return null;
+
+  const lowerError = rawError.toLowerCase();
+  const code = SAFE_OAUTH_ERROR_CODE.test(lowerError) ? lowerError : 'oauth_error';
+  const providerCode = SAFE_OAUTH_PROVIDER_CODE.test(rawErrorCode) ? rawErrorCode : undefined;
+  const rawReason = params.get('error_reason')?.trim().toLowerCase() ?? '';
+  const reason = SAFE_OAUTH_ERROR_CODE.test(rawReason) ? rawReason : '';
+  // Inspect only a bounded lowercase snippet locally for category hints; never store or render raw description text.
+  const hint = `${params.get('error_description') ?? ''} ${params.get('error_message') ?? ''}`.slice(0, 512).toLowerCase();
+
+  let category: OAuthCallbackErrorCategory = 'unknown';
+  if (
+    code === 'redirect_uri_mismatch' ||
+    code === 'invalid_redirect_uri' ||
+    code === 'url_blocked' ||
+    providerCode === '191' ||
+    providerCode === '1349168' ||
+    providerCode === '1349195' ||
+    /redirect_uri|url blocked|can't load url|cannot load url|domain of this url isn't included|valid oauth redirect/.test(hint)
+  ) {
+    category = 'redirect_uri_mismatch';
+  } else if (
+    code === 'invalid_scope' ||
+    code === 'insufficient_scope' ||
+    code === 'permission_denied' ||
+    reason === 'invalid_scope' ||
+    reason === 'insufficient_scope' ||
+    providerCode === '10' ||
+    providerCode === '200' ||
+    /invalid scope|insufficient scope|missing permission|ads_read|ads_management/.test(hint)
+  ) {
+    category = 'scope_permission';
+  } else if (
+    code === 'unauthorized_client' ||
+    code === 'invalid_client' ||
+    code === 'app_not_active' ||
+    code === 'unsupported_response_type' ||
+    code === 'invalid_request' ||
+    providerCode === '101' ||
+    providerCode === '1349125' ||
+    providerCode === '1349174' ||
+    /app not active|development mode|feature unavailable|not accessible|invalid app/.test(hint)
+  ) {
+    category = 'app_configuration';
+  } else if (code === 'server_error' || code === 'temporarily_unavailable' || code === 'hub_error' || code === 'provider_error') {
+    category = 'provider_unavailable';
+  } else if (code === 'access_denied' || code === 'denied' || reason === 'user_denied') {
+    category = 'access_denied';
+  }
+
+  return providerCode ? { category, code, providerCode } : { category, code };
+}
+
+// Distinguishes a person clicking Cancel in the provider dialog from an authorization or configuration error.
+export function isOAuthUserCancellation(params: URLSearchParams, classified: OAuthCallbackError): boolean {
+  if (classified.category !== 'access_denied' || classified.code !== 'access_denied' || classified.providerCode !== undefined) {
+    return false;
+  }
+  const rawReason = params.get('error_reason')?.trim().toLowerCase() ?? '';
+  return rawReason === '' || rawReason === 'user_denied';
+}
+
 export type OAuthOutcome =
   | { kind: 'select'; selectionId: string; candidates: OAuthSelectionCandidate[]; failed: OAuthFailedAccountResult[]; skipped: number }
   | { kind: 'connected'; connections: OAuthAccountResult[]; failed: OAuthFailedAccountResult[]; skipped: number }
   | { kind: 'cancelled' }
+  | { kind: 'oauth_error'; callbackError: OAuthCallbackError }
   | { kind: 'error'; error: unknown };
 
 export type OAuthSurface = 'channels' | 'ads';

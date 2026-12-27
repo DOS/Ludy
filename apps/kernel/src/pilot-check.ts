@@ -300,6 +300,13 @@ const MISA_PRODUCTS = [
 // The shape config.ts accepts for a MISA ClientID.
 const MISA_CLIENT_ID_SHAPE = /^[0-9A-Za-z._-]{8,128}$/;
 
+// Meta Ads OAuth providers audited for effective direct vs OAuth Hub callback URIs (#13206).
+const META_ADS_OAUTH_SPECS = [
+  { provider: 'meta_ads', hubSlug: 'meta-ads', appId: 'CHANNEL_META_ADS_APP_ID', appSecret: 'CHANNEL_META_ADS_APP_SECRET' },
+  { provider: 'metawrite_ads', hubSlug: 'metawrite-ads', appId: 'CHANNEL_META_ADS_WRITE_APP_ID', appSecret: 'CHANNEL_META_ADS_WRITE_APP_SECRET' },
+] as const;
+const META_APP_ID_SHAPE = /^\d{1,32}$/;
+
 const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
 
 export function checkIntegrations(env: Env): CheckResult[] {
@@ -449,6 +456,104 @@ export function checkIntegrations(env: Env): CheckResult[] {
           },
     );
   }
+
+  // Meta Ads OAuth callback audit (#13206): outputs the exact effective Meta App Dashboard Valid OAuth Redirect URI
+  // for `meta_ads` and `metawrite_ads` in either direct self-hosted mode (ADR-0027) or external OAuth Hub mode,
+  // without ever printing any app secret or hub API key.
+  const hubUrlRaw = value(env, 'CHANNEL_OAUTH_HUB_URL');
+  const hubApiKey = value(env, 'CHANNEL_OAUTH_HUB_API_KEY');
+  const hubProviders = new Set(list(value(env, 'CHANNEL_OAUTH_HUB_PROVIDERS')?.toLowerCase(), /,/));
+  for (const spec of META_ADS_OAUTH_SPECS) {
+    const inHub = hubProviders.has(spec.provider);
+    const directId = value(env, spec.appId);
+    const directSecret = value(env, spec.appSecret);
+    if (!inHub && directId === undefined && directSecret === undefined) continue;
+
+    const item = `Meta Ads OAuth (${spec.provider})`;
+    if (appBase === null) {
+      results.push({
+        item,
+        status: 'fail',
+        message: `APP_URL and PUBLIC_URL are unset or not a URL: cannot build /channels/oauth/${spec.provider}/callback. Cần làm: đặt APP_URL (hoặc PUBLIC_URL) là địa chỉ https của Ludy.`,
+      });
+      continue;
+    }
+    const appCallback = `${appBase}/channels/oauth/${spec.provider}/callback`;
+
+    if (inHub) {
+      if (hubUrlRaw === undefined) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `CHANNEL_OAUTH_HUB_PROVIDERS includes ${spec.provider} without CHANNEL_OAUTH_HUB_URL (the server refuses to start). Cần làm: đặt CHANNEL_OAUTH_HUB_URL hoặc bỏ ${spec.provider} khỏi CHANNEL_OAUTH_HUB_PROVIDERS.`,
+        });
+        continue;
+      }
+      let hubParsed: URL | null = null;
+      try {
+        hubParsed = new URL(hubUrlRaw);
+      } catch {
+        hubParsed = null;
+      }
+      if (
+        hubParsed === null ||
+        (hubParsed.protocol !== 'https:' && (publicDeployment || !isLocalHost(hubParsed.hostname) || hubParsed.protocol !== 'http:')) ||
+        hubParsed.username !== '' ||
+        hubParsed.password !== ''
+      ) {
+        results.push({
+          item,
+          status: 'fail',
+          message: 'CHANNEL_OAUTH_HUB_URL is not a valid https URL without credentials (http is allowed on localhost only). Cần làm: sửa CHANNEL_OAUTH_HUB_URL về địa chỉ https hợp lệ của OAuth Hub.',
+        });
+        continue;
+      }
+      if (hubApiKey === undefined) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `CHANNEL_OAUTH_HUB_API_KEY is unset while CHANNEL_OAUTH_HUB_PROVIDERS includes ${spec.provider} (the server refuses to start). Cần làm: đặt CHANNEL_OAUTH_HUB_API_KEY qua quy trình bí mật.`,
+        });
+        continue;
+      }
+      const hubBase = hubUrlRaw.replace(/\/+$/, '');
+      const hubCallback = `${hubBase}/oauth/${spec.hubSlug}/callback`;
+      const hybridNote =
+        directId !== undefined || directSecret !== undefined
+          ? ` Direct env vars (${spec.appId}/${spec.appSecret}) are also set; OAuth Hub takes precedence.`
+          : '';
+      results.push({
+        item,
+        status: 'manual',
+        message: `mode=hub: register ${hubCallback} as the Valid OAuth Redirect URI in Meta App Dashboard, and allow return URI ${appCallback} on the OAuth Hub (verify live /oauth/${spec.hubSlug}/connect redirect_uri alignment with tools/deploy/live-preflight.mjs; docs/runbooks/ads-live-check.md).${hybridNote}`,
+      });
+      continue;
+    }
+
+    // Direct self-hosted mode (ADR-0027): no OAuth Hub required.
+    if ((directId === undefined) !== (directSecret === undefined)) {
+      results.push({
+        item,
+        status: 'fail',
+        message: `set both ${spec.appId} and ${spec.appSecret}, or neither (the server refuses to start with half a pair). Cần làm: đặt đủ cả hai biến hoặc bỏ cả hai.`,
+      });
+      continue;
+    }
+    if (directId !== undefined && !META_APP_ID_SHAPE.test(directId)) {
+      results.push({
+        item,
+        status: 'fail',
+        message: `${spec.appId} must be numeric digits (the server refuses to start). Cần làm: nhập lại App ID dạng chữ số từ Meta App Dashboard.`,
+      });
+      continue;
+    }
+    results.push({
+      item,
+      status: 'manual',
+      message: `mode=direct (self-hosted): register ${appCallback} as the Valid OAuth Redirect URI in Meta App Dashboard (docs/runbooks/ads-live-check.md)`,
+    });
+  }
+
   return results;
 }
 

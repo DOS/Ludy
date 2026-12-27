@@ -37,7 +37,7 @@ export type AdWriterCallToAction = (typeof AD_CALLS_TO_ACTION)[number];
 
 // What a writer can launch, so the launch job stops a plan it cannot carry out before any call is made (nothing created, nothing spent).
 export interface AdWriterCapabilities {
-  // The objectives it can launch. Meta's list is Traffic until the live check has passed for the others (docs/plan/ads-write.md, W2).
+  // The objectives it can launch (e.g. traffic, engagement, messenger for Meta and the offline sandbox; docs/plan/ads-write.md, #13206).
   readonly objectives: readonly AdWriterObjective[];
   // The currencies whose daily budget it can convert to the platform's own unit, or null when it takes any (the offline sandbox).
   readonly currencies: readonly string[] | null;
@@ -141,6 +141,8 @@ export interface AdCreateCreative {
   headline: string;
   primaryText: string;
   callToAction: AdWriterCallToAction;
+  // Campaign objective so platform writers can format objective-specific creatives (for example Meta Click-to-Messenger CTA).
+  objective?: AdWriterObjective;
   media?: AdCreativeMedia;
 }
 export interface AdCreateAd {

@@ -1454,3 +1454,81 @@ describe('pilot-check MISA (#3854)', () => {
     }
   });
 });
+
+describe('Meta Ads OAuth callback audit in pilot-check (#13206)', () => {
+  const metaItems = (env: Env) => checkIntegrations(env).filter((r) => r.item.startsWith('Meta Ads OAuth ('));
+
+  it('emits nothing when neither meta_ads nor metawrite_ads is configured', () => {
+    expect(metaItems(READY)).toEqual([]);
+  });
+
+  it('audits direct self-hosted mode and outputs exact callback URIs without requiring OAuth Hub', () => {
+    const readSecret = fake('meta-read-secret');
+    const writeSecret = fake('meta-write-secret');
+    const env: Env = {
+      ...READY,
+      APP_URL: 'https://app.ludy.example',
+      CHANNEL_META_ADS_APP_ID: '1234567890',
+      CHANNEL_META_ADS_APP_SECRET: readSecret,
+      CHANNEL_META_ADS_WRITE_APP_ID: '9876543210',
+      CHANNEL_META_ADS_WRITE_APP_SECRET: writeSecret,
+    };
+    const items = metaItems(env);
+    expect(items.map((r) => [r.item, r.status])).toEqual([
+      ['Meta Ads OAuth (meta_ads)', 'manual'],
+      ['Meta Ads OAuth (metawrite_ads)', 'manual'],
+    ]);
+    expect(items[0]?.message).toContain('mode=direct');
+    expect(items[0]?.message).toContain('https://app.ludy.example/channels/oauth/meta_ads/callback');
+    expect(items[1]?.message).toContain('https://app.ludy.example/channels/oauth/metawrite_ads/callback');
+    const serialized = JSON.stringify(items);
+    expect(serialized).not.toContain(readSecret);
+    expect(serialized).not.toContain(writeSecret);
+  });
+
+  it('fails partial direct pairs and non-numeric App IDs', () => {
+    const halfPair = metaItems({ ...READY, CHANNEL_META_ADS_APP_ID: '123456' });
+    expect(halfPair.map((r) => r.status)).toEqual(['fail']);
+    expect(halfPair[0]?.message).toContain('CHANNEL_META_ADS_APP_ID and CHANNEL_META_ADS_APP_SECRET');
+
+    const badDigits = metaItems({
+      ...READY,
+      CHANNEL_META_ADS_WRITE_APP_ID: 'abc-not-digits',
+      CHANNEL_META_ADS_WRITE_APP_SECRET: fake('meta-write-secret'),
+    });
+    expect(badDigits.map((r) => r.status)).toEqual(['fail']);
+    expect(badDigits[0]?.message).toContain('CHANNEL_META_ADS_WRITE_APP_ID must be numeric digits');
+  });
+
+  it('audits OAuth Hub mode with both hub callback and app return callback and never prints the API key', () => {
+    const hubKey = fake('hub-api-key');
+    const env: Env = {
+      ...READY,
+      APP_URL: 'https://app.ludy.example',
+      CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example',
+      CHANNEL_OAUTH_HUB_API_KEY: hubKey,
+      CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads,metawrite_ads',
+    };
+    const items = metaItems(env);
+    expect(items.map((r) => [r.item, r.status])).toEqual([
+      ['Meta Ads OAuth (meta_ads)', 'manual'],
+      ['Meta Ads OAuth (metawrite_ads)', 'manual'],
+    ]);
+    expect(items[0]?.message).toContain('https://hub.ludy.example/oauth/meta-ads/callback');
+    expect(items[0]?.message).toContain('https://app.ludy.example/channels/oauth/meta_ads/callback');
+    expect(items[1]?.message).toContain('https://hub.ludy.example/oauth/metawrite-ads/callback');
+    expect(items[1]?.message).toContain('https://app.ludy.example/channels/oauth/metawrite_ads/callback');
+    expect(JSON.stringify(items)).not.toContain(hubKey);
+
+    // Fails when hub URL or API key is missing or non-https on a public deployment
+    expect(metaItems({ ...READY, CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map((r) => r.status)).toEqual(['fail']);
+    expect(
+      metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'https://hub.ludy.example', CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map((r) => r.status),
+    ).toEqual(['fail']);
+    expect(
+      metaItems({ ...READY, CHANNEL_OAUTH_HUB_URL: 'http://hub.ludy.example', CHANNEL_OAUTH_HUB_API_KEY: hubKey, CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads' }).map(
+        (r) => r.status,
+      ),
+    ).toEqual(['fail']);
+  });
+});

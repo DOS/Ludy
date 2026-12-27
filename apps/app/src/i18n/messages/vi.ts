@@ -56263,6 +56263,38 @@ export const vi = {
     oauthSkipped: 'Còn {count, number} tài khoản chưa kết nối vì mỗi lần chỉ kết nối tối đa {max, number}. Hãy cấp quyền lại và chỉ chọn những tài khoản cần dùng.',
     oauthCancelled: 'Bạn đã hủy kết nối trong hộp thoại của nền tảng.',
     oauthLost: 'Không tìm thấy lượt kết nối này trên trình duyệt (có thể đã mở ở tab khác). Hãy bắt đầu lại từ trang Kênh.',
+    oauthError: {
+      codeLabel: 'Mã lỗi OAuth',
+      remediationTitle: 'Gợi ý kiểm tra cấu hình callback OAuth',
+      remediationDirect: 'Chế độ tự host trực tiếp: kiểm tra Valid OAuth Redirect URIs trên ứng dụng nền tảng có khớp chính xác <APP_URL>{path}.',
+      remediationHub: 'Chế độ qua OAuth Hub: ứng dụng nền tảng cần đăng ký <HUB_URL>{hubPath}, và Hub cần cho phép trả về <APP_URL>{appPath}.',
+      category: {
+        redirect_uri_mismatch: {
+          title: 'Địa chỉ chuyển hướng OAuth chưa khớp hoặc bị chặn',
+          body: 'Nền tảng đã từ chối lượt kết nối vì địa chỉ callback OAuth chưa được khai báo hoặc không khớp với ứng dụng.',
+        },
+        app_configuration: {
+          title: 'Ứng dụng OAuth chưa sẵn sàng hoặc cấu hình chưa hợp lệ',
+          body: 'Ứng dụng trên nền tảng có thể đang ở chế độ phát triển, chưa bật sản phẩm cần thiết, hoặc chưa cấu hình đúng thông tin OAuth.',
+        },
+        scope_permission: {
+          title: 'Quyền truy cập OAuth không hợp lệ hoặc chưa được cấp',
+          body: 'Nền tảng từ chối quyền mà lượt kết nối yêu cầu. Hãy kiểm tra quyền ứng dụng và vai trò tài khoản của bạn rồi thử lại.',
+        },
+        access_denied: {
+          title: 'Yêu cầu cấp quyền bị từ chối',
+          body: 'Nền tảng hoặc quản trị viên đã từ chối quyền truy cập cho tài khoản này. Hãy kiểm tra quyền trên tài khoản rồi thử kết nối lại.',
+        },
+        provider_unavailable: {
+          title: 'Nền tảng hoặc cổng OAuth đang tạm gián đoạn',
+          body: 'Máy chủ xác thực trả về lỗi tạm thời. Hãy thử kết nối lại sau vài phút.',
+        },
+        unknown: {
+          title: 'Không thể hoàn tất xác thực OAuth',
+          body: 'Nền tảng đã trả về lỗi trong quá trình xác thực. Hãy kiểm tra mã lỗi và cấu hình callback OAuth rồi thử lại.',
+        },
+      },
+    },
     oauthPickerHint: 'Chọn những trang hoặc tài khoản bạn muốn kết nối với {brand}.',
     oauthPickerSearchLabel: 'Tìm theo tên trang',
     oauthPickerSearchPlaceholder: 'Tìm theo tên trang...',

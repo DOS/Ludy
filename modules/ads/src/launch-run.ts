@@ -67,7 +67,7 @@ export type LaunchWriterCaps = z.infer<typeof zLaunchWriter>;
 export type LaunchRequest =
   | { level: 'campaign'; name: string; objective: AdsCampaignPlan['objective'] }
   | { level: 'ad_set'; name: string; campaignId: string; objective: AdsCampaignPlan['objective']; dailyBudget: string; startTime: string; endTime: string; targeting: TargetingNames; pageId?: string }
-  | { level: 'creative'; name: string; pageId?: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
+  | { level: 'creative'; name: string; pageId?: string; objective?: AdsCampaignPlan['objective']; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
   | { level: 'ad'; name: string; adSetId: string; creativeId: string };
 
 // Facebook Page connections are required for Meta and the offline sandbox (which exercises the Meta page flow);
@@ -343,7 +343,7 @@ export const adsLaunchBegin = defineCommand({
       }
       return none('flight_over');
     }
-    if (requiresPage && (!page || page.status !== 'active' || page.provider !== 'facebook_page')) {
+    if (requiresPage && (!page || page.status !== 'active' || page.provider !== 'facebook_page' || page.external_account_id.trim() === '')) {
       await needAttention(ctx, launch.id, 'page_inactive');
       return none('page_inactive');
     }
@@ -453,6 +453,7 @@ export const adsLaunchBegin = defineCommand({
         level,
         name,
         pageId,
+        objective: plan.objective,
         linkUrl: requiresPage ? (explicitLinkUrl ?? `https://www.facebook.com/${pageId}`) : (explicitLinkUrl as string),
         headline: variant.headline,
         primaryText: variant.primaryText,

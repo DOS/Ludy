@@ -78,13 +78,69 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
     expect(readCallback('google_ads')).toEqual({ kind: 'finish', slug: 'acme', state: 'st-g-1', code: 'direct-code-1' });
   });
 
-  it('returns lost when CSRF state is missing or unknown, and cancelled on error', () => {
+  it('returns lost when CSRF state is missing or unknown, and cancelled on user access_denied', () => {
     stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?connection_id=${connId}&state=unknown-state`);
     expect(readCallback('meta_ads')).toEqual({ kind: 'lost' });
 
     stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&state=st-cancel-1`);
     rememberOAuthAttempt('st-cancel-1', 'acme');
     expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
+
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&error_reason=user_denied&state=st-cancel-2`);
+    rememberOAuthAttempt('st-cancel-2', 'acme');
+    expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
+  });
+
+  it('preserves sanitized structured diagnostics for non-cancellation OAuth callback errors without leaking raw descriptions (#13206)', () => {
+    const secretLikeDesc = encodeURIComponent('Can\'t Load URL: https://internal-secret.example/token=SENTINEL_RAW_TOKEN_999 redirect_uri mismatch');
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=redirect_uri_mismatch&error_code=191&error_description=${secretLikeDesc}&state=st-err-1`);
+    rememberOAuthAttempt('st-err-1', 'acme');
+    const redirectErr = readCallback('meta_ads');
+    expect(redirectErr).toEqual({
+      kind: 'oauth_error',
+      slug: 'acme',
+      callbackError: { category: 'redirect_uri_mismatch', code: 'redirect_uri_mismatch', providerCode: '191' },
+    });
+    expect(JSON.stringify(redirectErr)).not.toContain('SENTINEL_RAW_TOKEN_999');
+    expect(JSON.stringify(redirectErr)).not.toContain('internal-secret.example');
+
+    // Meta app configuration error (development mode / app not active)
+    stubBrowser(`https://app.example.test/channels/oauth/metawrite_ads/callback?error=invalid_request&error_code=1349174&error_description=App+not+active&state=st-err-2`);
+    rememberOAuthAttempt('st-err-2', 'acme');
+    expect(readCallback('metawrite_ads')).toEqual({
+      kind: 'oauth_error',
+      slug: 'acme',
+      callbackError: { category: 'app_configuration', code: 'invalid_request', providerCode: '1349174' },
+    });
+
+    // Scope/permission rejection
+    stubBrowser(`https://app.example.test/channels/oauth/metawrite_ads/callback?error=invalid_scope&error_code=200&state=st-err-3`);
+    rememberOAuthAttempt('st-err-3', 'acme');
+    expect(readCallback('metawrite_ads')).toEqual({
+      kind: 'oauth_error',
+      slug: 'acme',
+      callbackError: { category: 'scope_permission', code: 'invalid_scope', providerCode: '200' },
+    });
+
+    // Access denied with non-user-cancel reason is surfaced as an error, not collapsed into user cancel
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&error_reason=unauthorized&state=st-err-4`);
+    rememberOAuthAttempt('st-err-4', 'acme');
+    expect(readCallback('meta_ads')).toEqual({
+      kind: 'oauth_error',
+      slug: 'acme',
+      callbackError: { category: 'access_denied', code: 'access_denied' },
+    });
+
+    // Unsafe characters in error / error_code are sanitized instead of echoed
+    stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=${encodeURIComponent('<script>alert(1)</script>')}&error_code=${encodeURIComponent('bad code!')}&state=st-err-5`);
+    rememberOAuthAttempt('st-err-5', 'acme');
+    const sanitized = readCallback('meta_ads');
+    expect(sanitized).toEqual({
+      kind: 'oauth_error',
+      slug: 'acme',
+      callbackError: { category: 'unknown', code: 'oauth_error' },
+    });
+    expect(JSON.stringify(sanitized)).not.toContain('<script>');
   });
 
   it('accepts connection_id callbacks across all 9 Social providers (#9255)', () => {

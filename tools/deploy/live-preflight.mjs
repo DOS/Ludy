@@ -47,6 +47,25 @@ export const OAUTH_HUB_PROVIDERS = Object.freeze([
 ]);
 
 const OAUTH_HUB_PROVIDER_SET = new Set(OAUTH_HUB_PROVIDERS);
+const META_ADS_OAUTH_PROVIDERS = Object.freeze([
+  {
+    provider: 'meta_ads',
+    hubSlug: 'meta-ads',
+    appIdEnv: 'CHANNEL_META_ADS_APP_ID',
+    appSecretEnv: 'CHANNEL_META_ADS_APP_SECRET',
+  },
+  {
+    provider: 'metawrite_ads',
+    hubSlug: 'metawrite-ads',
+    appIdEnv: 'CHANNEL_META_ADS_WRITE_APP_ID',
+    appSecretEnv: 'CHANNEL_META_ADS_WRITE_APP_SECRET',
+  },
+]);
+const META_OAUTH_HOSTS = new Set(['www.facebook.com', 'facebook.com', 'm.facebook.com']);
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const NUMERIC_APP_ID_RE = /^\d{1,32}$/;
+const DEFAULT_OAUTH_HUB_APP_ID = 'ludy';
+const OAUTH_HUB_APP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 // Maps direct OAuth env vars (CHANNEL_*_APP_ID / CLIENT_ID / CLIENT_KEY) to their provider id.
 // `pinterest` is direct-only (not in OAUTH_HUB_PROVIDERS).
@@ -943,6 +962,219 @@ export function checkOAuthHubConsistency(params) {
 }
 
 /**
+ * Strips credentials, query params, and fragments from a URL before printing it in a diagnostic line.
+ * @param {string} raw
+ * @returns {string}
+ */
+function sanitizeUrlForDetail(raw) {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '<invalid-url>';
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+/**
+ * Audits effective OAuth callback URLs for Meta Ads (`meta_ads` and `metawrite_ads`) in both direct self-hosted
+ * mode (ADR-0027) and OAuth Hub mode (#13206). When hub mode is active for a provider, performs a read-only
+ * `redirect: 'manual'` probe of `<HUB_URL>/oauth/<slug>/connect` (without sending any API key) and verifies that
+ * the returned Meta authorize `Location` header carries `redirect_uri=<HUB_URL>/oauth/<slug>/callback`.
+ * Returns `[]` when neither `meta_ads` nor `metawrite_ads` is configured.
+ * @param {{
+ *   env: Readonly<Record<string, string | undefined>>,
+ *   publicUrl?: string | undefined,
+ *   appUrl?: string | undefined,
+ *   fetchImpl?: typeof fetch | undefined,
+ *   timeoutMs?: number | undefined,
+ * }} params
+ * @returns {Promise<CheckResult[]>}
+ */
+export async function auditMetaAdsOAuthCallbacks(params) {
+  const { env } = params;
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const hubUrl = trimmed(env.CHANNEL_OAUTH_HUB_URL);
+  const hubApiKey = trimmed(env.CHANNEL_OAUTH_HUB_API_KEY);
+  const hubAppId = trimmed(env.CHANNEL_OAUTH_HUB_APP_ID) || DEFAULT_OAUTH_HUB_APP_ID;
+  const rawHubProviders = trimmed(env.CHANNEL_OAUTH_HUB_PROVIDERS);
+  const hubProviderSet = new Set(
+    rawHubProviders === ''
+      ? []
+      : rawHubProviders
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+  );
+  const rawAppBase = trimmed(params.appUrl) || trimmed(env.APP_URL) || trimmed(params.publicUrl) || trimmed(env.PUBLIC_URL);
+
+  /** @type {CheckResult[]} */
+  const results = [];
+
+  for (const spec of META_ADS_OAUTH_PROVIDERS) {
+    const inHub = hubProviderSet.has(spec.provider);
+    const directId = trimmed(env[spec.appIdEnv]);
+    const directSecret = trimmed(env[spec.appSecretEnv]);
+    const directConfigured = directId !== '' || directSecret !== '';
+    if (!inHub && !directConfigured) continue;
+
+    const id = `oauth_callback_${spec.provider}`;
+    const validatedAppBase = validateHttpUrl(rawAppBase, { requireHttpsUnlessLoopback: true, allowPath: true });
+    if (!validatedAppBase.ok) {
+      results.push({
+        id,
+        status: 'FAIL',
+        detail: `APP_URL/PUBLIC_URL invalid (${validatedAppBase.error}); cannot derive /channels/oauth/${spec.provider}/callback`,
+      });
+      continue;
+    }
+    const appBase = trimTrailingSlashes(validatedAppBase.url.toString());
+    const appCallback = `${appBase}/channels/oauth/${spec.provider}/callback`;
+
+    if (inHub) {
+      if (hubUrl === '') {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=hub; CHANNEL_OAUTH_HUB_URL is unset for ${spec.provider}`,
+        });
+        continue;
+      }
+      const validatedHubUrl = validateHttpUrl(hubUrl, { requireHttpsUnlessLoopback: true, allowPath: true });
+      if (!validatedHubUrl.ok) {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=hub; CHANNEL_OAUTH_HUB_URL invalid (${validatedHubUrl.error})`,
+        });
+        continue;
+      }
+      if (hubApiKey === '') {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=hub; CHANNEL_OAUTH_HUB_API_KEY is unset for ${spec.provider}`,
+        });
+        continue;
+      }
+      if (!OAUTH_HUB_APP_ID_RE.test(hubAppId)) {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: 'mode=hub; CHANNEL_OAUTH_HUB_APP_ID has invalid format',
+        });
+        continue;
+      }
+      const hubBase = trimTrailingSlashes(validatedHubUrl.url.toString());
+      const hubCallback = `${hubBase}/oauth/${spec.hubSlug}/callback`;
+      const connectUrl = new URL(`${hubBase}/oauth/${spec.hubSlug}/connect`);
+      connectUrl.searchParams.set('app_id', hubAppId);
+      connectUrl.searchParams.set('redirect_uri', appCallback);
+      connectUrl.searchParams.set('state', 'ludy-preflight-audit');
+
+      try {
+        // Public browser redirect endpoint: never send CHANNEL_OAUTH_HUB_API_KEY or any auth header.
+        const res = await fetchImpl(connectUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        await res.body?.cancel().catch(() => {});
+        if (!REDIRECT_STATUS_CODES.has(res.status)) {
+          results.push({
+            id,
+            status: 'FAIL',
+            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect returned HTTP ${res.status} (expected 3xx redirect); expected meta_callback=${hubCallback}`,
+          });
+          continue;
+        }
+        const location = res.headers.get('location');
+        if (!location || hasControlChars(location)) {
+          results.push({
+            id,
+            status: 'FAIL',
+            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect missing valid Location header; expected meta_callback=${hubCallback}`,
+          });
+          continue;
+        }
+        let locationUrl;
+        try {
+          locationUrl = new URL(location);
+        } catch {
+          results.push({
+            id,
+            status: 'FAIL',
+            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect returned unparseable Location header`,
+          });
+          continue;
+        }
+        if (
+          locationUrl.protocol !== 'https:' ||
+          locationUrl.username !== '' ||
+          locationUrl.password !== '' ||
+          !META_OAUTH_HOSTS.has(locationUrl.hostname.toLowerCase())
+        ) {
+          results.push({
+            id,
+            status: 'FAIL',
+            detail: `mode=hub; hub /oauth/${spec.hubSlug}/connect Location host not allowed (${sanitizeUrlForDetail(location)})`,
+          });
+          continue;
+        }
+        const actualRedirectUri = locationUrl.searchParams.get('redirect_uri');
+        if (actualRedirectUri !== hubCallback) {
+          const reported = actualRedirectUri ? sanitizeUrlForDetail(actualRedirectUri) : '<missing>';
+          results.push({
+            id,
+            status: 'FAIL',
+            detail: `mode=hub; redirect_uri mismatch (expected ${hubCallback}, got ${reported}); app_callback=${appCallback}`,
+          });
+          continue;
+        }
+        results.push({
+          id,
+          status: 'PASS',
+          detail: `mode=hub; meta_callback=${hubCallback}; app_callback=${appCallback}; location_redirect_uri=aligned`,
+        });
+      } catch (error) {
+        results.push({
+          id,
+          status: 'FAIL',
+          detail: `mode=hub; probe /oauth/${spec.hubSlug}/connect failed: ${describeNetworkError(error)}; expected meta_callback=${hubCallback}`,
+        });
+      }
+      continue;
+    }
+
+    // Direct self-hosted mode (ADR-0027): no OAuth Hub dependency required.
+    if (directId === '' || directSecret === '') {
+      results.push({
+        id,
+        status: 'FAIL',
+        detail: `mode=direct; set both ${spec.appIdEnv} and ${spec.appSecretEnv}`,
+      });
+      continue;
+    }
+    if (!NUMERIC_APP_ID_RE.test(directId)) {
+      results.push({
+        id,
+        status: 'FAIL',
+        detail: `mode=direct; ${spec.appIdEnv} must be numeric digits`,
+      });
+      continue;
+    }
+    results.push({
+      id,
+      status: 'PASS',
+      detail: `mode=direct; meta_callback=${appCallback}; app_callback=${appCallback}`,
+    });
+  }
+
+  return results;
+}
+
+/**
  * Validates AUTH_POST_LOGOUT_URL HTTPS safety (no credentials, CRLF/control chars, fragment, or non-https)
  * and verifies HTTP 200, 301, or 302 with redirect: 'manual' and bounded timeout.
  * @param {{
@@ -1073,7 +1305,7 @@ export async function runPreflight(options) {
   const appUrl = options.appUrl ?? env.APP_URL;
   const webUrl = options.webUrl ?? env.WEB_URL;
 
-  const [readyVersion, frontends, agentGateway, postLogout] = await Promise.all([
+  const [readyVersion, frontends, agentGateway, metaAdsOAuth, postLogout] = await Promise.all([
     checkReadyzAndVersion({ publicUrl, fetchImpl, timeoutMs }),
     checkFrontendUrls({ appUrl, webUrl, fetchImpl, timeoutMs }),
     checkAgentGateway({
@@ -1084,6 +1316,13 @@ export async function runPreflight(options) {
       nowMs: options.nowMs,
       randomUUID: options.randomUUID,
       readFileSync: readFile,
+    }),
+    auditMetaAdsOAuthCallbacks({
+      env,
+      publicUrl,
+      appUrl,
+      fetchImpl,
+      timeoutMs,
     }),
     checkPostLogoutUrl({
       postLogoutUrl: env.AUTH_POST_LOGOUT_URL,
@@ -1097,7 +1336,7 @@ export async function runPreflight(options) {
     allowDirectOAuth: options.allowDirectOAuth,
   });
 
-  const results = [...readyVersion, ...frontends, ...agentGateway, ...oauthHub, postLogout].map((r) => ({
+  const results = [...readyVersion, ...frontends, ...agentGateway, ...oauthHub, ...metaAdsOAuth, postLogout].map((r) => ({
     ...r,
     detail: redactSecrets(r.detail, knownSecrets),
   }));
