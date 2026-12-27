@@ -327,7 +327,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     ).find((t) => t.name === 'ludy_help_articles_search');
     expect(searchTool).toBeDefined();
 
-    const viaTool = (await searchTool!.read({ query: 'huong dan kiem tra', limit: 10 })) as unknown as McpHelpArticles;
+    const viaTool = (await searchTool!.read({ query: 'huong dan kiem tra chi tiet doi tra dai', limit: 10 })) as unknown as McpHelpArticles;
     expect(viaTool.enabled).toBe(true);
     expect(viaTool.articles.length).toBe(1);
     const longArt = viaTool.articles[0]!;

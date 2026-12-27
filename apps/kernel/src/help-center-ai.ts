@@ -86,7 +86,7 @@ export async function draftHelpArticleForConversation(
       summary: draft.summary,
       bodyMd: draft.bodyMd,
       status: 'draft',
-      ...(input.collectionId !== undefined ? { collectionId: input.collectionId } : {}),
+      ...(input.collectionId ? { collectionId: input.collectionId } : {}),
     },
     { actor, orgId },
   );
