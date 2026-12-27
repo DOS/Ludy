@@ -55,7 +55,8 @@ export function SocialInboxPage() {
   };
   return (
     // On a phone the open conversation takes the whole screen: the heading and the status line give way to it (the screen marks `data-reading`).
-    <div className="flex flex-col bg-muted/40 xl:h-[max(34rem,calc(100dvh-3.5rem))] max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
+    // When the compact Vy dock is active on desktop (#13287), reserve a 56px bottom gutter inside the workspace canvas so the bottom-right trigger never overlaps the reply composer or panes.
+    <div className="flex flex-col bg-muted/40 xl:h-[max(34rem,calc(100dvh-3.5rem))] group-data-[vy-dock-compact=true]/main:xl:h-[max(34rem,calc(100dvh-3rem))] group-data-[vy-dock-compact=true]/main:xl:pb-14 max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
       <ScreenTitle name={t('pageTitle')} />
       <header
         data-inbox-intro
