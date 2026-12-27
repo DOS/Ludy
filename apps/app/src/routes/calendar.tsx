@@ -310,9 +310,13 @@ export function CalendarPage() {
         timeZone: values.timeZone,
         title: values.title,
         allDay: values.allDay,
-        joinUrl: values.joinUrl,
-        syncExternal: values.syncExternal,
-        attendeeUserIds: [...values.attendeeUserIds],
+        ...(values.preserveMetadata
+          ? {}
+          : {
+              joinUrl: values.joinUrl,
+              syncExternal: values.syncExternal,
+              attendeeUserIds: [...values.attendeeUserIds],
+            }),
       }),
     onSuccess: () => {
       setEventModalDraft(null);
@@ -431,9 +435,13 @@ export function CalendarPage() {
   };
 
   const handlePickSharedSlot = (selection: CalendarScheduleSlotSelection) => {
+    const viewerIds = new Set(
+      (orgQuery.data?.members ?? []).filter((m) => m.role === 'viewer').map((m) => m.userId),
+    );
+    const invitableAttendees = selection.attendeeUserIds.filter((id) => !viewerIds.has(id));
     openCreateEventModal(
       { startsAt: selection.startsAt, endsAt: selection.endsAt, allDay: false },
-      { title: selection.title, attendeeUserIds: selection.attendeeUserIds },
+      { title: selection.title, attendeeUserIds: invitableAttendees },
     );
   };
 
@@ -460,6 +468,7 @@ export function CalendarPage() {
       joinUrl: '',
       syncExternal: false,
       attendeeUserIds: [],
+      preserveMetadata: true,
     });
   };
 

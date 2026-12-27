@@ -59,6 +59,7 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { calendarConnectionCommands, calendarConnectionQueries } from './calendar-connections.ts';
@@ -1116,13 +1117,29 @@ function mergeTeammateBusyBlocks(
 }
 
 async function queryTeammateBusyRaw(
-  ctx: Reader,
+  ctx: QueryContext,
   userIds: readonly string[],
   from: Date,
   to: Date,
+  opts?: { readonly excludeEventId?: string | undefined; readonly appsOff?: ReadonlySet<string> | undefined },
 ): Promise<TeammateBusySqlRow[]> {
   if (userIds.length === 0) return [];
+  const excludedApps: string[] = [];
+  for (const mod of ['meetings', 'hr'] as const) {
+    const enabled =
+      typeof ctx.appEnabled === 'function'
+        ? await ctx.appEnabled(mod)
+        : ctx.installed(mod) && !(opts?.appsOff?.has(mod) ?? false);
+    if (!enabled) excludedApps.push(mod);
+  }
+  const excludeAppsVal = excludedApps.join(',');
+  const excludeEventVal = opts?.excludeEventId ?? '';
   try {
+    await sql`
+      SELECT
+        pg_catalog.set_config('ludy.calendar_busy_exclude_apps', ${excludeAppsVal}, true),
+        pg_catalog.set_config('ludy.calendar_busy_exclude_event_id', ${excludeEventVal}, true)
+    `.execute(ctx.trx);
     const res = await sql<TeammateBusySqlRow>`
       SELECT user_id, starts_at, ends_at, availability
       FROM ludy_kernel.calendar_teammate_busy(${[...userIds]}::uuid[], ${from}::timestamptz, ${to}::timestamptz)
@@ -1140,15 +1157,22 @@ async function queryTeammateBusyRaw(
       throw new DomainError('VALIDATION', 422, `Khoảng thời gian xem lịch đồng nghiệp tối đa ${CALENDAR_UNIFIED_MAX_DAYS} ngày`);
     }
     throw error;
+  } finally {
+    await sql`
+      SELECT
+        pg_catalog.set_config('ludy.calendar_busy_exclude_apps', '', true),
+        pg_catalog.set_config('ludy.calendar_busy_exclude_event_id', '', true)
+    `.execute(ctx.trx).catch(() => undefined);
   }
 }
 
 async function readTeammateBusyOverlays(
-  ctx: Reader,
+  ctx: QueryContext,
   callerUserId: string,
   rawTeammateIds: readonly string[] | undefined,
   from: Date,
   to: Date,
+  appsOff?: ReadonlySet<string>,
 ): Promise<CalendarTeammateOverlay[] | undefined> {
   if (!rawTeammateIds || rawTeammateIds.length === 0) return undefined;
   const unique = [...new Set(rawTeammateIds)].filter((id) => id !== callerUserId);
@@ -1157,7 +1181,7 @@ async function readTeammateBusyOverlays(
     throw new DomainError('VALIDATION', 422, `Chỉ chọn tối đa ${CALENDAR_TEAMMATE_OVERLAY_MAX} đồng nghiệp cùng lúc`);
   }
   const [rows, profiles] = await Promise.all([
-    queryTeammateBusyRaw(ctx, unique, from, to),
+    queryTeammateBusyRaw(ctx, unique, from, to, { appsOff }),
     memberProfiles(ctx.trx, unique),
   ]);
   const byUser = new Map<string, Array<{ startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }>>();
@@ -1274,7 +1298,7 @@ async function detectCallerConflicts(
   const [ownRows, invitedRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.calendar_event')
-      .select(['id', 'user_id', 'starts_at', 'ends_at', 'title', 'kind', 'all_day'])
+      .select(['id', 'user_id', 'starts_at', 'ends_at', 'title', 'kind', 'all_day', 'source_id', 'external_id'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
       .where('status', '=', 'active')
@@ -1291,7 +1315,7 @@ async function detectCallerConflicts(
       .innerJoin('ludy_kernel.calendar_event as e', (join) =>
         join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.event_id'),
       )
-      .select(['e.id', 'e.user_id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.kind', 'e.all_day'])
+      .select(['e.id', 'e.user_id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.kind', 'e.all_day', 'e.source_id', 'e.external_id'])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.user_id', '=', userId)
       .where('a.rsvp_status', '=', 'accepted')
@@ -1316,6 +1340,8 @@ async function detectCallerConflicts(
       endMs: number;
       title: string;
       kind: CalendarEventView['kind'];
+      source_id: string | null;
+      external_id: string | null;
     }
   >();
   for (const r of [...ownRows, ...invitedRows]) {
@@ -1330,10 +1356,42 @@ async function detectCallerConflicts(
       endMs,
       title: (r.title?.trim() || defaultEventTitle(r.kind as CalendarEventView['kind'])).slice(0, 240),
       kind: r.kind as CalendarEventView['kind'],
+      source_id: r.source_id,
+      external_id: r.external_id,
     });
   }
   const events = [...byId.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
   if (events.length < 2) return [];
+
+  // Map write-back links so genuine independent same-time conflicts are NOT suppressed as echoes.
+  const localIds = events.filter((e) => e.kind === 'manual' || e.kind === 'time_off').map((e) => e.id);
+  const linkedExternalKeysByEventId = new Map<string, Set<string>>();
+  if (localIds.length > 0) {
+    const linkRows = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_link')
+      .select(['event_id', 'connection_id', 'external_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('event_id', 'in', localIds)
+      .execute();
+    for (const lr of linkRows) {
+      let set = linkedExternalKeysByEventId.get(lr.event_id);
+      if (!set) {
+        set = new Set<string>();
+        linkedExternalKeysByEventId.set(lr.event_id, set);
+      }
+      set.add(`${lr.connection_id}:${lr.external_id}`);
+    }
+  }
+  const isWriteBackEcho = (x: (typeof events)[number], y: (typeof events)[number]): boolean => {
+    if (y.source_id && y.external_id && linkedExternalKeysByEventId.get(x.id)?.has(`${y.source_id}:${y.external_id}`)) {
+      return true;
+    }
+    if (x.source_id && x.external_id && linkedExternalKeysByEventId.get(y.id)?.has(`${x.source_id}:${x.external_id}`)) {
+      return true;
+    }
+    return false;
+  };
 
   const viewerCanEdit = ctx.role !== 'viewer';
   const managedEventIds = new Set<string>();
@@ -1363,10 +1421,8 @@ async function detectCallerConflicts(
     for (let j = i + 1; j < events.length && pairs.length < 20; j += 1) {
       const b = events[j]!;
       if (b.startMs >= a.endMs) break;
-      // Skip identical external-busy shadow copies overlapping a richer local event at the exact same window.
-      const aExternal = a.kind === 'google' || a.kind === 'microsoft' || a.kind === 'caldav';
-      const bExternal = b.kind === 'google' || b.kind === 'microsoft' || b.kind === 'caldav';
-      if (a.startMs === b.startMs && a.endMs === b.endMs && (aExternal !== bExternal)) continue;
+      // Skip proven write-back echo pairs linked via ludy_kernel.calendar_event_link.
+      if (isWriteBackEcho(a, b)) continue;
       // Prefer reporting the editable event as the primary item so the user/Vy can reschedule it cleanly.
       const aEdit = isEditable(a);
       const bEdit = isEditable(b);
@@ -1439,23 +1495,22 @@ export function buildCalendarFindOpenSlotsQuery(options: CalendarUnifiedOptions 
         now,
       };
 
-      const [
-        workingHoursMap,
-        callerBusyDirect,
-        callerBusyExtra,
-        teammateBusyRows,
-        holidayOverrides,
-        conflicts,
-      ] = await Promise.all([
+      // Note: run callerBusyExtra and teammateBusyRows sequentially if excludeEventId is set so transaction-local
+      // set_config('ludy.calendar_busy_exclude_event_id') stays cleanly scoped to the caller lookup only.
+      const [workingHoursMap, callerBusyDirect, holidayOverrides, conflicts] = await Promise.all([
         readWorkingHoursMap(ctx, participantUserIds),
         busyOf(ctx, userId, from, to, input.excludeEventId),
-        input.excludeEventId === undefined ? queryTeammateBusyRaw(ctx, [userId], from, to) : Promise.resolve([] as TeammateBusySqlRow[]),
-        teammateIds.length > 0 ? queryTeammateBusyRaw(ctx, teammateIds, from, to) : Promise.resolve([] as TeammateBusySqlRow[]),
         options.holidayOverrides && hrActive
           ? options.holidayOverrides.readOverrides(ctx, readInput)
           : Promise.resolve([] as OrgHolidayOverrideEntry[]),
         detectCallerConflicts(ctx, userId, from, to, options.managedEvents ?? []),
       ]);
+      const callerBusyExtra = await queryTeammateBusyRaw(ctx, [userId], from, to, {
+        excludeEventId: input.excludeEventId,
+        appsOff,
+      });
+      const teammateBusyRows =
+        teammateIds.length > 0 ? await queryTeammateBusyRaw(ctx, teammateIds, from, to, { appsOff }) : [];
 
       const busyByUser = new Map<string, Interval[]>();
       const callerBusy: Interval[] = [...callerBusyDirect];
@@ -1634,7 +1689,7 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
         kernelEventsPromise,
         kernelTasksPromise,
         Promise.all(activeProviderRuns),
-        readTeammateBusyOverlays(ctx, userId, input.teammateUserIds, from, to),
+        readTeammateBusyOverlays(ctx, userId, input.teammateUserIds, from, to, appsOff),
       ]);
 
       const holidays = collectUnifiedHolidays(fromDate, toDate, holidayOverrides, isVietnamPack(tenant));
@@ -1772,8 +1827,8 @@ export interface CalendarVyScheduleGate {
 
 export const calendarVyScheduleGate = defineQuery({
   name: 'kernel.calendar.vy_schedule_gate',
-  input: z.object({}),
-  access: ALL_ROLES,
+  input: z.strictObject({}),
+  access: ALL,
   handler: async (ctx): Promise<CalendarVyScheduleGate> => {
     const userId = userOf(ctx.actor);
     const { rows } = await sql<{ vy_use: boolean; stopped: boolean; spent: boolean }>`
@@ -1784,6 +1839,26 @@ export const calendarVyScheduleGate = defineQuery({
           AND a.kind = 'member_vy'
           AND a.member_user_id = ${userId}::uuid
         LIMIT 1
+      ),
+      gm_targets AS (
+        SELECT 'gm'::text AS target
+        UNION
+        SELECT pg_catalog.lower(e.id::text)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+        UNION
+        SELECT pg_catalog.lower(e.external_agent_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_agent_id IS NOT NULL
+        UNION
+        SELECT pg_catalog.lower(e.external_grant_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_grant_id IS NOT NULL
       )
       SELECT
         ludy_kernel.ctx_vy_use() AS vy_use,
@@ -1797,6 +1872,7 @@ export const calendarVyScheduleGate = defineQuery({
                 k.scope = 'org'
                 OR (k.scope = 'module' AND k.target = 'kernel')
                 OR (k.scope = 'agent' AND k.target = (SELECT mv.id::text FROM member_vy mv))
+                OR (k.scope = 'agent' AND pg_catalog.lower(k.target) IN (SELECT gt.target FROM gm_targets gt))
               )
           )
         ) AS stopped,

@@ -18,7 +18,7 @@ import {
   readsLikeInstruction,
   stripStealthControls,
 } from './injection-guards.ts';
-import { metered } from './meter.ts';
+import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
 
 const UUID_LEAK_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const URL_RE = /\bhttps?:\/\/\S+/i;
@@ -153,8 +153,11 @@ export type VyCalendarScheduleResult =
   | { readonly kind: 'ok'; readonly proposals: VyCalendarScheduleChecked }
   | { readonly kind: 'none'; readonly code: 'EMPTY' | 'REFUSED' };
 
+const UNTRUSTED_FENCE_TAG_RE = /\[\/?UNTRUSTED_CALENDAR_DATA\]/gi;
+
 function fenceUntrusted(value: string, maxLen: number): string {
-  return escapePromptFences(plainLine(stripStealthControls(value), maxLen));
+  const cleaned = plainLine(stripStealthControls(value), maxLen).replace(UNTRUSTED_FENCE_TAG_RE, '(data)');
+  return escapePromptFences(cleaned);
 }
 
 function isSafeProposalText(text: string, maxLen: number): string | null {
@@ -340,15 +343,21 @@ export function checkVyCalendarSchedule(
 export function createVyCalendarScheduleGenerator(config: AiConfig): VyCalendarScheduleGenerator {
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async ({ system, prompt }) => {
-    const { output, usage } = await metered('vy.calendar_schedule', () =>
-      generateText({
-        model: chatModel(config),
-        output: Output.object({ schema: zVyCalendarScheduleOut }),
-        system,
-        prompt,
-        abortSignal: AbortSignal.timeout(timeoutMs),
-        ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
-      }),
+    const { output, usage } = await metered(
+      'vy.calendar_schedule',
+      () =>
+        generateText({
+          model: chatModel(config),
+          output: Output.object({ schema: zVyCalendarScheduleOut }),
+          system,
+          prompt,
+          abortSignal: AbortSignal.timeout(timeoutMs),
+          ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
+        }),
+      undefined,
+      undefined,
+      undefined,
+      { promptHash: hashPrompt({ system, prompt }), toolsetHash: EMPTY_TOOLSET_HASH },
     );
     return {
       output: output ?? null,

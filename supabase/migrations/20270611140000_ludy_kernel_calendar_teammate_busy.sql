@@ -5,9 +5,9 @@
 -- for up to 5 active non-disabled teammates in the caller's sealed ctx_org_id() over at most 42 days.
 -- Never returns event titles, join URLs, notes, external IDs, attendees, personal todo titles,
 -- or HR leave categories, reasons, medical notes, or BHXH fields.
--- migration-lint: cross-module optional guarded reads of ludy_meetings.calendar_agenda and ludy_hr.leave_request/payroll_employee under org_app_on (#13333).
 SET LOCAL lock_timeout = '2s';
 
+-- migration-lint: cross-module optional guarded reads of ludy_meetings.calendar_agenda and ludy_hr.leave_request/payroll_employee under org_app_on (#13333).
 CREATE OR REPLACE FUNCTION ludy_kernel.calendar_teammate_busy(
   p_user_ids uuid[],
   p_from timestamptz,
@@ -30,6 +30,10 @@ DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
   v_ids uuid[];
   v_valid_ids uuid[];
+  v_exclude_apps_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_apps', true)), '');
+  v_exclude_apps text[] := COALESCE(pg_catalog.string_to_array(v_exclude_apps_raw, ','), ARRAY[]::text[]);
+  v_exclude_event_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_event_id', true)), '');
+  v_exclude_event_id uuid := NULL;
 BEGIN
   IF v_org IS NULL
      OR v_user IS NULL
@@ -93,10 +97,16 @@ BEGIN
     RAISE EXCEPTION 'CALENDAR_TEAMMATE_NOT_MEMBER' USING ERRCODE = '42501';
   END IF;
 
-  -- 1. Active kernel calendar_event rows owned by requested teammates (plus accepted internal invites).
+  IF v_exclude_event_raw IS NOT NULL
+     AND v_exclude_event_raw ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_exclude_event_id := v_exclude_event_raw::uuid;
+  END IF;
+
+  -- 1. Active kernel calendar_event rows owned by requested teammates (plus accepted internal invites),
+  -- merged per (user_id, availability) and bounded per user so one heavy calendar cannot starve others.
   -- Never projects title, join_url, external_id, source_id, attendees, or personal todo text.
   RETURN QUERY
-  WITH kernel_blocks AS (
+  WITH kernel_raw AS (
     SELECT
       e.user_id,
       GREATEST(e.starts_at, p_from) AS starts_at,
@@ -106,8 +116,9 @@ BEGIN
     WHERE e.org_id = v_org
       AND e.user_id = ANY (v_valid_ids)
       AND e.status = 'active'
+      AND NOT (v_exclude_event_id IS NOT NULL AND e.user_id = v_user AND e.id = v_exclude_event_id)
       AND e.starts_at < p_to
-      AND e.starts_at > (p_from - interval '31 days')
+      AND e.starts_at >= (p_from - interval '31 days')
       AND e.ends_at > p_from
 
     UNION ALL
@@ -126,21 +137,63 @@ BEGIN
       AND a.rsvp_status = 'accepted'
       AND e.status = 'active'
       AND e.kind IN ('manual', 'time_off')
+      AND NOT (v_exclude_event_id IS NOT NULL AND a.user_id = v_user AND e.id = v_exclude_event_id)
       AND e.starts_at < p_to
-      AND e.starts_at > (p_from - interval '31 days')
+      AND e.starts_at >= (p_from - interval '31 days')
       AND e.ends_at > p_from
+  ),
+  kernel_ordered AS (
+    SELECT
+      kr.user_id,
+      kr.starts_at,
+      kr.ends_at,
+      kr.availability,
+      pg_catalog.max(kr.ends_at) OVER (
+        PARTITION BY kr.user_id, kr.availability
+        ORDER BY kr.starts_at, kr.ends_at
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ) AS prev_max_end
+    FROM kernel_raw kr
+    WHERE kr.ends_at > kr.starts_at
+  ),
+  kernel_grouped AS (
+    SELECT
+      ko.user_id,
+      ko.starts_at,
+      ko.ends_at,
+      ko.availability,
+      pg_catalog.sum(
+        CASE WHEN ko.prev_max_end IS NULL OR ko.starts_at > ko.prev_max_end THEN 1 ELSE 0 END
+      ) OVER (
+        PARTITION BY ko.user_id, ko.availability
+        ORDER BY ko.starts_at, ko.ends_at
+      ) AS grp
+    FROM kernel_ordered ko
+  ),
+  kernel_merged AS (
+    SELECT
+      kg.user_id,
+      pg_catalog.min(kg.starts_at) AS starts_at,
+      pg_catalog.max(kg.ends_at) AS ends_at,
+      kg.availability,
+      pg_catalog.row_number() OVER (
+        PARTITION BY kg.user_id
+        ORDER BY pg_catalog.min(kg.starts_at), pg_catalog.max(kg.ends_at), kg.availability
+      ) AS rn
+    FROM kernel_grouped kg
+    GROUP BY kg.user_id, kg.availability, kg.grp
   )
-  SELECT kb.user_id, kb.starts_at, kb.ends_at, kb.availability
-    FROM kernel_blocks kb
-   WHERE kb.ends_at > kb.starts_at
-   ORDER BY kb.user_id, kb.starts_at, kb.ends_at, kb.availability
-   LIMIT 2500;
+  SELECT km.user_id, km.starts_at, km.ends_at, km.availability
+    FROM kernel_merged km
+   WHERE km.rn <= 500
+   ORDER BY km.user_id, km.starts_at, km.ends_at, km.availability;
 
-  -- 2. Optional synced external meetings agenda rows (non-declined) when Meetings is active for the org.
+  -- 2. Optional synced external meetings agenda rows (non-declined) when Meetings is active and entitled.
   IF pg_catalog.to_regclass('ludy_meetings.calendar_agenda') IS NOT NULL
-     AND ludy_kernel.org_app_on(v_org, 'meetings') THEN
+     AND ludy_kernel.org_app_on(v_org, 'meetings')
+     AND NOT ('meetings' = ANY (v_exclude_apps)) THEN
     RETURN QUERY
-    WITH agenda_blocks AS (
+    WITH agenda_raw AS (
       SELECT
         a.user_id,
         GREATEST(
@@ -171,21 +224,62 @@ BEGIN
           (a.all_day = false AND a.starts_at < p_to AND a.ends_at > p_from)
           OR (a.all_day = true AND a.starts_at < (p_to + interval '1 day') AND a.ends_at > (p_from - interval '1 day'))
         )
+    ),
+    agenda_ordered AS (
+      SELECT
+        ar.user_id,
+        ar.starts_at,
+        ar.ends_at,
+        ar.availability,
+        pg_catalog.max(ar.ends_at) OVER (
+          PARTITION BY ar.user_id
+          ORDER BY ar.starts_at, ar.ends_at
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS prev_max_end
+      FROM agenda_raw ar
+      WHERE ar.ends_at > ar.starts_at
+    ),
+    agenda_grouped AS (
+      SELECT
+        ao.user_id,
+        ao.starts_at,
+        ao.ends_at,
+        ao.availability,
+        pg_catalog.sum(
+          CASE WHEN ao.prev_max_end IS NULL OR ao.starts_at > ao.prev_max_end THEN 1 ELSE 0 END
+        ) OVER (
+          PARTITION BY ao.user_id
+          ORDER BY ao.starts_at, ao.ends_at
+        ) AS grp
+      FROM agenda_ordered ao
+    ),
+    agenda_merged AS (
+      SELECT
+        ag.user_id,
+        pg_catalog.min(ag.starts_at) AS starts_at,
+        pg_catalog.max(ag.ends_at) AS ends_at,
+        'busy'::text AS availability,
+        pg_catalog.row_number() OVER (
+          PARTITION BY ag.user_id
+          ORDER BY pg_catalog.min(ag.starts_at), pg_catalog.max(ag.ends_at)
+        ) AS rn
+      FROM agenda_grouped ag
+      GROUP BY ag.user_id, ag.grp
     )
-    SELECT ab.user_id, ab.starts_at, ab.ends_at, ab.availability
-      FROM agenda_blocks ab
-     WHERE ab.ends_at > ab.starts_at
-     ORDER BY ab.user_id, ab.starts_at, ab.ends_at
-     LIMIT 2500;
+    SELECT am.user_id, am.starts_at, am.ends_at, am.availability
+      FROM agenda_merged am
+     WHERE am.rn <= 500
+     ORDER BY am.user_id, am.starts_at, am.ends_at;
   END IF;
 
-  -- 3. Optional approved HR leave requests mapped strictly to 'out_of_office' when HR is active for the org.
+  -- 3. Optional approved HR leave requests mapped strictly to 'out_of_office' when HR is active and entitled.
   -- Zero leave kind, reason, medical note, hospital discharge, or BHXH fields are ever projected.
   IF pg_catalog.to_regclass('ludy_hr.leave_request') IS NOT NULL
      AND pg_catalog.to_regclass('ludy_hr.payroll_employee') IS NOT NULL
-     AND ludy_kernel.org_app_on(v_org, 'hr') THEN
+     AND ludy_kernel.org_app_on(v_org, 'hr')
+     AND NOT ('hr' = ANY (v_exclude_apps)) THEN
     RETURN QUERY
-    WITH hr_blocks AS (
+    WITH hr_raw AS (
       SELECT
         pe.user_id,
         GREATEST((lr.start_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'), p_from) AS starts_at,
@@ -201,12 +295,52 @@ BEGIN
         AND lr.status = 'approved'
         AND (lr.start_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') < p_to
         AND (((lr.end_on + 1)::timestamp) AT TIME ZONE 'Asia/Ho_Chi_Minh') > p_from
+    ),
+    hr_ordered AS (
+      SELECT
+        hr.user_id,
+        hr.starts_at,
+        hr.ends_at,
+        hr.availability,
+        pg_catalog.max(hr.ends_at) OVER (
+          PARTITION BY hr.user_id
+          ORDER BY hr.starts_at, hr.ends_at
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS prev_max_end
+      FROM hr_raw hr
+      WHERE hr.ends_at > hr.starts_at
+    ),
+    hr_grouped AS (
+      SELECT
+        ho.user_id,
+        ho.starts_at,
+        ho.ends_at,
+        ho.availability,
+        pg_catalog.sum(
+          CASE WHEN ho.prev_max_end IS NULL OR ho.starts_at > ho.prev_max_end THEN 1 ELSE 0 END
+        ) OVER (
+          PARTITION BY ho.user_id
+          ORDER BY ho.starts_at, ho.ends_at
+        ) AS grp
+      FROM hr_ordered ho
+    ),
+    hr_merged AS (
+      SELECT
+        hg.user_id,
+        pg_catalog.min(hg.starts_at) AS starts_at,
+        pg_catalog.max(hg.ends_at) AS ends_at,
+        'out_of_office'::text AS availability,
+        pg_catalog.row_number() OVER (
+          PARTITION BY hg.user_id
+          ORDER BY pg_catalog.min(hg.starts_at), pg_catalog.max(hg.ends_at)
+        ) AS rn
+      FROM hr_grouped hg
+      GROUP BY hg.user_id, hg.grp
     )
-    SELECT hb.user_id, hb.starts_at, hb.ends_at, hb.availability
-      FROM hr_blocks hb
-     WHERE hb.ends_at > hb.starts_at
-     ORDER BY hb.user_id, hb.starts_at, hb.ends_at
-     LIMIT 1000;
+    SELECT hm.user_id, hm.starts_at, hm.ends_at, hm.availability
+      FROM hr_merged hm
+     WHERE hm.rn <= 200
+     ORDER BY hm.user_id, hm.starts_at, hm.ends_at;
   END IF;
 END;
 $$;

@@ -807,14 +807,23 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
   });
 
   it('finds shared open slots deterministically with AI off, respects working hours/holidays/OOO, and supports metered Vy proposals (#13333)', async () => {
-    // Pick a deterministic Monday-Wednesday window well into the future so minNoticeMin never trims slots.
+    // Pick a dynamic future Monday-Sunday week (>= 14 days from now) so minNoticeMin never trims slots and the test never rots.
     const tz = 'Asia/Ho_Chi_Minh';
-    const monYmd = '2027-07-05'; // Monday
-    const tueYmd = '2027-07-06'; // Tuesday (will be marked extra_holiday)
-    const wedYmd = '2027-07-07'; // Wednesday (Lan will be approved OOO)
-    const satYmd = '2027-07-10'; // Saturday (will be marked compensatory_workday)
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const formatUtcYmd = (d: Date) => `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+    const anchor = new Date(Date.now() + 14 * DAY_MS);
+    anchor.setUTCHours(12, 0, 0, 0);
+    const daysToMonday = (8 - anchor.getUTCDay()) % 7 || 7;
+    const monDate = new Date(anchor.getTime() + daysToMonday * DAY_MS);
+    const addDaysYmd = (base: Date, offset: number) => formatUtcYmd(new Date(base.getTime() + offset * DAY_MS));
+    const monYmd = addDaysYmd(monDate, 0); // Monday
+    const tueYmd = addDaysYmd(monDate, 1); // Tuesday (marked holiday override)
+    const wedYmd = addDaysYmd(monDate, 2); // Wednesday (Lan approved OOO)
+    const satYmd = addDaysYmd(monDate, 5); // Saturday (marked compensatory_workday)
+    const sunYmd = addDaysYmd(monDate, 6); // Sunday (end exclusive)
+    const wedMonth = wedYmd.slice(0, 7);
     const fromIso = new Date(zonedInstant(tz, monYmd, 0)).toISOString();
-    const toIso = new Date(zonedInstant(tz, '2027-07-11', 0)).toISOString();
+    const toIso = new Date(zonedInstant(tz, sunYmd, 0)).toISOString();
 
     // 1. Without teammateUserIds, unifiedRange omits teammates (zero extra teammate busy queries).
     const baseRange = await query('owner', {
@@ -878,11 +887,11 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       { actor: asUser('lan'), orgId: orgA },
     );
 
-    // 4. Add HR holiday overrides: Tuesday extra_holiday, Saturday compensatory_workday, and Lan approved leave on Wednesday.
+    // 4. Add HR holiday overrides: Tuesday holiday, Saturday compensatory_workday, and Lan approved leave on Wednesday.
     await sqlAdmin(
-      `INSERT INTO ludy_hr.org_holiday_override (org_id, id, legal_entity_id, on_date, kind, name, created_by)
+      `INSERT INTO ludy_hr.org_holiday_override (org_id, id, legal_entity_id, override_date, kind, label, created_by)
        VALUES
-         ($1, $2, $3, $4, 'extra_holiday', 'Company Off Day', $6),
+         ($1, $2, $3, $4, 'holiday', 'Company Off Day', $6),
          ($1, $5, $3, $7, 'compensatory_workday', 'Saturday Make-up Day', $6)`,
       [orgA, randomUUID(), orgALegalEntityId, tueYmd, randomUUID(), users.owner, satYmd],
     );
@@ -900,8 +909,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason, created_by)
-       VALUES ($1, $2, $3, $4, $5, '2027-07', $6, $6, 'annual', '1.0', 'approved', 'Family trip', $7)`,
-      [orgA, randomUUID(), orgALegalEntityId, lanEmpId, deptId, wedYmd, users.lan],
+       VALUES ($1, $2, $3, $4, $5, $8, $6, $6, 'annual_leave', '1.0', 'approved', 'Family trip', $7)`,
+      [orgA, randomUUID(), orgALegalEntityId, lanEmpId, deptId, wedYmd, users.lan, wedMonth],
     );
 
     // 5. Run deterministic kernel.calendar.find_open_slots (zero AI involved).
@@ -1022,7 +1031,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     );
     expect(stoppedProposal.ai).toBe('off');
     expect(readerCalls).toBe(0);
-    await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1`, [ksId]);
+    await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1`, [ksId, users.owner]);
 
     // 8. proposeCalendarSchedule returns grounded, approval-gated proposals when reader is active.
     const usedProposal = await proposeCalendarSchedule(

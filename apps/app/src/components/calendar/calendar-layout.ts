@@ -768,7 +768,8 @@ export function hasOverlappingTimedItems(items: readonly CalendarGridItem[]): bo
     if (item.allDay || item.rsvpStatus === 'declined') continue;
     if (
       item.source !== 'calendar_event' &&
-      item.source !== 'meeting_agenda' &&
+      item.source !== 'external_agenda' &&
+      item.source !== 'meeting' &&
       item.source !== 'crm_booking' &&
       item.source !== 'external_busy'
     ) {

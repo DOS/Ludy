@@ -137,14 +137,22 @@ export async function proposeCalendarSchedule(
       ),
     ]);
 
-    // Compute deterministic alternate slots for up to 2 editable conflicts so Vy never invents times.
-    const editableConflicts = openSlots.conflicts.filter((c) => c.editable).slice(0, 2);
+    const nowMs = now.getTime();
+    // Compute deterministic alternate slots for up to 2 upcoming/ongoing editable conflicts whose
+    // original duration fits find_open_slots (15..480 min) so Vy never reschedules past events or alters duration.
+    const editableConflicts = openSlots.conflicts
+      .filter((c) => {
+        if (!c.editable) return false;
+        const startMs = Date.parse(c.startsAt);
+        const endMs = Date.parse(c.endsAt);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= nowMs) return false;
+        const durMin = Math.round((endMs - startMs) / 60_000);
+        return durMin >= 15 && durMin <= 480;
+      })
+      .slice(0, 2);
     const conflictFacts: VyCalendarScheduleConflictFact[] = [];
     for (const conflict of editableConflicts) {
-      const durMin = Math.max(
-        15,
-        Math.min(480, Math.round((Date.parse(conflict.endsAt) - Date.parse(conflict.startsAt)) / 60_000)),
-      );
+      const durMin = Math.round((Date.parse(conflict.endsAt) - Date.parse(conflict.startsAt)) / 60_000);
       const altRes = await runtime.query<CalendarFindOpenSlotsResult>(
         'kernel.calendar.find_open_slots',
         {
@@ -181,13 +189,13 @@ export async function proposeCalendarSchedule(
     }
 
     // Collect up to 3 upcoming timed meetings within the next 48 hours for pre-meeting briefs.
-    const nowMs = now.getTime();
     const horizonMs = nowMs + 48 * 3_600_000;
+    const isMeetingSource = (src: string): boolean => src === 'external_agenda' || src === 'meeting';
     const upcomingCandidates = unified.items
       .filter(
         (item) =>
           !item.allDay &&
-          (item.source === 'meeting_agenda' || item.source === 'crm_booking' || item.source === 'calendar_event') &&
+          (isMeetingSource(item.source) || item.source === 'crm_booking' || item.source === 'calendar_event') &&
           Date.parse(item.endsAt) > nowMs &&
           Date.parse(item.startsAt) <= horizonMs,
       )
@@ -196,7 +204,7 @@ export async function proposeCalendarSchedule(
 
     // Optional prep enrichment via existing meetings.agenda.prep and crm.booking.meeting_brief_source.
     const agendaPrepById = new Map<string, string[]>();
-    if (upcomingCandidates.some((c) => c.source === 'meeting_agenda') && unified.layerMeta.meetings.available) {
+    if (upcomingCandidates.some((c) => isMeetingSource(c.source)) && unified.layerMeta.meetings.available) {
       try {
         const prep = await runtime.query<AgendaPrep>('meetings.agenda.prep', {}, ctx);
         if (prep.enabled) {
@@ -225,9 +233,9 @@ export async function proposeCalendarSchedule(
             ctx,
           );
           notes.push(`Deal: ${briefSrc.deal.title} (${briefSrc.deal.stage})`);
-          if (briefSrc.deal.partyName) notes.push(`Customer: ${briefSrc.deal.partyName}`);
+          if (briefSrc.deal.contactName) notes.push(`Customer: ${briefSrc.deal.contactName}`);
           for (const ns of briefSrc.nextSteps.slice(0, 2)) {
-            notes.push(`Next step: ${ns.title}`);
+            notes.push(`Next step: ${ns.reason} (${ns.sinceOn})`);
           }
         } catch (err: unknown) {
           if (!isOptionalUnavailable(err)) throw err;
@@ -238,12 +246,11 @@ export async function proposeCalendarSchedule(
         title: item.title,
         startsAt: item.startsAt,
         endsAt: item.endsAt,
-        source:
-          item.source === 'meeting_agenda'
-            ? 'meeting_agenda'
-            : item.source === 'crm_booking'
-              ? 'crm_booking'
-              : 'calendar_event',
+        source: isMeetingSource(item.source)
+          ? 'meeting_agenda'
+          : item.source === 'crm_booking'
+            ? 'crm_booking'
+            : 'calendar_event',
         href: item.href,
         contextNotes: notes.slice(0, 4),
       });
@@ -288,6 +295,7 @@ export async function proposeCalendarSchedule(
     }
 
     if (result.kind === 'none') {
+      if (result.code === 'EMPTY') ticket.refund?.();
       return emptyResult(result.code === 'EMPTY' ? 'used' : 'failed');
     }
 
@@ -301,7 +309,10 @@ export async function proposeCalendarSchedule(
     });
   } catch (error: unknown) {
     if (error instanceof AiMeterMissingError) throw error;
-    if (error instanceof CalendarVyScheduleStoppedError) return emptyResult('off');
+    if (error instanceof CalendarVyScheduleStoppedError) {
+      ticket.refund?.();
+      return emptyResult('off');
+    }
     if (error instanceof AiBudgetExhaustedError) {
       ticket.refund?.();
       return emptyResult('budget');

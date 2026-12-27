@@ -712,8 +712,8 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
 
     // 5. Disabled teammate is rejected with 422 CALENDAR_TEAMMATE_NOT_MEMBER.
     await sqlAdmin(
-      `UPDATE ludy_kernel.tenant_member SET disabled_at = now() WHERE org_id = $1 AND user_id = $2`,
-      [orgA, users.unlinked],
+      `UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`,
+      [users.unlinked],
     );
     try {
       await expect(
@@ -727,8 +727,8 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
       ).rejects.toMatchObject({ code: 'CALENDAR_TEAMMATE_NOT_MEMBER', status: 422 });
     } finally {
       await sqlAdmin(
-        `UPDATE ludy_kernel.tenant_member SET disabled_at = NULL WHERE org_id = $1 AND user_id = $2`,
-        [orgA, users.unlinked],
+        `UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`,
+        [users.unlinked],
       );
     }
 

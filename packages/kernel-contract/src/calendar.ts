@@ -486,11 +486,12 @@ export function freeSlots(q: SlotQuery): Interval[] {
   let date = zonedDate(hours.timeZone, earliest - DAY_MS);
   const lastDate = zonedDate(hours.timeZone, latestStart + DAY_MS);
   for (let guard = 0; date <= lastDate && guard < CALENDAR_RANGE_MAX_DAYS + 3; guard++, date = nextDate(date)) {
-    const isHoliday = q.skipVietnamHolidays
-      ? q.holidayOverrides && q.holidayOverrides.length > 0
-        ? isEffectiveHoliday(date, q.holidayOverrides)
-        : isVietnamHoliday(date)
-      : false;
+    const isHoliday =
+      q.holidayOverrides && q.holidayOverrides.length > 0
+        ? isEffectiveHoliday(date, q.holidayOverrides, q.skipVietnamHolidays)
+        : q.skipVietnamHolidays
+          ? isVietnamHoliday(date)
+          : false;
     if (isHoliday) continue;
     // A day whose limit is reached offers nothing; below it, every free slot is offered.
     if (rules.dailyLimit !== null && (q.bookedPerDay?.get(date) ?? 0) >= rules.dailyLimit) continue;

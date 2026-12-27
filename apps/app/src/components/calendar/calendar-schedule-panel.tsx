@@ -2,7 +2,7 @@
 // Shared open-slot finder, inline conflict warnings, and inline Vy scheduling proposals for Unified Calendar Slice 3 (#13333).
 // Works 100% deterministically with AI off; when AI is enabled, renders metered Vy proposals inside ProposalSurface
 // with 1-click human confirmation (opening the event modal) or dismissal. Zero chatbot triggers or chat drawers.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
@@ -98,6 +98,12 @@ export function CalendarSchedulePanel({
   const coworkerNames = useCoworkerNames();
   const vyName = coworkerNames.gm;
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const attendeeIds = selectedTeammates.map((m) => m.userId);
+  const dismissalScopeKey = `${openSlotsResult?.from ?? ''}|${openSlotsResult?.to ?? ''}|${durationMin}|${attendeeIds.join(',')}`;
+
+  useEffect(() => {
+    setDismissedIds(new Set());
+  }, [dismissalScopeKey]);
 
   const dismissProposal = (id: string) => {
     setDismissedIds((prev) => {
@@ -107,7 +113,6 @@ export function CalendarSchedulePanel({
     });
   };
 
-  const attendeeIds = selectedTeammates.map((m) => m.userId);
   const conflicts = openSlotsResult?.conflicts ?? [];
   const slots = openSlotsResult?.slots ?? [];
 
@@ -245,7 +250,13 @@ export function CalendarSchedulePanel({
       {openSlotsError ? (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs">
           <span className="text-destructive">{t('scheduler.loadError')}</span>
-          <Button type="button" variant="outline" size="sm" onClick={onRetryOpenSlots}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={onRetryOpenSlots}
+          >
             {t('retry')}
           </Button>
         </div>
