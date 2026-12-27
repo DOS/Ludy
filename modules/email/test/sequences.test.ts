@@ -7,10 +7,19 @@ import {
   EMAIL_SEQUENCE_MAX_STEPS,
   EMAIL_SEQUENCE_TRIGGER_KINDS,
   normalizeEmailSequenceTriggerConfig,
+  vietnamDayBounds,
+  vietnamToday,
   zEmailSequenceCreateCall,
   zEmailSequenceDecideCall,
   zEmailSequenceStepInput,
 } from '@ludy/kernel-contract';
+import {
+  DEFER_CAP_JITTER_MIN_MS,
+  DEFER_CAP_JITTER_SPAN_MS,
+  DEFER_GUARD_PAUSED_MS,
+  capDeferBaseWakeAt,
+  computeCapDeferWakeAt,
+} from '../src/cap-defer.ts';
 import { computeSequenceContentHash, computeSequenceStepContentHash } from '../src/sequences.ts';
 
 describe('Email drip sequence hashing and contracts (#8770)', () => {
@@ -213,5 +222,31 @@ describe('Email drip sequence hashing and contracts (#8770)', () => {
     });
     expect(tagVipHash).not.toBe(legacyHash);
     expect(tagVipHash).not.toBe(tagTrialHash);
+  });
+
+  it('computes guard-pause and next-Vietnam-day cap deferrals with deterministic 1..10 min jitter (#13305)', () => {
+    const now = new Date('2026-12-27T05:30:00.000Z'); // 12:30 Asia/Ho_Chi_Minh
+    const enrollmentId = '01950000-0000-7000-8000-000000000001';
+    const expectedVnNextDay = vietnamDayBounds(vietnamToday(now)).end;
+
+    expect(capDeferBaseWakeAt(now, 'guard_paused').getTime()).toBe(now.getTime() + DEFER_GUARD_PAUSED_MS);
+    expect(capDeferBaseWakeAt(now, 'daily_cap').getTime()).toBe(expectedVnNextDay.getTime());
+    expect(capDeferBaseWakeAt(now, 'monthly_cap').getTime()).toBe(expectedVnNextDay.getTime());
+
+    const guardWakeA = computeCapDeferWakeAt(now, 'guard_paused', enrollmentId);
+    const guardWakeB = computeCapDeferWakeAt(now, 'guard_paused', enrollmentId);
+    expect(guardWakeA.getTime()).toBe(guardWakeB.getTime());
+    expect(guardWakeA.getTime()).toBeGreaterThanOrEqual(now.getTime() + DEFER_GUARD_PAUSED_MS + DEFER_CAP_JITTER_MIN_MS);
+    expect(guardWakeA.getTime()).toBeLessThanOrEqual(
+      now.getTime() + DEFER_GUARD_PAUSED_MS + DEFER_CAP_JITTER_MIN_MS + DEFER_CAP_JITTER_SPAN_MS,
+    );
+
+    const dailyWake = computeCapDeferWakeAt(now, 'daily_cap', enrollmentId);
+    const monthlyWake = computeCapDeferWakeAt(now, 'monthly_cap', enrollmentId);
+    expect(dailyWake.getTime()).toBe(monthlyWake.getTime());
+    expect(dailyWake.getTime()).toBeGreaterThanOrEqual(expectedVnNextDay.getTime() + DEFER_CAP_JITTER_MIN_MS);
+    expect(dailyWake.getTime()).toBeLessThanOrEqual(
+      expectedVnNextDay.getTime() + DEFER_CAP_JITTER_MIN_MS + DEFER_CAP_JITTER_SPAN_MS,
+    );
   });
 });

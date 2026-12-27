@@ -2830,6 +2830,12 @@ export const emailGuardResume = defineCommand({
       'guard_resume_reason',
       'updated_at',
     ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'status',
+      'next_send_at',
+      'stopped_at',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<EmailMarketingStatus> => {
     if (!isHumanUser(ctx)) {
@@ -2854,9 +2860,77 @@ export const emailGuardResume = defineCommand({
       .returning([...SETTING_COLS])
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
+    // Bounded recovery for any legacy or rolling-deploy guard-paused sequence enrollments
+    // (last 14 days, no active or newer enrollment, active approved sequence with remaining
+    // steps, contact still non-erased and subscribed). Spread over 1..60 min so dispatch
+    // re-runs full live consent, suppression, reply, and cap checks (#13305).
+    const { rows: recoveredRows } = await sql<{ id: string }>`
+      WITH candidates AS (
+        SELECT DISTINCT ON (e.sequence_id, e.contact_point_id)
+          e.id
+        FROM ludy_email.sequence_enrollment e
+        JOIN ludy_email.sequence s
+          ON s.org_id = e.org_id
+         AND s.id = e.sequence_id
+        JOIN ludy_kernel.contact_point cp
+          ON cp.org_id = e.org_id
+         AND cp.id = e.contact_point_id
+         AND cp.erased_at IS NULL
+        JOIN ludy_email.subscription sub
+          ON sub.org_id = e.org_id
+         AND sub.contact_point_id = e.contact_point_id
+         AND sub.topic_id = s.topic_id
+         AND sub.status = 'subscribed'
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.status = 'paused'
+          AND COALESCE(e.stopped_at, e.updated_at) >= ${ctx.now}::timestamptz - interval '14 days'
+          AND s.status = 'active'
+          AND s.approved_content_hash IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+              FROM ludy_email.sequence_step st
+             WHERE st.org_id = e.org_id
+               AND st.sequence_id = e.sequence_id
+               AND st.step_order > e.current_step
+          )
+          AND NOT EXISTS (
+            SELECT 1
+              FROM ludy_email.sequence_enrollment other_e
+             WHERE other_e.org_id = e.org_id
+               AND other_e.sequence_id = e.sequence_id
+               AND other_e.contact_point_id = e.contact_point_id
+               AND other_e.id <> e.id
+               AND (
+                 other_e.status = 'active'
+                 OR other_e.enrolled_at > e.enrolled_at
+                 OR (other_e.enrolled_at = e.enrolled_at AND other_e.id > e.id)
+               )
+          )
+        ORDER BY
+          e.sequence_id,
+          e.contact_point_id,
+          e.enrolled_at DESC,
+          e.id DESC
+      )
+      UPDATE ludy_email.sequence_enrollment AS e
+         SET status = 'active',
+             stopped_at = NULL,
+             next_send_at = ${ctx.now}::timestamptz
+               + interval '1 minute'
+               + (pg_catalog.abs(pg_catalog.hashtextextended(e.id::text, 0) % 3541)::int * interval '1 second'),
+             updated_at = ${ctx.now}::timestamptz
+        FROM candidates c
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.id = c.id
+      RETURNING e.id`.execute(ctx.trx);
+
     const setting = settingView(updated);
     const { metrics } = await computeGuardMetrics(ctx, setting, ctx.now);
-    ctx.audit({ resumedBy: ctx.actor.userId, resumed: true });
+    ctx.audit({
+      resumedBy: ctx.actor.userId,
+      resumed: true,
+      recoveredPausedSequenceEnrollments: recoveredRows.length,
+    });
     return { setting, metrics };
   },
 });

@@ -58,6 +58,12 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import {
+  BULK_CAP_DEFER_LIMIT,
+  capDeferBaseWakeAt,
+  computeCapDeferWakeAt,
+  type EmailOrgCapDeferReason,
+} from './cap-defer.ts';
+import {
   enforceMarketingGuardInTx,
   getContextEmailQuota,
   progressWarmupIfDueInTx,
@@ -97,7 +103,7 @@ const STOPPED_ENROLLMENT_STATUSES: readonly EmailSequenceEnrollmentStatus[] = [
   'stopped_manual',
 ];
 const DEFER_DOMAIN_MS = 15 * 60_000;
-const DEFER_CAP_MS = 60 * 60_000;
+const DEFER_FREQ_CAP_MS = 60 * 60_000;
 
 function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy' | 'memberBriefing'>>(
   ctx: T,
@@ -1351,6 +1357,9 @@ export const emailSequenceStopEnrollment = defineCommand({
 // ---------------------------------------------------------------------------
 // System commands & queries for worker tick and mail rendering
 // ---------------------------------------------------------------------------
+export type EmailSequenceOrgCapDeferReason = EmailOrgCapDeferReason;
+export type EmailSequenceDeferReason = 'domain_unverified' | 'freq_cap_24h' | EmailSequenceOrgCapDeferReason;
+
 export interface EmailSequenceDispatchResult {
   action:
     | 'noop'
@@ -1358,11 +1367,13 @@ export interface EmailSequenceDispatchResult {
     | 'stopped_unsubscribed'
     | 'stopped_suppressed'
     | 'stopped_replied'
-    | 'paused_guard'
     | 'deferred'
     | 'completed'
     | 'sent';
   reason?: string;
+  deferReason?: EmailSequenceDeferReason;
+  deferUntil?: string;
+  deferredEnrollmentIds?: string[];
   mailMessageId?: string;
   stepOrder?: number;
   completed?: boolean;
@@ -1405,6 +1416,8 @@ export const emailSequenceDispatchEnrollment = defineCommand({
   name: 'email.sequence.dispatch_enrollment',
   input: z.strictObject({
     enrollmentId: zId,
+    orgEmailDeferReason: z.enum(['guard_paused', 'daily_cap', 'monthly_cap']).optional(),
+    orgEmailDeferUntil: z.string().datetime().optional(),
   }),
   risk: 'R2',
   sideEffect: 'external',
@@ -1629,52 +1642,155 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       return { action: 'completed' };
     }
 
+    const bulkDeferOrgSequenceEnrollments = async (
+      reason: EmailSequenceOrgCapDeferReason,
+      excludeEnrollmentId: string,
+    ): Promise<string[]> => {
+      const { rows: siblings } = await sql<{ id: string }>`
+        SELECT e.id
+          FROM ludy_email.sequence_enrollment e
+          JOIN ludy_email.sequence s
+            ON s.org_id = e.org_id AND s.id = e.sequence_id
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND e.id <> ${excludeEnrollmentId}::uuid
+           AND e.status = 'active'
+           AND e.next_send_at IS NOT NULL
+           AND e.next_send_at <= ${ctx.now}
+           AND s.status = 'active'
+           AND s.approved_content_hash IS NOT NULL
+         ORDER BY e.next_send_at ASC, e.id ASC
+         LIMIT ${BULK_CAP_DEFER_LIMIT}
+         FOR UPDATE OF e SKIP LOCKED`.execute(ctx.trx);
+
+      if (siblings.length === 0) return [];
+
+      const ids: string[] = [];
+      const wakeAtIsos: string[] = [];
+      for (const sibling of siblings) {
+        ids.push(sibling.id);
+        wakeAtIsos.push(computeCapDeferWakeAt(ctx.now, reason, sibling.id).toISOString());
+      }
+
+      // Multi-arg UNNEST must remain unqualified in PostgreSQL FROM clauses.
+      await sql`
+        UPDATE ludy_email.sequence_enrollment AS e
+           SET next_send_at = v.wake_at,
+               updated_at = ${ctx.now}
+          FROM unnest(${ids}::uuid[], ${wakeAtIsos}::timestamptz[]) AS v(id, wake_at)
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND e.id = v.id`.execute(ctx.trx);
+
+      return ids;
+    };
+
     // 4. Verified domain check.
     const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
     if (!from.ok) {
+      const wakeAt = new Date(ctx.now.getTime() + DEFER_DOMAIN_MS);
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
-        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_DOMAIN_MS), updated_at: ctx.now })
+        .set({ next_send_at: wakeAt, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', enrollment.id)
         .execute();
       ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'domain_unverified' });
-      return { action: 'deferred', reason: 'domain_unverified' };
+      return {
+        action: 'deferred',
+        reason: 'domain_unverified',
+        deferReason: 'domain_unverified',
+        deferUntil: wakeAt.toISOString(),
+      };
     }
 
-    // 5. Org marketing guard (complaint/bounce pause), shared warm-up progression, & daily cap.
-    const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
-    if (guard.paused) {
-      await stopWith('paused');
-      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'paused_guard' });
-      return { action: 'paused_guard' };
-    }
-    const warmup = await progressWarmupIfDueInTx(ctx, ctx.now);
-    if (guard.status.metrics.sentToday >= warmup.effectiveDailyCap) {
+    // Fast-path when the same worker sweep tick already observed an org-wide cap or guard pause
+    // and the deferral window has not yet rolled over (avoids re-locking marketing_setting and
+    // re-running computeGuardMetrics on remaining claimed rows for this org).
+    if (
+      input.orgEmailDeferReason &&
+      input.orgEmailDeferUntil &&
+      Date.parse(input.orgEmailDeferUntil) > ctx.now.getTime()
+    ) {
+      const deferReason = input.orgEmailDeferReason;
+      const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+      const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
-        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .set({ next_send_at: wakeAt, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', enrollment.id)
         .execute();
-      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'daily_cap' });
-      return { action: 'deferred', reason: 'daily_cap' };
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: deferReason, fastPath: true });
+      return {
+        action: 'deferred',
+        reason: deferReason,
+        deferReason,
+        deferUntil: baseWakeAt.toISOString(),
+      };
     }
+
+    // 5. Org marketing guard (complaint/bounce pause), shared warm-up progression, & daily/monthly caps.
+    const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
+    if (guard.paused) {
+      const deferReason: EmailSequenceOrgCapDeferReason = 'guard_paused';
+      const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+      const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({ next_send_at: wakeAt, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      const deferredEnrollmentIds = await bulkDeferOrgSequenceEnrollments(deferReason, enrollment.id);
+      ctx.audit({
+        enrollmentId: enrollment.id,
+        sequenceId: sequence.id,
+        outcome: 'deferred',
+        deferCode: deferReason,
+        bulkDeferredCount: deferredEnrollmentIds.length,
+      });
+      return {
+        action: 'deferred',
+        reason: deferReason,
+        deferReason,
+        deferUntil: baseWakeAt.toISOString(),
+        deferredEnrollmentIds,
+      };
+    }
+    const warmup = await progressWarmupIfDueInTx(ctx, ctx.now);
     const commercialSeqQuota = getContextEmailQuota(ctx);
     const commercialSeqOver =
       commercialSeqQuota && commercialSeqQuota.hard !== null
         ? (await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true })) >=
           commercialSeqQuota.hard
         : false;
-    if (commercialSeqOver || guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap) {
+    const monthlyOver =
+      commercialSeqOver || guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap;
+    const dailyOver = guard.status.metrics.sentToday >= warmup.effectiveDailyCap;
+    if (monthlyOver || dailyOver) {
+      const deferReason: EmailSequenceOrgCapDeferReason = monthlyOver ? 'monthly_cap' : 'daily_cap';
+      const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+      const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
-        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .set({ next_send_at: wakeAt, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', enrollment.id)
         .execute();
-      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'monthly_cap' });
-      return { action: 'deferred', reason: 'monthly_cap' };
+      const deferredEnrollmentIds = await bulkDeferOrgSequenceEnrollments(deferReason, enrollment.id);
+      ctx.audit({
+        enrollmentId: enrollment.id,
+        sequenceId: sequence.id,
+        outcome: 'deferred',
+        deferCode: deferReason,
+        bulkDeferredCount: deferredEnrollmentIds.length,
+      });
+      return {
+        action: 'deferred',
+        reason: deferReason,
+        deferReason,
+        deferUntil: baseWakeAt.toISOString(),
+        deferredEnrollmentIds,
+      };
     }
 
     // 6. 3-in-24h marketing frequency cap per address.
@@ -1693,14 +1809,20 @@ export const emailSequenceDispatchEnrollment = defineCommand({
            )
          )`.execute(ctx.trx);
     if (Number(freqRows[0]?.cnt ?? '0') >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
+      const wakeAt = new Date(ctx.now.getTime() + DEFER_FREQ_CAP_MS);
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
-        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .set({ next_send_at: wakeAt, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', enrollment.id)
         .execute();
       ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'freq_cap_24h' });
-      return { action: 'deferred', reason: 'freq_cap_24h' };
+      return {
+        action: 'deferred',
+        reason: 'freq_cap_24h',
+        deferReason: 'freq_cap_24h',
+        deferUntil: wakeAt.toISOString(),
+      };
     }
 
     const normalizedSubject = normalizeCampaignSubject(nextStep.subject, guard.status.setting.qcLabelEnabled);
