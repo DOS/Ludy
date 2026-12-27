@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The minutes templates an organization writes (#3578, part 3; workbench #9838; hardening #11642): the settings card of an owner or admin. A template is a name and 1 to 8 sections, each a title and a hint for Vy; the keys
+// The minutes templates an organization writes (#3578, part 3; workbench #9838; hardening #10070, #11642, #11007): the settings card of an owner or admin. A template is a name and 1 to 8 sections, each a title and a hint for Vy; the keys
 // are code's, made by the kernel. Archive only: an archived template is listed read only and a meeting that used it keeps its own copy. The card says in one line that a template is
 // layout, not a place for names or personal details, because every member reads the active ones and Vy reads the hints.
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -250,9 +250,13 @@ function TemplateForm({
     };
   }, []);
 
-  const change = (i: number, patch: Partial<DraftSection>) =>
+  const locked = pending || blocked;
+  const change = (i: number, patch: Partial<DraftSection>) => {
+    if (locked) return;
     setSections((all) => all.map((s, at) => (at === i ? { ...s, ...patch } : s)));
+  };
   const move = (i: number, by: -1 | 1) => {
+    if (locked) return;
     const j = i + by;
     if (j < 0 || j >= sections.length) return;
     const last = sections.length - 1;
@@ -266,7 +270,7 @@ function TemplateForm({
     focusLater(`${idPrefix}-${by === -1 ? (j === 0 ? 'down' : 'up') : j === last ? 'up' : 'down'}-${j}`);
   };
   const remove = (i: number) => {
-    if (sections.length <= 1) return;
+    if (locked || sections.length <= 1) return;
     const targetIndex = Math.min(i, sections.length - 2);
     setSections((all) => (all.length <= 1 ? all : all.filter((_, at) => at !== i)));
     // The row that takes its place (or the one before, when it was the last).
@@ -308,7 +312,7 @@ function TemplateForm({
       onSubmit={(e) => {
         e.preventDefault();
         if (composingRef.current || isImeComposing(e as unknown as ImeKeyboardEventLike)) return;
-        if (!ready || pending || blocked || submittingRef.current) return;
+        if (!ready || locked || submittingRef.current) return;
         const normalizedSections: SubmittedSection[] = sections.map((s) => {
           const title = cleanTemplateText(s.title);
           const hint = cleanTemplateText(s.hint);
@@ -344,9 +348,12 @@ function TemplateForm({
           className="max-md:min-h-11"
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
+          disabled={locked}
           aria-invalid={nameLength > TEMPLATE_NAME_MAX || undefined}
           aria-describedby={`${idPrefix}-name-count`}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => {
+            if (!locked) setName(e.target.value);
+          }}
         />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,7 +387,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={i === 0}
+                    disabled={locked || i === 0}
                     aria-label={t('moveUp', { n: String(i + 1) })}
                     onClick={() => move(i, -1)}
                   >
@@ -392,7 +399,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={i === sections.length - 1}
+                    disabled={locked || i === sections.length - 1}
                     aria-label={t('moveDown', { n: String(i + 1) })}
                     onClick={() => move(i, 1)}
                   >
@@ -403,7 +410,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={sections.length === 1}
+                    disabled={locked || sections.length === 1}
                     aria-label={t('removeSectionN', { n: String(i + 1) })}
                     onClick={() => remove(i)}
                   >
@@ -416,6 +423,7 @@ function TemplateForm({
                 className="max-md:min-h-11"
                 value={s.title}
                 maxLength={SECTION_TITLE_MAX}
+                disabled={locked}
                 aria-invalid={isDuplicateTitle || titleLength > SECTION_TITLE_MAX || undefined}
                 aria-describedby={isDuplicateTitle ? `${idPrefix}-dup-${i} ${idPrefix}-title-count-${i}` : `${idPrefix}-title-count-${i}`}
                 onChange={(e) => change(i, { title: e.target.value })}
@@ -437,6 +445,7 @@ function TemplateForm({
                 id={`${idPrefix}-hint-${i}`}
                 value={s.hint}
                 maxLength={SECTION_HINT_MAX}
+                disabled={locked}
                 aria-invalid={hintLength > SECTION_HINT_MAX || undefined}
                 aria-describedby={`${idPrefix}-hint-count-${i}`}
                 rows={2}
@@ -453,9 +462,9 @@ function TemplateForm({
           size="sm"
           variant="outline"
           className="max-md:min-h-11 max-md:min-w-11"
-          disabled={sections.length >= SECTIONS_MAX}
+          disabled={locked || sections.length >= SECTIONS_MAX}
           onClick={() => {
-            if (sections.length >= SECTIONS_MAX) return;
+            if (locked || sections.length >= SECTIONS_MAX) return;
             const nextIndex = sections.length;
             const nextSection = draftSection({ title: '', hint: '' });
             setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, nextSection]));
@@ -464,11 +473,20 @@ function TemplateForm({
         >
           {t('addSection')}
         </Button>
-        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready || pending || blocked}>
+        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready || locked}>
           {submitLabel}
         </Button>
         {onCancel && (
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" disabled={blocked} onClick={onCancel}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="max-md:min-h-11 max-md:min-w-11"
+            disabled={locked}
+            onClick={() => {
+              if (!locked) onCancel();
+            }}
+          >
             {t('cancel')}
           </Button>
         )}
@@ -640,12 +658,18 @@ function TemplateRow({
     if (template.archived) setEditing(false);
   }, [template.archived]);
 
+  const clearRowErrors = () => {
+    setUpdateError(null);
+    setArchiveError(null);
+    setDuplicateError(null);
+  };
+
   const handleUpdate = (nextName: string, nextSections: SubmittedSection[], onDone: () => void): boolean => {
     if (rowInFlight() || rowBusy || template.archived) return false;
     const org = captureOrgSnapshot();
     const seq = ++updateSeqRef.current;
     updateInFlightRef.current = true;
-    setUpdateError(null);
+    clearRowErrors();
     update.mutate({ templateId: template.id, name: nextName, sections: nextSections, org, seq, onDone });
     return true;
   };
@@ -655,7 +679,7 @@ function TemplateRow({
     const org = captureOrgSnapshot();
     const seq = ++archiveSeqRef.current;
     archiveInFlightRef.current = true;
-    setArchiveError(null);
+    clearRowErrors();
     archive.mutate({ templateId: template.id, org, seq });
   };
 
@@ -665,7 +689,7 @@ function TemplateRow({
     const org = captureOrgSnapshot();
     const seq = ++duplicateSeqRef.current;
     duplicateInFlightRef.current = true;
-    setDuplicateError(null);
+    clearRowErrors();
     duplicate.mutate({ payload, org, seq });
   };
 
@@ -712,11 +736,10 @@ function TemplateRow({
               aria-describedby={nameTextId}
               disabled={archive.isPending || duplicate.isPending}
               onClick={() => {
+                if (rowInFlight() || rowBusy) return;
+                clearRowErrors();
                 if (!editing) {
-                  setUpdateError(null);
                   focusLater(formNameId);
-                } else {
-                  setUpdateError(null);
                 }
                 setEditing((v) => !v);
               }}
@@ -781,7 +804,8 @@ function TemplateRow({
           error={updateError}
           onSubmit={handleUpdate}
           onCancel={() => {
-            setUpdateError(null);
+            if (rowInFlight() || rowBusy) return;
+            clearRowErrors();
             setEditing(false);
             focusLater(editId);
           }}
@@ -908,6 +932,7 @@ function NewTemplate({
       extraAction={extraAction}
       onSubmit={handleCreate}
       onCancel={() => {
+        if (createInFlightRef.current || create.isPending) return;
         setCreateError(null);
         setOpen(false);
         focusLater(openButtonId);
