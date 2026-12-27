@@ -267,6 +267,9 @@ export const zAdsAdVariant = z.strictObject({
   headline: z.string().trim().min(1).max(ADS_PLAN_LIMITS.headlineMax),
   primaryText: z.string().trim().min(1).max(ADS_PLAN_LIMITS.primaryTextMax),
   callToAction: z.enum(ADS_CALLS_TO_ACTION),
+  // Optional per-variant creative asset and media file binding (Wave K2, #13207); omitted on legacy plans.
+  creativeAssetId: zId.nullable().optional(),
+  mediaFileId: zId.nullable().optional(),
 });
 export type AdsAdVariant = z.infer<typeof zAdsAdVariant>;
 

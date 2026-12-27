@@ -17,6 +17,15 @@ import {
   zAdsConversionRetryInput,
   zAdsConversionSendTestInput,
 } from './ads-conversions.ts';
+import {
+  zAdsCreativeArchiveCall,
+  zAdsCreativeAssetView,
+  zAdsCreativeGenerateAsked,
+  zAdsCreativeGenerateRequestCall,
+  zAdsCreativeMediaItem,
+  zAdsCreativeRequestView,
+  zAdsCreativeSaveCall,
+} from './ads-creative.ts';
 import { zId } from './schemas.ts';
 import {
   zProjectProofArchiveInput,
@@ -1534,6 +1543,13 @@ export const adsContract = {
   // is rationed by the member's draft budget (RATE_LIMITED over it) and the org's AI budget (the job records AI_BUDGET), and the core works with AI off.
   campaignRequests: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignRequestView)),
   requestCampaignDraft: oc.input(zAdsCampaignRequestCall).output(zAdsCampaignRequestAsked),
+  // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
+  creativeAssets: oc.input(z.strictObject({ includeArchived: z.boolean().optional() })).output(z.array(zAdsCreativeAssetView)),
+  creativeRequests: oc.output(z.array(zAdsCreativeRequestView)),
+  creativeMediaLibrary: oc.output(z.array(zAdsCreativeMediaItem)),
+  requestCreative: oc.input(zAdsCreativeGenerateRequestCall).output(zAdsCreativeGenerateAsked),
+  saveCreativeAsset: oc.input(zAdsCreativeSaveCall).output(zAdsCreativeAssetView),
+  archiveCreativeAsset: oc.input(zAdsCreativeArchiveCall).output(z.strictObject({ assetId: zId, status: z.literal('archived') })),
   // What an Inbox item of an ads kind changes (owners and admins), for the approval card.
   proposal: oc.input(z.object({ id: zId })).output(zAdsProposalView),
   lowerCap: oc.input(zAdsCapLowerCall).output(z.object({ capId: zId, previous: z.string() })),

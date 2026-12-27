@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -307,6 +307,7 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
+import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
 import { failAttachmentAiUnconfigured, failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, resetAttachmentAiUnconfigured, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationAttachmentAi, runConversationDraft, type ConversationAttachmentAiJob, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
@@ -1651,6 +1652,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
+  adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // Event-driven Dy pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null stages deterministic fallback templates.
   dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null runs deterministic keyword opt-out rules only.
@@ -1799,6 +1802,7 @@ export interface WorkerDeps {
     inputPerMTok: string;
     outputPerMTok: string;
     audioPerMinute?: string;
+    imagePerUnit?: string;
     defaultMonthlyBudget?: string | null;
     // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
@@ -5223,6 +5227,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
+  // Creative Asset Studio (Wave K2, #13207): always worked when ads is installed; falls back deterministically to branded template banners when AI is off.
+  if (deps.runtime.installed('ads')) {
+    await boss.work<AdsCreativeJob>(QUEUES.adsCreative, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const outcome = await runAdsCreative(
+        { runtime: deps.runtime, store: deps.store, writer: deps.adsCreativeWriter ?? null, meter: aiMeter, budget: draftBudget },
+        job.data,
+      );
+      console.log(`[ads] creative ${job.data.requestId}: ${outcome}`);
+    });
+  }
+
   // In-app notifications of the kernel and finance (#671): the module's dispatch reads the event from the outbox.
   await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string; financeConnectionNotice?: boolean }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
@@ -7425,6 +7441,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   await failUnaskable(deps.runtime, adsJob);
                 }
               }
+              // Creative Asset Studio (Wave K2, #13207): works both with AI and deterministically with AI off.
+              if (row.type === 'ads.creative.generate_queued') {
+                const creativeJob: AdsCreativeJob = { orgId: row.org_id, requestId: String(row.payload.requestId) };
+                await boss.send(QUEUES.adsCreative, creativeJob, { singletonKey: jobKey(row.org_id, QUEUES.adsCreative, creativeJob.requestId), retryLimit: 2, retryDelay: 30, retryBackoff: true });
+              }
               if (row.type === 'kernel.conversation.reply_queued' || row.type === 'kernel.conversation.hide_queued') {
                 const messageId = String(row.payload.messageId);
                 const action = row.type === 'kernel.conversation.reply_queued' ? 'reply' : 'hide';
@@ -8641,6 +8662,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await purgeInboundFirstSeen({ workerDb: deps.workerDb });
       // The campaign draft requests the job never answered (ads W1b): in every deployment, so a member can ask again after 15 minutes.
       await sweepAdsCampaignRequests({ workerDb: deps.workerDb });
+      // Creative Asset Studio requests the job never answered (Wave K2, #13207): swept after 15 minutes.
+      await sweepAdsCreativeRequests({ workerDb: deps.workerDb });
       // The new conversations Vy drafts a reply for (CV8): only where a model is configured.
       if (deps.conversationWriter) await requestDueConversationDrafts({ runtime: deps.runtime, workerDb: deps.workerDb });
       // The blobs whose images are gone (an erased customer, a purged thread, a removed message): deleted from the store, in every deployment.

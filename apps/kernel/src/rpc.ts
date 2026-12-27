@@ -16627,6 +16627,44 @@ export function createRpcHandler(
           }
         }),
       ),
+      // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
+      creativeAssets: os.ads.creativeAssets.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.list', input, { actor, orgId })),
+      ),
+      creativeRequests: os.ads.creativeRequests.handler(({ context }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.requests', {}, { actor, orgId })),
+      ),
+      creativeMediaLibrary: os.ads.creativeMediaLibrary.handler(({ context }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.media_library', {}, { actor, orgId })),
+      ),
+      requestCreative: os.ads.requestCreative.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const ticket = input.mode === 'ai' ? drafts.take(orgId, actor.type === 'user' ? actor.userId : 'system') : null;
+          if (ticket && !ticket.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, ticket.reason === 'busy' ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp' : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút', {
+              retryAfterSeconds: ticket.retryAfterSeconds,
+            });
+          }
+          try {
+            const { idempotencyKey, ...rest } = input;
+            return await runtime.execute('ads.creative.generate_request', rest, { actor, orgId, idempotencyKey });
+          } finally {
+            ticket?.release();
+          }
+        }),
+      ),
+      saveCreativeAsset: os.ads.saveCreativeAsset.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.creative.save', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveCreativeAsset: os.ads.archiveCreativeAsset.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.creative.archive', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       committed: os.ads.committed.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.committed', input, { actor, orgId }))),
       writeState: os.ads.writeState.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.write.state', {}, { actor, orgId }))),
       // Asking for a change that opens the way to spend: a proposal in the Inbox, approved there (kernel.proposal.request).

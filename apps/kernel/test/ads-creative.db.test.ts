@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Creative Asset Studio on PostgreSQL 17 (Wave K2, issue #13207):
+// - Migration, RLS cross-org isolation, and column/trigger guards on ludy_ads.ad_creative_asset & ad_creative_request
+// - One write path (ads.creative.generate_request, ads.creative.save, ads.creative.archive) + worker persistence via Runtime.execute()
+// - Metered AI-on path + deterministic AI-off fallback (writer: null)
+// - Tainted AI visual rejection before BlobStore/file persistence
+// - Media library binding (social image only; refuses finance files)
+// - Per-variant creativeAssetId/mediaFileId validation in ads.campaign.draft_save (active org asset allowed; archived/cross-org refused)
+// - Request timeout sweep and org_purge cleanup
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  metered,
+  renderTemplateBannerPng,
+  type AdsCreativeRequest,
+  type AdsCreativeResult,
+  type AiUsage,
+} from '@ludy/agent';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  AdsCampaignDraftView,
+  AdsCreativeAssetView,
+  AdsCreativeRequestAsked,
+  AdsCreativeRequestView,
+} from '@ludy/kernel-contract';
+import { LocalDiskStore, Runtime } from '@ludy/kernel-runtime';
+import { adsCommands, adsQueries } from '@ludy/mod-ads';
+import { runAdsCreative, sweepAdsCreativeRequests } from '../src/ads-creative-worker.ts';
+import { systemMeter } from '../src/ai-meter.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const BRIEF = 'Quán cà phê Mộc giới thiệu dòng rang mộc Đà Lạt cho khách văn phòng, đặt tại https://moc.example.com/ca-phe.';
+
+suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
+  const dbName = `ludy_test_ads_creative_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let blobDir = '';
+  let store: LocalDiskStore;
+  let pool: pg.Pool;
+  let workerPool: pg.Pool;
+  let db: Db;
+  let workerDb: Db;
+  let rt: Runtime;
+  let worker: Runtime;
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<T>(text, params)).rows);
+
+  type Org = { orgId: string; owner: string; member: string; viewer: string; accountId: string };
+  const person = async (name: string) =>
+    (await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@ads.test`, name: null })) as string;
+
+  async function makeOrg(): Promise<Org> {
+    const owner = await person('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Studio Org ${randomUUID().slice(0, 6)}`);
+    const [member, viewer] = [await person('member'), await person('viewer')];
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')", [orgId, member, viewer]);
+    const connectionId = randomUUID();
+    const accountId = randomUUID();
+    await rows(
+      "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo thử', $4)",
+      [orgId, connectionId, `act-${randomUUID().slice(0, 8)}`, owner],
+    );
+    await rows(
+      "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Tài khoản thử', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')",
+      [orgId, accountId, connectionId, `act-${randomUUID().slice(0, 8)}`],
+    );
+    return { orgId, owner, member, viewer, accountId };
+  }
+
+  async function seedFile(o: Org, source: 'social' | 'upload'): Promise<string> {
+    const id = randomUUID();
+    const key = `test/${o.orgId}/${id}.png`;
+    await rows(
+      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, content_type, size_bytes, uploaded_by, source)
+       VALUES ($1, $2, $3, $4, 'banner.png', 'image/png', 1024, $5, $6)`,
+      [o.orgId, id, key, 'a'.repeat(64), o.member, source],
+    );
+    return id;
+  }
+
+  beforeAll(async () => {
+    blobDir = await mkdtemp(join(tmpdir(), 'ludy-ads-creative-'));
+    store = new LocalDiskStore(blobDir);
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    db = createDb(pool);
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
+    workerDb = createDb(workerPool);
+    const registered = { commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    await rm(blobDir, { recursive: true, force: true }).catch(() => undefined);
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('generates deterministic template visual and 3 copy variants when AI is off (writer: null)', async () => {
+    const o = await makeOrg();
+    await expect(
+      rt.execute('ads.creative.generate_request', { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF }, { actor: asUser(o.viewer), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const asked = await rt.execute<AdsCreativeRequestAsked>(
+      'ads.creative.generate_request',
+      { objective: 'traffic', aspectRatio: '4:5', mode: 'template', brief: BRIEF },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(asked.state).toBe('requested');
+
+    // Second open request by same member is blocked by advisory lock.
+    await expect(
+      rt.execute('ads.creative.generate_request', { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF }, { actor: asUser(o.member), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_REQUEST_OPEN' });
+
+    const outcome = await runAdsCreative(
+      { runtime: worker, store, writer: null, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
+      { orgId: o.orgId, requestId: asked.id },
+    );
+    expect(outcome).toBe('written');
+
+    const reqs = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(reqs[0]).toMatchObject({ id: asked.id, state: 'written', code: null });
+    const assets = await rt.query<AdsCreativeAssetView[]>('ads.creative.list', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(assets).toHaveLength(1);
+    expect(assets[0]).toMatchObject({ id: reqs[0]?.assetId, aspectRatio: '4:5', origin: 'template', status: 'draft' });
+    expect(assets[0]?.copyVariants).toHaveLength(3);
+
+    // Deterministic mode must record zero AI cost.
+    const aiRows = await rows("SELECT id FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost'", [o.orgId]);
+    expect(aiRows).toHaveLength(0);
+  });
+
+  it('runs metered AI path, persists verified asset, and refuses tainted image bytes without writing a file', async () => {
+    const o = await makeOrg();
+    const validPng = renderTemplateBannerPng('9:16', 'messenger', 'ai-path');
+    const usage: AiUsage = { inputTokens: 400, outputTokens: 200, imageCount: 1 };
+    const goodWriter = {
+      generate: async (_req: AdsCreativeRequest): Promise<AdsCreativeResult> => {
+        await metered('ads.creative_image', async () => ({ usage }));
+        return {
+          kind: 'creative',
+          creative: {
+            imageBytes: validPng,
+            contentType: 'image/png',
+            width: 512,
+            height: 896,
+            filename: 'ai-9x16.png',
+            variants: [
+              { headline: 'Cà phê rang mộc Đà Lạt', primaryText: 'Gửi tin nhắn cho quán Mộc để chọn gu rang.', callToAction: 'send_message' },
+              { headline: 'Cà phê Mộc cho văn phòng', primaryText: 'Xem chi tiết tại https://moc.example.com/ca-phe.', callToAction: 'learn_more' },
+              { headline: 'Hương vị cà phê Đà Lạt', primaryText: 'Rang mộc mỗi tuần, giao tiện lợi cho văn phòng.', callToAction: 'contact_us' },
+            ],
+            promptSummary: 'Banner dọc giới thiệu cà phê rang mộc Đà Lạt',
+            origin: 'ai',
+          },
+        };
+      },
+    };
+
+    const asked = await rt.execute<AdsCreativeRequestAsked>(
+      'ads.creative.generate_request',
+      { objective: 'messenger', aspectRatio: '9:16', mode: 'ai', brief: BRIEF },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const outcome = await runAdsCreative(
+      { runtime: worker, store, writer: goodWriter, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
+      { orgId: o.orgId, requestId: asked.id },
+    );
+    expect(outcome).toBe('written');
+
+    const aiUsage = await rows<{ feature: string }>("SELECT feature FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost'", [o.orgId]);
+    expect(aiUsage.map((u) => u.feature)).toContain('ads.creative_image');
+
+    // Tainted SVG bytes returned by writer must be rejected before ingesting a file or creative asset.
+    const badAsked = await rt.execute<AdsCreativeRequestAsked>(
+      'ads.creative.generate_request',
+      { objective: 'traffic', aspectRatio: '1:1', mode: 'ai', brief: BRIEF },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    const badWriter = {
+      generate: async (): Promise<AdsCreativeResult> => ({
+        kind: 'creative',
+        creative: {
+          imageBytes: new TextEncoder().encode('<svg><script>alert(1)</script></svg>'),
+          contentType: 'image/png',
+          width: 512,
+          height: 512,
+          filename: 'bad.png',
+          variants: [{ headline: 'Bad', primaryText: 'Bad', callToAction: 'learn_more' }],
+          promptSummary: 'Bad',
+          origin: 'ai',
+        },
+      }),
+    };
+    const badOutcome = await runAdsCreative(
+      { runtime: worker, store, writer: badWriter, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
+      { orgId: o.orgId, requestId: badAsked.id },
+    );
+    expect(badOutcome).toBe('refused:AI_INVALID');
+    const reqs = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(reqs.find((r) => r.id === badAsked.id)).toMatchObject({ state: 'none', code: 'AI_INVALID', assetId: null });
+  });
+
+  it('binds media library social images only, enforces RLS across orgs, validates draft variants, sweeps stale requests, and purges on org_purge', async () => {
+    const o1 = await makeOrg();
+    const o2 = await makeOrg();
+    const socialFile = await seedFile(o1, 'social');
+    const financeFile = await seedFile(o1, 'upload');
+
+    // Finance upload file is refused as an ad creative.
+    await expect(
+      rt.execute(
+        'ads.creative.save',
+        { fileId: financeFile, aspectRatio: '1:1', headline: 'H', primaryText: 'P', cta: 'learn_more' },
+        { actor: asUser(o1.member), orgId: o1.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_FILE_NOT_FOUND' });
+
+    const saved = await rt.execute<AdsCreativeAssetView>(
+      'ads.creative.save',
+      { fileId: socialFile, aspectRatio: '1.91:1', headline: 'Tiêu đề thư viện', primaryText: 'Nội dung mẫu từ thư viện ảnh.', cta: 'shop_now', origin: 'upload' },
+      { actor: asUser(o1.member), orgId: o1.orgId },
+    );
+    expect(saved).toMatchObject({ fileId: socialFile, aspectRatio: '1.91:1', origin: 'upload', status: 'draft' });
+
+    // Cross-org isolation: o2 cannot see o1's creative or attach it to a campaign draft.
+    expect(await rt.query<AdsCreativeAssetView[]>('ads.creative.list', {}, { actor: asUser(o2.member), orgId: o2.orgId })).toHaveLength(0);
+    await expect(
+      rt.execute(
+        'ads.campaign.draft_save',
+        {
+          adAccountId: o2.accountId,
+          plan: {
+            name: 'Cross org test',
+            objective: 'traffic',
+            variants: [{ headline: 'H', primaryText: 'P', callToAction: 'learn_more', creativeAssetId: saved.id }],
+          },
+        },
+        { actor: asUser(o2.member), orgId: o2.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_NOT_FOUND' });
+
+    // Same-org draft save succeeds with per-variant creativeAssetId and mediaFileId.
+    const draft = await rt.execute<AdsCampaignDraftView>(
+      'ads.campaign.draft_save',
+      {
+        adAccountId: o1.accountId,
+        plan: {
+          name: 'Chiến dịch gắn mẫu',
+          objective: 'traffic',
+          variants: [{ headline: saved.headline, primaryText: saved.primaryText, callToAction: 'shop_now', creativeAssetId: saved.id, mediaFileId: socialFile }],
+        },
+      },
+      { actor: asUser(o1.member), orgId: o1.orgId },
+    );
+    expect(draft.plan.variants?.[0]).toMatchObject({ creativeAssetId: saved.id, mediaFileId: socialFile });
+
+    // Archiving locks the asset and prevents attaching to new drafts.
+    const archived = await rt.execute<AdsCreativeAssetView>('ads.creative.archive', { assetId: saved.id }, { actor: asUser(o1.member), orgId: o1.orgId });
+    expect(archived.status).toBe('archived');
+    await expect(
+      rt.execute(
+        'ads.campaign.draft_save',
+        {
+          adAccountId: o1.accountId,
+          plan: {
+            name: 'Chiến dịch mẫu cũ',
+            objective: 'traffic',
+            variants: [{ headline: 'H', primaryText: 'P', callToAction: 'learn_more', creativeAssetId: saved.id }],
+          },
+        },
+        { actor: asUser(o1.member), orgId: o1.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_NOT_FOUND' });
+
+    // Stale request sweep closes requests older than 15 minutes.
+    const stale = await rt.execute<AdsCreativeRequestAsked>(
+      'ads.creative.generate_request',
+      { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF },
+      { actor: asUser(o1.member), orgId: o1.orgId },
+    );
+    await rows("UPDATE ludy_ads.ad_creative_request SET requested_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2", [o1.orgId, stale.id]);
+    expect(await sweepAdsCreativeRequests({ workerDb })).toBeGreaterThanOrEqual(1);
+    const swept = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o1.member), orgId: o1.orgId });
+    expect(swept.find((r) => r.id === stale.id)).toMatchObject({ state: 'none', code: 'TIMED_OUT' });
+
+    // org_purge cleans both creative tables cleanly.
+    await rows("UPDATE ludy_kernel.org SET status = 'closing', purge_after = now() - interval '1 day' WHERE id = $1", [o1.orgId]);
+    await rows('SELECT ludy_kernel.org_purge(10)');
+    const leftAssets = await rows('SELECT id FROM ludy_ads.ad_creative_asset WHERE org_id = $1', [o1.orgId]);
+    const leftReqs = await rows('SELECT id FROM ludy_ads.ad_creative_request WHERE org_id = $1', [o1.orgId]);
+    expect(leftAssets).toHaveLength(0);
+    expect(leftReqs).toHaveLength(0);
+  });
+});

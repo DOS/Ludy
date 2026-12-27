@@ -507,6 +507,8 @@ export const EXPORT_TABLES = {
   'ads.ad_autoboost_rule': { from: 'ludy_ads.ad_autoboost_rule', omit: [] },
   'ads.ad_campaign_draft': { from: 'ludy_ads.ad_campaign_draft', omit: [] },
   'ads.ad_campaign_request': { from: 'ludy_ads.ad_campaign_request', omit: [] },
+  'ads.ad_creative_asset': { from: 'ludy_ads.ad_creative_asset', omit: [] },
+  'ads.ad_creative_request': { from: 'ludy_ads.ad_creative_request', omit: [] },
   'ads.ad_flag_setting': { from: 'ludy_ads.ad_flag_setting', omit: [] },
   'ads.ad_launch': { from: 'ludy_ads.ad_launch', omit: [] },
   // The changes of a running ad (#3835, W4): what was asked and where it stands, ids, amounts, dates and codes only.

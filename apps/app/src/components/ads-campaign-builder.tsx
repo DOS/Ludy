@@ -66,6 +66,7 @@ import {
 import { toast } from '../lib/toast.ts';
 import { ManageSection } from './ads-manage.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CreativeFilePreview } from './ads-creative-studio.tsx';
 import { DateInput } from './date-input.tsx';
 import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
 
@@ -477,6 +478,23 @@ export function CampaignBuilder({
                       </Button>
                     )}
                   </div>
+                  {(variant.mediaFileId || variant.creativeAssetId) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2" data-testid={`variant-${index}-creative`}>
+                      <div className="flex items-center gap-2.5">
+                        {variant.mediaFileId && <CreativeFilePreview fileId={variant.mediaFileId} alt={variant.headline || t('creative.variantAttachedBadge')} compact />}
+                        <Badge variant="secondary">{t('creative.variantAttachedBadge')}</Badge>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={TOUCH_BUTTON}
+                        onClick={() => setVariant(index, { creativeAssetId: undefined, mediaFileId: undefined })}
+                      >
+                        {t('creative.variantDetachButton')}
+                      </Button>
+                    </div>
+                  )}
                   <Field
                     label={t('campaigns.headline')}
                     hint={
