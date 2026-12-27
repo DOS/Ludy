@@ -387,57 +387,86 @@ suite("This week's decisions and open items (#3949)", () => {
     expect(fortnight.meetings.map((m) => m.title)).toEqual(['Ghi chú nhập tay tuần này', 'Ghi chú nhập tay tuần trước']);
   });
 
-  it('guards non-array decisions JSONB without raising Postgres 22023 (#10502)', async () => {
-    const badObjId = await meeting('Họp JSON đối tượng', 1, 'solo7', []);
-    const badScalarId = await meeting('Họp JSON chuỗi đơn', 1, 'solo7', []);
+  it('skips empty and whitespace-only decisions arrays without DDL and verifies the guarded CASE predicate on non-array/non-string JSONB without Postgres 22023 (#10502, #13330)', async () => {
+    const emptyId = await meeting('Họp mảng quyết định rỗng', 1, 'solo7', []);
+    const blankId = await meeting('Họp chuỗi rỗng và tab', 1, 'solo7', []);
+    const whitespaceId = await meeting('Họp chỉ khoảng trắng', 1, 'solo7', []);
     const goodId = await meeting('Họp hợp lệ cùng kỳ', 2, 'solo7', []);
     await result(goodId, ['Chốt kế hoạch triển khai'], 'published');
 
-    const constraints = (
-      await sqlAdmin<{ conname: string; def: string }>(
-        `SELECT conname, pg_catalog.pg_get_constraintdef(oid) AS def
-         FROM pg_catalog.pg_constraint
-         WHERE conrelid = 'ludy_meetings.meeting_result'::regclass
-           AND contype = 'c'
-           AND pg_catalog.pg_get_constraintdef(oid) LIKE '%decisions%'`,
-      )
-    ).rows;
-    const indexes = (
-      await sqlAdmin<{ indexname: string; indexdef: string }>(
-        `SELECT indexname, indexdef
-         FROM pg_catalog.pg_indexes
-         WHERE schemaname = 'ludy_meetings'
-           AND tablename = 'meeting_result'
-           AND indexdef LIKE '%decisions%'`,
-      )
-    ).rows;
-    try {
-      for (const idx of indexes) {
-        await sqlAdmin(`DROP INDEX IF EXISTS ludy_meetings."${idx.indexname.replace(/"/g, '""')}"`);
-      }
-      for (const c of constraints) {
-        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result DROP CONSTRAINT "${c.conname.replace(/"/g, '""')}"`);
-      }
-      await sqlAdmin(
-        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
-         VALUES ($1, $2, 'Tóm tắt', '{"malformed":true}'::jsonb, 'manual', 'published'),
-                ($1, $3, 'Tóm tắt', '"not-an-array"'::jsonb, 'manual', 'published')`,
-        [orgId, badObjId, badScalarId],
-      );
+    // Schema-valid JSONB string arrays satisfy both decisions CHECK constraints and the partial index without DDL.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+       VALUES
+         ($1, $2, 'Tóm tắt', '[]'::jsonb, 'manual', 'published'),
+         ($1, $3, 'Tóm tắt', '["", "\\t\\n"]'::jsonb, 'manual', 'published'),
+         ($1, $4, 'Tóm tắt', '["   "]'::jsonb, 'manual', 'published')`,
+      [orgId, emptyId, blankId, whitespaceId],
+    );
 
-      const out = await facts('solo7', 7);
-      expect(out).toMatchObject({ days: 7, cut: false, empty: false });
-      expect(out.meetings.map((m) => m.title)).toEqual(['Họp hợp lệ cùng kỳ']);
-      expect(out.meetings[0]?.decisions).toEqual(['Chốt kế hoạch triển khai']);
-    } finally {
-      await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id IN ($2, $3)`, [orgId, badObjId, badScalarId]);
-      for (const c of constraints) {
-        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result ADD CONSTRAINT "${c.conname.replace(/"/g, '""')}" ${c.def}`);
-      }
-      for (const idx of indexes) {
-        await sqlAdmin(idx.indexdef);
-      }
-    }
+    const out = await facts('solo7', 7);
+    expect(out).toMatchObject({ days: 7, cut: false, empty: false });
+    expect(out.meetings.map((m) => m.title)).toEqual(['Họp hợp lệ cùng kỳ']);
+    expect(out.meetings[0]?.decisions).toEqual(['Chốt kế hoạch triển khai']);
+
+    // Table CHECK constraints (jsonb_typeof = 'array' and meeting_result_decisions_strings) reject non-array and
+    // non-string writes on ludy_meetings.meeting_result; dropping and recreating meeting_result_published_decisions_idx
+    // in a test crashes with Postgres 22023 when CREATE INDEX scans recently-dead MVCC tuples (#13330).
+    // Verify Postgres evaluates the exact guarded predicate from modules/meetings/src/digest.ts (both full and
+    // EXISTS-only to prove plan-order safety) across all JSONB shapes via a read-only VALUES CTE; the compiled
+    // production SQL shape is pinned in modules/meetings/test/digest.test.ts.
+    const { rows: predicateRows } = await sqlAdmin<{ label: string; matched: boolean; exists_only: boolean }>(
+      `WITH samples(ord, label, decisions) AS (
+         VALUES
+           (1, 'object', '{"malformed":true}'::jsonb),
+           (2, 'null', 'null'::jsonb),
+           (3, 'number', '42'::jsonb),
+           (4, 'string', '"not-an-array"'::jsonb),
+           (5, 'boolean', 'true'::jsonb),
+           (6, 'empty_array', '[]'::jsonb),
+           (7, 'non_string_array', '[123, null]'::jsonb),
+           (8, 'mixed_non_string_and_whitespace', '[123, null, {}, "   "]'::jsonb),
+           (9, 'whitespace_array', '["   ", "\\t\\n"]'::jsonb),
+           (10, 'mixed_with_valid_string', '[123, null, "Chốt kế hoạch triển khai"]'::jsonb),
+           (11, 'valid_array', '["Chốt kế hoạch triển khai"]'::jsonb)
+       )
+       SELECT
+         label,
+         (
+           pg_catalog.jsonb_typeof(decisions) = 'array'
+           AND EXISTS (
+             SELECT 1
+             FROM pg_catalog.jsonb_array_elements(
+               CASE WHEN pg_catalog.jsonb_typeof(decisions) = 'array' THEN decisions ELSE '[]'::jsonb END
+             ) AS d(v)
+             WHERE pg_catalog.jsonb_typeof(d.v) = 'string'
+               AND (d.v #>> '{}') ~ '[^[:space:]]'
+           )
+         ) AS matched,
+         EXISTS (
+           SELECT 1
+           FROM pg_catalog.jsonb_array_elements(
+             CASE WHEN pg_catalog.jsonb_typeof(decisions) = 'array' THEN decisions ELSE '[]'::jsonb END
+           ) AS d(v)
+           WHERE pg_catalog.jsonb_typeof(d.v) = 'string'
+             AND (d.v #>> '{}') ~ '[^[:space:]]'
+         ) AS exists_only
+       FROM samples
+       ORDER BY ord`,
+    );
+    expect(predicateRows).toEqual([
+      { label: 'object', matched: false, exists_only: false },
+      { label: 'null', matched: false, exists_only: false },
+      { label: 'number', matched: false, exists_only: false },
+      { label: 'string', matched: false, exists_only: false },
+      { label: 'boolean', matched: false, exists_only: false },
+      { label: 'empty_array', matched: false, exists_only: false },
+      { label: 'non_string_array', matched: false, exists_only: false },
+      { label: 'mixed_non_string_and_whitespace', matched: false, exists_only: false },
+      { label: 'whitespace_array', matched: false, exists_only: false },
+      { label: 'mixed_with_valid_string', matched: true, exists_only: true },
+      { label: 'valid_array', matched: true, exists_only: true },
+    ]);
   });
 
   it('paginates past 55 invisible/BOM/NBSP-only decision meetings without starving real meetings or falsely setting cut (#10502)', async () => {
