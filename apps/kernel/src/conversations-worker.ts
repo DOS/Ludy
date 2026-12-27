@@ -80,7 +80,7 @@ const zBioInquiryNotice = zConversationBioInquiryIngest.extend({
   orgId: zId,
   referralCode: z.string().trim().max(32).nullable().optional(),
 });
-const zWebInquiryNotice = zConversationWebInquiryIngest.extend({ orgId: zId });
+const zWebInquiryNotice = zConversationWebInquiryIngest.safeExtend({ orgId: zId });
 const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
@@ -449,12 +449,20 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           inquiry,
           { actor: SYSTEM, orgId },
         );
-        if (done.conversationId && deps.runtime.installed('crm')) {
-          await deps.runtime.execute(
-            'crm.help_center.inquiry_link',
-            { inquiryId: inquiry.inquiryId, conversationId: done.conversationId },
-            { actor: SYSTEM, orgId },
-          );
+        if (done.conversationId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.help_center.inquiry_link',
+              { inquiryId: inquiry.inquiryId, conversationId: done.conversationId },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            if (isPermanent(error)) {
+              log(`web inquiry link refused (${(error as DomainError).code})`);
+            } else {
+              throw error;
+            }
+          }
         }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);

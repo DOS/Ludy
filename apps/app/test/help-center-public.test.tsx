@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { HelpCenterPublicArticleResponse, HelpCenterPublicList } from '@ludy/kernel-contract';
+import { WEB_INQUIRY_CONSENT_VERSION, type HelpCenterPublicArticleResponse, type HelpCenterPublicList } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildHelpCenterEmbedSnippet,
@@ -158,7 +158,7 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     expect(secondBody!.challengeToken).toBe('v1.4.9999999999.aabbcc.deadbeef');
     expect(typeof secondBody!.challengeNonce).toBe('string');
     expect(String(secondBody!.challengeNonce).length).toBeGreaterThan(0);
-    expect(secondBody!.consentVersion).toBe('v1');
+    expect(secondBody!.consentVersion).toBe(WEB_INQUIRY_CONSENT_VERSION);
   });
 });
 

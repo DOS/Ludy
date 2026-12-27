@@ -4642,13 +4642,12 @@ export function createHttpApp(deps: HttpDeps) {
             ? (parsedJson as Record<string, unknown>)
             : null;
         const challengeToken = typeof rawPayload?.challengeToken === 'string' ? rawPayload.challengeToken : undefined;
-        const challengeAnswer = typeof rawPayload?.challengeAnswer === 'string' ? rawPayload.challengeAnswer : undefined;
         const challengeNonce = typeof rawPayload?.challengeNonce === 'string' ? rawPayload.challengeNonce : undefined;
         let inquiryPayload: unknown = rawPayload;
-        if (rawPayload && ('challengeToken' in rawPayload || 'challengeAnswer' in rawPayload || 'challengeNonce' in rawPayload)) {
+        if (rawPayload && ('challengeToken' in rawPayload || 'challengeNonce' in rawPayload)) {
           const stripped: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(rawPayload)) {
-            if (k !== 'challengeToken' && k !== 'challengeAnswer' && k !== 'challengeNonce') stripped[k] = v;
+            if (k !== 'challengeToken' && k !== 'challengeNonce') stripped[k] = v;
           }
           inquiryPayload = stripped;
         }
@@ -4664,7 +4663,6 @@ export function createHttpApp(deps: HttpDeps) {
             store: helpCenterInquiryChallengeStore,
             kind: 'pow',
             token: challengeToken,
-            answer: challengeAnswer,
             nonce: challengeNonce,
             difficulty: deps.helpCenterInquiryLimits?.challengeDifficulty,
             nowMs: deps.helpCenterInquiryLimits?.now?.(),
@@ -4698,6 +4696,9 @@ export function createHttpApp(deps: HttpDeps) {
           if (!result) {
             rl.refundNotStored();
             return helpCenterNotFound(c);
+          }
+          if (result.droppedBot) {
+            rl.refundNotStored();
           }
           return c.json({ accepted: true }, 202);
         } catch (error) {

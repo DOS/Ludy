@@ -1595,18 +1595,20 @@ export const conversationBioInquiryIngest = defineCommand({
 });
 
 async function webInquiryConnectionId(ctx: CommandContext): Promise<string> {
-  const existing = await ctx.trx
-    .selectFrom('ludy_kernel.channel_connection')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('provider', '=', WEB_INQUIRY_PROVIDER)
-    .where('status', '<>', 'revoked')
-    .orderBy('connected_at')
-    .limit(1)
-    .executeTakeFirst();
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', WEB_INQUIRY_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
   if (existing) return existing.id;
   const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-  const made = await ctx.trx
+  await ctx.trx
     .insertInto('ludy_kernel.channel_connection')
     .values({
       org_id: ctx.orgId,
@@ -1619,10 +1621,11 @@ async function webInquiryConnectionId(ctx: CommandContext): Promise<string> {
       updated_at: ctx.now,
     })
     .onConflict((oc) =>
-      oc.columns(['org_id', 'provider', 'external_account_id']).doUpdateSet({ status: 'active', status_reason: null, updated_at: ctx.now }),
+      oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing(),
     )
-    .returning('id')
-    .executeTakeFirstOrThrow();
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('WEB_INQUIRY_CONNECTION', 409, 'Không mở được kênh liên hệ từ Trung tâm trợ giúp');
   return made.id;
 }
 

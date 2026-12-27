@@ -512,7 +512,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     });
     const validObj = {
       name: 'Khách Hai',
-      phone: '0909 888 777',
+      phone: '0000 000 100',
       message: 'Kiểm tra bảo hành',
       consent: true,
       consentVersion: WEB_INQUIRY_CONSENT_VERSION,
