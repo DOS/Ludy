@@ -56881,6 +56881,7 @@ export const en = {
       OAUTH_EXCHANGE_FAILED: 'Could not complete OAuth authorization with the mailbox provider. Please try again.',
       OAUTH_STATE_UNKNOWN: 'The mailbox connection session was not found or has already expired. Please start again.',
       PROPOSAL_ALREADY_DECIDED: 'This proposal has already been approved or dismissed.',
+      RECIPIENT_CONTACT_MISMATCH: 'This recipient email does not belong to the selected CRM contact.',
       RECIPIENT_EXCLUDED: 'This recipient is blocked by your privacy fence or internal domain list.',
       STAGE_REQUIRED: 'Select a valid open pipeline stage before approving this proposal.',
       TASK_TITLE_REQUIRED: 'Enter a task title before approving this proposal.',

@@ -259,7 +259,7 @@ export function resolveReplyRecipientEmail(
     const onlyTo = message.toEmails[0]?.trim() ?? '';
     if (onlyTo.includes('@')) return onlyTo;
   }
-  return trimmedContact || message.toEmails[0]?.trim() || '';
+  return trimmedContact;
 }
 
 export function RepMailboxTimeline(props: RepMailboxTimelineProps) {

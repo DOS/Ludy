@@ -275,6 +275,16 @@ describe('RepMailboxTimeline multi-connection reply selection (#13111)', () => {
     expect(
       resolveReplyRecipientEmail(
         {
+          direction: 'outbound',
+          fromEmail: 'rep@company.example',
+          toEmails: ['colleague@company.example', 'thirdparty@partner.example'],
+        },
+        null,
+      ),
+    ).toBe('');
+    expect(
+      resolveReplyRecipientEmail(
+        {
           direction: 'inbound',
           fromEmail: 'buyer.alt@client.example',
           toEmails: ['rep@company.example'],
@@ -360,17 +370,52 @@ describe('RepMailboxTimeline multi-connection reply selection (#13111)', () => {
     });
     expect(visSelect!.value).toBe('private_to_rep');
 
-    // 4. Replying to a private_to_rep message locks private visibility so switching to a shared_with_crm
-    //    mailbox never silently downgrades the private reply to shared_with_crm.
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('preserves private_to_rep visibility when replying to a private message and switching to a shared_with_crm mailbox (#13251)', async () => {
+    setActiveLocale('vi');
+    harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    (globalThis.document.body as unknown as FakeDomNode).appendChild(container);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['crm', 'repMailbox', 'contactEmails', CONTACT_ID], timelineFixture);
+
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <I18nProvider>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <RepMailboxTimeline
+                mode="contact"
+                contactId={CONTACT_ID}
+                contactEmail="buyer@client.example"
+                canEdit
+              />
+            </IntlProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
     const privateReplyBtn = findByTestId(container, `rep-mailbox-reply-btn-${MSG_PRIVATE}`);
     expect(privateReplyBtn).not.toBeNull();
     await act(async () => {
       privateReplyBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
+
     const privConnSelect = findByTestId(container, 'rep-mailbox-reply-connection');
     const privVisSelect = findByTestId(container, 'rep-mailbox-reply-visibility');
+    expect(privConnSelect).not.toBeNull();
+    expect(privVisSelect).not.toBeNull();
     expect(privConnSelect!.value).toBe(CONN_2);
     expect(privVisSelect!.value).toBe('private_to_rep');
+
     await act(async () => {
       privConnSelect!.value = CONN_1;
       privConnSelect!.dispatchEvent({ type: 'change', bubbles: true });

@@ -56914,6 +56914,7 @@ export const vi = {
       OAUTH_EXCHANGE_FAILED: 'Không thể hoàn tất xác thực OAuth với nhà cung cấp hộp thư. Vui lòng thử lại.',
       OAUTH_STATE_UNKNOWN: 'Phiên kết nối hộp thư không tồn tại hoặc đã hết hạn. Vui lòng bắt đầu lại.',
       PROPOSAL_ALREADY_DECIDED: 'Đề xuất này đã được duyệt hoặc bỏ qua trước đó.',
+      RECIPIENT_CONTACT_MISMATCH: 'Địa chỉ email người nhận không thuộc liên hệ CRM đang chọn.',
       RECIPIENT_EXCLUDED: 'Người nhận thuộc danh sách loại trừ hoặc tên miền nội bộ.',
       STAGE_REQUIRED: 'Vui lòng chọn bước mở hợp lệ trong phễu trước khi duyệt đề xuất.',
       TASK_TITLE_REQUIRED: 'Vui lòng nhập tiêu đề công việc trước khi duyệt đề xuất.',

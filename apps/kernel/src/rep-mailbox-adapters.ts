@@ -444,6 +444,11 @@ export function extractEmailListWithTruncation(
     }
     for (const segment of stripped.split(/[,;]/)) {
       const email = extractSingleMailbox(segment);
+      if (email === null && segment.includes('@')) {
+        // Unparseable address-like segment (e.g. quoted local-part `"hr.team"@blocked.example`, >254-char address,
+        // or non-ASCII mailbox): fail closed so an excluded domain or address can never slip past the privacy fence.
+        truncated = true;
+      }
       if (countDistinctAddrSpecsInSegment(segment) > 1) {
         // Malformed segment containing multiple unquoted addr-specs without a comma/semicolon delimiter;
         // fail closed so a hidden excluded address can never slip past the privacy fence.

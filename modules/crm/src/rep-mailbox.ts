@@ -1834,7 +1834,12 @@ export const repMailboxReplySend = defineCommand({
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email gốc để phản hồi');
       }
       if (prev.visibility === 'private_to_rep') inheritedPrivateVisibility = true;
-      if (prev.connection_id === conn.id) {
+      const isSyntheticSandboxParent =
+        !conn.sandbox_mode &&
+        (prev.provider_message_id.startsWith('sandbox-') ||
+          prev.provider_message_id.startsWith('pending:sandbox:') ||
+          prev.thread_id.startsWith('sandbox-thread-'));
+      if (prev.connection_id === conn.id && !isSyntheticSandboxParent) {
         threadId = prev.thread_id;
         if (!prev.provider_message_id.startsWith('pending:')) {
           replyToProviderMessageId = prev.provider_message_id;
