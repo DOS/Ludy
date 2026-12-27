@@ -1,7 +1,7 @@
 // The general journal voucher form (NVK, #888): what the SPA checks before it asks, so the user sees a mistake on the
 // form. The kernel checks every rule again (finance.journal_voucher.prepare, then finance.journal_voucher.record when
 // approved) and decides.
-import { CURRENCY_MINOR_UNITS, JOURNAL_VOUCHER_MAX_LINES, isCalendarDate, needsParty, vietnamToday, type AccountingRegime } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, JOURNAL_VOUCHER_MAX_LINES, isCalendarDate, needsParty, vietnamToday, type AccountingRegime, type CostObjectTag } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
 import { isZeroAmount } from './decimal.ts';
@@ -20,13 +20,13 @@ export interface JournalCopy {
   // The voucher date, when the start names one (year-end FX revaluation, #6934); a copy of an entry leaves it empty and starts on today.
   date?: string;
   // The party and memo of a line, when the start names them (a staff advance to settle, #6916; year-end FX revaluation, #6934); a copy of an entry has none.
-  lines: Array<{ account: string; debit: string; credit: string; partyId?: string; memo?: string }>;
+  lines: Array<{ account: string; debit: string; credit: string; partyId?: string; memo?: string; costObject?: CostObjectTag | undefined }>;
   // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy.
   note?: string;
 }
 
-// The description and the lines (account, debit, credit) of an entry, in line order. The entry view carries no party or note per line, so those start empty (a line on 131 or 331 asks for its party on the form).
-export function journalCopyOf(entry: { description: string; lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> }): JournalCopy {
+// The description and the lines (account, debit, credit, cost tag) of an entry, in line order. The entry view carries no party or note per line, so those start empty (a line on 131 or 331 asks for its party on the form).
+export function journalCopyOf(entry: { description: string; lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string; costObject?: CostObjectTag | undefined }> }): JournalCopy {
   const amount = (value: string): string => {
     if (isZeroAmount(value)) return '';
     const trimmed = value.trim();
@@ -34,7 +34,7 @@ export function journalCopyOf(entry: { description: string; lines: ReadonlyArray
   };
   return {
     description: entry.description,
-    lines: entry.lines.toSorted((a, b) => a.lineNo - b.lineNo).map((l) => ({ account: l.accountCode, debit: amount(l.debit), credit: amount(l.credit) })),
+    lines: entry.lines.toSorted((a, b) => a.lineNo - b.lineNo).map((l) => ({ account: l.accountCode, debit: amount(l.debit), credit: amount(l.credit), ...(l.costObject ? { costObject: l.costObject } : {}) })),
   };
 }
 

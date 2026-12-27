@@ -38202,6 +38202,7 @@ export const en = {
     saleKind: 'Sale',
     // Invoice lines no rule matched (#2091): the badge on a proposal's row and the filter above the list.
     unclassifiedBadge: '{count, plural, one {# line unclassified} other {# lines unclassified}}',
+    costObjectsMore: '{count, plural, one {+# more cost tag} other {+# more cost tags}}',
     filter: {
       label: 'Filter the proposals',
       all: 'All ({count, number})',
@@ -38280,6 +38281,7 @@ export const en = {
         reversal: 'Review on its own: a reversal',
         account: 'Review on its own: needs an account',
         anomaly: 'Review on its own: something looks unusual',
+        cost_objects: 'Review on its own: open it to see every cost tag',
       },
       confirmUnverified:
         '{count, plural, one {# selected invoice has a digital signature that could not be verified. I checked the original invoice and still want to approve it.} other {# selected invoices have digital signatures that could not be verified. I checked the original invoices and still want to approve them.}}',

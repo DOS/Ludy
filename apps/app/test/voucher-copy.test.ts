@@ -3,6 +3,7 @@
 // lines on one side, an amount that is not whole dong), and which journal entries a general journal voucher can start from.
 import { describe, expect, it } from 'vitest';
 import { isCopyableJournalEntry, journalCopyOf } from '../src/lib/journal-voucher.ts';
+import { costObjectDraftOf, validateCostObjectDraft } from '../src/lib/costing-project-pnl.ts';
 import { voucherCopyOf } from '../src/lib/vouchers.ts';
 
 const line = (lineNo: number, accountCode: string, debit: string, credit: string) => ({ lineNo, accountCode, debit, credit });
@@ -50,6 +51,34 @@ describe('voucherCopyOf', () => {
         { account: '3331', amount: '2.34' },
       ],
     });
+  });
+});
+
+// #13204: a copy keeps the project, contract or department each line was posted with.
+describe('cost tags of a copy', () => {
+  const project = { kind: 'project' as const, code: 'PRJ-1', id: '01a19ca6-19cb-7247-9f55-7e37f6b02e03' };
+  const contract = { kind: 'contract' as const, code: 'HD-9' };
+
+  it('keeps the tag of each counter line of a cash or bank voucher, and none on an untagged one', () => {
+    const copy = voucherCopyOf(
+      { type: 'cash_payment', cashAccount: '1111', amount: '600' },
+      { lines: [{ ...line(1, '6422', '300', '0'), costObject: project }, { ...line(2, '6421', '200', '0'), costObject: contract }, line(3, '6428', '100', '0'), line(4, '1111', '0', '600')] },
+    );
+    expect(copy).toEqual({
+      ok: true,
+      lines: [{ account: '6422', amount: '300', costObject: project }, { account: '6421', amount: '200', costObject: contract }, { account: '6428', amount: '100' }],
+    });
+  });
+
+  it('keeps the tags of a journal voucher line by line', () => {
+    const copy = journalCopyOf({ description: 'x', lines: [{ ...line(2, '5111', '0', '100'), costObject: contract }, line(1, '131', '100', '0')] });
+    expect(copy.lines).toEqual([{ account: '131', debit: '100', credit: '' }, { account: '5111', debit: '', credit: '100', costObject: contract }]);
+  });
+
+  it('gives the form a draft that validates back to the same tag', () => {
+    expect(validateCostObjectDraft(costObjectDraftOf(project))).toEqual({ ok: true, value: project });
+    expect(validateCostObjectDraft(costObjectDraftOf(contract))).toEqual({ ok: true, value: contract });
+    expect(validateCostObjectDraft(costObjectDraftOf(undefined))).toEqual({ ok: true, value: null });
   });
 });
 
