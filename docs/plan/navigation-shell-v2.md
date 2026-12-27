@@ -77,7 +77,7 @@ All 12 height/offset call sites migrate in Slice 1 so zero vertical clipping or 
 
 ```text
 +--------------------------------------------------------------------------------------------------------+
-| [Ludy Logo] [[|]              [ Search / Tim nhanh...       Cmd K ]              [AI 85%*] [+]         |
+| [Ludy Logo] [[|]              [ Search / Tim nhanh...       Cmd K ]      [AI 85%*] [Vy] [+] [Bell]    |
 +--------------------------------------------------------------------------------------------------------+
   Left (shrink-0)                     Center (flex-1, max-w-md)                   Right (shrink-0)
 ```
@@ -89,12 +89,13 @@ All 12 height/offset call sites migrate in Slice 1 so zero vertical clipping or 
    - Global Command Palette trigger (`data-testid="topbar-search-btn"`, `h-7 w-full max-w-md`, rounded-md/lg, `⌘K` / `Ctrl K` `<kbd>` pill).
 3. **Right slot (`data-testid="topbar-utility-cluster"`):**
    - **Conditional compact AI budget meter pill** (`data-testid="topbar-ai-meter"`, `h-6`, rendered only when `showTopBarAiPill(aiMeter)` is true, i.e., `warn` or `stop` state or active low-budget threshold; zero clutter during normal headroom). Managers link to `/$slug/ai-usage`; non-managers see a read-only status pill.
+   - **Vy side-drawer access:** On non-`/vy` screens, `VyFloatingDock` (and `OPEN_VY_DRAWER_EVENT` / `⌘K`) remains the primary contextual Vy drawer entry, and `AppRail`'s top `Vy` icon (`rail-vy-link`) opens the full `/$slug/vy` command center. Keep `topbar-vy-btn` as a slim, icon-only `size-7` ghost trigger on non-`/vy` screens (tooltip `"Hỏi Vy"`) next to `+` so zero existing Vy drawer workflows or keyboard/E2E paths regress while still trimming right-side topbar width.
    - **Universal `+` Quick Create menu** (`QuickCreateMenu`, `data-testid="shell-quick-capture-btn"`, `size-7` desktop icon button). When `identityPending` is true and `quickCreateItems.length === 0`, keep the exact fixed-width placeholder (`size-7 shrink-0`, `data-testid="topbar-quick-create-slot"`) so hydration causes zero horizontal shift (`#13280`).
-   - **Vy side-drawer access:** On non-`/vy` screens, `VyFloatingDock` (and `OPEN_VY_DRAWER_EVENT` / `⌘K`) remains the primary contextual Vy drawer entry, and `AppRail`'s top `Vy` icon (`rail-vy-link`) opens the full `/$slug/vy` command center. If `VyFloatingDock` is suppressed or hidden on a route (`isVyDockHiddenPath`), a compact `size-7` icon-only `Vy` drawer trigger (`data-testid="topbar-vy-btn"`) can optionally stay adjacent to `+` when `!isVyWorkspace`, or remain available as a subtle ghost icon button (`h-7 px-2`) so users never lose 1-click Vy drawer access on routes where the floating dock is hidden. **Decision for Slice 1:** keep `topbar-vy-btn` as a slim, icon-only `size-7` ghost trigger on non-`/vy` screens (tooltip `"Hỏi Vy"`) next to `+` so zero existing Vy drawer workflows or keyboard/E2E paths regress while still trimming 60%+ of right-side topbar width.
+   - **Notifications Bell (`data-testid="topbar-notifications-link"`, owner decision 2026-12-28, `#13345`):** Placed at the far top-right next to `+` (`[AI pill (conditional)] [Vy icon (non-/vy)] [+] [Bell]`), using compact `size-7` desktop sizing matching `+` and `Vy` inside the `h-10` slim top bar, linking to `/$slug/notifications` (`exact: true`, `aria-current="page"` when active), displaying unread count badge (`data-testid="topbar-notifications-badge"`) with `TooltipContent` (`side="bottom" align="end"`), and preserving accessible name `Thông báo` / `Thông báo (N)`. Because the bell trigger is always rendered at fixed `size-7` with an absolutely positioned badge, hydration and badge updates produce zero horizontal shift (`#13280`).
 
 ### 2.3 `AppRail` Bottom Utility Cluster (DingTalk / Slack / WeCom Pattern)
 
-Move **Notifications Bell** and **User Avatar / Org Switcher (`AccountPopover`)** out of `GlobalTopBar` into the bottom footer of desktop `AppRail` ([apps/app/src/components/app-rail.tsx](../../apps/app/src/components/app-rail.tsx)), right beside the existing **Settings** (`rail-settings-link`) and **Expand/Collapse Rail** toggle:
+Keep **User Avatar / Org Switcher (`AccountPopover`)** in the bottom footer of desktop `AppRail` ([apps/app/src/components/app-rail.tsx](../../apps/app/src/components/app-rail.tsx)), right beside **Settings** (`rail-settings-link`) and **Expand/Collapse Rail** toggle (owner decision 2026-12-28 / `#13345` moved the Notifications bell back to `GlobalTopBar` top-right to keep `AppRail` bottom footer clean and put unread alerts in the conventional top-right corner):
 
 ```text
 Collapsed AppRail (76px)              Expanded AppRail (200px)
@@ -111,28 +112,23 @@ Collapsed AppRail (76px)              Expanded AppRail (200px)
 | [Mkt]  |                            | [Mkt]  Marketing     |
 | [:::]  |  <- Workplace launcher     | [:::]  Tat ca ung... |
 +--------+                            +----------------------+
-| [Bell] |  <- Bottom Utility Cluster | [Bell] Thong bao (3) |
-| [Gear] |     (border-t, shrink-0)   | [Gear] Cai dat       |
+| [Gear] |  <- Bottom Utility Cluster | [Gear] Cai dat       |
 | [A]    |  <- Avatar + Org Popover   | [A]    Cong ty ABC v |
 | [>>]   |  <- Expand/Collapse Rail   | [<<]   Thu gon       |
 +--------+                            +----------------------+
 ```
 
 Implementation details for the bottom utility cluster:
-1. **Notifications Bell (`data-testid="rail-notifications-link"`):**
-   - Links to `/$slug/notifications` (`exact: true`, `aria-current="page"` when active).
-   - Displays unread count badge (`data-testid="rail-notifications-badge"`) using `railBadgeClass(layout)` in collapsed stacked mode and inline right pill in expanded row mode.
-   - Accessible name: `Thông báo` or `Thông báo (N)` (`unreadNotices`).
-2. **Settings (`data-testid="rail-settings-link"`):**
+1. **Settings (`data-testid="rail-settings-link"`):**
    - Preserves existing plain-anchor behavior (`aria-current={settingsSelected ? 'true' : undefined}`) so Settings sub-pages hold `aria-current="page"` without TanStack Router fuzzy conflict (`#4499`, `#10087`).
-3. **User Avatar & Org Switcher (`AccountPopover`, `variant="rail"`, `data-testid="account-menu-trigger"`):**
+2. **User Avatar & Org Switcher (`AccountPopover`, `variant="rail"`, `data-testid="account-menu-trigger"`):**
    - Collapsed rail (`76px`): centered `size-8` circular initial avatar with subtle org/account tooltip (`email · orgName`), opening `PopoverContent` to `side="right" align="end" sideOffset={8}`.
    - Expanded rail (`200px`): full-width row with `size-7` circular avatar + 2-line truncated `orgName` / `email` + chevron, opening `PopoverContent` to `side="right" align="end" sideOffset={8}`.
    - **Zero-CLS skeleton (`#13280`):** When `identityPending && !current && !email`, render a fixed-size `size-8` (`size-7` expanded) circle skeleton (`data-testid="account-menu-skeleton"`, `aria-busy="true"`) matching the resolved trigger height/width to the exact pixel so `AppRail` bottom cluster never shifts vertically after `me.get` resolves.
    - **Keyboard & ARIA:** Participates in `AppRail`'s existing `ArrowUp`/`ArrowDown`/`Home`/`End` roving keyboard loop; `Escape` inside `AccountPopover` or nested `OrgMenu` restores focus cleanly to `account-menu-trigger`.
-4. **Compact viewport height discipline (`<= 900px` tall, e.g. `1366x768`):**
-   - Bottom utility cluster uses compact `min-h-[42px]` icon-only rows (with right-side `Tooltip`) in collapsed stacked mode (saving ~`50px` compared to tall `54px` stacked label tiles), ensuring the scrollable middle Apps list keeps maximum vertical room above the fold on `768px` height screens!
-5. **Mobile (`< md`, `375px`) untouched:**
+3. **Compact viewport height discipline (`<= 900px` tall, e.g. `1366x768`):**
+   - Bottom utility cluster uses compact `min-h-[42px]` icon-only rows (with right-side `Tooltip`) in collapsed stacked mode, ensuring the scrollable middle Apps list keeps maximum vertical room above the fold on `768px` height screens.
+4. **Mobile (`< md`, `375px`) untouched:**
    - [PhoneHeader](../../apps/app/src/components/phone-header.tsx) (`60px` / `min-h-15`) keeps its existing menu button, `LogoMark`, org name, Vy button, `+` Quick Create, and search button (`>= 44px` touch targets).
    - Mobile `NavDrawer` ([ShellNav](../../apps/app/src/components/app-nav.tsx) `mode="drawer"`) already places Bell, Settings, and `AccountPopover` at the bottom of the drawer; no regression on mobile.
 
@@ -273,8 +269,8 @@ Deliver via three focused, independently testable PRs targeting `dev` (zero DB m
 
 - **Scope:**
   1. Introduce `--shell-topbar-h` CSS token (`2.5rem` on `md+`, `3.75rem` on `< md`) and update all 12 coupled routes/components listed in §2.1.
-  2. Slim [GlobalTopBar](../../apps/app/src/components/global-top-bar.tsx) to `h-10` (`40px`), keeping Logo + `[` toggle (left), centered `⌘K` search (`h-7`), and right `+` Quick Create + slim icon-only `Vy` trigger (non-`/vy`) + conditional compact `AI meter` pill (warn/stop).
-  3. Move Notifications Bell (with badge) and `AccountPopover` (`variant="rail"` with `#13280` zero-CLS fixed-size skeleton) into the bottom utility cluster of desktop [AppRail](../../apps/app/src/components/app-rail.tsx) alongside `rail-settings-link` and expand/collapse toggle.
+  2. Slim [GlobalTopBar](../../apps/app/src/components/global-top-bar.tsx) to `h-10` (`40px`), keeping Logo + `[` toggle (left), centered `⌘K` search (`h-7`), and right conditional compact `AI meter` pill (warn/stop) + slim icon-only `Vy` trigger (non-`/vy`) + `+` Quick Create + Notifications bell (`topbar-notifications-link`, restored to top-right per 2026-12-28 owner decision `#13345`).
+  3. Move `AccountPopover` (`variant="rail"` with `#13280` zero-CLS fixed-size skeleton) into the bottom utility cluster of desktop [AppRail](../../apps/app/src/components/app-rail.tsx) alongside `rail-settings-link` and expand/collapse toggle (Notifications bell returned to `GlobalTopBar` top-right in `#13345`).
   4. Keep `DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-56'` (`224px`) and make `NavItemPinMenu` desktop trigger overlay on hover/focus so labels never lose `24px` of resting width.
   5. Remove desktop (`>= xl`) `<header data-inbox-intro>` from [SocialInboxPage](../../apps/app/src/routes/social-inbox.tsx) and move `Hộp thư` title, compact CRM quick-switcher, `AvailabilityControl`, and `Cài đặt hộp thư` cleanly into `InboxFacetRail` ([conversation-inbox-screen.tsx](../../apps/app/src/components/conversation-inbox-screen.tsx)).
   6. Upgrade [OrgLayout](../../apps/app/src/routes/org-layout.tsx) `<main>` and [RoutePendingSkeleton](../../apps/app/src/components/route-pending-skeleton.tsx) to the 3-tier width system (`full-bleed` / `fluid` `px-6 py-4` / `readable` `max-w-4xl` via `SettingsFrame` & `PageCanvas`).
@@ -312,14 +308,14 @@ An audit of `apps/app/test/` and `e2e/tests/` identifies every existing test aff
 
 - `data-testid="rail-settings-link"` (used by 26+ E2E specs including `auth.spec.ts`, `org-apps.spec.ts`, `inbox.spec.ts`, `customers.spec.ts`, `hr-departments.spec.ts`, `sign-slice6.spec.ts`): stays in desktop `AppRail` bottom cluster and mobile `NavDrawer`.
 - `data-testid="account-menu-trigger"` and `data-testid="account-popover"`: stay identical, simply mounted inside `AppRail` bottom cluster on desktop instead of `GlobalTopBar`.
-- `data-testid="global-top-bar"`, `data-testid="topbar-home-link"`, `data-testid="sidebar-toggle-btn"`, `data-testid="topbar-search-btn"`, `data-testid="shell-quick-capture-btn"`, `data-testid="topbar-ai-meter"`, `data-testid="topbar-vy-btn"`: preserved in `GlobalTopBar`.
+- `data-testid="global-top-bar"`, `data-testid="topbar-home-link"`, `data-testid="sidebar-toggle-btn"`, `data-testid="topbar-search-btn"`, `data-testid="shell-quick-capture-btn"`, `data-testid="topbar-notifications-link"`, `data-testid="topbar-notifications-badge"`, `data-testid="topbar-ai-meter"`, `data-testid="topbar-vy-btn"`: preserved in `GlobalTopBar` (Notifications bell restored to top-right per 2026-12-28 owner decision `#13345`).
 - `data-testid="rail-apps-list"`, `data-testid="rail-app-link-<id>"`, `data-testid="rail-vy-link"`, `data-testid="rail-pinned-section"`: preserved in `AppRail`.
 
 ### 7.2 Relocated / Updated Selectors by Slice
 
 | Slice | Affected Test Files | Required Update |
 | :--- | :--- | :--- |
-| **Slice 1** | `e2e/tests/layout.spec.ts`, `e2e/tests/shell-home-regression.spec.ts`, `e2e/tests/layout-a11y-data.spec.ts`, `apps/app/test/global-top-bar.test.tsx`, `apps/app/test/app-rail.test.tsx`, `apps/app/test/vy-fullpage-nav.test.tsx`, `apps/app/test/shell-3588.test.tsx` | Assert `global-top-bar` height is `40px` (`h-10`); update bell locator from `topBar.getByTestId('topbar-notifications-link')` to `appRail.getByTestId('rail-notifications-link')` and `account-menu-trigger` parent from `topBar` to `appRail`; keep horizontal/vertical zero-shift stability assertions intact. |
+| **Slice 1 (+ `#13345`)** | `e2e/tests/layout.spec.ts`, `e2e/tests/shell-home-regression.spec.ts`, `e2e/tests/layout-a11y-data.spec.ts`, `apps/app/test/global-top-bar.test.tsx`, `apps/app/test/app-rail.test.tsx`, `apps/app/test/vy-fullpage-nav.test.tsx`, `apps/app/test/shell-3588.test.tsx` | Assert `global-top-bar` height is `40px` (`h-10`); keep `topbar-notifications-link` / `topbar-notifications-badge` in `GlobalTopBar` top-right next to `+` (owner decision 2026-12-28, `#13345`) and assert `rail-notifications-link` is absent from `AppRail`; keep `account-menu-trigger` parent in `AppRail` bottom footer; keep horizontal/vertical zero-shift stability assertions intact. |
 | **Slice 1** | `apps/app/test/social-inbox-crm-top-nav.test.tsx` | Update assertions from full-width `<header data-inbox-intro>` to inline `InboxFacetRail` header + bottom-pinned availability/settings controls (`>= xl`), keeping mobile (`< xl`) compact header checks. |
 | **Slice 2** | `e2e/tests/email-campaigns.spec.ts`, `e2e/tests/engage-fold.spec.ts`, `apps/app/test/engage-sidebar-tree.test.tsx`, `apps/app/test/nav-more-group.test.tsx`, `apps/app/test/module-screens.test.ts` | Replace retired `sidebar-engage-email-*` / `sidebar-engage-social-*` / `sidebar-finance-*-toggle` clicks with the new horizontal `RouteTabStrip` / in-page `Email` tabs and bottom-pinned `Cài đặt <App>` footer links (`data-testid="sidebar-app-settings-link"` / `data-testid="sidebar-marketing-settings-trigger"`); add flat-depth regression tests ensuring zero auto-expanded static trees and verifying `currentMenuItem()` + `TAB_GROUPS` parity. |
 | **Slice 3** | `apps/app/test/app-rail.test.tsx`, new `apps/app/test/workplace-launcher.test.tsx`, `apps/app/test/shell-cache.test.ts` (or equivalent), `e2e/tests/layout.spec.ts` | Add unit + E2E coverage for `rail-workplace-trigger`, category rendering, pin/unpin + drag-to-reorder persistence, transient active unpinned app slot, logout/user-switch wipe in `shell-cache.ts`, and `>= 44px` mobile sheet targets. |
@@ -340,7 +336,7 @@ Every PR across Slices 1, 2, and 3 must satisfy all six pillars of [AGENTS.md](.
    - `WorkplaceLauncher` popover renders zero network queries of its own (reads already-loaded `apps` and `badges` props from `OrgLayout`).
    - All transitions use CSS GPU-composited `transform`/`opacity` with `motion-reduce:transition-none`.
 6. **Accessibility (WCAG 2.2 AA):**
-   - Full keyboard roving focus (`ArrowUp`/`ArrowDown`/`Home`/`End`) spans all `AppRail` items including `Workplace`, Bell, Settings, and Account Avatar; `Escape` restores focus to the opener on every popover/sheet.
+   - Full keyboard roving focus (`ArrowUp`/`ArrowDown`/`Home`/`End`) spans all `AppRail` items including `Workplace`, Settings, and Account Avatar; `Escape` restores focus to the opener on every popover/sheet.
    - Every icon-only button carries an explicit `aria-label` and `Tooltip`; badges include screen-reader counts (`Thông báo (3)`).
    - Mobile `PhoneHeader`, `NavDrawer`, `RouteTabStrip`, and `WorkplaceLauncher` Sheet enforce `>= 44px` touch targets (`min-h-11 min-w-11`) and zero horizontal overflow at `360px` / `375px`.
    - Vietnamese labels with full diacritics (`vi.ts`) and full English parity (`en.ts`) verified by `i18n-copy-ratchet.mjs`.

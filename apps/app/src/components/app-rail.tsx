@@ -33,7 +33,6 @@ import {
   type NavItem,
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
-import { parseOrgPathname } from '../lib/org-path.ts';
 import { useAppRailCollapsed, useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
@@ -64,7 +63,6 @@ export interface AppRailProps {
   canUseVy: boolean;
   canManageOrgApps?: boolean | undefined;
   gmName: string;
-  unreadNotices?: string | null | undefined;
   orgs?: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean | undefined }[] | undefined;
   email?: string | undefined;
   identityPending?: boolean | undefined;
@@ -727,7 +725,6 @@ export function AppRail({
   canUseVy: _canUseVy,
   canManageOrgApps = false,
   gmName,
-  unreadNotices = null,
   orgs = [],
   email,
   identityPending = false,
@@ -990,15 +987,8 @@ export function AppRail({
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
   const isVyCurrent = activePinnedTo === null && (isVyWorkspacePath(pathname) || isHomeOrOverview);
-  const parsedPath = parseOrgPathname(pathname);
-  const isNotificationsCurrent =
-    activePinnedTo === null &&
-    currentAppId === null &&
-    Boolean(parsedPath?.slug) &&
-    parsedPath?.segments[0]?.toLowerCase() === 'notifications';
   const settingsSelected = activePinnedTo === null && currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
-  const bellLabel = unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell');
   const transientActiveApp = useMemo(() => {
     if (currentAppId === null || activePinnedTo !== null || !hiddenSet.has(currentAppId)) return null;
     return apps.find((a) => a.id === currentAppId) ?? null;
@@ -1298,75 +1288,6 @@ export function AppRail({
             isCollapsed ? 'gap-0.5 px-1 py-1.5' : 'gap-1 p-2',
           )}
         >
-          {isCollapsed ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Link
-                    to="/$slug/notifications"
-                    params={{ slug }}
-                    activeOptions={{ exact: true }}
-                    aria-current={isNotificationsCurrent ? 'page' : undefined}
-                    data-testid="rail-notifications-link"
-                    className={railFooterItemClass(true, isNotificationsCurrent)}
-                  >
-                    <span className="sr-only">{bellLabel}</span>
-                    <span
-                      className={cn(
-                        'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
-                        isNotificationsCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
-                      )}
-                    >
-                      <NavIcon
-                        name="alerts"
-                        strokeWidth={isNotificationsCurrent ? 2 : 1.85}
-                        className="size-[18px] shrink-0"
-                      />
-                      {unreadNotices && (
-                        <span
-                          aria-hidden="true"
-                          data-testid="rail-notifications-badge"
-                          className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
-                        >
-                          {unreadNotices}
-                        </span>
-                      )}
-                    </span>
-                  </Link>
-                }
-              />
-              <TooltipContent side="right">{bellLabel}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <Link
-              to="/$slug/notifications"
-              params={{ slug }}
-              activeOptions={{ exact: true }}
-              aria-current={isNotificationsCurrent ? 'page' : undefined}
-              data-testid="rail-notifications-link"
-              className={railFooterItemClass(false, isNotificationsCurrent)}
-            >
-              <NavIcon
-                name="alerts"
-                strokeWidth={isNotificationsCurrent ? 2 : 1.85}
-                className={railIconClass('row', isNotificationsCurrent)}
-              />
-              <span className="truncate text-sm font-medium">{t('bell')}</span>
-              {unreadNotices && (
-                <>
-                  <span className="sr-only"> ({unreadNotices})</span>
-                  <span
-                    aria-hidden="true"
-                    data-testid="rail-notifications-badge"
-                    className="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums"
-                  >
-                    {unreadNotices}
-                  </span>
-                </>
-              )}
-            </Link>
-          )}
-
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {

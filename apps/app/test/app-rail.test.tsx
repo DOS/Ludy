@@ -419,18 +419,19 @@ describe('AppRail', () => {
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
 
     // Primary stacked app items with visible text labels suppress redundant tooltips;
-    // compact icon-only footer utility rows (Bell, Settings, Account, Expand) use min-h-[42px] with right-side tooltips (#13300).
+    // compact icon-only footer utility rows (Settings, Account, Expand) use min-h-[42px] with right-side tooltips (#13300, #13345).
     expect(html).toContain('md:top-10');
     expect(html).toContain('md:h-[calc(100dvh-var(--shell-topbar-h))]');
     expect(html).toContain('data-testid="rail-footer-utilities"');
-    expect(html).toContain('data-testid="rail-notifications-link"');
+    expect(html).not.toContain('data-testid="rail-notifications-link"');
+    expect(html).not.toContain('data-testid="rail-notifications-badge"');
     expect(html).toContain('data-testid="rail-settings-link"');
     expect(html).toContain('data-testid="account-menu-trigger"');
     expect(html).toContain('min-h-[42px]');
     expect(html).not.toContain('<div data-testid="tooltip-content">Vy</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.teamwork</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.finance</div>');
-    expect(html).toContain('<div data-testid="tooltip-content">bell</div>');
+    expect(html).not.toContain('<div data-testid="tooltip-content">bell</div>');
     expect(html).toContain('<div data-testid="tooltip-content">settings</div>');
     expect(html).toContain('<div data-testid="tooltip-content">acme</div>');
     expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
@@ -601,7 +602,7 @@ describe('AppRail', () => {
       />
     );
     expect(desktopHtml).toContain('aria-label="apps.messenger (4)"');
-    expect(desktopHtml).toContain('data-testid="rail-notifications-link"');
+    expect(desktopHtml).not.toContain('data-testid="rail-notifications-link"');
     expect(desktopHtml).toContain('data-testid="rail-settings-link"');
     expect(desktopHtml).toContain('data-testid="account-menu-trigger"');
     expect(desktopHtml).toContain('href="/acme/settings"');
@@ -627,7 +628,7 @@ describe('AppRail', () => {
     expect(drawerHtml).not.toContain('data-testid="account-menu-trigger"');
   });
 
-  it('renders Notifications badge, active state, AccountPopover, and zero-CLS skeleton in desktop AppRail footer (#13280, #13300)', () => {
+  it('renders AccountPopover and zero-CLS skeleton in desktop AppRail footer without duplicating Notifications bell (#13280, #13300, #13345)', () => {
     mockCollapsed = true;
     mockPathname = '/acme/notifications';
     const collapsedHtml = renderToStaticMarkup(
@@ -639,15 +640,13 @@ describe('AppRail', () => {
         appDots={{}}
         canUseVy={true}
         gmName="Vy"
-        unreadNotices="3"
         orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
         email="owner@example.com"
       />,
     );
-    expect(collapsedHtml).toMatch(/aria-current="page"[^>]*data-testid="rail-notifications-link"|data-testid="rail-notifications-link"[^>]*aria-current="page"/);
-    expect(collapsedHtml).toContain('data-testid="rail-notifications-badge"');
-    expect(collapsedHtml).toContain('<span class="sr-only">bell (3)</span>');
-    expect(collapsedHtml).toContain('<div data-testid="tooltip-content">bell (3)</div>');
+    expect(collapsedHtml).not.toContain('data-testid="rail-notifications-link"');
+    expect(collapsedHtml).not.toContain('data-testid="rail-notifications-badge"');
+    expect(collapsedHtml).toContain('data-testid="rail-settings-link"');
     expect(collapsedHtml).toContain('data-testid="account-menu-trigger"');
     expect(collapsedHtml).toContain('title="owner@example.com · Acme Co"');
     expect(collapsedHtml).toContain('<span class="sr-only">account: owner@example.com · Acme Co</span>');
@@ -663,13 +662,12 @@ describe('AppRail', () => {
         appDots={{}}
         canUseVy={true}
         gmName="Vy"
-        unreadNotices="3"
         orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
         email="owner@example.com"
       />,
     );
-    expect(expandedHtml).toContain('data-testid="rail-notifications-badge"');
-    expect(expandedHtml).toContain('>bell</span>');
+    expect(expandedHtml).not.toContain('data-testid="rail-notifications-link"');
+    expect(expandedHtml).not.toContain('data-testid="rail-notifications-badge"');
     expect(expandedHtml).toContain('>Acme Co</span>');
     expect(expandedHtml).toContain('>owner@example.com</span>');
 
