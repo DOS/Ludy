@@ -350,6 +350,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/channels/oauth/return-origin':
+    "dual-domain OAuth callback return-origin lookup (#13286, Step 0): POST only, 1 KB body cap, per-IP rate limit (60/min), Cache-Control: no-store, takes only { provider, state } (43-char base64url hashed via SHA-256 against a dedicated ChannelOAuthAttempt record in definer-only ludy_kernel.oauth_record, isolated from MCP records and never consuming ludy_kernel.oauth_state), returns ONLY { returnOrigin: string | null } strictly re-validated against appOrigins(config) (APP_URL + APP_URL_ALIASES, no https->http downgrade), and exposes zero org, user, or tenant PII",
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -474,6 +476,13 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/internal/billing/invalidate');
     expect(registered.length).toBeGreaterThanOrEqual(1);
     for (const route of registered) expect(route.method, `/api/internal/billing/invalidate must be POST-only, found ${route.method}`).toBe('POST');
+  });
+
+  it('keeps /api/channels/oauth/return-origin POST-only once registered (#13286)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/channels/oauth/return-origin');
+    for (const route of registered) {
+      expect(route.method, `/api/channels/oauth/return-origin must be POST-only, found ${route.method}`).toBe('POST');
+    }
   });
 
   it('keeps /-/c/:token GET-only once registered (#545)', () => {
