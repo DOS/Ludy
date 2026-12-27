@@ -3,7 +3,7 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -24,7 +24,7 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
-import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
 import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
@@ -52,7 +52,8 @@ import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
-import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache, wipeQueryCache } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -315,6 +316,11 @@ async function requireAuth() {
 
 function ErrorPage({ error }: ErrorComponentProps) {
   const t = useTranslations('common');
+  useEffect(() => {
+    // Clear persisted IndexedDB cache locally (broadcast: false) on unhandled root errors so a stale
+    // cached payload shape cannot trap the user in a reload crash loop without disrupting other healthy tabs (#13280).
+    void wipeQueryCache({ reason: 'manual', broadcast: false });
+  }, []);
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
@@ -322,7 +328,17 @@ function ErrorPage({ error }: ErrorComponentProps) {
         <h1 className="text-lg font-semibold text-foreground">{t('error')}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
         <div className="mt-6 flex justify-center gap-2">
-          <Button variant="outline" size="lg" onClick={() => window.location.reload()}>{t('reload')}</Button>
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={() =>
+              void wipeQueryCache({ reason: 'manual', queryClient, broadcast: false }).finally(() =>
+                window.location.reload(),
+              )
+            }
+          >
+            {t('reload')}
+          </Button>
           <Button
             variant="ghost"
             size="lg"
@@ -927,13 +943,30 @@ const onboardingRoute = createRoute({
 // Signed in, and the org in the address is the one API calls name.
 async function enterOrg(slug: string) {
   await requireAuth();
-  if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+  const currentOrg = getCurrentOrg();
+  if (currentOrg !== slug) {
+    if (currentOrg === null) {
+      const bootMatch = consumeBootHydratedOrg(slug);
+      if (bootMatch === 'matched_org') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        return;
+      }
+      if (bootMatch === 'user_only') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+        return;
+      }
+    }
+    // Cached data belongs to one org; cancel any late IDB hydration, bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    cancelPendingHydration();
     bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
+    await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
   }
 }
 
@@ -972,9 +1005,13 @@ function cachedChosenEntityId(slug: string): string | null | undefined {
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
 // network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
 let appsLoadedFor: string | null = null;
-async function readOrgApps(slug: string) {
+async function readOrgApps(slug: string, forceRefresh = false) {
   try {
-    const answer = await queryClient.fetchQuery({ ...orpc.org.apps.queryOptions(), staleTime: 30_000, retry: false });
+    const answer = await queryClient.fetchQuery({
+      ...orpc.org.apps.queryOptions(),
+      staleTime: forceRefresh ? 0 : 30_000,
+      retry: false,
+    });
     if (getCurrentOrg() !== slug) return;
     setOrgModules(effectiveModules(getConfig().modules, answer.apps));
     appsLoadedFor = slug;
@@ -983,17 +1020,39 @@ async function readOrgApps(slug: string) {
     if (appsLoadedFor !== slug) setOrgModules(null);
   }
 }
-async function loadOrgApps(slug: string) {
-  if (appsLoadedFor === slug) void readOrgApps(slug);
-  else await readOrgApps(slug);
+async function loadOrgApps(slug: string): Promise<boolean> {
+  if (appsLoadedFor === slug) {
+    void readOrgApps(slug);
+    return true;
+  }
+  const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
+  if (cached && Array.isArray(cached.apps)) {
+    setOrgModules(effectiveModules(getConfig().modules, cached.apps));
+    appsLoadedFor = slug;
+    void readOrgApps(slug);
+    return true;
+  }
+  await readOrgApps(slug);
+  return false;
 }
 
 // A screen of a module this deployment leaves out (LUDY_MODULES) sends you to the overview (ADR-0031 §3, #3225). The module of
 // every screen comes from the manifests (#1652), so a new module's screens are guarded without a line here. The screen
 // is the matched route's own path ('/$slug/journal' for /acme/JOURNAL), not the address as typed.
-function requireInstalledScreen(slug: string, matches: readonly { fullPath: unknown }[]) {
+async function requireInstalledScreen(
+  slug: string,
+  matches: readonly { fullPath: unknown }[],
+  verifyFreshOnMiss = false,
+) {
   const screen = matches.at(-1)?.fullPath;
-  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/vy', params: { slug } });
+  if (typeof screen !== 'string') return;
+  if (screenInstalled(installedModules(), screen)) return;
+  if (verifyFreshOnMiss) {
+    // Cached org.apps may predate a newly-enabled app: confirm with the server before redirecting (#13280).
+    await readOrgApps(slug, true);
+    if (screenInstalled(installedModules(), screen)) return;
+  }
+  throw redirect({ to: '/$slug/vy', params: { slug } });
 }
 
 // Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
@@ -1052,8 +1111,8 @@ export const orgRoute = createRoute({
     prefetchActiveOrg(params.slug, orpc.me.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
-    await loadOrgApps(params.slug);
-    requireInstalledScreen(params.slug, matches);
+    const usedCachedApps = await loadOrgApps(params.slug);
+    await requireInstalledScreen(params.slug, matches, usedCachedApps);
   },
   component: OrgLayout,
   notFoundComponent: OrgNotFoundPage,
@@ -1491,7 +1550,7 @@ const socialPlanPrintRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   validateSearch: parsePlanSearch,
   component: SocialPlanPrintPage,
@@ -1930,7 +1989,7 @@ const meetingMinutesRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   component: lazyPage(['core', 'crm', 'meetings', 'notes'], () => import('./routes/meeting-minutes.tsx'), 'MeetingMinutesPage'),
 });
@@ -2096,7 +2155,8 @@ export const router = createRouter({
   defaultPendingMinMs: 0,
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
-  defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  // Let TanStack Query own cache freshness cleanly without double-caching stale loader results (#13280).
+  defaultPreloadStaleTime: 0,
   defaultViewTransition: buildDefaultViewTransitionOption(),
 });
 

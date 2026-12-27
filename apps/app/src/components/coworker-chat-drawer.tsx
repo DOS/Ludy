@@ -48,6 +48,7 @@ import {
   type CoworkerAttachmentWorkflowTarget,
   type CoworkerChatState,
   type CoworkerChatStatus,
+  type CoworkerEventsPage,
   type CoworkerThreadView,
   type MessageAttachmentPill,
 } from '../lib/coworker-chat.ts';
@@ -221,10 +222,37 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   }, [modulesVersion]);
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    if (!open || !orgId) return null;
+    const cachedThreads = queryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
+      'coworker-chat',
+      'threads',
+      orgId,
+      VY_COWORKER_KEY,
+    ]);
+    return cachedThreads?.threads?.[0]?.id ?? null;
+  });
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [draftText, setDraftText] = useState('');
-  const [chatState, setChatState] = useState<CoworkerChatState>(createInitialChatState);
+  const [chatState, setChatState] = useState<CoworkerChatState>(() => {
+    if (!open || !orgId) return createInitialChatState();
+    const cachedThreads = queryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
+      'coworker-chat',
+      'threads',
+      orgId,
+      VY_COWORKER_KEY,
+    ]);
+    const initialThreadId = cachedThreads?.threads?.[0]?.id ?? null;
+    if (!initialThreadId) return createInitialChatState();
+    const cachedEvents = queryClient.getQueryData<CoworkerEventsPage>([
+      'coworker-chat',
+      'events',
+      orgId,
+      VY_COWORKER_KEY,
+      initialThreadId,
+    ]);
+    return cachedEvents ? replayEventsToChatState(cachedEvents.events) : createInitialChatState();
+  });
   const [isStreaming, setIsStreaming] = useState(false);
   const [activePromptSnippet, setActivePromptSnippet] = useState<string | null>(null);
   const [turnErrorCode, setTurnErrorCode] = useState<string | null>(null);
@@ -235,6 +263,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const [attachmentLiveAnnouncement, setAttachmentLiveAnnouncement] = useState('');
   const [dispatchedTargets, setDispatchedTargets] = useState<Record<string, CoworkerAttachmentWorkflowTarget>>({});
   const [dispatchingKey, setDispatchingKey] = useState<string | null>(null);
+  const [, setEventsResyncTick] = useState(0);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -250,6 +279,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const pendingAttachmentsRef = useRef<PendingVyAttachment[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
   const hydratedThreadRef = useRef<string | null>(null);
+  const minEventsUpdateCountRef = useRef<{ threadId: string; minCount: number } | null>(null);
+  const appliedEventsRef = useRef<{ threadId: string; updateCount: number } | null>(null);
+  const pendingServerResyncThreadRef = useRef<string | null>(null);
+  const prevOrgIdRef = useRef(orgId);
   const hydratedAttachmentsThreadRef = useRef<string | null>(null);
   const threadSelectedAtRef = useRef(0);
   const scopeVersionRef = useRef(0);
@@ -344,6 +377,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       hydratedThreadRef.current = null;
+      minEventsUpdateCountRef.current = null;
+      appliedEventsRef.current = null;
+      pendingServerResyncThreadRef.current = null;
       clearPendingAttachmentsState();
       setIsStreaming(false);
       setActivePromptSnippet(null);
@@ -359,10 +395,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   }, [open, keepStreamAliveWhenClosed, clearPendingAttachmentsState]);
 
   useEffect(() => {
+    if (prevOrgIdRef.current === orgId) return;
+    prevOrgIdRef.current = orgId;
     scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    minEventsUpdateCountRef.current = null;
+    appliedEventsRef.current = null;
+    pendingServerResyncThreadRef.current = null;
     clearPendingAttachmentsState();
     setDispatchedTargets({});
     setDispatchingKey(null);
@@ -473,14 +514,60 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (activeThreadId === null) {
       hydratedThreadRef.current = null;
       hydratedAttachmentsThreadRef.current = null;
+      minEventsUpdateCountRef.current = null;
+      appliedEventsRef.current = null;
+      pendingServerResyncThreadRef.current = null;
       setChatState(createInitialChatState());
       return;
     }
-    if (eventsQuery.isSuccess && hydratedThreadRef.current !== activeThreadId) {
-      hydratedThreadRef.current = activeThreadId;
-      setChatState(replayEventsToChatState(eventsQuery.data.events));
+    if (eventsQuery.isError && minEventsUpdateCountRef.current?.threadId === activeThreadId) {
+      // Do not keep the post-send resync gate wedged if the resync fetch fails so retries can hydrate (#13280).
+      minEventsUpdateCountRef.current = null;
+      return;
     }
-  }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
+    if (eventsQuery.isSuccess && hydratedThreadRef.current !== activeThreadId) {
+      const state = queryClient.getQueryState<CoworkerEventsPage>([
+        'coworker-chat',
+        'events',
+        orgId,
+        VY_COWORKER_KEY,
+        activeThreadId,
+      ]);
+      const updateCount = state?.dataUpdateCount ?? 0;
+      const events = state?.data?.events ?? eventsQuery.data.events;
+      const minGate = minEventsUpdateCountRef.current;
+      if (minGate && minGate.threadId === activeThreadId && updateCount < minGate.minCount) {
+        // Post-send server resync in flight: never replay the pre-send snapshot over the live turn (#13280).
+        return;
+      }
+      const alreadyApplied =
+        appliedEventsRef.current?.threadId === activeThreadId &&
+        appliedEventsRef.current.updateCount === updateCount;
+      if (!alreadyApplied) {
+        appliedEventsRef.current = { threadId: activeThreadId, updateCount };
+        setChatState(replayEventsToChatState(events));
+      }
+      // Render cached or IndexedDB events immediately on Frame 1, but lock hydration only after
+      // a server fetch has completed since mount/selection so recent turns are never hidden (#13280).
+      if (eventsQuery.isFetchedAfterMount && !eventsQuery.isFetching) {
+        if (minGate && minGate.threadId === activeThreadId) {
+          minEventsUpdateCountRef.current = null;
+        }
+        hydratedThreadRef.current = activeThreadId;
+      }
+    }
+  }, [
+    activeThreadId,
+    eventsQuery.isError,
+    eventsQuery.isSuccess,
+    eventsQuery.isFetchedAfterMount,
+    eventsQuery.isFetching,
+    eventsQuery.data,
+    eventsQuery.dataUpdatedAt,
+    isStreaming,
+    orgId,
+    queryClient,
+  ]);
 
   const hasUploadingAttachment = pendingAttachments.some((item) => item.status === 'uploading');
 
@@ -700,6 +787,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         }),
       );
       hydratedThreadRef.current = thread.id;
+      minEventsUpdateCountRef.current = null;
+      appliedEventsRef.current = null;
+      pendingServerResyncThreadRef.current = null;
       setDraftNewThread(false);
       setActiveThreadId(thread.id);
       setChatState(createInitialChatState());
@@ -744,6 +834,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    minEventsUpdateCountRef.current = null;
+    appliedEventsRef.current = null;
+    pendingServerResyncThreadRef.current = null;
     clearPendingAttachmentsState();
     threadSelectedAtRef.current = Date.now();
     void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
@@ -763,6 +856,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    minEventsUpdateCountRef.current = null;
+    appliedEventsRef.current = null;
+    pendingServerResyncThreadRef.current = null;
     clearPendingAttachmentsState();
     setIsStreaming(false);
     setActivePromptSnippet(null);
@@ -1088,10 +1184,29 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     [orgId, slug, t, threadAttachmentsById],
   );
 
+  const schedulePostSendEventsResync = (
+    targetOrgId: string,
+    targetCoworkerKey: ChatCoworkerKey,
+    targetThreadId: string,
+  ) => {
+    if (activeScopeRef.current.orgId !== targetOrgId || activeThreadIdRef.current !== targetThreadId) return;
+    const eventsQueryKey = ['coworker-chat', 'events', targetOrgId, targetCoworkerKey, targetThreadId] as const;
+    const currentUpdateCount = queryClient.getQueryState(eventsQueryKey)?.dataUpdateCount ?? 0;
+    minEventsUpdateCountRef.current = { threadId: targetThreadId, minCount: currentUpdateCount + 1 };
+    pendingServerResyncThreadRef.current = null;
+    hydratedThreadRef.current = null;
+    void queryClient.invalidateQueries({ queryKey: eventsQueryKey });
+    // Trigger a render so eventsQuery re-evaluates `enabled` immediately even when isStreaming is already false (e.g. after handleInterrupt) (#13280).
+    setEventsResyncTick((n) => n + 1);
+  };
+
   const handleInterrupt = async () => {
     const threadId = activeThreadId;
+    const interruptOrgId = orgId;
     const runId = chatState.activeRunId ?? undefined;
+    const needsHistoryResync = threadId !== null && pendingServerResyncThreadRef.current === threadId;
     scopeVersionRef.current += 1;
+    const interruptScopeVersion = scopeVersionRef.current;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     setIsStreaming(false);
@@ -1107,11 +1222,27 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (!threadId) return;
     hydratedAttachmentsThreadRef.current = null;
     threadSelectedAtRef.current = Date.now();
-    void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
+    void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', interruptOrgId, threadId] });
     try {
       await interruptMutation.mutateAsync({ threadId, runId });
     } catch {
       // Stream is already aborted client-side; ignore transient interrupt race.
+    }
+    if (
+      scopeVersionRef.current !== interruptScopeVersion ||
+      activeScopeRef.current.orgId !== interruptOrgId ||
+      activeThreadIdRef.current !== threadId
+    ) {
+      return;
+    }
+    if (needsHistoryResync) {
+      // User interrupted a turn sent before initial server history loaded: recover earlier history now (#13280).
+      schedulePostSendEventsResync(interruptOrgId, VY_COWORKER_KEY, threadId);
+    } else {
+      void queryClient.invalidateQueries({
+        queryKey: ['coworker-chat', 'events', interruptOrgId, VY_COWORKER_KEY, threadId],
+        refetchType: 'none',
+      });
     }
   };
 
@@ -1162,8 +1293,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }
     };
 
+    let hadServerHydration = false;
+    let submittedThreadId: string | null = null;
     try {
       let threadId = activeThreadIdRef.current;
+      let createdNewThread = false;
       if (!threadId) {
         const created = await createThreadMutation.mutateAsync({
           title: (trimmed || sentPills[0]?.filename || '').slice(0, 80),
@@ -1174,7 +1308,21 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         });
         if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) return;
         threadId = created.thread.id;
+        createdNewThread = true;
       }
+
+      submittedThreadId = threadId;
+      const eventsQueryKey = ['coworker-chat', 'events', submitOrgId, submitCoworkerKey, threadId] as const;
+      hadServerHydration = createdNewThread || hydratedThreadRef.current === threadId;
+      if (!hadServerHydration) {
+        // Abort any pre-send in-flight listEvents request so a slow pre-turn response cannot resolve
+        // after this turn finishes and hide the newly sent message (#13280).
+        pendingServerResyncThreadRef.current = threadId;
+        void queryClient.cancelQueries({ queryKey: eventsQueryKey });
+      }
+
+      // Lock thread hydration during streaming so an in-flight listEvents response cannot overwrite the live turn (#13280).
+      hydratedThreadRef.current = threadId;
 
       localMessageId = `user-${createIdempotencyKey()}`;
       setChatState((prev) => ({
@@ -1218,6 +1366,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }
       if (!controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
         void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
+        if (hadServerHydration) {
+          // Mark cached events stale without refetching mid-session so remounting or re-selecting
+          // this thread always loads the latest turns despite the 24h persisted gcTime (#13280).
+          void queryClient.invalidateQueries({ queryKey: eventsQueryKey, refetchType: 'none' });
+        } else {
+          // Sent while initial server history was still revalidating: unlock after the stream and
+          // fetch full server events without ever replaying the pre-send snapshot (#13280).
+          schedulePostSendEventsResync(submitOrgId, submitCoworkerKey, threadId);
+        }
         if (attachmentIds.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', submitOrgId, threadId] });
         }
@@ -1251,6 +1408,18 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             } else {
               onSubmitFailedRef.current?.(trimmed);
             }
+          }
+        }
+        if (submittedThreadId !== null) {
+          if (!hadServerHydration) {
+            // Stream failed (before or after first event) while initial server history was unhydrated:
+            // run post-send recovery so earlier thread history is never stranded (#13280).
+            schedulePostSendEventsResync(submitOrgId, submitCoworkerKey, submittedThreadId);
+          } else if (receivedStreamEvent) {
+            void queryClient.invalidateQueries({
+              queryKey: ['coworker-chat', 'events', submitOrgId, submitCoworkerKey, submittedThreadId],
+              refetchType: 'none',
+            });
           }
         }
         if (isPromotableStatus) {

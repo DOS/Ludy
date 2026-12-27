@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   canUseVy: true,
   aiOn: true,
+  holdMePending: false,
   todayItems: [] as import('@ludy/kernel-contract').TodayItem[],
   threads: [] as Array<{
     id: string;
@@ -112,10 +113,12 @@ vi.mock('../src/lib/api.ts', async () => {
               return {
                 queryKey: path,
                 queryFn: () =>
-                  Promise.resolve({
-                    displayName: 'Lan',
-                    orgs: [{ slug: 'test-org', orgId: 'org-1', name: 'Test Org' }],
-                  }),
+                  state.holdMePending
+                    ? new Promise(() => {})
+                    : Promise.resolve({
+                        displayName: 'Lan',
+                        orgs: [{ slug: 'test-org', orgId: 'org-1', name: 'Test Org' }],
+                      }),
               };
             }
             if (path[0] === 'today' && path[1] === 'list') {
@@ -205,6 +208,7 @@ describe('VyWorkspacePage', () => {
     state.qc.clear();
     state.canUseVy = true;
     state.aiOn = true;
+    state.holdMePending = false;
     state.todayItems = [];
     state.threads = [];
     clearShellChromeCache();
@@ -561,5 +565,29 @@ describe('VyWorkspacePage', () => {
     const messages = container.querySelector('[data-testid="coworker-chat-messages"]')!;
     expect(messages.getAttribute('class')).toContain('min-h-0');
     expect(messages.getAttribute('class')).toContain('flex-1');
+  });
+
+  it('keeps VyTodayBriefCard and VyTasksRail in skeleton state while me.get is pending instead of flashing Day-1 empty (#13280)', async () => {
+    state.holdMePending = true;
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <VyWorkspacePage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="vy-brief-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-brief-day1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-rail-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-workspace-chat-skeleton"]')).not.toBeNull();
   });
 });
