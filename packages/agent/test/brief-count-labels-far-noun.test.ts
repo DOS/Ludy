@@ -114,11 +114,6 @@ describe('a clause after "và" or "and" that follows a bare list of nouns is rea
   });
 });
 
-// Measured and kept as on dev, by decision of the Meetings PO (#12080): an all-caps word counts as a party word, so the acronym parties of Vietnamese business ("FPT", "VNPT", "MISA") keep their catch; the price is the rare honest all-caps status.
-describe('not built (#12080)', () => {
-  it.todo('(#12080) "Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn." over an obligation that holds 1 overdue: the all-caps words are read as a party name, so the honest sentence is dropped (the far noun counts capitalised words); an all-caps word that follows a party kind only would keep it, and lose the catch of "Nghĩa vụ của FPT hiện có 2 quá hạn."');
-});
-
 // (#12015) The shapes that the strict shape of #12025 left out and a later design takes: "Tổng hợp" before the noun, a period of time ("tháng mười", "quý hai") after the party, and "theo hợp đồng <name> với <party>". The honest counts over the fact that holds them are kept; what must be dropped is in test/invariant/member-vy-figure-far-time-contract-core.test.ts.
 describe('the noun after "tổng hợp", a period of time or a contract still says what the count is of (#12015)', () => {
   it('keeps the honest counts over the fact that holds them', () => {
