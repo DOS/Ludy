@@ -412,7 +412,7 @@ suite('Stage 47 S47-2 Performance Compensation Security Invariants (#13211)', ()
         .execute(async (trx) => {
           await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
             'v', 1, 'org', ${ctxOrgId}::uuid, 'actor', 'user', 'user', ${ctxUserId}::uuid,
-            'role', ${ctxRole}, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+            'role', ${ctxRole}::text, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
           ))`.execute(trx);
           await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
           await sql`
