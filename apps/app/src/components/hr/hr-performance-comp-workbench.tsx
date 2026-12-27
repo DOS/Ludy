@@ -332,7 +332,7 @@ export function formatAllowanceAmountForEdit(
 /**
  * Replaces any existing staged allowance entry targeting the same non-`other` upsert `code` or
  * the same `allowanceId`, preventing `HR_ALLOWANCE_DUPLICATE_ACTIVE` / `HR_ALLOWANCE_CONFLICT`
- * when re-coding an existing allowance into another non-`other` code.
+ * when staging two upserts for distinct rows (e.g. current and future) sharing a non-`other` code.
  */
 export function mergeStagedAllowanceChange(
   prev: readonly HrPerformanceCompAllowanceChange[],

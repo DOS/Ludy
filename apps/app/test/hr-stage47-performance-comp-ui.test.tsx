@@ -607,17 +607,19 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     );
     expect(keptBoth).toHaveLength(2);
 
-    // Re-coding an existing allowance into a non-other code already staged for another allowanceId
-    // replaces both the prior code entry and the same-id entry to avoid HR_ALLOWANCE_DUPLICATE_ACTIVE.
-    const recoded = mergeStagedAllowanceChange(
+    // Staging two upserts with distinct allowanceIds for the same non-other code (e.g. current and future
+    // rows) keeps only the latest entry to prevent HR_ALLOWANCE_DUPLICATE_ACTIVE, while leaving unrelated rows intact.
+    const ALLOW_3 = '00000000-0000-7000-8000-000000004730';
+    const mergedSameCode = mergeStagedAllowanceChange(
       [
-        { op: 'upsert', allowanceId: ALLOW_1, code: 'lunch', label: 'Meal', amount: '50', namedInContract: true, calcBasis: 'flat_monthly' },
-        { op: 'upsert', allowanceId: ALLOW_2, code: 'phone', label: 'Old phone', amount: '20', namedInContract: true, calcBasis: 'flat_monthly' },
+        { op: 'upsert', allowanceId: ALLOW_3, code: 'lunch', label: 'Meal', amount: '50', namedInContract: true, calcBasis: 'flat_monthly' },
+        { op: 'upsert', allowanceId: ALLOW_2, code: 'phone', label: 'Future phone', amount: '20', namedInContract: true, calcBasis: 'flat_monthly' },
       ],
-      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'New phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
+      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'Current phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
     );
-    expect(recoded).toEqual([
-      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'New phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
+    expect(mergedSameCode).toEqual([
+      { op: 'upsert', allowanceId: ALLOW_3, code: 'lunch', label: 'Meal', amount: '50', namedInContract: true, calcBasis: 'flat_monthly' },
+      { op: 'upsert', allowanceId: ALLOW_1, code: 'phone', label: 'Current phone', amount: '30', namedInContract: true, calcBasis: 'flat_monthly' },
     ]);
 
     // Multiple 'other' upsert entries targeting distinct allowanceIds remain allowed.
