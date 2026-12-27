@@ -10,7 +10,7 @@
 //
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
-import { factEligible, factFlat, factsHeldBack, type FactHold } from './meeting-fact-guard.ts';
+import { factEligible, factFlat, factsHeldBack, leaveOutCutEdge, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
 import { zAskStatus } from './meeting-ask.ts';
 import { zId } from './schemas.ts';
 
@@ -44,6 +44,8 @@ export const zCustomerVoiceMeeting = z.strictObject({
   startedAt: z.string(),
   facts: z.array(z.string()).max(CUSTOMER_VOICE_FACTS_PER_MEETING_MAX),
   hits: z.array(zCustomerVoiceHit).max(20),
+  // True when the cap of facts of one meeting cut its list: the last facts kept may be the first pieces of a contact detail whose other pieces were cut off (#9150).
+  cut: z.boolean().optional(),
 });
 export type CustomerVoiceMeeting = z.infer<typeof zCustomerVoiceMeeting>;
 
@@ -208,12 +210,17 @@ const eligibleFactsOf = (meeting: CustomerVoiceMeeting, hold: CustomerVoiceHold)
     const text = customerVoiceFlat(rawFact);
     if (text !== '') out.push(text);
   }
-  return out;
+  // A meeting whose list was cut loses the end of what was kept, after the guard has read all of it (#9150).
+  return meeting.cut === true ? leaveOutCutEdge(out, (text) => text) : out;
 };
 
-/** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
-export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): number =>
-  safeMeetingsOf(facts).reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
+/** How many facts pass `customerVoiceEligible` and the cross-meeting sequence guard in all, before the 60-fact cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
+export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): number => {
+  const lists = safeMeetingsOf(facts).map((meeting) => eligibleFactsOf(meeting, hold).map((text) => ({ text })));
+  const total = lists.reduce((sum, list) => sum + list.length, 0);
+  if (total <= 1) return total;
+  return sentInRounds(lists, CUSTOMER_VOICE_FACTS_READ_MAX, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX, hold).length;
+};
 
 /**
  * The facts Vy is given, numbered from 1: those that pass `customerVoiceEligible`, at most CUSTOMER_VOICE_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting, newest meeting first, then the
@@ -224,16 +231,19 @@ export function customerVoiceLines(facts: CustomerVoiceFacts, hold: CustomerVoic
   const perMeeting = safeMeetingsOf(facts).map((meeting, index) => ({
     where: { meeting: index + 1, date: vnDay(meeting.startedAt) },
     meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
-    texts: eligibleFactsOf(meeting, hold),
+    texts: eligibleFactsOf(meeting, hold).map((text) => ({ text })),
   }));
-  const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
-  for (let round = 0; lines.length < CUSTOMER_VOICE_FACTS_MAX && round < CUSTOMER_VOICE_FACTS_PER_MEETING_MAX; round += 1) {
-    for (const meeting of perMeeting) {
-      const text = meeting.texts[round];
-      if (text !== undefined && lines.length < CUSTOMER_VOICE_FACTS_MAX) lines.push({ meetingId: meeting.meetingId, text, ...meeting.where });
-    }
-  }
-  return lines.map((line, index) => ({ ...line, n: index + 1 }));
+  // The lines are read once more as the one sequence the model is sent, in the order sent and in the form sent (#9150): the facts of two meetings sit side by side in it.
+  const sent = sentInRounds(
+    perMeeting.map((meeting) => meeting.texts),
+    CUSTOMER_VOICE_FACTS_MAX,
+    CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
+    hold,
+  );
+  return sent.map(({ list, entry }, index) => {
+    const meeting = perMeeting[list] as (typeof perMeeting)[number];
+    return { meetingId: meeting.meetingId, text: entry.text, ...meeting.where, n: index + 1 };
+  });
 }
 
 /**

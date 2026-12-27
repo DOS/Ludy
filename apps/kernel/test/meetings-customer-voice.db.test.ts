@@ -202,6 +202,9 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
       'Họp khách 0901 234 567',
       {
         summary: [
+          // Two clean lines in front: the meeting is cut at 12 facts, and the last two facts kept that the guard does not hold are left out (#9150), so these two are what is given beside the decision.
+          'Khách cần giao nhanh hơn',
+          'Khách hỏi về bảo hành',
           'Khách chê giá cao.',
           'Gọi khách theo số 0901234567',
           'Xem https://example.test/gia',
@@ -229,7 +232,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     await voice('nam');
     expect(modelCalls).toBe(1);
     const facts = sent[0] as SentFact[];
-    expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách chê giá cao.']);
+    expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách cần giao nhanh hơn', 'Khách hỏi về bảo hành']);
     for (const fact of facts) expect(fact.meeting).toBe(1);
     const given = withoutFenceIds((lastPrompt as unknown as { user: string }).user);
     for (const secret of ['0901', '234', '0912', '345', '028', '38221234', '0987', '654321', '0977', '123456', 'khach@example.com', 'lan@', 'congty', 'bit.ly', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT', 'Họp khách']) expect(given, secret).not.toContain(secret);
@@ -375,20 +378,20 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect(out).toMatchObject({ meetings: 15, facts: 75, offered: 60, cut: true });
   });
 
-  it('reads at most the cap of facts of one meeting and says it cut', async () => {
+  it('reads at most the cap of facts of one meeting, leaves out the last two it kept (they may be the first pieces of a number cut off) and says it cut', async () => {
     const lines = Array.from({ length: 15 }, (_, i) => `Ý kiến số ${i + 1} của khách`);
     await customerMeeting(-100, 'Họp khách dài', { summary: lines.join('\n') }, { link: 'party' });
     const out = await voice('nam');
-    expect((sent[0] as SentFact[]).length).toBe(12);
-    expect(out).toMatchObject({ meetings: 1, offered: 12, cut: true });
+    expect((sent[0] as SentFact[]).length).toBe(10);
+    expect(out).toMatchObject({ meetings: 1, offered: 10, cut: true });
   });
 
-  it('does not let the cap cut a phone number in the middle: the half before the cut is left out with it', async () => {
+  it('does not let the cap cut a phone number in the middle: the half before the cut is left out with it (and the fact before it, #9150)', async () => {
     const lines = [...Array.from({ length: 11 }, (_, i) => `Ý kiến số ${i + 1} của khách`), 'Gọi 0912', '345 678', 'Khách cần giao nhanh'];
     await customerMeeting(-100, 'Họp khách dài', { summary: lines.join('\n') }, { link: 'party' });
     const out = await voice('nam');
     const given = (sent[0] as SentFact[]).map((f) => f.text);
-    expect(given).toHaveLength(11);
+    expect(given).toHaveLength(10);
     expect(given.join('\n')).not.toContain('0912');
     expect(out).toMatchObject({ meetings: 1, cut: true });
   });
@@ -609,8 +612,9 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect(facts.meetings).toHaveLength(1);
     expect(facts.meetings[0]).toMatchObject({
       meetingId,
-      facts: [],
+      cut: true,
     });
+    expect(facts.meetings[0]?.facts).toHaveLength(12);
     expect(facts.meetings[0]?.hits).toHaveLength(2);
     expect(facts.meetings[0]?.hits).toEqual(
       expect.arrayContaining([
@@ -622,7 +626,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     const runsBefore = (await resultRows()).length;
     setSummaryEnabled(false);
     const off = await voice('nam');
-    expect(off).toMatchObject({ by: 'rules', why: 'off', themes: [], meetings: 1, facts: 0, offered: 0, cut: true, dropped: 0 });
+    expect(off).toMatchObject({ by: 'rules', why: 'off', themes: [], meetings: 1, facts: 12, offered: 0, cut: true, dropped: 0 });
     expect(off.terms).toEqual([
       {
         meetingId,
@@ -637,10 +641,10 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runsBefore);
 
-    // Even with AI enabled, empty facts skip the model call cleanly while still returning the code-only tracker hits.
+    // Even with AI enabled, zero eligible facts after leaveOutCutEdge skip the model call cleanly while still returning the code-only tracker hits.
     setSummaryEnabled(true);
     const aiOnNoFacts = await voice('nam');
-    expect(aiOnNoFacts).toMatchObject({ by: 'rules', why: null, themes: [], meetings: 1, facts: 0, offered: 0, cut: true, dropped: 0 });
+    expect(aiOnNoFacts).toMatchObject({ by: 'rules', why: null, themes: [], meetings: 1, facts: 12, offered: 0, cut: true, dropped: 0 });
     expect(aiOnNoFacts.terms).toEqual(off.terms);
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runsBefore);
