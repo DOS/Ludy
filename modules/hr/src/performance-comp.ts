@@ -992,29 +992,32 @@ async function runSimulationInternal(
   let bonusMonthGrossDeltaDec = ZERO;
   let bonusMonthEmployerCostDeltaDec = ZERO;
   let bonusBeforeSnapForBaseDiff: HrJobPayChangeSnapshotFigure | null = null;
-  if (recomputeBonusMonthDeltas) {
-    // Use the employment terms actually in force in bonusPeriodMonth so a later term supersedes earlier pay changes.
+  if (checkSeparateBonusMonth) {
+    // Use the employment terms actually in force in bonusPeriodMonth so earlier base runs always reconcile
+    // (including when bonusPeriodMonth < payrollEffectiveMonth) and newer terms supersede earlier pay changes.
     const bonusBaseline = termsInForceForMonth(allRowsAsc, bonusPeriodMonth) ?? baseline;
-    const bonusSupersededByNewerTerm = iso(bonusBaseline.effective_from) > input.effectiveOn;
     const bonusBeforeTerms = termsOfRow(bonusBaseline);
-    const bonusAfterTerms = payChanged && !bonusSupersededByNewerTerm ? afterTerms : bonusBeforeTerms;
     const bonusBeforeSnap = computeSnapForMonth(
       bonusBaseline,
       bonusBeforeTerms,
       workingBefore,
       bonusPeriodMonth,
     ).snap;
-    const bonusAfterSnap = computeSnapForMonth(
-      bonusBaseline,
-      bonusAfterTerms,
-      workingAfter,
-      bonusPeriodMonth,
-    ).snap;
     bonusBeforeSnapForBaseDiff = bonusBeforeSnap;
-    bonusMonthGrossDeltaDec = money(bonusAfterSnap.gross).minus(bonusBeforeSnap.gross);
-    bonusMonthEmployerCostDeltaDec = money(bonusAfterSnap.totalEmployerCost).minus(
-      bonusBeforeSnap.totalEmployerCost,
-    );
+    if (recomputeBonusMonthDeltas) {
+      const bonusSupersededByNewerTerm = iso(bonusBaseline.effective_from) > input.effectiveOn;
+      const bonusAfterTerms = payChanged && !bonusSupersededByNewerTerm ? afterTerms : bonusBeforeTerms;
+      const bonusAfterSnap = computeSnapForMonth(
+        bonusBaseline,
+        bonusAfterTerms,
+        workingAfter,
+        bonusPeriodMonth,
+      ).snap;
+      bonusMonthGrossDeltaDec = money(bonusAfterSnap.gross).minus(bonusBeforeSnap.gross);
+      bonusMonthEmployerCostDeltaDec = money(bonusAfterSnap.totalEmployerCost).minus(
+        bonusBeforeSnap.totalEmployerCost,
+      );
+    }
   }
 
   const primaryBeforeSnap = bonusOnly
@@ -1027,7 +1030,7 @@ async function runSimulationInternal(
     money(includeEmployerBurden ? primaryBeforeSnap.totalEmployerCost : primaryBeforeSnap.gross);
 
   const bonusBeforeForTargetMonth =
-    recomputeBonusMonthDeltas && bonusBeforeSnapForBaseDiff
+    checkSeparateBonusMonth && bonusBeforeSnapForBaseDiff
       ? (includeEmployerBurden: boolean) =>
           money(includeEmployerBurden ? bonusBeforeSnapForBaseDiff.totalEmployerCost : bonusBeforeSnapForBaseDiff.gross)
       : undefined;

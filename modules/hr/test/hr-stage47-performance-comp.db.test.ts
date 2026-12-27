@@ -1021,13 +1021,24 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
 
     // Scheduled deactivate whose target was subsequently deactivated directly (active = false, no successor)
-    // must still complete cleanly in apply_due without getting stuck on HR_ALLOWANCE_SUPERSEDED.
+    // must still complete cleanly in apply_due even when an unrelated 'other' allowance exists.
     const emp5 = await o.addEmployee('Le Van Already Off', '18000000');
     const offAllow = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: emp5,
       code: 'other',
       label: 'Temp parking',
       amount: '200000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    // Unrelated second 'other' row ("Uniform") must NOT be treated as a successor for "Temp parking".
+    await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp5,
+      code: 'other',
+      label: 'Uniform stipend',
+      amount: '150000',
       taxExemptAmount: '0',
       namedInContract: false,
       calcBasis: 'flat_monthly',
@@ -1060,6 +1071,49 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       ),
     );
     expect(dueRes.items).toEqual([expect.objectContaining({ changeId: pOff.change!.id, outcome: 'applied' })]);
+
+    // Scheduled deactivate whose target stays active=true but has effectiveTo shortened earlier via allowance.update
+    // must also complete cleanly in apply_due (no regression).
+    const emp6 = await o.addEmployee('Le Van Shortened End', '18000000');
+    const shortAllow = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp6,
+      code: 'other',
+      label: 'Temp tool',
+      amount: '200000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const { participantId: rpShort } = await o.createFinalizedReview(emp6, true, '2026-S1');
+    const pShort = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpShort,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-10-01',
+      allowanceChanges: [
+        {
+          op: 'deactivate',
+          allowanceId: shortAllow.allowanceId,
+          code: 'other',
+        },
+      ],
+    });
+    await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pShort.change!.id }, asMfa(o.admin)),
+    );
+    await o.exec(o.owner, 'hr.payroll.allowance.update', {
+      allowanceId: shortAllow.allowanceId,
+      effectiveTo: '2026-08-31',
+    });
+    const dueShort = await withVietnamDate('2026-10-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(
+        o.admin,
+        'hr.job_pay_change.apply_due',
+        { asOfDate: '2026-10-01', changeId: pShort.change!.id },
+        asMfa(o.admin),
+      ),
+    );
+    expect(dueShort.items).toEqual([expect.objectContaining({ changeId: pShort.change!.id, outcome: 'applied' })]);
   }, 180_000);
 
   it('aligns computeBudgetImpactForScope fallback with termsInForceForMonth for mid-month term changes (#13246)', async () => {

@@ -588,6 +588,34 @@ function parseStoredAllowanceChanges(raw: unknown): HrPerformanceCompAllowanceCh
   return parsed.data;
 }
 
+async function hasAppliedOtherAllowanceSuccessor(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  employeeId: string,
+  allowanceId: string,
+  successorFrom: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ found: number }>`
+    SELECT 1 AS found
+      FROM ludy_hr.employee_lifecycle_change c
+     WHERE c.org_id = ${orgId}::uuid
+       AND c.legal_entity_id = ${legalEntityId}::uuid
+       AND c.employee_id = ${employeeId}::uuid
+       AND c.status = 'applied'
+       AND c.allowance_changes IS NOT NULL
+       AND EXISTS (
+         SELECT 1
+           FROM pg_catalog.jsonb_array_elements(c.allowance_changes) AS elem
+          WHERE elem ->> 'op' = 'upsert'
+            AND elem ->> 'allowanceId' = ${allowanceId}
+            AND elem ->> 'effectiveFrom' = ${successorFrom}
+       )
+     LIMIT 1
+  `.execute(trx);
+  return rows.length > 0;
+}
+
 /**
  * Validates recurring allowance revisions against org currency, numeric(14, 2) storage bounds,
  * payroll-month boundary alignment (day 01 of `payrollEffectiveMonth`), VN statutory tax-exempt
@@ -641,22 +669,36 @@ export async function validateAllowanceChangesForOrg(
         const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
         if (!existing.active || (existingTo !== null && existingTo < effTo)) {
           let alreadySatisfied = false;
-          if (opts?.allowSatisfiedDeactivate && !existing.active) {
-            const successor = await trx
-              .selectFrom('ludy_hr.recurring_allowance')
-              .select('id')
-              .where('org_id', '=', orgId)
-              .where('legal_entity_id', '=', legalEntityId)
-              .where('employee_id', '=', employeeId)
-              .where('code', '=', item.code)
-              .where('active', '=', true)
-              .where('effective_from', '<=', dayAfterIso(effTo))
-              .where((eb) =>
-                eb.or([eb('effective_to', 'is', null), eb('effective_to', '>', effTo)]),
-              )
-              .limit(1)
-              .executeTakeFirst();
-            alreadySatisfied = successor === undefined;
+          if (opts?.allowSatisfiedDeactivate) {
+            if (item.code === 'other') {
+              const superseded =
+                existingTo !== null &&
+                (await hasAppliedOtherAllowanceSuccessor(
+                  trx,
+                  orgId,
+                  legalEntityId,
+                  employeeId,
+                  existing.id,
+                  dayAfterIso(existingTo),
+                ));
+              alreadySatisfied = !superseded;
+            } else {
+              const successor = await trx
+                .selectFrom('ludy_hr.recurring_allowance')
+                .select('id')
+                .where('org_id', '=', orgId)
+                .where('legal_entity_id', '=', legalEntityId)
+                .where('employee_id', '=', employeeId)
+                .where('code', '=', item.code)
+                .where('active', '=', true)
+                .where('effective_from', '<=', dayAfterIso(effTo))
+                .where((eb) =>
+                  eb.or([eb('effective_to', 'is', null), eb('effective_to', '>', effTo)]),
+                )
+                .limit(1)
+                .executeTakeFirst();
+              alreadySatisfied = successor === undefined;
+            }
           }
           if (!alreadySatisfied) {
             throw new DomainError(
@@ -668,18 +710,28 @@ export async function validateAllowanceChangesForOrg(
         }
         if (existingTo !== null && existingTo === effTo) {
           const successorFrom = dayAfterIso(existingTo);
-          const successor = await trx
-            .selectFrom('ludy_hr.recurring_allowance')
-            .select('id')
-            .where('org_id', '=', orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('employee_id', '=', employeeId)
-            .where('code', '=', item.code)
-            .where('active', '=', true)
-            .where('effective_from', '=', successorFrom)
-            .limit(1)
-            .executeTakeFirst();
-          if (successor) {
+          const hasSuccessor =
+            item.code === 'other'
+              ? await hasAppliedOtherAllowanceSuccessor(
+                  trx,
+                  orgId,
+                  legalEntityId,
+                  employeeId,
+                  existing.id,
+                  successorFrom,
+                )
+              : (await trx
+                  .selectFrom('ludy_hr.recurring_allowance')
+                  .select('id')
+                  .where('org_id', '=', orgId)
+                  .where('legal_entity_id', '=', legalEntityId)
+                  .where('employee_id', '=', employeeId)
+                  .where('code', '=', item.code)
+                  .where('active', '=', true)
+                  .where('effective_from', '=', successorFrom)
+                  .limit(1)
+                  .executeTakeFirst()) !== undefined;
+          if (hasSuccessor) {
             throw new DomainError(
               'HR_ALLOWANCE_SUPERSEDED',
               409,
