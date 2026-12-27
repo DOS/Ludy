@@ -28,6 +28,19 @@ export const CERT_CHECKLIST_MAX_ITEMS = 5;
 
 export type HrCertComplianceAiReason = 'ok' | 'off' | 'budget' | 'rate_limited' | 'unavailable' | 'refused';
 
+export type HrCertCheckCode =
+  | 'cert_expired_mandatory'
+  | 'cert_expiring_30d_cluster'
+  | 'cert_missing_evidence_file'
+  | 'skill_single_point_of_failure';
+
+export interface HrCertDeterministicCheck {
+  code: HrCertCheckCode;
+  severity: 'critical' | 'warn' | 'info';
+  count: number;
+  message: string;
+}
+
 export interface HrCertCategoryCountFact {
   category: string;
   validCount: number;
@@ -39,6 +52,9 @@ export interface HrCertCategoryCountFact {
 export interface HrCertDueItemFact {
   alias: string;
   category: string;
+  recordKind?: string;
+  isMandatory?: boolean;
+  hasEvidenceFile?: boolean;
   title: string;
   expiresOn: string;
   daysRemaining: number;
@@ -48,11 +64,15 @@ export interface HrCertDueItemFact {
 export interface HrCertificateComplianceInput {
   language: 'vi' | 'en';
   todayVn: string;
+  orgTimezone?: string;
   activeEmployees: number;
   totalValid: number;
   expiredCount: number;
   expiring30dCount: number;
   expiring60dCount: number;
+  expiredMandatoryCount?: number;
+  missingEvidenceCount?: number;
+  singlePointOfFailureCount?: number;
   categoryBreakdown: readonly HrCertCategoryCountFact[];
   dueItems: readonly HrCertDueItemFact[];
 }
@@ -105,6 +125,10 @@ const CATEGORY_LABEL_VI: Record<string, string> = {
   practicing_cpa: 'Chứng chỉ hành nghề / CPA',
   food_hygiene: 'Vệ sinh an toàn thực phẩm (VSATTP)',
   training_course: 'Khóa đào tạo bắt buộc',
+  ehs_safety: 'An toàn & sức khỏe nghề nghiệp (EHS)',
+  data_privacy: 'Bảo mật & quyền riêng tư dữ liệu',
+  anti_harassment: 'Tuân thủ nơi làm việc',
+  professional_license: 'Giấy phép hành nghề quốc tế',
   other: 'Chứng chỉ khác',
 };
 
@@ -115,8 +139,109 @@ const CATEGORY_LABEL_EN: Record<string, string> = {
   practicing_cpa: 'Practicing / CPA certificate',
   food_hygiene: 'Food hygiene (VSATTP)',
   training_course: 'Mandatory training course',
+  ehs_safety: 'Environmental health & safety (EHS)',
+  data_privacy: 'Data privacy & security awareness',
+  anti_harassment: 'Workplace compliance & anti-harassment',
+  professional_license: 'Professional license',
   other: 'Other certificate',
 };
+
+export function evaluateCertificateComplianceChecks(
+  input: Pick<
+    HrCertificateComplianceInput,
+    'expiring30dCount' | 'expiredMandatoryCount' | 'missingEvidenceCount' | 'singlePointOfFailureCount'
+  >,
+  language: 'vi' | 'en',
+): HrCertDeterministicCheck[] {
+  const expiredMandatoryCount = input.expiredMandatoryCount ?? 0;
+  const expiring30dCount = input.expiring30dCount;
+  const missingEvidenceCount = input.missingEvidenceCount ?? 0;
+  const singlePointOfFailureCount = input.singlePointOfFailureCount ?? 0;
+
+  if (language === 'en') {
+    return [
+      {
+        code: 'cert_expired_mandatory',
+        severity: expiredMandatoryCount > 0 ? 'critical' : 'info',
+        count: expiredMandatoryCount,
+        message:
+          expiredMandatoryCount > 0
+            ? `${expiredMandatoryCount} mandatory certificate(s) or training record(s) are expired.`
+            : 'No mandatory certificates are currently expired.',
+      },
+      {
+        code: 'cert_expiring_30d_cluster',
+        severity: expiring30dCount >= 2 ? 'warn' : 'info',
+        count: expiring30dCount,
+        message:
+          expiring30dCount >= 2
+            ? `${expiring30dCount} certificate(s) expire within 30 days (renewal cluster).`
+            : expiring30dCount === 1
+              ? '1 certificate expires within 30 days.'
+              : 'No certificates expire within the next 30 days.',
+      },
+      {
+        code: 'cert_missing_evidence_file',
+        severity: missingEvidenceCount > 0 ? 'warn' : 'info',
+        count: missingEvidenceCount,
+        message:
+          missingEvidenceCount > 0
+            ? `${missingEvidenceCount} mandatory or certificate record(s) have no attached evidence file.`
+            : 'All active certificates and mandatory records have evidence files attached.',
+      },
+      {
+        code: 'skill_single_point_of_failure',
+        severity: singlePointOfFailureCount > 0 ? 'warn' : 'info',
+        count: singlePointOfFailureCount,
+        message:
+          singlePointOfFailureCount > 0
+            ? `${singlePointOfFailureCount} mandatory or tracked skill area(s) depend on only 1 active employee.`
+            : 'No single-point-of-failure skill or mandatory certificate gaps detected.',
+      },
+    ];
+  }
+
+  return [
+    {
+      code: 'cert_expired_mandatory',
+      severity: expiredMandatoryCount > 0 ? 'critical' : 'info',
+      count: expiredMandatoryCount,
+      message:
+        expiredMandatoryCount > 0
+          ? `Có ${expiredMandatoryCount} chứng chỉ/đào tạo bắt buộc đã quá hạn.`
+          : 'Không có chứng chỉ bắt buộc nào quá hạn.',
+    },
+    {
+      code: 'cert_expiring_30d_cluster',
+      severity: expiring30dCount >= 2 ? 'warn' : 'info',
+      count: expiring30dCount,
+      message:
+        expiring30dCount >= 2
+          ? `Có ${expiring30dCount} chứng chỉ sẽ hết hạn trong 30 ngày tới (cụm gia hạn).`
+          : expiring30dCount === 1
+            ? 'Có 1 chứng chỉ sẽ hết hạn trong 30 ngày tới.'
+            : 'Không có chứng chỉ nào hết hạn trong 30 ngày tới.',
+    },
+    {
+      code: 'cert_missing_evidence_file',
+      severity: missingEvidenceCount > 0 ? 'warn' : 'info',
+      count: missingEvidenceCount,
+      message:
+        missingEvidenceCount > 0
+          ? `Có ${missingEvidenceCount} chứng chỉ hoặc mục bắt buộc chưa đính kèm tệp minh chứng.`
+          : 'Tất cả chứng chỉ và mục bắt buộc đang hiệu lực đều đã có tệp minh chứng.',
+    },
+    {
+      code: 'skill_single_point_of_failure',
+      severity: singlePointOfFailureCount > 0 ? 'warn' : 'info',
+      count: singlePointOfFailureCount,
+      message:
+        singlePointOfFailureCount > 0
+          ? `Có ${singlePointOfFailureCount} kỹ năng hoặc chứng chỉ bắt buộc chỉ phụ thuộc vào 1 nhân sự duy nhất.`
+          : 'Chưa phát hiện rủi ro phụ thuộc 1 nhân sự duy nhất trên kỹ năng/chứng chỉ bắt buộc.',
+    },
+  ];
+}
 
 function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2013\u2014]/gu, '-');
@@ -155,29 +280,51 @@ function classifyProviderCatch(error: unknown): Exclude<HrCertComplianceAiReason
 export function buildDeterministicCertificateCompliance(
   input: Pick<
     HrCertificateComplianceInput,
-    'activeEmployees' | 'totalValid' | 'expiredCount' | 'expiring30dCount' | 'expiring60dCount' | 'categoryBreakdown'
+    | 'activeEmployees'
+    | 'totalValid'
+    | 'expiredCount'
+    | 'expiring30dCount'
+    | 'expiring60dCount'
+    | 'expiredMandatoryCount'
+    | 'missingEvidenceCount'
+    | 'singlePointOfFailureCount'
+    | 'categoryBreakdown'
   >,
   language: 'vi' | 'en',
-): { summary: string; checklist: string[] } {
+): { summary: string; checklist: string[]; checks: HrCertDeterministicCheck[] } {
+  const checks = evaluateCertificateComplianceChecks(input, language);
+  const expiredMandatoryCount = input.expiredMandatoryCount ?? 0;
+  const missingEvidenceCount = input.missingEvidenceCount ?? 0;
+  const singlePointOfFailureCount = input.singlePointOfFailureCount ?? 0;
+
   if (language === 'en') {
     if (input.totalValid === 0) {
       return {
         summary: `No valid training or certificate records are logged yet for ${input.activeEmployees} active employee(s).`,
         checklist: [
-          'Record mandatory safety (ATLD-VSLD), fire safety (PCCC), and role-specific licenses in employee profiles.',
-          'Set expiry dates and 30-day or 60-day reminders so upcoming renewals appear on Home Today.',
+          'Record mandatory safety (ATLD-VSLD/EHS), fire safety (PCCC), data privacy, and role-specific licenses in employee profiles.',
+          'Set expiry dates, evidence files, and 30-day or 60-day reminders so upcoming renewals appear on Home Today.',
         ],
+        checks,
       };
     }
     const summary = `Tracking ${input.totalValid} active certificate/training record(s) across ${input.activeEmployees} active employee(s): ${input.expiredCount} expired, ${input.expiring30dCount} expiring within 30 days, and ${input.expiring60dCount} expiring within 60 days.`;
     const checklist: string[] = [];
-    if (input.expiredCount > 0) {
+    if (expiredMandatoryCount > 0) {
+      checklist.push(`Prioritize immediate renewal for ${expiredMandatoryCount} expired mandatory certificate(s)/training record(s).`);
+    } else if (input.expiredCount > 0) {
       checklist.push(`Prioritize immediate renewal for ${input.expiredCount} expired certificate(s) and upload updated issue/expiry dates.`);
     }
     if (input.expiring30dCount > 0) {
       checklist.push(`Schedule refresher training for ${input.expiring30dCount} certificate(s) expiring within 30 days.`);
     }
-    if (input.expiring60dCount > input.expiring30dCount) {
+    if (missingEvidenceCount > 0 && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
+      checklist.push(`Attach evidence files for ${missingEvidenceCount} mandatory or certificate record(s) currently missing documentation.`);
+    }
+    if (singlePointOfFailureCount > 0 && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
+      checklist.push(`Cross-train a backup employee for ${singlePointOfFailureCount} single-point-of-failure skill or mandatory area(s).`);
+    }
+    if (input.expiring60dCount > input.expiring30dCount && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
       const only60d = input.expiring60dCount - input.expiring30dCount;
       checklist.push(`Plan upcoming renewal slots for ${only60d} certificate(s) due in 31 to 60 days.`);
     }
@@ -190,27 +337,36 @@ export function buildDeterministicCertificateCompliance(
     if (checklist.length === 0) {
       checklist.push('All tracked certificates are currently valid beyond the 60-day renewal window.');
     }
-    return { summary, checklist: checklist.slice(0, CERT_CHECKLIST_MAX_ITEMS) };
+    return { summary, checklist: checklist.slice(0, CERT_CHECKLIST_MAX_ITEMS), checks };
   }
 
   if (input.totalValid === 0) {
     return {
       summary: `Chưa ghi nhận chứng chỉ hoặc khóa đào tạo còn hiệu lực nào cho ${input.activeEmployees} nhân sự đang làm việc.`,
       checklist: [
-        'Cập nhật các chứng chỉ bắt buộc như ATLD-VSLD, PCCC, bằng lái/xe nâng, chứng chỉ hành nghề hoặc VSATTP vào hồ sơ nhân sự.',
-        'Thiết lập ngày hết hạn và mốc nhắc 30 hoặc 60 ngày để tự động cảnh báo trên mục Hôm nay.',
+        'Cập nhật các chứng chỉ bắt buộc như ATLD-VSLD, PCCC, bằng lái/xe nâng, bảo mật dữ liệu hoặc VSATTP vào hồ sơ nhân sự.',
+        'Thiết lập ngày hết hạn, tệp minh chứng và mốc nhắc 30 hoặc 60 ngày để tự động cảnh báo trên mục Hôm nay.',
       ],
+      checks,
     };
   }
   const summary = `Đang theo dõi ${input.totalValid} chứng chỉ/khóa đào tạo còn hiệu lực của ${input.activeEmployees} nhân sự: ${input.expiredCount} đã quá hạn, ${input.expiring30dCount} sắp hết hạn trong 30 ngày và ${input.expiring60dCount} sắp hết hạn trong 60 ngày.`;
   const checklist: string[] = [];
-  if (input.expiredCount > 0) {
+  if (expiredMandatoryCount > 0) {
+    checklist.push(`Ưu tiên gia hạn ngay ${expiredMandatoryCount} chứng chỉ/khóa đào tạo bắt buộc đã quá hạn.`);
+  } else if (input.expiredCount > 0) {
     checklist.push(`Ưu tiên gia hạn ngay ${input.expiredCount} chứng chỉ đã quá hạn và cập nhật ngày cấp/hết hạn mới.`);
   }
   if (input.expiring30dCount > 0) {
     checklist.push(`Sắp xếp lớp đào tạo/cấp đổi cho ${input.expiring30dCount} chứng chỉ hết hạn trong 30 ngày tới.`);
   }
-  if (input.expiring60dCount > input.expiring30dCount) {
+  if (missingEvidenceCount > 0 && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
+    checklist.push(`Bổ sung tệp minh chứng cho ${missingEvidenceCount} chứng chỉ hoặc mục bắt buộc còn thiếu hồ sơ.`);
+  }
+  if (singlePointOfFailureCount > 0 && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
+    checklist.push(`Đào tạo nhân sự dự phòng cho ${singlePointOfFailureCount} kỹ năng/chứng chỉ bắt buộc đang chỉ có 1 người nắm giữ.`);
+  }
+  if (input.expiring60dCount > input.expiring30dCount && checklist.length < CERT_CHECKLIST_MAX_ITEMS) {
     const only60d = input.expiring60dCount - input.expiring30dCount;
     checklist.push(`Lập kế hoạch gia hạn trước cho ${only60d} chứng chỉ đến hạn trong 31 đến 60 ngày.`);
   }
@@ -223,7 +379,7 @@ export function buildDeterministicCertificateCompliance(
   if (checklist.length === 0) {
     checklist.push('Tất cả chứng chỉ đang theo dõi đều còn hạn trên 60 ngày.');
   }
-  return { summary, checklist: checklist.slice(0, CERT_CHECKLIST_MAX_ITEMS) };
+  return { summary, checklist: checklist.slice(0, CERT_CHECKLIST_MAX_ITEMS), checks };
 }
 
 export function certificateComplianceInstructions(language: 'vi' | 'en'): string {
@@ -240,10 +396,19 @@ export function certificateComplianceInstructions(language: 'vi' | 'en'): string
 function buildCompliancePrompt(
   input: Pick<
     HrCertificateComplianceInput,
-    'todayVn' | 'activeEmployees' | 'totalValid' | 'expiredCount' | 'expiring30dCount' | 'expiring60dCount'
+    | 'todayVn'
+    | 'orgTimezone'
+    | 'activeEmployees'
+    | 'totalValid'
+    | 'expiredCount'
+    | 'expiring30dCount'
+    | 'expiring60dCount'
+    | 'expiredMandatoryCount'
+    | 'missingEvidenceCount'
+    | 'singlePointOfFailureCount'
   >,
   categories: readonly HrCertCategoryCountFact[],
-  dueItems: readonly { alias: string; category: string; title: string; expiresOn: string; daysRemaining: number; state: string }[],
+  dueItems: readonly { alias: string; category: string; isMandatory?: boolean; hasEvidenceFile?: boolean; title: string; expiresOn: string; daysRemaining: number; state: string }[],
 ): string {
   const catLines =
     categories.length > 0
@@ -256,16 +421,19 @@ function buildCompliancePrompt(
     dueItems.length > 0
       ? dueItems.map(
           (d) =>
-            `${d.alias} | ${d.category} | ${d.state} | expires=${d.expiresOn} (${d.daysRemaining}d) | ${d.title}`,
+            `${d.alias} | ${d.category} | ${d.state} | mandatory=${d.isMandatory ? 'yes' : 'no'} | evidence=${d.hasEvidenceFile === false ? 'missing' : 'ok'} | expires=${d.expiresOn} (${d.daysRemaining}d) | ${d.title}`,
         )
       : ['none'];
+  const tzSuffix = input.orgTimezone ? ` (${input.orgTimezone})` : '';
   return [
-    `Date (VN): ${input.todayVn}`,
+    `Date${tzSuffix}: ${input.todayVn}`,
     `Active employees: ${input.activeEmployees}`,
     `Valid certificates: ${input.totalValid}`,
-    `Expired: ${input.expiredCount}`,
+    `Expired: ${input.expiredCount} (mandatory=${input.expiredMandatoryCount ?? 0})`,
     `Expiring <=30d: ${input.expiring30dCount}`,
     `Expiring <=60d: ${input.expiring60dCount}`,
+    `Missing evidence files: ${input.missingEvidenceCount ?? 0}`,
+    `Single-point-of-failure skills: ${input.singlePointOfFailureCount ?? 0}`,
     `Categories: ${catLines.join(' ; ')}`,
     '[UNTRUSTED_CERT_DATA]',
     ...dueLines,
@@ -348,6 +516,8 @@ export async function summarizeCertificateCompliance(
   const sanitizedDue = rawDue.map((d) => ({
     alias: d.alias,
     category: d.category,
+    isMandatory: d.isMandatory,
+    hasEvidenceFile: d.hasEvidenceFile,
     title: cleanUntrusted(d.title, forbidden) || d.category,
     expiresOn: d.expiresOn,
     daysRemaining: d.daysRemaining,
@@ -364,6 +534,9 @@ export async function summarizeCertificateCompliance(
         expiredCount: 0,
         expiring30dCount: 0,
         expiring60dCount: 0,
+        expiredMandatoryCount: 0,
+        missingEvidenceCount: 0,
+        singlePointOfFailureCount: 0,
       },
       [],
       [],
@@ -397,6 +570,9 @@ export async function summarizeCertificateCompliance(
     String(input.expiredCount),
     String(input.expiring30dCount),
     String(input.expiring60dCount),
+    String(input.expiredMandatoryCount ?? 0),
+    String(input.missingEvidenceCount ?? 0),
+    String(input.singlePointOfFailureCount ?? 0),
     '30',
     '60',
     ...input.categoryBreakdown.flatMap((c) => [

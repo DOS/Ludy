@@ -11061,6 +11061,10 @@ export const en = {
         practicing_cpa: 'Practicing / CPA certificate',
         food_hygiene: 'Food hygiene (VSATTP)',
         training_course: 'Mandatory training course',
+        ehs_safety: 'Environmental health & safety (EHS)',
+        data_privacy: 'Data privacy & security awareness',
+        anti_harassment: 'Workplace compliance & anti-harassment',
+        professional_license: 'Professional license',
         other: 'Other',
       },
       statuses: {
@@ -13344,6 +13348,10 @@ export const en = {
         practicing_cpa: 'Practicing / CPA certificate',
         food_hygiene: 'Food hygiene (VSATTP)',
         training_course: 'Mandatory training course',
+        ehs_safety: 'Environmental health & safety (EHS)',
+        data_privacy: 'Data privacy & security awareness',
+        anti_harassment: 'Workplace compliance & anti-harassment',
+        professional_license: 'Professional license',
         other: 'Other',
       },
       expiryStates: {

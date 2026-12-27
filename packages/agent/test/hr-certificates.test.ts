@@ -6,6 +6,7 @@ import {
   AiBudgetExhaustedError,
   PayrollPromptLeakError,
   buildDeterministicCertificateCompliance,
+  evaluateCertificateComplianceChecks,
   metered,
   summarizeCertificateCompliance,
   withAiScope,
@@ -191,5 +192,83 @@ describe('Stage 10D Ly certificate compliance coworker (#6408)', () => {
       }),
     );
     expect(budgetRes.ai).toEqual({ ok: false, reason: 'budget' });
+  });
+
+  it('evaluates all 4 deterministic checks, Global categories, and orgTimezone cleanly with AI off', async () => {
+    const checksEn = evaluateCertificateComplianceChecks(
+      {
+        expiring30dCount: 2,
+        expiredMandatoryCount: 1,
+        missingEvidenceCount: 3,
+        singlePointOfFailureCount: 2,
+      },
+      'en',
+    );
+    expect(checksEn.map((c) => c.code)).toEqual([
+      'cert_expired_mandatory',
+      'cert_expiring_30d_cluster',
+      'cert_missing_evidence_file',
+      'skill_single_point_of_failure',
+    ]);
+    expect(checksEn[0]).toMatchObject({ severity: 'critical', count: 1 });
+    expect(checksEn[1]).toMatchObject({ severity: 'warn', count: 2 });
+    expect(checksEn[2]).toMatchObject({ severity: 'warn', count: 3 });
+    expect(checksEn[3]).toMatchObject({ severity: 'warn', count: 2 });
+
+    const detGlobal = buildDeterministicCertificateCompliance(
+      {
+        ...sampleInput(),
+        expiredMandatoryCount: 1,
+        missingEvidenceCount: 2,
+        singlePointOfFailureCount: 1,
+        categoryBreakdown: [
+          { category: 'data_privacy', validCount: 4, expiring30dCount: 2, expiring60dCount: 2, expiredCount: 1 },
+          { category: 'ehs_safety', validCount: 3, expiring30dCount: 0, expiring60dCount: 1, expiredCount: 0 },
+        ],
+      },
+      'en',
+    );
+    expect(detGlobal.checks).toHaveLength(4);
+    expect(detGlobal.checklist.join(' ')).toContain('mandatory');
+    expect(detGlobal.checklist.join(' ')).toContain('evidence');
+    expect(detGlobal.checklist.join(' ')).toContain('single-point-of-failure');
+
+    const offRes = await summarizeCertificateCompliance(
+      {
+        ...sampleInput(),
+        orgTimezone: 'America/New_York',
+        expiredMandatoryCount: 1,
+        missingEvidenceCount: 1,
+        singlePointOfFailureCount: 1,
+      },
+      { generate: null },
+    );
+    expect(offRes.ai).toEqual({ ok: false, reason: 'off' });
+
+    const leaked = await summarizeCertificateCompliance(
+      {
+        ...sampleInput(),
+        orgTimezone: 'UTC',
+        dueItems: [
+          {
+            alias: 'Jane Doe',
+            category: 'data_privacy',
+            isMandatory: true,
+            hasEvidenceFile: false,
+            title: 'GDPR Annual Refresher',
+            expiresOn: '2026-12-01',
+            daysRemaining: -3,
+            state: 'expired',
+          },
+        ],
+      },
+      {
+        forbidden: ['Jane Doe'],
+        generate: async () => ({
+          output: { summary: 'unused', checklist: ['unused'] },
+        }),
+      },
+    ).catch((err: unknown) => err);
+    expect(leaked).toBeInstanceOf(PayrollPromptLeakError);
   });
 });

@@ -11090,6 +11090,10 @@ export const vi = {
         practicing_cpa: 'Chứng chỉ hành nghề / CPA',
         food_hygiene: 'Vệ sinh ATTP (VSATTP)',
         training_course: 'Khóa đào tạo bắt buộc',
+        ehs_safety: 'An toàn & sức khỏe nghề nghiệp (EHS)',
+        data_privacy: 'Bảo mật & quyền riêng tư dữ liệu',
+        anti_harassment: 'Tuân thủ nơi làm việc',
+        professional_license: 'Giấy phép hành nghề quốc tế',
         other: 'Khác',
       },
       statuses: {
@@ -13373,6 +13377,10 @@ export const vi = {
         practicing_cpa: 'Chứng chỉ hành nghề / CPA',
         food_hygiene: 'Vệ sinh ATTP (VSATTP)',
         training_course: 'Khóa đào tạo bắt buộc',
+        ehs_safety: 'An toàn & sức khỏe nghề nghiệp (EHS)',
+        data_privacy: 'Bảo mật & quyền riêng tư dữ liệu',
+        anti_harassment: 'Tuân thủ nơi làm việc',
+        professional_license: 'Giấy phép hành nghề quốc tế',
         other: 'Khác',
       },
       expiryStates: {
