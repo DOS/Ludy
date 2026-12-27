@@ -117,12 +117,25 @@ export function formatAdsCtaLabel(cta: string, t: Translate): string {
   }
 }
 
+function planHasCreativeMedia(plan: {
+  readonly mediaFileId: string | null;
+  readonly variants: ReadonlyArray<{
+    readonly creativeAssetId?: string | null;
+    readonly mediaFileId?: string | null;
+  }>;
+}): boolean {
+  if (plan.variants.length === 0) return Boolean(plan.mediaFileId);
+  return plan.variants.some((variant) => {
+    const resolvedMedia = variant.mediaFileId === undefined ? plan.mediaFileId : variant.mediaFileId;
+    return Boolean(resolvedMedia) || Boolean(variant.creativeAssetId);
+  });
+}
+
 function formatCreativePreview(
-  mediaFileId: string | null,
+  hasMedia: boolean,
   sourcePostId: string | null,
   t: Translate,
 ): string {
-  const hasMedia = Boolean(mediaFileId);
   const hasPost = Boolean(sourcePostId);
   if (hasMedia && hasPost) return t('approvals.detail.adsCreativeBoth');
   if (hasMedia) return t('approvals.detail.adsCreativeMedia');
@@ -169,7 +182,7 @@ export function buildAdsProposalCardView(
       destinationLine: change.plan.linkUrl
         ? `${t('approvals.detail.adsDestination')}: ${change.plan.linkUrl}`
         : null,
-      creativePreviewLine: `${t('approvals.detail.adsCreative')}: ${formatCreativePreview(change.plan.mediaFileId, change.plan.sourcePostId, t)}`,
+      creativePreviewLine: `${t('approvals.detail.adsCreative')}: ${formatCreativePreview(planHasCreativeMedia(change.plan), change.plan.sourcePostId, t)}`,
       aiDraftedBadge:
         change.origin === 'ai'
           ? t('approvals.detail.adsAiDrafted', { count: String(change.aiFields.length) })

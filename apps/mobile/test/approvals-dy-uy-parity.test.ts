@@ -385,6 +385,13 @@ describe('Wave K3 Uy ads.campaign_launch mobile approvals parity', () => {
       mediaFileId?: string | null;
       sourcePostId?: string | null;
       origin?: 'human' | 'ai';
+      variants?: Array<{
+        headline: string;
+        primaryText: string;
+        callToAction: 'learn_more' | 'shop_now' | 'sign_up' | 'contact_us' | 'send_message' | 'no_button';
+        creativeAssetId?: string | null;
+        mediaFileId?: string | null;
+      }>;
     } = {},
   ): AdsProposalDetail => ({
     platform: overrides.platform ?? 'tiktok_ads',
@@ -416,7 +423,7 @@ describe('Wave K3 Uy ads.campaign_launch mobile approvals parity', () => {
         pageConnectionId: null,
         sourcePostId: overrides.sourcePostId ?? null,
         mediaFileId: overrides.mediaFileId === undefined ? SAMPLE_UUID : overrides.mediaFileId,
-        variants: [
+        variants: overrides.variants ?? [
           {
             headline: 'Uu dai qua Tet',
             primaryText: 'Giam 20% cho don dau tien trong tuan nay.',
@@ -472,6 +479,69 @@ describe('Wave K3 Uy ads.campaign_launch mobile approvals parity', () => {
     expect(formatAdsPlatformLabel('meta_ads')).toBe('Meta Ads');
     expect(formatAdsPlatformLabel('google_ads')).toBe('Google Ads');
     expect(formatAdsPlatformLabel('tiktok_ads')).toBe('TikTok Ads');
+  });
+
+  it('recognizes per-variant creativeAssetId and mediaFileId bindings and explicit detachment (#13261)', () => {
+    const tEn = createTranslator('en');
+
+    // Per-variant mediaFileId when top-level plan.mediaFileId is null.
+    const variantMediaCard = buildAdsProposalCardView(
+      makeLaunchAdsView({
+        mediaFileId: null,
+        sourcePostId: null,
+        variants: [
+          {
+            headline: 'Variant A',
+            primaryText: 'Body A',
+            callToAction: 'shop_now',
+            mediaFileId: SAMPLE_UUID,
+          },
+        ],
+      }),
+      { locale: 'en', t: tEn },
+    );
+    expect(variantMediaCard!.campaign!.creativePreviewLine).toBe(
+      'Creative preview: Media library image or video attached',
+    );
+
+    // Per-variant creativeAssetId when mediaFileId is null, combined with sourcePostId -> Both.
+    const variantAssetAndPostCard = buildAdsProposalCardView(
+      makeLaunchAdsView({
+        mediaFileId: null,
+        sourcePostId: SAMPLE_UUID_2,
+        variants: [
+          {
+            headline: 'Variant B',
+            primaryText: 'Body B',
+            callToAction: 'learn_more',
+            creativeAssetId: SAMPLE_UUID,
+            mediaFileId: null,
+          },
+        ],
+      }),
+      { locale: 'en', t: tEn },
+    );
+    expect(variantAssetAndPostCard!.campaign!.creativePreviewLine).toBe(
+      'Creative preview: Published Social post and media asset attached',
+    );
+
+    // Explicitly detached media (variant.mediaFileId === null) overrides top-level plan.mediaFileId.
+    const detachedCard = buildAdsProposalCardView(
+      makeLaunchAdsView({
+        mediaFileId: SAMPLE_UUID,
+        sourcePostId: null,
+        variants: [
+          {
+            headline: 'Variant C',
+            primaryText: 'Body C',
+            callToAction: 'learn_more',
+            mediaFileId: null,
+          },
+        ],
+      }),
+      { locale: 'en', t: tEn },
+    );
+    expect(detachedCard!.campaign!.creativePreviewLine).toBe('Creative preview: Text-only ad copy');
   });
 
   it('attributes ads.campaign_launch to Uy and gates 1-tap approval until ads detail is loaded', () => {

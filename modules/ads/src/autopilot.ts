@@ -35,32 +35,23 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { autopilotPolicyHash, evaluateAutopilotAccount, type AutopilotLaunchMetric } from './autopilot-rules.ts';
+import {
+  computeLivePreservedLoserSavings,
+  isLaunchDelivering,
+  isLoserStillDelivering,
+  loadAuthoritativeAccountSpend,
+} from './autopilot-safety.ts';
 import { accountOf } from './campaign-draft.ts';
 import { addDays, currencyDecimals, todayIn } from './domain.ts';
 import { launchAccountOf, launchSelect } from './launch-run.ts';
 import { capCurrencyProblem, manageCapsProblems } from './manage.ts';
 import { BUDGET_KINDS, heldValues, objectStatusOf, unclearOpen } from './manage-rules.ts';
-import { changesOf, changesOfMany, objectsOf, objectsOfMany, type ChangeRecord, type ManagedObject } from './manage-state.ts';
+import { changesOf, changesOfMany, objectsOf, objectsOfMany } from './manage-state.ts';
 import { currentSetting, lockedSetting, onlyApproved, refuseOpenRequest, settingUnchanged } from './write.ts';
 
-function daysInclusive(fromDay: string, toDay: string): number {
-  const startMs = Date.parse(`${fromDay}T00:00:00Z`);
-  const endMs = Date.parse(`${toDay}T00:00:00Z`);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return 0;
-  return Math.floor((endMs - startMs) / 86_400_000) + 1;
-}
-
+const POLICY_PAGE_SIZE = 50;
 const LAUNCH_PAGE_SIZE = 200;
 const MAX_AUTO_PAUSE_RETRIES = 3;
-
-// A launch is actively delivering only when its campaign, ad set, and at least one ad are active.
-function isLaunchDelivering(objs: readonly ManagedObject[], changes: readonly ChangeRecord[]): boolean {
-  const campStatus = objectStatusOf('campaign', changes);
-  const adSetStatus = objectStatusOf('ad_set', changes);
-  if (campStatus.status !== 'active' || adSetStatus.status !== 'active') return false;
-  const adObjs = objs.filter((o) => o.level === 'ad');
-  return adObjs.some((a) => objectStatusOf(a.slot, changes).status === 'active');
-}
 
 // Resolves the idempotency key for an auto_pause decision, allowing bounded same-day retries after
 // failed or system-cancelled attempts while honoring a person's explicit cancel (`code === 'cancelled'`).
@@ -724,7 +715,7 @@ export const adsAutopilotRun = defineCommand({
         }
         const winnerHeld = heldValues({ dailyBudget: winnerLaunch.daily_budget, endOn: winnerLaunch.end_text }, winnerChanges);
         const loserLaunch = await launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst();
-        if (!loserLaunch) {
+        if (!loserLaunch || loserLaunch.state !== 'live') {
           await settlePartialOnly();
           continue;
         }
@@ -733,22 +724,27 @@ export const adsAutopilotRun = defineCommand({
           changesOf(ctx, loserLaunch.id),
         ]);
         const loserSeq = Number(loserChange.seq);
-        if (!isLaunchDelivering(loserObjects, loserChanges.filter((c) => c.seq < loserSeq))) {
+        if (
+          !isLaunchDelivering(loserObjects, loserChanges.filter((c) => c.seq < loserSeq)) ||
+          !isLoserStillDelivering(loserObjects, loserChanges)
+        ) {
           await settlePartialOnly();
           continue;
         }
-        const loserHeld = heldValues({ dailyBudget: loserLaunch.daily_budget, endOn: loserLaunch.end_text }, loserChanges);
-        const winnerDays = daysInclusive(today, winnerHeld.endOn);
-        const loserDays = daysInclusive(today, loserHeld.endOn);
-        if (winnerDays <= 0 || loserDays <= 0) {
-          await settlePartialOnly();
-          continue;
-        }
+        // Re-verify live remaining savings on the loser launch right now (guards against owner/other
+        // changes restoring or raising the loser budget after Phase 1) and enforce remaining-days conservation.
+        const loserSavings = computeLivePreservedLoserSavings({
+          loserLedger: { dailyBudget: loserLaunch.daily_budget, endOn: loserLaunch.end_text },
+          loserChanges,
+          loserChangeSeq: loserSeq,
+          loserFromBudget: loserChange.from_budget,
+          loserToBudget: loserChange.to_budget,
+          winnerEndOn: winnerHeld.endOn,
+          today,
+        });
         const decimals = Math.min(currencyDecimals(winnerLaunch.currency), 2);
         const plannedShift = new Decimal(plannedShiftRaw);
-        // Cap daily winner raise so BOTH daily spend AND total remaining-days commitment never increase.
-        const maxShiftByRemainingDays = confirmedLowered.mul(loserDays).div(winnerDays);
-        const actualShift = Decimal.min(confirmedLowered, plannedShift, maxShiftByRemainingDays).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+        const actualShift = Decimal.min(loserSavings.maxAllowedWinnerRaise, plannedShift).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
         if (actualShift.lte(0)) {
           await settlePartialOnly();
           continue;
@@ -758,22 +754,14 @@ export const adsAutopilotRun = defineCommand({
         const winnerToText = decimals === 0 ? winnerTo.toFixed(0) : winnerTo.toFixed(decimals);
         const winnerFromText = decimals === 0 ? winnerFrom.toFixed(0) : winnerFrom.toFixed(decimals);
 
-        // Enforce approved policy weeklyCap and monthlyCap before queuing Phase 2 winner raise.
-        const weekStart = addDays(today, -6);
-        const monthStart = `${today.slice(0, 7)}-01`;
-        const { rows: phase2Spend } = await sql<{ weekly_spend: string; monthly_spend: string }>`
-          SELECT
-            COALESCE(SUM(CASE WHEN day >= ${weekStart}::date THEN spend ELSE 0 END), 0)::text AS weekly_spend,
-            COALESCE(SUM(CASE WHEN day >= ${monthStart}::date THEN spend ELSE 0 END), 0)::text AS monthly_spend
-          FROM ludy_ads.ad_spend_day
-          WHERE org_id = ${ctx.orgId}::uuid
-            AND ad_account_id = ${action.ad_account_id}::uuid
-            AND level = 'campaign'
-            AND day >= ${monthStart < weekStart ? monthStart : weekStart}::date
-            AND day <= ${today}::date`.execute(ctx.trx);
-        const weeklyUsed = new Decimal(phase2Spend[0]?.weekly_spend ?? '0');
-        const monthlyUsed = new Decimal(phase2Spend[0]?.monthly_spend ?? '0');
-        if (weeklyUsed.plus(actualShift).gt(activePolicy.weekly_cap) || monthlyUsed.plus(actualShift).gt(activePolicy.monthly_cap)) {
+        // Enforce approved policy weeklyCap and monthlyCap using authoritative level='account' spend;
+        // fail closed when authoritative account-level spend rows are missing for the active sync window.
+        const accountSpend = await loadAuthoritativeAccountSpend(ctx, action.ad_account_id, action.legal_entity_id, today);
+        if (
+          !accountSpend.hasAuthoritativeAccountRows ||
+          accountSpend.weeklySpend.plus(actualShift).gt(activePolicy.weekly_cap) ||
+          accountSpend.monthlySpend.plus(actualShift).gt(activePolicy.monthly_cap)
+        ) {
           await settlePartialOnly();
           continue;
         }
@@ -786,7 +774,7 @@ export const adsAutopilotRun = defineCommand({
           continue;
         }
 
-        // Phase 2: Queue winner budget_raise <= confirmedLowered via DB-guarded helper.
+        // Phase 2: Queue winner budget_raise <= live preserved loser savings via DB-guarded helper.
         const winnerChangeId = await queueAutopilotManageChange(ctx, {
           actionId: action.id,
           launchId: winnerLaunch.id,
@@ -799,7 +787,7 @@ export const adsAutopilotRun = defineCommand({
           fromBudget: winnerFromText,
           toBudget: winnerToText,
         });
-        const netDelta = actualShift.minus(confirmedLowered).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+        const netDelta = actualShift.minus(loserSavings.livePreservedDailySavings).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
         await ctx.trx
           .updateTable('ludy_ads.ad_autopilot_action')
           .set({
@@ -826,7 +814,11 @@ export const adsAutopilotRun = defineCommand({
         }
         const winnerChange = await ctx.trx
           .selectFrom('ludy_ads.ad_manage_change')
-          .select(['state'])
+          .select([
+            'state',
+            sql<string | null>`from_budget::text`.as('from_budget'),
+            sql<string | null>`to_budget::text`.as('to_budget'),
+          ])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', winnerChangeId)
           .executeTakeFirst();
@@ -836,9 +828,47 @@ export const adsAutopilotRun = defineCommand({
         }
 
         if (winnerChange.state === 'applied') {
+          let reconciledSpendDelta: string | null = null;
+          if (winnerChange.from_budget !== null && winnerChange.to_budget !== null) {
+            const appliedRaise = Decimal.max(new Decimal(0), new Decimal(winnerChange.to_budget).minus(winnerChange.from_budget));
+            const loserChange = await ctx.trx
+              .selectFrom('ludy_ads.ad_manage_change')
+              .select([
+                'launch_id',
+                'seq',
+                sql<string | null>`from_budget::text`.as('from_budget'),
+                sql<string | null>`to_budget::text`.as('to_budget'),
+              ])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', loserChangeId)
+              .executeTakeFirst();
+            if (loserChange?.from_budget != null && loserChange?.to_budget != null) {
+              const loserLaunch = await launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst();
+              let livePreserved = Decimal.max(new Decimal(0), new Decimal(loserChange.from_budget).minus(loserChange.to_budget));
+              if (loserLaunch) {
+                const loserChanges = await changesOf(ctx, loserLaunch.id);
+                const savings = computeLivePreservedLoserSavings({
+                  loserLedger: { dailyBudget: loserLaunch.daily_budget, endOn: loserLaunch.end_text },
+                  loserChanges,
+                  loserChangeSeq: Number(loserChange.seq),
+                  loserFromBudget: loserChange.from_budget,
+                  loserToBudget: loserChange.to_budget,
+                  winnerEndOn: loserLaunch.end_text,
+                  today: loserLaunch.end_text,
+                });
+                livePreserved = savings.livePreservedDailySavings;
+              }
+              reconciledSpendDelta = Decimal.min(new Decimal(0), appliedRaise.minus(livePreserved))
+                .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+                .toFixed(2);
+            }
+          }
           await ctx.trx
             .updateTable('ludy_ads.ad_autopilot_action')
-            .set({ state: 'applied' })
+            .set({
+              state: 'applied',
+              ...(reconciledSpendDelta !== null ? { spend_delta: reconciledSpendDelta } : {}),
+            })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', action.id)
             .execute();
@@ -873,354 +903,355 @@ export const adsAutopilotRun = defineCommand({
     }
 
     // Step 3: Evaluate active standing policies when org switches allow autonomous operation.
+    // Paginate via keyset cursor on ap.id so orgs with >50 active policies are never truncated.
     if (setting.write_enabled && !setting.launches_blocked) {
-      let policyQ = ctx.trx
-        .selectFrom('ludy_ads.ad_autopilot_policy as ap')
-        .innerJoin('ludy_ads.ad_account as a', (j) => j.onRef('a.org_id', '=', 'ap.org_id').onRef('a.id', '=', 'ap.ad_account_id'))
-        .select([
-          'ap.id',
-          'ap.ad_account_id',
-          'ap.legal_entity_id',
-          'ap.currency',
-          'ap.result_kind',
-          'ap.policy_hash',
-          'ap.proposal_id',
-          sql<string>`ap.weekly_cap::text`.as('weekly_cap'),
-          sql<string>`ap.monthly_cap::text`.as('monthly_cap'),
-          sql<string | null>`ap.target_cpa::text`.as('target_cpa'),
-          sql<string | null>`ap.target_roas::text`.as('target_roas'),
-          sql<string>`ap.max_zero_result_spend::text`.as('max_zero_result_spend'),
-          'ap.auto_pause_enabled',
-          'ap.auto_rebalance_enabled',
-          sql<string>`ap.max_shift_pct::text`.as('max_shift_pct'),
-          sql<string | null>`pg_catalog.to_char(ap.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`.as('expires_at'),
-          'a.time_zone',
-          sql<string | null>`a.synced_through::text`.as('synced_through'),
-        ])
-        .where('ap.org_id', '=', ctx.orgId)
-        .where('ap.status', '=', 'active')
-        .where(sql<boolean>`ludy_ads.autopilot_standing_now(ap.id)`);
-      if (filterAccountId) policyQ = policyQ.where('ap.ad_account_id', '=', filterAccountId);
-      const policies = await policyQ.orderBy('ap.updated_at', 'asc').orderBy('ap.id', 'asc').limit(50).execute();
+      let lastPolicyId: string | null = null;
+      for (;;) {
+        let policyQ = ctx.trx
+          .selectFrom('ludy_ads.ad_autopilot_policy as ap')
+          .innerJoin('ludy_ads.ad_account as a', (j) => j.onRef('a.org_id', '=', 'ap.org_id').onRef('a.id', '=', 'ap.ad_account_id'))
+          .select([
+            'ap.id',
+            'ap.ad_account_id',
+            'ap.legal_entity_id',
+            'ap.currency',
+            'ap.result_kind',
+            'ap.policy_hash',
+            'ap.proposal_id',
+            sql<string>`ap.weekly_cap::text`.as('weekly_cap'),
+            sql<string>`ap.monthly_cap::text`.as('monthly_cap'),
+            sql<string | null>`ap.target_cpa::text`.as('target_cpa'),
+            sql<string | null>`ap.target_roas::text`.as('target_roas'),
+            sql<string>`ap.max_zero_result_spend::text`.as('max_zero_result_spend'),
+            'ap.auto_pause_enabled',
+            'ap.auto_rebalance_enabled',
+            sql<string>`ap.max_shift_pct::text`.as('max_shift_pct'),
+            sql<string | null>`pg_catalog.to_char(ap.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`.as('expires_at'),
+            'a.time_zone',
+            sql<string | null>`a.synced_through::text`.as('synced_through'),
+          ])
+          .where('ap.org_id', '=', ctx.orgId)
+          .where('ap.status', '=', 'active')
+          .where(sql<boolean>`ludy_ads.autopilot_standing_now(ap.id)`);
+        if (filterAccountId) policyQ = policyQ.where('ap.ad_account_id', '=', filterAccountId);
+        if (lastPolicyId !== null) policyQ = policyQ.where('ap.id', '>', lastPolicyId);
+        const policies = await policyQ.orderBy('ap.id', 'asc').limit(POLICY_PAGE_SIZE).execute();
+        if (policies.length === 0) break;
+        lastPolicyId = policies[policies.length - 1]!.id;
 
-      for (const policy of policies) {
-        policiesEvaluated++;
-        const today = todayIn(policy.time_zone ?? 'Asia/Ho_Chi_Minh', ctx.now);
-        const minFreshDay = addDays(today, -1);
-        // Never make autonomous budget/stop-loss decisions on stale or unsynced account figures.
-        if (!policy.synced_through || policy.synced_through < minFreshDay) continue;
-        const fromDay = addDays(today, -(input.windowDays - 1));
-        const weekStart = addDays(today, -6);
-        const monthStart = `${today.slice(0, 7)}-01`;
+        for (const policy of policies) {
+          policiesEvaluated++;
+          const today = todayIn(policy.time_zone ?? 'Asia/Ho_Chi_Minh', ctx.now);
+          const minFreshDay = addDays(today, -1);
+          // Never make autonomous budget/stop-loss decisions on stale or unsynced account figures.
+          if (!policy.synced_through || policy.synced_through < minFreshDay) continue;
+          const fromDay = addDays(today, -(input.windowDays - 1));
 
-        const { rows: campaignSpendRows } = await sql<{
-          external_object_id: string;
-          day: string;
-          spend: string;
-          results: string;
-          impressions: string;
-          clicks: string;
-          reach: string;
-        }>`
-          SELECT external_object_id,
-                 day::text AS day,
-                 COALESCE(SUM(spend), 0)::text AS spend,
-                 COALESCE(SUM(
-                   CASE
-                     WHEN (results ->> ${policy.result_kind}::text) ~ '^[0-9]+([.][0-9]+)?$' THEN (results ->> ${policy.result_kind}::text)::numeric
-                     ELSE 0
-                   END
-                 ), 0)::text AS results,
-                 COALESCE(SUM(impressions), 0)::text AS impressions,
-                 COALESCE(SUM(clicks), 0)::text AS clicks,
-                 COALESCE(SUM(reach), 0)::text AS reach
-          FROM ludy_ads.ad_spend_day
-          WHERE org_id = ${ctx.orgId}::uuid
-            AND ad_account_id = ${policy.ad_account_id}::uuid
-            AND level = 'campaign'
-            AND day >= ${fromDay}::date
-            AND day <= ${today}::date
-          GROUP BY external_object_id, day`.execute(ctx.trx);
-        const spendDaysByCampaign = new Map<string, typeof campaignSpendRows>();
-        for (const r of campaignSpendRows) {
-          const list = spendDaysByCampaign.get(r.external_object_id);
-          if (list) list.push(r);
-          else spendDaysByCampaign.set(r.external_object_id, [r]);
-        }
+          const { rows: campaignSpendRows } = await sql<{
+            external_object_id: string;
+            day: string;
+            spend: string;
+            results: string;
+            impressions: string;
+            clicks: string;
+            reach: string;
+          }>`
+            SELECT external_object_id,
+                   day::text AS day,
+                   COALESCE(SUM(spend), 0)::text AS spend,
+                   COALESCE(SUM(
+                     CASE
+                       WHEN (results ->> ${policy.result_kind}::text) ~ '^[0-9]+([.][0-9]+)?$' THEN (results ->> ${policy.result_kind}::text)::numeric
+                       ELSE 0
+                     END
+                   ), 0)::text AS results,
+                   COALESCE(SUM(impressions), 0)::text AS impressions,
+                   COALESCE(SUM(clicks), 0)::text AS clicks,
+                   COALESCE(SUM(reach), 0)::text AS reach
+            FROM ludy_ads.ad_spend_day
+            WHERE org_id = ${ctx.orgId}::uuid
+              AND ad_account_id = ${policy.ad_account_id}::uuid
+              AND level = 'campaign'
+              AND day >= ${fromDay}::date
+              AND day <= ${today}::date
+            GROUP BY external_object_id, day`.execute(ctx.trx);
+          const spendDaysByCampaign = new Map<string, typeof campaignSpendRows>();
+          for (const r of campaignSpendRows) {
+            const list = spendDaysByCampaign.get(r.external_object_id);
+            if (list) list.push(r);
+            else spendDaysByCampaign.set(r.external_object_id, [r]);
+          }
 
-        const { rows: periodTotals } = await sql<{ weekly_spend: string; monthly_spend: string }>`
-          SELECT
-            COALESCE(SUM(CASE WHEN day >= ${weekStart}::date THEN spend ELSE 0 END), 0)::text AS weekly_spend,
-            COALESCE(SUM(CASE WHEN day >= ${monthStart}::date THEN spend ELSE 0 END), 0)::text AS monthly_spend
-          FROM ludy_ads.ad_spend_day
-          WHERE org_id = ${ctx.orgId}::uuid
-            AND ad_account_id = ${policy.ad_account_id}::uuid
-            AND level = 'campaign'
-            AND day >= ${monthStart < weekStart ? monthStart : weekStart}::date
-            AND day <= ${today}::date`.execute(ctx.trx);
+          // Authoritative account-level spend for weekly/monthly caps (per-day GREATEST(account, campaign)).
+          // When authoritative level='account' rows are missing, fail closed on rebalance so Uy never
+          // initiates a budget shift assuming zero account spend.
+          const accountSpend = await loadAuthoritativeAccountSpend(ctx, policy.ad_account_id, policy.legal_entity_id, today);
 
-        const metrics: AutopilotLaunchMetric[] = [];
-        const launchObjectsById = new Map<string, { campaign: { externalId: string; level: 'campaign' | 'ad_set'; name: string }; adSet: { externalId: string; level: 'campaign' | 'ad_set'; name: string } }>();
+          const metrics: AutopilotLaunchMetric[] = [];
+          const launchObjectsById = new Map<string, { campaign: { externalId: string; level: 'campaign' | 'ad_set'; name: string }; adSet: { externalId: string; level: 'campaign' | 'ad_set'; name: string } }>();
 
-        // Page through all live launches using keyset pagination on id so accounts with >50 historical launches
-        // never starve active campaigns, and exclude launches whose held end date (including extensions) is before today.
-        let lastLaunchId: string | null = null;
-        for (;;) {
-          let pageQ = launchSelect(ctx)
-            .where('ad_account_id', '=', policy.ad_account_id)
-            .where('state', '=', 'live');
-          if (lastLaunchId !== null) pageQ = pageQ.where('id', '>', lastLaunchId);
-          const page = await pageQ.orderBy('id', 'asc').limit(LAUNCH_PAGE_SIZE).execute();
-          if (page.length === 0) break;
-          lastLaunchId = page[page.length - 1]!.id;
+          // Page through all live launches using keyset pagination on id so accounts with >50 historical launches
+          // never starve active campaigns, and exclude launches whose held end date (including extensions) is before today.
+          let lastLaunchId: string | null = null;
+          for (;;) {
+            let pageQ = launchSelect(ctx)
+              .where('ad_account_id', '=', policy.ad_account_id)
+              .where('state', '=', 'live');
+            if (lastLaunchId !== null) pageQ = pageQ.where('id', '>', lastLaunchId);
+            const page = await pageQ.orderBy('id', 'asc').limit(LAUNCH_PAGE_SIZE).execute();
+            if (page.length === 0) break;
+            lastLaunchId = page[page.length - 1]!.id;
 
-          const launchIds = page.map((l) => l.id);
-          const [objectsByLaunch, changesByLaunch, resumedRowsResult] = await Promise.all([
-            objectsOfMany(ctx, launchIds),
-            changesOfMany(ctx, launchIds),
-            sql<{ launch_id: string; resumed_on: string }>`
-              SELECT launch_id, MAX(settled_on)::text AS resumed_on
-              FROM ludy_ads.ad_manage_change
-              WHERE org_id = ${ctx.orgId}::uuid
-                AND launch_id = ANY(${launchIds}::uuid[])
-                AND slot = 'campaign'
-                AND kind = 'resume'
-                AND state = 'applied'
-                AND settled_on IS NOT NULL
-              GROUP BY launch_id`.execute(ctx.trx),
-          ]);
-          const resumedOnByLaunch = new Map(resumedRowsResult.rows.map((r) => [r.launch_id, r.resumed_on]));
+            const launchIds = page.map((l) => l.id);
+            const [objectsByLaunch, changesByLaunch, resumedRowsResult] = await Promise.all([
+              objectsOfMany(ctx, launchIds),
+              changesOfMany(ctx, launchIds),
+              sql<{ launch_id: string; resumed_on: string }>`
+                SELECT launch_id, MAX(settled_on)::text AS resumed_on
+                FROM ludy_ads.ad_manage_change
+                WHERE org_id = ${ctx.orgId}::uuid
+                  AND launch_id = ANY(${launchIds}::uuid[])
+                  AND slot = 'campaign'
+                  AND kind = 'resume'
+                  AND state = 'applied'
+                  AND settled_on IS NOT NULL
+                GROUP BY launch_id`.execute(ctx.trx),
+            ]);
+            const resumedOnByLaunch = new Map(resumedRowsResult.rows.map((r) => [r.launch_id, r.resumed_on]));
 
-          for (const launch of page) {
-            const objs = objectsByLaunch.get(launch.id) ?? [];
-            const campaignObj = objs.find((o) => o.slot === 'campaign');
-            const adSetObj = objs.find((o) => o.slot === 'ad_set');
-            if (
-              !campaignObj ||
-              !adSetObj ||
-              (campaignObj.level !== 'campaign' && campaignObj.level !== 'ad_set') ||
-              (adSetObj.level !== 'campaign' && adSetObj.level !== 'ad_set')
-            ) {
-              continue;
+            for (const launch of page) {
+              const objs = objectsByLaunch.get(launch.id) ?? [];
+              const campaignObj = objs.find((o) => o.slot === 'campaign');
+              const adSetObj = objs.find((o) => o.slot === 'ad_set');
+              if (
+                !campaignObj ||
+                !adSetObj ||
+                (campaignObj.level !== 'campaign' && campaignObj.level !== 'ad_set') ||
+                (adSetObj.level !== 'campaign' && adSetObj.level !== 'ad_set')
+              ) {
+                continue;
+              }
+              const changes = changesByLaunch.get(launch.id) ?? [];
+              const held = heldValues({ dailyBudget: launch.daily_budget, endOn: launch.end_text }, changes);
+              if (held.endOn < today) continue;
+
+              const campStatus = objectStatusOf('campaign', changes);
+              const adSetStatus = objectStatusOf('ad_set', changes);
+              const delivering = isLaunchDelivering(objs, changes);
+              const effectiveStatus: 'active' | 'paused' | 'archived' = delivering
+                ? 'active'
+                : campStatus.status === 'archived' || adSetStatus.status === 'archived'
+                  ? 'archived'
+                  : 'paused';
+              // When an owner explicitly approved resuming a paused campaign, count only spend/results strictly after
+              // that resume's settled_on date so pre-resume spend does not undo the human approval on the next sweep.
+              const resumedOn = resumedOnByLaunch.get(launch.id) ?? null;
+              let spendTotal = new Decimal(0);
+              let resultsTotal = new Decimal(0);
+              let impressionsTotal = 0;
+              let clicksTotal = 0;
+              // Daily ad_spend_day.reach is unique per day, never across days: compute exact per-day frequency
+              // (peak daily frequency and sustained >= 2.0/day count) instead of summing daily reach.
+              let maxDailyReach = 0;
+              let peakDailyFreq: Decimal | null = null;
+              let highFreqDays = 0;
+              for (const row of spendDaysByCampaign.get(campaignObj.externalId) ?? []) {
+                if (resumedOn !== null && row.day <= resumedOn) continue;
+                const dayImpressions = Number(row.impressions);
+                const dayClicks = Number(row.clicks);
+                const dayReach = Number(row.reach);
+                spendTotal = spendTotal.plus(row.spend);
+                resultsTotal = resultsTotal.plus(row.results);
+                impressionsTotal += dayImpressions;
+                clicksTotal += dayClicks;
+                if (dayReach > maxDailyReach) maxDailyReach = dayReach;
+                if (dayReach > 0 && dayImpressions > 0) {
+                  const dayFreq = new Decimal(dayImpressions).div(dayReach);
+                  if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) peakDailyFreq = dayFreq;
+                  if (dayFreq.gte(2)) highFreqDays++;
+                }
+              }
+              launchObjectsById.set(launch.id, {
+                campaign: { externalId: campaignObj.externalId, level: campaignObj.level, name: campaignObj.name },
+                adSet: { externalId: adSetObj.externalId, level: adSetObj.level, name: adSetObj.name },
+              });
+              metrics.push({
+                launchId: launch.id,
+                campaignObjectId: campaignObj.externalId,
+                adSetObjectId: adSetObj.externalId,
+                campaignName: campaignObj.name,
+                dailyBudget: held.dailyBudget,
+                spend: spendTotal.toFixed(),
+                results: resultsTotal.toFixed(),
+                revenue: null,
+                impressions: impressionsTotal,
+                clicks: clicksTotal,
+                reach: maxDailyReach,
+                peakDailyFrequency: peakDailyFreq?.toFixed(2) ?? null,
+                highFreqDays,
+                campaignStatus: effectiveStatus,
+                hasOpenPauseChange: campStatus.pending !== null,
+                hasOpenBudgetChange:
+                  openRebalanceLaunchIds.has(launch.id.toLowerCase()) ||
+                  changes.some((c) => c.state === 'queued' && BUDGET_KINDS.includes(c.kind)) ||
+                  unclearOpen(changes, BUDGET_KINDS),
+              });
             }
-            const changes = changesByLaunch.get(launch.id) ?? [];
-            const held = heldValues({ dailyBudget: launch.daily_budget, endOn: launch.end_text }, changes);
-            if (held.endOn < today) continue;
 
-            const campStatus = objectStatusOf('campaign', changes);
-            const adSetStatus = objectStatusOf('ad_set', changes);
-            const delivering = isLaunchDelivering(objs, changes);
-            const effectiveStatus: 'active' | 'paused' | 'archived' = delivering
-              ? 'active'
-              : campStatus.status === 'archived' || adSetStatus.status === 'archived'
-                ? 'archived'
-                : 'paused';
-            // When an owner explicitly approved resuming a paused campaign, count only spend/results strictly after
-            // that resume's settled_on date so pre-resume spend does not undo the human approval on the next sweep.
-            const resumedOn = resumedOnByLaunch.get(launch.id) ?? null;
-            let spendTotal = new Decimal(0);
-            let resultsTotal = new Decimal(0);
-            let impressionsTotal = 0;
-            let clicksTotal = 0;
-            // Daily ad_spend_day.reach is unique per day, never across days: compute exact per-day frequency
-            // (peak daily frequency and sustained >= 2.0/day count) instead of summing daily reach.
-            let maxDailyReach = 0;
-            let peakDailyFreq: Decimal | null = null;
-            let highFreqDays = 0;
-            for (const row of spendDaysByCampaign.get(campaignObj.externalId) ?? []) {
-              if (resumedOn !== null && row.day <= resumedOn) continue;
-              const dayImpressions = Number(row.impressions);
-              const dayClicks = Number(row.clicks);
-              const dayReach = Number(row.reach);
-              spendTotal = spendTotal.plus(row.spend);
-              resultsTotal = resultsTotal.plus(row.results);
-              impressionsTotal += dayImpressions;
-              clicksTotal += dayClicks;
-              if (dayReach > maxDailyReach) maxDailyReach = dayReach;
-              if (dayReach > 0 && dayImpressions > 0) {
-                const dayFreq = new Decimal(dayImpressions).div(dayReach);
-                if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) peakDailyFreq = dayFreq;
-                if (dayFreq.gte(2)) highFreqDays++;
+            if (page.length < LAUNCH_PAGE_SIZE) break;
+          }
+          if (metrics.length === 0) continue;
+
+          const decisions = evaluateAutopilotAccount({
+            policy: {
+              id: policy.id,
+              adAccountId: policy.ad_account_id,
+              currency: policy.currency,
+              resultKind: policy.result_kind,
+              weeklyCap: policy.weekly_cap,
+              monthlyCap: policy.monthly_cap,
+              targetCpa: policy.target_cpa,
+              targetRoas: policy.target_roas,
+              maxZeroResultSpend: policy.max_zero_result_spend,
+              autoPauseEnabled: policy.auto_pause_enabled,
+              autoRebalanceEnabled: policy.auto_rebalance_enabled && accountSpend.hasAuthoritativeAccountRows,
+              maxShiftPct: policy.max_shift_pct,
+              expiresAt: policy.expires_at,
+            },
+            windowDay: today,
+            weeklySpend: accountSpend.weeklySpend.toFixed(),
+            monthlySpend: accountSpend.monthlySpend.toFixed(),
+            launches: metrics,
+          });
+
+          for (const decision of decisions) {
+            const idempotencyKey =
+              decision.actionKind === 'auto_pause'
+                ? await resolveAutoPauseIdempotencyKey(ctx, decision.idempotencyKey)
+                : decision.idempotencyKey;
+            if (idempotencyKey === null) continue;
+
+            const initialState: AdsAutopilotActionState =
+              decision.actionKind === 'auto_rebalance'
+                ? 'pending_lower'
+                : decision.actionKind === 'escalate_cap_raise' || decision.actionKind === 'escalate_fatigue'
+                  ? 'escalated'
+                  : 'queued';
+            const initialSpendDelta =
+              decision.actionKind === 'auto_rebalance'
+                ? new Decimal(decision.shiftAmount).neg().toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
+                : decision.spendDelta;
+
+            const inserted = await ctx.trx
+              .insertInto('ludy_ads.ad_autopilot_action')
+              .values({
+                org_id: ctx.orgId,
+                policy_id: policy.id,
+                ad_account_id: policy.ad_account_id,
+                legal_entity_id: policy.legal_entity_id,
+                idempotency_key: idempotencyKey,
+                action_kind: decision.actionKind,
+                target_object_ids: decision.targetObjectIds,
+                spend_delta: initialSpendDelta,
+                reason_code: decision.reasonCode,
+                policy_hash: policy.policy_hash,
+                policy_proposal_id: policy.proposal_id,
+                metrics_snapshot: JSON.stringify(decision.metricsSnapshot),
+                manage_change_ids: [],
+                state: initialState,
+              })
+              .onConflict((oc) => oc.columns(['org_id', 'idempotency_key']).doNothing())
+              .returning('id')
+              .executeTakeFirst();
+
+            if (!inserted) continue;
+            actionsCreated++;
+
+            if (decision.actionKind === 'auto_pause') {
+              const objs = launchObjectsById.get(decision.launchId);
+              if (objs) {
+                const changeId = await queueAutopilotManageChange(ctx, {
+                  actionId: inserted.id,
+                  launchId: decision.launchId,
+                  adAccountId: policy.ad_account_id,
+                  legalEntityId: policy.legal_entity_id,
+                  kind: 'pause',
+                  slot: 'campaign',
+                  level: objs.campaign.level,
+                  objectId: objs.campaign.externalId,
+                  fromBudget: null,
+                  toBudget: null,
+                });
+                await ctx.trx
+                  .updateTable('ludy_ads.ad_autopilot_action')
+                  .set({ manage_change_ids: [changeId] })
+                  .where('org_id', '=', ctx.orgId)
+                  .where('id', '=', inserted.id)
+                  .execute();
+                queuedChangeIds.push(changeId);
+              }
+            } else if (decision.actionKind === 'auto_budget_lower') {
+              const objs = launchObjectsById.get(decision.launchId);
+              if (objs) {
+                const changeId = await queueAutopilotManageChange(ctx, {
+                  actionId: inserted.id,
+                  launchId: decision.launchId,
+                  adAccountId: policy.ad_account_id,
+                  legalEntityId: policy.legal_entity_id,
+                  kind: 'budget_lower',
+                  slot: 'ad_set',
+                  level: objs.adSet.level,
+                  objectId: objs.adSet.externalId,
+                  fromBudget: decision.fromBudget,
+                  toBudget: decision.toBudget,
+                });
+                await ctx.trx
+                  .updateTable('ludy_ads.ad_autopilot_action')
+                  .set({ manage_change_ids: [changeId] })
+                  .where('org_id', '=', ctx.orgId)
+                  .where('id', '=', inserted.id)
+                  .execute();
+                queuedChangeIds.push(changeId);
+              }
+            } else if (decision.actionKind === 'auto_rebalance') {
+              // Phase 1 ONLY: lower loser budget first. Winner raise is queued in Step 2 ONLY after loser is `applied`.
+              const loserObjs = launchObjectsById.get(decision.loserLaunchId);
+              if (loserObjs) {
+                const loserChangeId = await queueAutopilotManageChange(ctx, {
+                  actionId: inserted.id,
+                  launchId: decision.loserLaunchId,
+                  adAccountId: policy.ad_account_id,
+                  legalEntityId: policy.legal_entity_id,
+                  kind: 'budget_lower',
+                  slot: 'ad_set',
+                  level: loserObjs.adSet.level,
+                  objectId: loserObjs.adSet.externalId,
+                  fromBudget: decision.loserFromBudget,
+                  toBudget: decision.loserToBudget,
+                });
+                await ctx.trx
+                  .updateTable('ludy_ads.ad_autopilot_action')
+                  .set({ manage_change_ids: [loserChangeId] })
+                  .where('org_id', '=', ctx.orgId)
+                  .where('id', '=', inserted.id)
+                  .execute();
+                queuedChangeIds.push(loserChangeId);
               }
             }
-            launchObjectsById.set(launch.id, {
-              campaign: { externalId: campaignObj.externalId, level: campaignObj.level, name: campaignObj.name },
-              adSet: { externalId: adSetObj.externalId, level: adSetObj.level, name: adSetObj.name },
-            });
-            metrics.push({
-              launchId: launch.id,
-              campaignObjectId: campaignObj.externalId,
-              adSetObjectId: adSetObj.externalId,
-              campaignName: campaignObj.name,
-              dailyBudget: held.dailyBudget,
-              spend: spendTotal.toFixed(),
-              results: resultsTotal.toFixed(),
-              revenue: null,
-              impressions: impressionsTotal,
-              clicks: clicksTotal,
-              reach: maxDailyReach,
-              peakDailyFrequency: peakDailyFreq?.toFixed(2) ?? null,
-              highFreqDays,
-              campaignStatus: effectiveStatus,
-              hasOpenPauseChange: campStatus.pending !== null,
-              hasOpenBudgetChange:
-                openRebalanceLaunchIds.has(launch.id.toLowerCase()) ||
-                changes.some((c) => c.state === 'queued' && BUDGET_KINDS.includes(c.kind)) ||
-                unclearOpen(changes, BUDGET_KINDS),
+
+            noteCandidates.push({
+              actionId: inserted.id,
+              adAccountId: policy.ad_account_id,
+              actionKind: decision.actionKind,
+              reasonCode: decision.reasonCode,
+              spendDelta: initialSpendDelta,
+              currency: policy.currency,
+              metricsSnapshot: decision.metricsSnapshot,
             });
           }
-
-          if (page.length < LAUNCH_PAGE_SIZE) break;
         }
-        if (metrics.length === 0) continue;
 
-        const decisions = evaluateAutopilotAccount({
-          policy: {
-            id: policy.id,
-            adAccountId: policy.ad_account_id,
-            currency: policy.currency,
-            resultKind: policy.result_kind,
-            weeklyCap: policy.weekly_cap,
-            monthlyCap: policy.monthly_cap,
-            targetCpa: policy.target_cpa,
-            targetRoas: policy.target_roas,
-            maxZeroResultSpend: policy.max_zero_result_spend,
-            autoPauseEnabled: policy.auto_pause_enabled,
-            autoRebalanceEnabled: policy.auto_rebalance_enabled,
-            maxShiftPct: policy.max_shift_pct,
-            expiresAt: policy.expires_at,
-          },
-          windowDay: today,
-          weeklySpend: periodTotals[0]?.weekly_spend ?? '0',
-          monthlySpend: periodTotals[0]?.monthly_spend ?? '0',
-          launches: metrics,
-        });
-
-        for (const decision of decisions) {
-          const idempotencyKey =
-            decision.actionKind === 'auto_pause'
-              ? await resolveAutoPauseIdempotencyKey(ctx, decision.idempotencyKey)
-              : decision.idempotencyKey;
-          if (idempotencyKey === null) continue;
-
-          const initialState: AdsAutopilotActionState =
-            decision.actionKind === 'auto_rebalance'
-              ? 'pending_lower'
-              : decision.actionKind === 'escalate_cap_raise' || decision.actionKind === 'escalate_fatigue'
-                ? 'escalated'
-                : 'queued';
-          const initialSpendDelta =
-            decision.actionKind === 'auto_rebalance'
-              ? new Decimal(decision.shiftAmount).neg().toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
-              : decision.spendDelta;
-
-          const inserted = await ctx.trx
-            .insertInto('ludy_ads.ad_autopilot_action')
-            .values({
-              org_id: ctx.orgId,
-              policy_id: policy.id,
-              ad_account_id: policy.ad_account_id,
-              legal_entity_id: policy.legal_entity_id,
-              idempotency_key: idempotencyKey,
-              action_kind: decision.actionKind,
-              target_object_ids: decision.targetObjectIds,
-              spend_delta: initialSpendDelta,
-              reason_code: decision.reasonCode,
-              policy_hash: policy.policy_hash,
-              policy_proposal_id: policy.proposal_id,
-              metrics_snapshot: JSON.stringify(decision.metricsSnapshot),
-              manage_change_ids: [],
-              state: initialState,
-            })
-            .onConflict((oc) => oc.columns(['org_id', 'idempotency_key']).doNothing())
-            .returning('id')
-            .executeTakeFirst();
-
-          if (!inserted) continue;
-          actionsCreated++;
-
-          if (decision.actionKind === 'auto_pause') {
-            const objs = launchObjectsById.get(decision.launchId);
-            if (objs) {
-              const changeId = await queueAutopilotManageChange(ctx, {
-                actionId: inserted.id,
-                launchId: decision.launchId,
-                adAccountId: policy.ad_account_id,
-                legalEntityId: policy.legal_entity_id,
-                kind: 'pause',
-                slot: 'campaign',
-                level: objs.campaign.level,
-                objectId: objs.campaign.externalId,
-                fromBudget: null,
-                toBudget: null,
-              });
-              await ctx.trx
-                .updateTable('ludy_ads.ad_autopilot_action')
-                .set({ manage_change_ids: [changeId] })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', inserted.id)
-                .execute();
-              queuedChangeIds.push(changeId);
-            }
-          } else if (decision.actionKind === 'auto_budget_lower') {
-            const objs = launchObjectsById.get(decision.launchId);
-            if (objs) {
-              const changeId = await queueAutopilotManageChange(ctx, {
-                actionId: inserted.id,
-                launchId: decision.launchId,
-                adAccountId: policy.ad_account_id,
-                legalEntityId: policy.legal_entity_id,
-                kind: 'budget_lower',
-                slot: 'ad_set',
-                level: objs.adSet.level,
-                objectId: objs.adSet.externalId,
-                fromBudget: decision.fromBudget,
-                toBudget: decision.toBudget,
-              });
-              await ctx.trx
-                .updateTable('ludy_ads.ad_autopilot_action')
-                .set({ manage_change_ids: [changeId] })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', inserted.id)
-                .execute();
-              queuedChangeIds.push(changeId);
-            }
-          } else if (decision.actionKind === 'auto_rebalance') {
-            // Phase 1 ONLY: lower loser budget first. Winner raise is queued in Step 2 ONLY after loser is `applied`.
-            const loserObjs = launchObjectsById.get(decision.loserLaunchId);
-            if (loserObjs) {
-              const loserChangeId = await queueAutopilotManageChange(ctx, {
-                actionId: inserted.id,
-                launchId: decision.loserLaunchId,
-                adAccountId: policy.ad_account_id,
-                legalEntityId: policy.legal_entity_id,
-                kind: 'budget_lower',
-                slot: 'ad_set',
-                level: loserObjs.adSet.level,
-                objectId: loserObjs.adSet.externalId,
-                fromBudget: decision.loserFromBudget,
-                toBudget: decision.loserToBudget,
-              });
-              await ctx.trx
-                .updateTable('ludy_ads.ad_autopilot_action')
-                .set({ manage_change_ids: [loserChangeId] })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', inserted.id)
-                .execute();
-              queuedChangeIds.push(loserChangeId);
-            }
-          }
-
-          noteCandidates.push({
-            actionId: inserted.id,
-            adAccountId: policy.ad_account_id,
-            actionKind: decision.actionKind,
-            reasonCode: decision.reasonCode,
-            spendDelta: initialSpendDelta,
-            currency: policy.currency,
-            metricsSnapshot: decision.metricsSnapshot,
-          });
-        }
+        if (policies.length < POLICY_PAGE_SIZE) break;
       }
     }
 
