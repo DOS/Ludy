@@ -42,6 +42,7 @@ export const NOTIFICATION_KINDS = {
     'hr.timesheet_published',
     'hr.shift_published',
     'hr.payslip_published',
+    'hr.certificate_renewal_due',
   ],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
@@ -206,7 +207,8 @@ export type NotificationTarget =
   | { to: 'hrCheckin' }
   | { to: 'hrTimesheet'; timesheetPeriodId?: string }
   | { to: 'hrShifts' }
-  | { to: 'hrPayslips'; runId?: string };
+  | { to: 'hrPayslips'; runId?: string }
+  | { to: 'hrCertificates' };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
@@ -345,6 +347,8 @@ export function notificationTarget(item: {
       return { to: 'hrShifts' };
     case 'hr.payslip_published':
       return item.subjectId ? { to: 'hrPayslips', runId: item.subjectId } : { to: 'hrPayslips' };
+    case 'hr.certificate_renewal_due':
+      return { to: 'hrCertificates' };
     default:
       return null;
   }

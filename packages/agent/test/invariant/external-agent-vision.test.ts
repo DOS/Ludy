@@ -17,7 +17,7 @@ import {
   type ExternalAgentImageAttachment,
   type ExternalAgentStreamEvent,
   type SendExternalAgentMessageInput,
-} from '../src/index.ts';
+} from '../../src/index.ts';
 
 const { privateKey } = generateKeyPairSync('ec', {
   namedCurve: 'P-256',
@@ -166,6 +166,8 @@ describe('sendMessage with images', () => {
   });
 
   it('accepts only inline images that match their type, size and hash', async () => {
+    expect(EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES).toBe(2 * 1024 * 1024);
+    expect(EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE).toBe(1_500);
     const t = setup({ visionEnabled: true });
     const bad = [
       [image(undefined, { mediaUrl: 'https://files.example.test/a.png' })],

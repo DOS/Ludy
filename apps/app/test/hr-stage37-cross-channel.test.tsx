@@ -196,6 +196,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { NotificationsPage } = await import('../src/routes/notifications.tsx');
+const { NotificationTargetLink } = await import('../src/components/notification-detail.tsx');
 const { NotificationPreferences } = await import('../src/routes/settings/notifications-card.tsx');
 const { HrSelfCoworkerCard } = await import('../src/components/hr-self-coworker-card.tsx');
 const { VyWorkspacePage } = await import('../src/routes/vy-workspace.tsx');
@@ -264,10 +265,13 @@ function makeHrNotifications(): NotificationItem[] {
 
 function renderStatic(
   node: ReactNode,
-  seed: { items?: NotificationItem[]; muted?: string[] } = {},
+  seed: { items?: NotificationItem[]; muted?: string[]; orgRole?: string } = {},
   locale: 'vi' | 'en' = 'vi',
 ): string {
   state.qc.clear();
+  if (seed.orgRole) {
+    state.qc.setQueryData(['org', 'get'], { role: seed.orgRole });
+  }
   state.qc.setQueryData(['notifications', 'list', {}], {
     items: seed.items ?? [],
     unread: (seed.items ?? []).filter((n) => !n.read).length,
@@ -328,8 +332,8 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
     const onlyHr = filterNotifications(mixed, { app: 'hr' });
     expect(onlyHr.map((n) => n.kind)).toEqual([...HR_KINDS]);
 
-    // Notification preferences expose all 5 hr.* kinds when HR is installed and omit them when HR is absent.
-    expect(notificationKinds(['hr']).slice(-5)).toEqual([...HR_KINDS]);
+    // Notification preferences expose all 5 Stage 37 hr.* kinds plus Stage 47 certificate renewal kind when HR is installed.
+    expect(notificationKinds(['hr']).slice(-6)).toEqual([...HR_KINDS, 'hr.certificate_renewal_due']);
     for (const kind of HR_KINDS) {
       expect(notificationKinds(['finance'])).not.toContain(kind);
     }
@@ -535,5 +539,22 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
 
     expect(container.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
     expect(container.textContent).toContain(viMessages.vyWorkspace.tasksRail.empty);
+  });
+
+  it('routes hr.certificate_renewal_due target by role (managers to /hr/employees, members to /hr/my)', () => {
+    for (const [role, expectedHref] of [
+      ['owner', '/hoa-mai/hr/employees'],
+      ['admin', '/hoa-mai/hr/employees'],
+      ['member', '/hoa-mai/hr/my'],
+    ] as const) {
+      const html = renderStatic(
+        <NotificationTargetLink slug="hoa-mai" target={{ to: 'hrCertificates' }} detail={{}}>
+          Open
+        </NotificationTargetLink>,
+        { orgRole: role },
+        'en',
+      );
+      expect(html).toContain(`href="${expectedHref}"`);
+    }
   });
 });

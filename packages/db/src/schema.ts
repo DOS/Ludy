@@ -4008,16 +4008,38 @@ export const HR_CERTIFICATE_CATEGORIES = [
   'practicing_cpa',
   'food_hygiene',
   'training_course',
+  'ehs_safety',
+  'data_privacy',
+  'anti_harassment',
+  'professional_license',
   'other',
 ] as const;
 export type HrCertificateCategory = (typeof HR_CERTIFICATE_CATEGORIES)[number];
 export const HR_CERTIFICATE_STATUSES = ['valid', 'renewed', 'revoked'] as const;
 export type HrCertificateStatus = (typeof HR_CERTIFICATE_STATUSES)[number];
+export const HR_CERTIFICATE_RECORD_KINDS = ['certificate', 'training', 'skill'] as const;
+export type HrCertificateRecordKind = (typeof HR_CERTIFICATE_RECORD_KINDS)[number];
+export const HR_CERTIFICATE_PROFICIENCY_LEVELS = [
+  'beginner',
+  'intermediate',
+  'proficient',
+  'expert',
+] as const;
+export type HrCertificateProficiencyLevel = (typeof HR_CERTIFICATE_PROFICIENCY_LEVELS)[number];
+export const HR_CERTIFICATE_COMPLETION_STATUSES = [
+  'enrolled',
+  'in_progress',
+  'completed',
+] as const;
+export type HrCertificateCompletionStatus = (typeof HR_CERTIFICATE_COMPLETION_STATUSES)[number];
 export type HrEmployeeCertificateTable = Refine<
   G.HrEmployeeCertificateTable,
   {
     category: Generated<HrCertificateCategory>;
     status: Generated<HrCertificateStatus>;
+    record_kind: Generated<HrCertificateRecordKind>;
+    proficiency_level: HrCertificateProficiencyLevel | null;
+    completion_status: Generated<HrCertificateCompletionStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'

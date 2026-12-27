@@ -79,7 +79,7 @@ describe('the launch writers\' view', () => {
     expect(Object.isFrozen(all.googlewrite_ads)).toBe(true);
     expect(Object.isFrozen(all.tiktokwrite_ads)).toBe(true);
     expect(Object.isFrozen(all.xwrite_ads)).toBe(true);
-    expect(all.metawrite_ads?.capabilities.objectives).toEqual(['traffic']);
+    expect(all.metawrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement', 'messenger']);
     expect(all.googlewrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(all.tiktokwrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(all.xwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement']);

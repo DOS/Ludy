@@ -2,8 +2,8 @@
 // The image a vision model may see (#13114 Phase 2): rebuilt without metadata, bounded, and refused when it is not a plain image.
 import { describe, expect, it } from 'vitest';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { prepareImageForVision } from '../src/image-vision.ts';
-import { parse } from '../src/parse.ts';
+import { prepareImageForVision } from '../../src/image-vision.ts';
+import { parse } from '../../src/parse.ts';
 
 const SECRET = 'GPS 10.7769N 106.7009E Nguyen Van A';
 const text = (value: string) => Buffer.from(value, 'latin1');
@@ -89,6 +89,13 @@ describe('prepareImageForVision', () => {
   });
 
   it('refuses cut, animated, oversize and foreign files', () => {
+    // Pin the vision contract caps with literals so raising EXTRACT_LIMITS fails the base-locked invariant suite.
+    expect(EXTRACT_LIMITS).toMatchObject({
+      maxVisionSourceBytes: 5 * 1024 * 1024,
+      maxVisionImageBytes: 2 * 1024 * 1024,
+      maxVisionImageEdge: 8192,
+      maxVisionImagePixels: 50_000_000,
+    });
     const png = Buffer.concat([PNG_SIGNATURE, ihdr(10, 10), pngChunk('IDAT', Buffer.from([1])), pngChunk('IEND')]);
     const jpeg = Buffer.concat([SOI, sof(10, 10), scan, EOI]);
     const picture = webp(vp8(10, 10));

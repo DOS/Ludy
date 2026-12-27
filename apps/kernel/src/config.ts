@@ -721,8 +721,12 @@ const schema = z.object({
   // screen; neither hides it. It may be the same app as the Pages one above (a classic app holds Facebook Login and the
   // Marketing API together), so the same id and secret can be given twice; but a Meta user token carries every permission
   // the person ever granted that app, so with a shared app the ads token can also hold the Pages ones (the connection
-  // records the full set), and a separate app keeps it to ads_read. The app's valid OAuth redirect URI is
-  // APP_URL/channels/oauth/meta_ads/callback. The Graph version is CHANNEL_META_GRAPH_VERSION.
+  // records the full set), and a separate app keeps it to ads_read.
+  // Valid OAuth redirect URI in Meta App Dashboard:
+  // - Direct self-hosted mode (default): <APP_URL>/channels/oauth/meta_ads/callback (or <PUBLIC_URL>/channels/oauth/meta_ads/callback).
+  // - External OAuth Hub mode (when `meta_ads` is listed in CHANNEL_OAUTH_HUB_PROVIDERS): <CHANNEL_OAUTH_HUB_URL>/oauth/meta-ads/callback,
+  //   with the hub returning the browser to <APP_URL>/channels/oauth/meta_ads/callback.
+  // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_APP_ID: optional,
   CHANNEL_META_ADS_APP_SECRET: optional,
   // The secret CHANNEL_META_ADS_APP_SECRET replaces while deletion requests match pre-rotation ad-account grants (#2776).
@@ -737,7 +741,11 @@ const schema = z.object({
   // person included: with the one app, switching running ads off closes the Meta reading connections too, and a deployment others reach
   // needs an app of its own (neither the read ads app nor the Pages app), so no reading token can hold the permission (#2366). Either
   // way Meta's data deletion callback verifies a request against this app's secret too, and finds the person's write grant by the hash
-  // keyed with it; set the callback address in both apps. The app's valid OAuth redirect URI is APP_URL/channels/oauth/metawrite_ads/callback.
+  // keyed with it; set the callback address in both apps.
+  // Valid OAuth redirect URI in Meta App Dashboard:
+  // - Direct self-hosted mode (default): <APP_URL>/channels/oauth/metawrite_ads/callback (or <PUBLIC_URL>/channels/oauth/metawrite_ads/callback).
+  // - External OAuth Hub mode (when `metawrite_ads` is listed in CHANNEL_OAUTH_HUB_PROVIDERS): <CHANNEL_OAUTH_HUB_URL>/oauth/metawrite-ads/callback,
+  //   with the hub returning the browser to <APP_URL>/channels/oauth/metawrite_ads/callback.
   // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_WRITE_APP_ID: optional,
   CHANNEL_META_ADS_WRITE_APP_SECRET: optional,
@@ -780,9 +788,11 @@ const schema = z.object({
   // CHANNEL_X_ADS_* (read-only) and CHANNEL_X_* (Social posting), with callback URI APP_URL/channels/oauth/xwrite_ads/callback.
   CHANNEL_X_ADS_WRITE_CLIENT_ID: optional,
   CHANNEL_X_ADS_WRITE_CLIENT_SECRET: optional,
-  // Optional external OAuth hub adapter for hosted Ads and Social connections (ADR-0025, #8077, #9255): unset by default
+  // Optional external OAuth hub adapter for hosted Ads and Social connections (ADR-0025, #8077, #9255, #13206): unset by default
   // so self-hosted deployments keep direct OAuth with zero behavior change. When set, listed providers delegate OAuth
   // and token lifecycle to the pinned hub origin while Ludy stores only sealed hub pointers in its credential vault.
+  // In hub mode, the platform app dashboard registers <CHANNEL_OAUTH_HUB_URL>/oauth/<slug>/callback (for Meta Ads:
+  // `meta-ads` and `metawrite-ads`), and the hub redirects the browser back to <APP_URL>/channels/oauth/<provider>/callback.
   CHANNEL_OAUTH_HUB_URL: optional.transform((value, ctx): string | undefined => {
     if (value === undefined) return undefined;
     try {
