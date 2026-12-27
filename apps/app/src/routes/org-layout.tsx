@@ -30,6 +30,11 @@ import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import {
+  getHydratedQueryUpdatedAt,
+  purgeOtherUsersQueryCache,
+  readAuthSessionFingerprint,
+} from '../lib/query-cache-idb.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
@@ -81,6 +86,7 @@ import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
 import {
   getVyDockSuggestions,
+  isVyDockCompactPath,
   isVyDockHiddenPath,
   useIsVyDockSuppressed,
   type VyBackgroundRunStatus,
@@ -116,8 +122,10 @@ export function OrgLayout() {
     refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
   });
   useEffect(() => {
-    if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
-  }, [orgApps.data]);
+    if (orgApps.data && !orgApps.isError) {
+      setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
+    }
+  }, [orgApps.data, orgApps.isError]);
   const modulesVersion = useModulesVersion();
   const allNav = useMemo(() => installedItems(installedModules(), ALL_NAV), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
   const allApps = useMemo(() => installedApps(installedModules()), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
@@ -156,11 +164,15 @@ export function OrgLayout() {
   const tc = useTranslations('common');
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
   useEffect(() => {
-    if (me.data?.userId) {
-      reconcileShellCacheUser(me.data.userId, {
+    const activeUserId = me.data?.userId;
+    if (activeUserId) {
+      reconcileShellCacheUser(activeUserId, {
         onUserSwitch: () => {
           clearRecentItems();
           clearAppRailPins();
+          // Keep the new user's live QueryClient intact and purge only other auth identities'
+          // IndexedDB rows (keyed by auth subject fingerprint, not kernel user_account.id) (#13280).
+          void purgeOtherUsersQueryCache({ keepUserFingerprint: readAuthSessionFingerprint() });
         },
       });
     }
@@ -431,6 +443,7 @@ export function OrgLayout() {
     menuOpen ||
     vyDockSuppressed ||
     isVyDockHiddenPath(pathname);
+  const vyDockCompact = isVyDockCompactPath(pathname);
   const vyDockAiAvailable =
     orgDetail.isSuccess &&
     canUseVy &&
@@ -438,6 +451,8 @@ export function OrgLayout() {
     aiMeter.data.aiOn &&
     aiMeter.data.state !== 'stop';
   const showVyDock = !vyDockHiddenByChrome && (vyBgStatus.running || vyDockAiAvailable);
+  // Keep the compact bottom gutter stable while transient overlays (Cmd+K, QuickCapture, VyDrawer, bulk bar) open/close.
+  const vyDockCompactGutter = vyDockCompact && (vyBgStatus.running || vyDockAiAvailable);
   const vyDockSuggestions = useMemo(
     () =>
       getVyDockSuggestions({
@@ -492,8 +507,12 @@ export function OrgLayout() {
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
     if (getCurrentOrg() !== slug) return;
+    // Skip marking pinSync hydrated from a stale IndexedDB snapshot; wait for a live server fetch
+    // so pre-revalidation edits use queuedOps instead of overwriting remote pin changes (#13280).
+    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
+    if (hydratedAt !== null && navPrefsQuery.dataUpdatedAt === hydratedAt) return;
     pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
-  }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
+  }, [activeQueryClient, pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey) return;
     const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
@@ -1013,6 +1032,7 @@ export function OrgLayout() {
           aiMeter={aiMeter.data}
           orgs={me.data?.orgs ?? []}
           email={me.data?.email}
+          identityPending={me.isPending && !me.data}
         />
         <PhoneHeader
           slug={slug}
@@ -1091,10 +1111,12 @@ export function OrgLayout() {
             id="main-content"
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
+            data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
             className={cn(
-              'relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+              'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
+              vyDockCompactGutter && 'md:pb-16 xl:pb-0',
             )}
           >
             {isRoutePending && (
@@ -1107,7 +1129,13 @@ export function OrgLayout() {
               </div>
             )}
             <OrgLeftNotice />
-            {me.isSuccess && !org ? (
+            {me.isSuccess &&
+            !org &&
+            !(
+              me.isFetching &&
+              me.dataUpdatedAt > 0 &&
+              me.dataUpdatedAt === getHydratedQueryUpdatedAt(activeQueryClient, orpc.me.get.queryOptions().queryKey)
+            ) ? (
               <p className="text-sm text-destructive">{t('notMember')}</p>
             ) : (
               <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
@@ -1116,7 +1144,9 @@ export function OrgLayout() {
             )}
           </main>
           <VyFloatingDock
+            key={org?.orgId ?? slug}
             hidden={!showVyDock}
+            compact={vyDockCompact}
             gmName={gmName}
             suggestions={vyDockSuggestions}
             running={vyBgStatus.running}

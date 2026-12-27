@@ -10,10 +10,11 @@
 // converted. At most TODAY_ADS_CAMPAIGNS campaigns are listed one by one, the highest cost-per-result ratios first, and the rest are one item
 // with their count, so a read groups before it lists.
 import { Decimal } from 'decimal.js';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import type { AdsFlag, TodayItem } from '@ludy/kernel-contract';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { loadFlags } from './spend-flags.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -22,8 +23,16 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 // The most campaigns one read lists by name, and the most items it returns (the shared list holds 200).
 export const TODAY_ADS_CAMPAIGNS = 20;
 const ITEMS_MAX = 200;
+const AUTOPILOT_TODAY_WINDOW_HOURS = 24;
+const AUTOPILOT_TODAY_LIMIT = 50;
 
 const HREF = '/ads';
+
+export interface AdsAutopilotTodayNotice {
+  adAccountId: string;
+  accountName: string;
+  kind: 'pause' | 'escalate';
+}
 
 function flagItem(flag: Exclude<AdsFlag, { kind: 'cpr' }>): TodayItem {
   const where = flag.scope === 'org' ? 'Org' : 'Account';
@@ -53,10 +62,31 @@ const campaignKey = (campaignId: string): string => (campaignId.length <= MAX_CA
 // Code-point order, whatever the server's locale.
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-// The items of a list of flags, in the order a member should read them: the pace of a cap first, then a day over its share, then the
-// campaigns, the biggest jump first (ties by account and campaign, so the same flags always give the same list). The campaigns' room is kept
-// when the list is cut at the limit, so a long list of accounts cannot push every campaign out.
-export function todayItemsOf(flags: readonly AdsFlag[]): TodayItem[] {
+// The items of a list of flags and recent Autopilot notices, in the order a member should read them: Autopilot pauses and escalations first,
+// then the pace of a cap, then a day over its share, then the campaigns, the biggest jump first (ties by account and campaign, so the same inputs
+// always give the same list). The campaigns' room is kept when the list is cut at the limit, so a long list of accounts cannot push every campaign out.
+export function todayItemsOf(flags: readonly AdsFlag[], autopilotNotices: readonly AdsAutopilotTodayNotice[] = []): TodayItem[] {
+  const seenAutopilot = new Set<string>();
+  const autopilotItems: TodayItem[] = [...autopilotNotices]
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'pause' ? -1 : 1) || byText(a.adAccountId, b.adAccountId))
+    .flatMap((n) => {
+      const id = `autopilot:${n.kind}:${n.adAccountId}`;
+      if (seenAutopilot.has(id)) return [];
+      seenAutopilot.add(id);
+      return [
+        {
+          kind: 'flag' as const,
+          app: 'ads' as const,
+          id,
+          title: {
+            key: n.kind === 'pause' ? 'ads.autopilotPaused' : 'ads.autopilotEscalated',
+            params: { account: n.accountName.slice(0, 200) },
+          },
+          severity: 'warn' as const,
+          href: HREF,
+        },
+      ];
+    });
   const spend = flags.filter((f): f is Exclude<AdsFlag, { kind: 'cpr' }> => f.kind !== 'cpr');
   const campaigns = flags
     .filter((f): f is Extract<AdsFlag, { kind: 'cpr' }> => f.kind === 'cpr')
@@ -72,7 +102,43 @@ export function todayItemsOf(flags: readonly AdsFlag[]): TodayItem[] {
   const more = campaigns.length - TODAY_ADS_CAMPAIGNS;
   if (more > 0) named.push({ kind: 'flag', app: 'ads', id: 'cpr:more', title: { key: 'ads.cprMore', params: { count: more } }, count: more, severity: 'warn', href: HREF });
   const head = [...spend.filter((f) => f.kind === 'pace'), ...spend.filter((f) => f.kind === 'day')].map(flagItem);
-  return [...head.slice(0, ITEMS_MAX - named.length), ...named];
+  const room = Math.max(0, ITEMS_MAX - named.length);
+  const keptAutopilot = autopilotItems.slice(0, room);
+  const keptHead = head.slice(0, Math.max(0, room - keptAutopilot.length));
+  return [...keptAutopilot, ...keptHead, ...named];
+}
+
+async function loadAutopilotTodayNotices(ctx: QueryContext, now: Date, upperBound: Date | null): Promise<AdsAutopilotTodayNotice[]> {
+  const cutoff = new Date(now.getTime() - AUTOPILOT_TODAY_WINDOW_HOURS * 60 * 60 * 1000);
+  const { rows } = await sql<{
+    ad_account_id: string;
+    account_name: string;
+    notice_kind: 'pause' | 'escalate';
+  }>`
+    SELECT DISTINCT ON (
+      aa.ad_account_id,
+      CASE WHEN aa.action_kind = 'auto_pause' AND aa.state = 'applied' THEN 'pause' ELSE 'escalate' END
+    )
+      aa.ad_account_id,
+      a.name AS account_name,
+      CASE WHEN aa.action_kind = 'auto_pause' AND aa.state = 'applied' THEN 'pause' ELSE 'escalate' END AS notice_kind
+    FROM ludy_ads.ad_autopilot_action aa
+    JOIN ludy_ads.ad_account a
+      ON a.org_id = aa.org_id AND a.id = aa.ad_account_id
+    WHERE aa.org_id = ${ctx.orgId}::uuid
+      AND aa.updated_at >= ${cutoff}
+      ${upperBound ? sql`AND aa.updated_at <= ${upperBound}` : sql``}
+      AND ((aa.action_kind = 'auto_pause' AND aa.state = 'applied') OR aa.state = 'escalated')
+    ORDER BY
+      aa.ad_account_id ASC,
+      CASE WHEN aa.action_kind = 'auto_pause' AND aa.state = 'applied' THEN 'pause' ELSE 'escalate' END ASC,
+      aa.updated_at DESC
+    LIMIT ${AUTOPILOT_TODAY_LIMIT}`.execute(ctx.trx);
+  return rows.map((r) => ({
+    adAccountId: r.ad_account_id,
+    accountName: r.account_name,
+    kind: r.notice_kind,
+  }));
 }
 
 export const adsToday = defineQuery({
@@ -82,7 +148,10 @@ export const adsToday = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<TodayItem[]> => {
     if (ctx.actor.type !== 'user' || ctx.role === null || !MANAGERS.includes(ctx.role)) return [];
-    return todayItemsOf(await loadFlags(ctx, input.now ? new Date(input.now) : new Date()));
+    const now = input.now ? new Date(input.now) : new Date();
+    const flags = await loadFlags(ctx, now);
+    const autopilotNotices = await loadAutopilotTodayNotices(ctx, now, input.now ? now : null);
+    return todayItemsOf(flags, autopilotNotices);
   },
 });
 

@@ -233,9 +233,11 @@ export function usableDefaultMonths(
   books: readonly BooksRow[],
   booksStart: string | null,
 ): { regime: ExpenseBudgetRegime; chartVersion: string; months: string[] } {
-  const here = accountingBooksOnDate(books, monthBounds(month).to);
-  const hereKey = chartKey(here);
   const currentYm = today.slice(0, 7);
+  const targetBounds = monthBounds(month);
+  const targetDate = month === currentYm && targetBounds.to > today ? today : targetBounds.to;
+  const here = accountingBooksOnDate(books, targetDate);
+  const hereKey = chartKey(here);
   const candidates = Array.from({ length: EXPENSE_BUDGET_DEFAULT_MONTHS }, (_, i) => addMonths(month, i - EXPENSE_BUDGET_DEFAULT_MONTHS));
   const months =
     booksStart === null
@@ -258,6 +260,7 @@ export function evaluateBudgetStatus(
   actual: DecimalValue,
   budget: DecimalValue,
   warningPct: number = EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
+  periodState?: BudgetRollupPeriodState,
 ): { remaining: string; percentUsed: string | null; status: ExpenseBudgetStatus } {
   const remaining = budget.minus(actual);
   const warnThreshold = warningPct === EXPENSE_BUDGET_WARNING_PCT_DEFAULT ? WARNING_THRESHOLD : new Decimal(warningPct);
@@ -268,6 +271,10 @@ export function evaluateBudgetStatus(
     } else {
       percentUsed = actual.dividedBy(budget).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
     }
+  }
+
+  if (periodState === 'future') {
+    return { remaining: text(remaining), percentUsed, status: 'ok' };
   }
 
   let status: ExpenseBudgetStatus = 'ok';
@@ -453,7 +460,7 @@ export function resolveBudgetRollupPeriod(period: string, todayIso: string): Res
       granularity: 'month',
       months: [period],
       fromDate: bounds.from,
-      toDate: periodState === 'active' ? today : bounds.to,
+      toDate: periodState === 'closed' ? bounds.to : today,
       periodEndDate: bounds.to,
       periodState,
       elapsedDays,
@@ -482,7 +489,7 @@ export function resolveBudgetRollupPeriod(period: string, todayIso: string): Res
       granularity: 'quarter',
       months,
       fromDate,
-      toDate: periodState === 'active' ? today : periodEndDate,
+      toDate: periodState === 'closed' ? periodEndDate : today,
       periodEndDate,
       periodState,
       elapsedDays,
@@ -515,14 +522,15 @@ export function resolveBudgetRollupPeriod(period: string, todayIso: string): Res
 
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${pad2(i + 1)}`);
   const periodEndDate = `${year}-12-31`;
+  const periodState: BudgetRollupPeriodState = year > currentYear ? 'future' : 'closed';
   return {
     period,
     granularity: 'year',
     months,
     fromDate,
-    toDate: periodEndDate,
+    toDate: periodState === 'closed' ? periodEndDate : today,
     periodEndDate,
-    periodState: year > currentYear ? 'future' : 'closed',
+    periodState,
     elapsedDays: null,
     totalDays: inclusiveDaysBetween(fromDate, periodEndDate),
   };
@@ -660,7 +668,10 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   const currency = (input.bookCurrency ?? 'VND').trim().toUpperCase() || 'VND';
   const scale = minorUnits(currency);
   const resolved = resolveBudgetRollupPeriod(input.period, input.today);
-  const endBooks = accountingBooksOnDate(input.books, resolved.periodEndDate);
+  const endBooks = accountingBooksOnDate(
+    input.books,
+    resolved.periodState === 'active' ? resolved.toDate : resolved.periodEndDate,
+  );
   const regime = endBooks.regime;
   const chartVersion = endBooks.version;
 
@@ -670,14 +681,17 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     manualByKey.set(`${entry.periodYm}:${entry.category}`, entry);
   }
 
-  // Index ledger amounts by month (using each month's own regime for OpEx classification).
+  // Index ledger amounts by month (using each month's effective regime for OpEx classification).
   // Track P&L-only OpEx (excluding balance-sheet WIP inventory 154 / 1220) separately for operating profit.
+  const targetMonthSet = new Set(resolved.months);
   const ledgerByMonth = new Map<string, RollupMonthLedgerAmounts>();
   const opexByMonth = new Map<string, Map<ExpenseBudgetCategory, DecimalValue>>();
   const pnlOpexByMonth = new Map<string, Map<ExpenseBudgetCategory, DecimalValue>>();
   for (const row of input.monthlyLedger) {
     ledgerByMonth.set(row.month, row);
-    const mBooks = accountingBooksOnDate(input.books, monthBounds(row.month).to);
+    const { to } = monthBounds(row.month);
+    const effectiveTo = targetMonthSet.has(row.month) && to > resolved.toDate ? resolved.toDate : to;
+    const mBooks = accountingBooksOnDate(input.books, effectiveTo);
     const sums = new Map<ExpenseBudgetCategory, DecimalValue>();
     const pnlSums = new Map<ExpenseBudgetCategory, DecimalValue>();
     for (const op of row.opexRows) {
@@ -872,7 +886,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   const cogsWarningPct = latestWarningPct('cogs_target');
   const cogsFullCoverage = cogsManualMonths === resolved.months.length;
   const cogsEval = cogsFullCoverage
-    ? evaluateBudgetStatus(cogsActual, cogsBudget, cogsWarningPct)
+    ? evaluateBudgetStatus(cogsActual, cogsBudget, cogsWarningPct, resolved.periodState)
     : {
         remaining: text(cogsBudget.minus(cogsActual)),
         percentUsed:
@@ -972,7 +986,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     if (!catFullyCovered) allOpexFullyCovered = false;
     const warningPct = latestWarningPct(category);
     const ev = catFullyCovered
-      ? evaluateBudgetStatus(catActual, catBudget, warningPct)
+      ? evaluateBudgetStatus(catActual, catBudget, warningPct, resolved.periodState)
       : {
           remaining: text(catBudget.minus(catActual)),
           percentUsed: null,
@@ -1005,7 +1019,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   });
 
   const opexTotalEval = allOpexFullyCovered
-    ? evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT)
+    ? evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT, resolved.periodState)
     : {
         remaining: text(opexBudgetTotal.minus(opexActualTotal)),
         percentUsed: null,

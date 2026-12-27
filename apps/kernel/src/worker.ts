@@ -106,6 +106,7 @@ import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mail
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
 import {
+  REP_MAILBOX_EXTRACT_COALESCE_SECONDS,
   runRepMailboxExtractJob,
   runRepMailboxSyncJob,
   syncDueRepMailboxes,
@@ -7829,6 +7830,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   { orgId: row.org_id, messageId } satisfies RepMailboxExtractJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.crmRepMailboxExtract, messageId),
+                    startAfter: REP_MAILBOX_EXTRACT_COALESCE_SECONDS,
                     retryLimit: 2,
                     retryDelay: 15,
                     retryBackoff: true,

@@ -127,8 +127,12 @@ export function VyTasksRail({
     >
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-        {railItems.length > 0 && (
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">{railItems.length}</span>
+        {!isPending && railItems.length > 0 ? (
+          <span data-testid="vy-rail-count" className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums">
+            {railItems.length}
+          </span>
+        ) : (
+          <span aria-hidden="true" className="inline-block h-4 min-w-6" />
         )}
       </div>
 
@@ -175,7 +179,7 @@ export function VyTasksRail({
         aria-labelledby={`${idBase}-tab-${activeFilter}`}
         className="app-shell-scroll flex-1 overflow-y-auto"
       >
-        {isPending && railItems.length === 0 ? (
+        {isPending ? (
           <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/60">
             <span className="sr-only">{tc('loading')}</span>
             {[0, 1, 2].map((i) => (

@@ -231,6 +231,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     // 3. Internal company domain (@acme.example) -> DROPPED
     // 4. Exact internal colleague on consumer domain -> DROPPED
     // 5. Excluded domain (ceo@blocked-partner.example) -> DROPPED
+    const recentBaseMs = Date.now() - 60 * 60_000;
+    const recentIso = (offsetMinutes: number) => new Date(recentBaseMs + offsetMinutes * 60_000).toISOString();
+
     const ingest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
       'crm.rep_mailbox.ingest_batch',
       {
@@ -246,7 +249,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             subject: 'Hoi bao gia goi CRM',
             bodyHtml: '<p>Chao ban,</p><script>alert("xss")</script><a href="javascript:evil()">click</a><p>Vui long gui bao gia trong tuan nay.</p>',
             bodyText: null,
-            sentAt: '2026-12-26T08:00:00.000Z',
+            sentAt: recentIso(0),
           },
           {
             providerMessageId: 'msg-stranger-2',
@@ -305,14 +308,14 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
           },
           {
             providerMessageId: 'msg-outbound-cc-internal-7',
-            threadId: 'thread-huong-1',
+            threadId: 'thread-huong-outbound-cc',
             direction: 'outbound',
             fromEmail: consumerEmail('repa.sales'),
             toEmails: [consumerEmail('huong.buyer'), 'hr@acme.example'],
             subject: 'Outbound with internal CC <quote@client.example>',
             bodyHtml: null,
             bodyText: 'Customer reply Cc internal manager must still sync: <https://ludy.vn> and a < b',
-            sentAt: '2026-12-26T08:22:00.000Z',
+            sentAt: recentIso(22),
           },
           {
             providerMessageId: 'msg-outbound-only-internal-8',
@@ -445,6 +448,48 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       ),
     ).rejects.toMatchObject({ code: 'DEAL_CONTACT_MISMATCH', status: 422 });
 
+    // Stage and approve Dy's follow-up task proposal on the unanswered inbound message before Rep A replies.
+    const taskProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: msgId,
+        kind: 'follow_up_task',
+        summary: 'Khach hang yeu cau gui bao gia chi tiet trong tuan nay.',
+        proposedTaskTitle: 'Gui bao gia chi tiet cho Chi Huong',
+        proposedDueDate: '2026-12-28',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(taskProp.proposalId).toBeTruthy();
+
+    const approvedTask = await api.execute<RepMailboxProposalDecisionResult>(
+      'crm.rep_mailbox.proposal_approve',
+      { proposalId: taskProp.proposalId! },
+      { actor: asUser(repA), orgId },
+    );
+    expect(approvedTask.proposal.tainted).toBe(true);
+    expect(approvedTask.proposal.status).toBe('approved');
+    expect(approvedTask.appliedTaskId).toBeTruthy();
+
+    // Approved task from a shared AI/email proposal MUST stay tainted with source_ref pointing to the message.
+    const approvedTaskRow = await adminPool.query<{
+      tainted: boolean;
+      source_ref: { type?: string; id?: string; noteFromSource?: boolean; titleFromSource?: boolean } | null;
+    }>(
+      'SELECT tainted, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [orgId, approvedTask.appliedTaskId],
+    );
+    expect(approvedTaskRow.rows[0]?.tainted).toBe(true);
+    expect(approvedTaskRow.rows[0]?.source_ref).toMatchObject({
+      type: 'crm.rep_mailbox_message',
+      id: msgId,
+      noteFromSource: true,
+      titleFromSource: true,
+    });
+
     // Rep A queues an explicit human reply containing plain-text '<' and '>' characters (preserved verbatim).
     const reply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',
@@ -494,7 +539,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             subject: 'Re: Hoi bao gia goi CRM',
             bodyHtml: null,
             bodyText: 'Em gui chi bao gia.',
-            sentAt: '2026-12-26T08:30:00.000Z',
+            sentAt: recentIso(30),
           },
         ],
       },
@@ -506,48 +551,6 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { messageId: reply.id, deliveryStatus: 'sent', providerMessageId: 'gm-sent-99' },
       { actor: systemActor, orgId },
     );
-
-    // Stage 2 Dy proposals (one follow-up task, one deal stage change) and test Approve & Dismiss.
-    const taskProp = await worker.execute<{ proposalId: string | null }>(
-      'crm.rep_mailbox.proposal_stage',
-      {
-        messageId: msgId,
-        kind: 'follow_up_task',
-        summary: 'Khach hang yeu cau gui bao gia chi tiet trong tuan nay.',
-        proposedTaskTitle: 'Gui bao gia chi tiet cho Chi Huong',
-        proposedDueDate: '2026-12-28',
-        proposedStageId: null,
-        confidence: 'high',
-        actorOrigin: 'ai',
-      },
-      { actor: systemActor, orgId },
-    );
-    expect(taskProp.proposalId).toBeTruthy();
-
-    const approvedTask = await api.execute<RepMailboxProposalDecisionResult>(
-      'crm.rep_mailbox.proposal_approve',
-      { proposalId: taskProp.proposalId! },
-      { actor: asUser(repA), orgId },
-    );
-    expect(approvedTask.proposal.tainted).toBe(true);
-    expect(approvedTask.proposal.status).toBe('approved');
-    expect(approvedTask.appliedTaskId).toBeTruthy();
-
-    // Approved task from a shared AI/email proposal MUST stay tainted with source_ref pointing to the message.
-    const approvedTaskRow = await adminPool.query<{
-      tainted: boolean;
-      source_ref: { type?: string; id?: string; noteFromSource?: boolean; titleFromSource?: boolean } | null;
-    }>(
-      'SELECT tainted, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
-      [orgId, approvedTask.appliedTaskId],
-    );
-    expect(approvedTaskRow.rows[0]?.tainted).toBe(true);
-    expect(approvedTaskRow.rows[0]?.source_ref).toMatchObject({
-      type: 'crm.rep_mailbox_message',
-      id: msgId,
-      noteFromSource: true,
-      titleFromSource: true,
-    });
 
     const stageProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
@@ -1756,9 +1759,36 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(sweepAuditRows.rows.length).toBeGreaterThanOrEqual(1);
 
     // 1a. CRM AI kill-switch sets extract_context.aiAllowed = false so Dy extraction skips LLM calls.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c-killswitch',
+        messages: [
+          {
+            providerMessageId: 'msg-killswitch-inbound-1',
+            threadId: 'th-killswitch-inbound-1',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Hoi xac nhan lich hop',
+            bodyHtml: null,
+            bodyText: 'Chieu thu Nam nay ben anh gap trao doi duoc khong?',
+            sentAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const killSwitchMsgRow = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'msg-killswitch-inbound-1'`,
+      [orgId],
+    );
+    const killSwitchMsgId = killSwitchMsgRow.rows[0]!.id;
     const extractBeforeSwitch = await worker.query<{ aiAllowed: boolean } | null>(
       'crm.rep_mailbox.extract_context',
-      { messageId: stuckReply.id },
+      { messageId: killSwitchMsgId },
       { actor: systemActor, orgId },
     );
     expect(extractBeforeSwitch?.aiAllowed).toBe(true);
@@ -1770,7 +1800,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     const extractDuringSwitch = await worker.query<{ aiAllowed: boolean } | null>(
       'crm.rep_mailbox.extract_context',
-      { messageId: stuckReply.id },
+      { messageId: killSwitchMsgId },
       { actor: systemActor, orgId },
     );
     expect(extractDuringSwitch?.aiAllowed).toBe(false);
@@ -1780,7 +1810,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     const extractAfterSwitch = await worker.query<{ aiAllowed: boolean } | null>(
       'crm.rep_mailbox.extract_context',
-      { messageId: stuckReply.id },
+      { messageId: killSwitchMsgId },
       { actor: systemActor, orgId },
     );
     expect(extractAfterSwitch?.aiAllowed).toBe(true);
@@ -2035,5 +2065,1681 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     } finally {
       wc.release();
     }
+  });
+
+  it('coalesces mailbox extraction per thread, skips old/answered threads, supersedes older proposals, and auto-dismisses follow-ups on reply without leaking private outbound text (#13216)', async () => {
+    const { orgId, owner, repA: rep } = await createTestOrg();
+    const stages = await api.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
+    const firstStage = stages[0]!;
+    const secondStage = stages[1]!;
+
+    const customerEmail = consumerEmail('cost.buyer');
+    const repEmail = consumerEmail('cost.rep');
+    const { partyId: contactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Quang Cost', email: customerEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const deal = await api.execute<Deal>(
+      'crm.deal.create',
+      {
+        title: 'Goi CRM Q1',
+        partyId: contactId,
+        stageId: firstStage.id,
+        amount: '25000000',
+        currency: 'VND',
+        expectedClose: '2027-02-28',
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const conn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: repEmail,
+        displayName: 'Cost Rep Gmail',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(rep), orgId },
+    );
+    expect(conn.defaultVisibility).toBe('shared_with_crm');
+
+    const nowMs = Date.now();
+    const isoAgo = (ms: number) => new Date(nowMs - ms).toISOString();
+    const HOUR = 3_600_000;
+    const DAY = 86_400_000;
+
+    // 1. First sync with an old (>7d) inbound email + an already-answered inbound thread (same-batch outbound):
+    //    both still appear in the CRM timeline, but 0 extraction events are emitted and extract_context returns null.
+    const oldAndAnswered = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c1',
+        messages: [
+          {
+            providerMessageId: 'cost-old-1',
+            threadId: 'th-old',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Email cu 10 ngay truoc',
+            bodyHtml: null,
+            bodyText: 'Ben anh can bao gia tu tuan truoc.',
+            sentAt: isoAgo(10 * DAY),
+          },
+          {
+            providerMessageId: 'cost-ans-in-1',
+            threadId: 'th-answered-batch',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi gia goi nam',
+            bodyHtml: null,
+            bodyText: 'Gui giup anh bang gia goi nam.',
+            sentAt: isoAgo(4 * HOUR),
+          },
+          {
+            providerMessageId: 'cost-ans-out-1',
+            threadId: 'th-answered-batch',
+            direction: 'outbound',
+            fromEmail: repEmail,
+            toEmails: [customerEmail],
+            subject: 'Re: Hoi gia goi nam',
+            bodyHtml: null,
+            bodyText: 'Em da gui bang gia chi tiet cho anh.',
+            sentAt: isoAgo(2 * HOUR),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(oldAndAnswered.ingested).toBe(3);
+    expect(oldAndAnswered.queuedExtract).toBe(0);
+
+    const timelineAfterFirst = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(rep), orgId },
+    );
+    const oldMsg = timelineAfterFirst.messages.find((m) => m.providerMessageId === 'cost-old-1')!;
+    const answeredInMsg = timelineAfterFirst.messages.find((m) => m.providerMessageId === 'cost-ans-in-1')!;
+    expect(oldMsg).toBeDefined();
+    expect(answeredInMsg).toBeDefined();
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: oldMsg.id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: answeredInMsg.id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+
+    // 2. Three recent inbound emails in one thread in one batch -> all 3 stored in timeline,
+    //    ONLY 1 extraction event emitted (for the newest), and extract_context returns non-null ONLY for the newest.
+    const burst = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c2',
+        messages: [
+          {
+            providerMessageId: 'cost-burst-1',
+            threadId: 'th-burst',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Trao doi hop dong',
+            bodyHtml: null,
+            bodyText: 'Email 1: cho anh hoi dieu khoan thanh toan.',
+            sentAt: isoAgo(3 * HOUR),
+          },
+          {
+            providerMessageId: 'cost-burst-2',
+            threadId: 'th-burst',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Trao doi hop dong',
+            bodyHtml: null,
+            bodyText: 'Email 2: bo sung them 5 user cho chi nhanh HCM.',
+            sentAt: isoAgo(2 * HOUR),
+          },
+          {
+            providerMessageId: 'cost-burst-3',
+            threadId: 'th-burst',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Trao doi hop dong',
+            bodyHtml: null,
+            bodyText: 'Cam on em nhe!',
+            sentAt: isoAgo(1 * HOUR),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(burst.ingested).toBe(3);
+    expect(burst.queuedExtract).toBe(1);
+
+    const burstOutbox = await adminPool.query<{ payload: { messageId?: string } }>(
+      `SELECT payload
+         FROM ludy_kernel.outbox_event
+        WHERE org_id = $1
+          AND type = 'crm.rep_mailbox.message_ingested'
+        ORDER BY id ASC`,
+      [orgId],
+    );
+    const timelineAfterBurst = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(rep), orgId },
+    );
+    const burst1 = timelineAfterBurst.messages.find((m) => m.providerMessageId === 'cost-burst-1')!;
+    const burst2 = timelineAfterBurst.messages.find((m) => m.providerMessageId === 'cost-burst-2')!;
+    const burst3 = timelineAfterBurst.messages.find((m) => m.providerMessageId === 'cost-burst-3')!;
+    expect(burstOutbox.rows).toHaveLength(1);
+    expect(burstOutbox.rows[0]?.payload.messageId).toBe(burst3.id);
+
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: burst1.id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: burst2.id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    const burst3Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ subject: string; bodyText: string; sentAtIso: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: burst3.id }, { actor: systemActor, orgId });
+    expect(burst3Ctx?.messageId).toBe(burst3.id);
+    // Burst coalescing preserves earlier unanswered inbound messages for the single AI call ("request, then Thanks!").
+    expect(burst3Ctx?.priorInboundMessages).toHaveLength(2);
+    expect(burst3Ctx?.priorInboundMessages[0]?.bodyText).toContain('Email 1');
+    expect(burst3Ctx?.priorInboundMessages[1]?.bodyText).toContain('Email 2');
+
+    // 3. Sequential proposal_stage across the 3 inbound emails in th-burst supersedes older pending follow_up_task
+    //    cards so at most 1 pending follow_up_task remains, while commitment and deal_stage_change stay pending.
+    const prop1 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst1.id,
+        kind: 'follow_up_task',
+        summary: 'Theo doi email 1',
+        proposedTaskTitle: 'Tra loi email 1',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const prop2 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst2.id,
+        kind: 'follow_up_task',
+        summary: 'Theo doi email 2',
+        proposedTaskTitle: 'Tra loi email 2',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const prop3 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst3.id,
+        kind: 'follow_up_task',
+        summary: 'Gui ban hop dong cuoi cung trong hom nay',
+        proposedTaskTitle: 'Gui hop dong cuoi cung cho Anh Quang',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    // Out-of-order late staging on burst1 must not create a duplicate pending follow_up_task.
+    const outOfOrder = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst1.id,
+        kind: 'follow_up_task',
+        summary: 'Tre hon email 3',
+        proposedTaskTitle: 'Duplicate cu',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'low',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(outOfOrder.proposalId).toBeNull();
+
+    const commitPropOlder = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst1.id,
+        kind: 'commitment',
+        summary: 'Khach hen thanh toan dot 1 vao thu Sau',
+        proposedTaskTitle: 'Nhac thanh toan dot 1',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const commitProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst3.id,
+        kind: 'commitment',
+        summary: 'Khach hen ky hop dong trong tuan nay',
+        proposedTaskTitle: 'Theo doi ky hop dong',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const stageProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst3.id,
+        kind: 'deal_stage_change',
+        summary: 'Chuyen co hoi sang buoc tiep theo',
+        proposedTaskTitle: null,
+        proposedDueDate: null,
+        proposedStageId: secondStage.id,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+
+    const burstPropsBeforeReply = await adminPool.query<{ id: string; kind: string; status: string }>(
+      `SELECT id, kind, status
+         FROM ludy_crm.rep_mailbox_proposal
+        WHERE org_id = $1 AND message_id = ANY($2::uuid[])`,
+      [orgId, [burst1.id, burst2.id, burst3.id]],
+    );
+    const byIdBefore = new Map(burstPropsBeforeReply.rows.map((r) => [r.id, r]));
+    expect(byIdBefore.get(prop1.proposalId!)?.status).toBe('dismissed');
+    expect(byIdBefore.get(prop2.proposalId!)?.status).toBe('dismissed');
+    expect(byIdBefore.get(prop3.proposalId!)?.status).toBe('pending');
+    expect(byIdBefore.get(commitPropOlder.proposalId!)?.status).toBe('pending');
+    expect(byIdBefore.get(commitProp.proposalId!)?.status).toBe('pending');
+    expect(byIdBefore.get(stageProp.proposalId!)?.status).toBe('pending');
+
+    // 4a. Failed CRM reply (send_failed) MUST NOT dismiss the pending follow_up_task.
+    const failedReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId,
+        dealId: deal.id,
+        replyToMessageId: burst3.id,
+        toEmail: customerEmail,
+        subject: 'Re: Trao doi hop dong',
+        bodyText: 'Thu gui lan 1 bi loi mang.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: failedReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      { messageId: failedReply.id, deliveryStatus: 'send_failed', sendError: 'Temporary network error' },
+      { actor: systemActor, orgId },
+    );
+    const prop3AfterFail = await adminPool.query<{ status: string }>(
+      'SELECT status FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, prop3.proposalId],
+    );
+    expect(prop3AfterFail.rows[0]?.status).toBe('pending');
+
+    // 4b. Confirmed sent CRM reply (reply_mark deliveryStatus='sent') auto-dismisses follow_up_task
+    //     while keeping commitment and deal_stage_change intact.
+    const sentReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId,
+        dealId: deal.id,
+        replyToMessageId: burst3.id,
+        toEmail: customerEmail,
+        subject: 'Re: Trao doi hop dong',
+        bodyText: 'Em gui anh ban hop dong cuoi cung da cap nhat.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: sentReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      { messageId: sentReply.id, deliveryStatus: 'sent', providerMessageId: 'gm-burst-reply-1' },
+      { actor: systemActor, orgId },
+    );
+    const burstPropsAfterReply = await adminPool.query<{ id: string; status: string }>(
+      `SELECT id, status
+         FROM ludy_crm.rep_mailbox_proposal
+        WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [orgId, [prop3.proposalId!, commitProp.proposalId!, stageProp.proposalId!]],
+    );
+    const byIdAfterReply = new Map(burstPropsAfterReply.rows.map((r) => [r.id, r.status]));
+    expect(byIdAfterReply.get(prop3.proposalId!)).toBe('dismissed');
+    expect(byIdAfterReply.get(commitProp.proposalId!)).toBe('pending');
+    expect(byIdAfterReply.get(stageProp.proposalId!)).toBe('pending');
+
+    // 5. Synced outbound reply (including a private_to_rep reply) auto-dismisses the shared_with_crm pending
+    //    follow_up_task on the thread WITHOUT leaking private outbound subject/body into proposals or audit_event.
+    const syncReplyIn = await worker.execute<{ ingested: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c3',
+        messages: [
+          {
+            providerMessageId: 'cost-sync-in-1',
+            threadId: 'th-sync-reply',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi them ve bao hanh',
+            bodyHtml: null,
+            bodyText: 'Chinh sach bao hanh 12 thang nhu the nao em?',
+            sentAt: isoAgo(30 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(syncReplyIn.ingested).toBe(1);
+    expect(syncReplyIn.queuedExtract).toBe(1);
+    const syncInRow = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-sync-in-1'`,
+      [orgId],
+    );
+    const syncInId = syncInRow.rows[0]!.id;
+    const syncFollowUp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: syncInId,
+        kind: 'follow_up_task',
+        summary: 'Giai dap chinh sach bao hanh 12 thang',
+        proposedTaskTitle: 'Tra loi chinh sach bao hanh',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(syncFollowUp.proposalId).toBeTruthy();
+
+    // Forwarding the thread to a DIFFERENT CRM contact MUST NOT dismiss the original customer's follow_up_task.
+    const otherContactEmail = consumerEmail('forward.partner');
+    await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Doi Tac Forward', email: otherContactEmail },
+      { actor: asUser(owner), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c3-fwd',
+        messages: [
+          {
+            providerMessageId: 'cost-sync-fwd-other-1',
+            threadId: 'th-sync-reply',
+            direction: 'outbound',
+            fromEmail: repEmail,
+            toEmails: [otherContactEmail],
+            subject: 'Fwd: Hoi them ve bao hanh',
+            bodyHtml: null,
+            bodyText: 'Forwarding to partner for check.',
+            sentAt: isoAgo(15 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const afterForwardRow = await adminPool.query<{ status: string }>(
+      'SELECT status FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, syncFollowUp.proposalId],
+    );
+    expect(afterForwardRow.rows[0]?.status).toBe('pending');
+
+    // Flip connection defaultVisibility to private_to_rep so the synced outbound reply is private_to_rep.
+    await api.execute(
+      'crm.rep_mailbox.update_settings',
+      { connectionId: conn.id, excludedDomains: [], defaultVisibility: 'private_to_rep' },
+      { actor: asUser(rep), orgId },
+    );
+    const secretOutboundMarker = 'PRIVATE_OUTBOUND_SECRET_DO_NOT_LEAK_13216';
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c4',
+        messages: [
+          {
+            providerMessageId: 'cost-sync-out-priv-1',
+            threadId: 'th-sync-reply',
+            direction: 'outbound',
+            fromEmail: repEmail,
+            toEmails: [customerEmail],
+            subject: `Re: ${secretOutboundMarker}`,
+            bodyHtml: null,
+            bodyText: `Confidential terms: ${secretOutboundMarker}`,
+            sentAt: isoAgo(5 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+
+    const dismissedRow = await adminPool.query<{ status: string; summary: string; proposed_task_title: string | null }>(
+      'SELECT status, summary, proposed_task_title FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, syncFollowUp.proposalId],
+    );
+    expect(dismissedRow.rows[0]?.status).toBe('dismissed');
+    expect(dismissedRow.rows[0]?.summary).not.toContain(secretOutboundMarker);
+    expect(dismissedRow.rows[0]?.proposed_task_title ?? '').not.toContain(secretOutboundMarker);
+
+    const auditLeakCheck = await adminPool.query<{ id: string }>(
+      `SELECT id
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1
+          AND detail::text LIKE $2`,
+      [orgId, `%${secretOutboundMarker}%`],
+    );
+    expect(auditLeakCheck.rows).toHaveLength(0);
+
+    // After outbound reply landed, attempting to stage a late follow_up_task on syncInId is also skipped.
+    const lateFollowUp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: syncInId,
+        kind: 'follow_up_task',
+        summary: 'Late follow-up after reply',
+        proposedTaskTitle: 'Should be skipped',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(lateFollowUp.proposalId).toBeNull();
+
+    // 6. Burst visibility propagation, contact isolation in shared threads, and decided-proposal exclusion (#13216):
+    await api.execute(
+      'crm.rep_mailbox.update_settings',
+      { connectionId: conn.id, excludedDomains: [], defaultVisibility: 'shared_with_crm' },
+      { actor: asUser(rep), orgId },
+    );
+    const contactBEmail = consumerEmail('thread.contact.b');
+    const { partyId: contactBId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Chi Linh Contact B', email: contactBEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const multiContactIngest = await worker.execute<{ ingested: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c5',
+        messages: [
+          {
+            providerMessageId: 'cost-mc-a1',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Contact A asks for revised contract.',
+            sentAt: isoAgo(50 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-mc-a2',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Cam on em!',
+            sentAt: isoAgo(40 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-mc-b1',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Contact B confirms demo slot.',
+            sentAt: isoAgo(30 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(multiContactIngest.ingested).toBe(3);
+    // Both Contact A (latest = a2) and Contact B (b1) are queued independently without suppressing each other.
+    expect(multiContactIngest.queuedExtract).toBe(2);
+
+    const mcRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-multi-contact'`,
+      [orgId],
+    );
+    const mcByProv = new Map(mcRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const mcA1Id = mcByProv.get('cost-mc-a1')!;
+    const mcA2Id = mcByProv.get('cost-mc-a2')!;
+    const mcB1Id = mcByProv.get('cost-mc-b1')!;
+
+    // Contact B's extract_context MUST NOT receive Contact A's messages in priorInboundMessages (PDPL isolation).
+    const mcBCtx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string; bodyText: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB1Id }, { actor: systemActor, orgId });
+    expect(mcBCtx?.messageId).toBe(mcB1Id);
+    expect(mcBCtx?.priorInboundMessages).toEqual([]);
+
+    // Contact A's a2 extract_context includes only a1 (same contact).
+    const mcACtx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string; bodyText: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcA2Id }, { actor: systemActor, orgId });
+    expect(mcACtx?.messageId).toBe(mcA2Id);
+    expect(mcACtx?.priorInboundMessages.map((p) => p.id)).toEqual([mcA1Id]);
+
+    // Stage Contact A follow-up on a2 (derived from a1) and Contact B follow-up on b1 -> B does NOT supersede A.
+    const propA2 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcA2Id,
+        sourceMessageIds: [mcA1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui lai hop dong cho Contact A',
+        proposedTaskTitle: 'Gui hop dong Contact A',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const propB1 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcB1Id,
+        kind: 'follow_up_task',
+        summary: 'Xac nhan lich demo voi Contact B',
+        proposedTaskTitle: 'Xac nhan demo Contact B',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcProps = await adminPool.query<{ id: string; status: string; visibility: string }>(
+      'SELECT id, status, visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [orgId, [propA2.proposalId!, propB1.proposalId!]],
+    );
+    expect(mcProps.rows.find((r) => r.id === propA2.proposalId)?.status).toBe('pending');
+    expect(mcProps.rows.find((r) => r.id === propB1.proposalId)?.status).toBe('pending');
+    expect(mcProps.rows.find((r) => r.id === propA2.proposalId)?.visibility).toBe('shared_with_crm');
+
+    // Once a rep dismisses/approves Contact B's proposal on b1 (while the thread is still shared_with_crm),
+    // a later "Thanks" email from Contact B MUST NOT include b1 in priorInboundMessages (prevents resurrecting
+    // already-handled cards).
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: propB1.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c6',
+        messages: [
+          {
+            providerMessageId: 'cost-mc-b2',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Thanks!',
+            sentAt: isoAgo(10 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcB2Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-mc-b2'`,
+      [orgId],
+    );
+    const mcB2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB2Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(mcB2Ctx?.messageId).toBe(mcB2Row.rows[0]!.id);
+    expect(mcB2Ctx?.priorInboundMessages).toEqual([]);
+
+    // Marking a1 private_to_rep MUST also privatize a2's derived proposal (never leave a1-derived text shared)
+    // and attempting to re-share a2 while a1 is still private MUST keep a2's proposal private_to_rep.
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: mcA1Id, visibility: 'private_to_rep' },
+      { actor: asUser(rep), orgId },
+    );
+    const a2PropAfterA1Priv = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, propA2.proposalId],
+    );
+    expect(a2PropAfterA1Priv.rows[0]?.visibility).toBe('private_to_rep');
+
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: mcA2Id, visibility: 'shared_with_crm' },
+      { actor: asUser(rep), orgId },
+    );
+    const a2PropAfterReshareAttempt = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, propA2.proposalId],
+    );
+    expect(a2PropAfterReshareAttempt.rows[0]?.visibility).toBe('private_to_rep');
+
+    // Staging a new proposal on a2 with private sourceMessageIds: [mcA1Id] MUST store private_to_rep.
+    const commitDerivedFromPriv = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcA2Id,
+        sourceMessageIds: [mcA1Id],
+        kind: 'commitment',
+        summary: 'Derived while a1 is private',
+        proposedTaskTitle: 'Derived private check',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const commitPrivRow = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, commitDerivedFromPriv.proposalId],
+    );
+    expect(commitPrivRow.rows[0]?.visibility).toBe('private_to_rep');
+
+    // Burst decision watermark regression (A1 + A2 -> card on A2 decided -> A3 arrives):
+    // A1 MUST also be excluded from A3's priorInboundMessages because A2's decided proposal already covered A1..A2.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c7',
+        messages: [
+          {
+            providerMessageId: 'cost-wm-1',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A1: gui giup chi hop dong gia han truoc thu Sau.',
+            sentAt: isoAgo(35 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-wm-2',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A2: cam on em!',
+            sentAt: isoAgo(30 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const wmRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-watermark'`,
+      [orgId],
+    );
+    const wmByProv = new Map(wmRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const wmA1Id = wmByProv.get('cost-wm-1')!;
+    const wmA2Id = wmByProv.get('cost-wm-2')!;
+    const wmProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: wmA2Id,
+        sourceMessageIds: [wmA1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui hop dong gia han truoc thu Sau',
+        proposedTaskTitle: 'Gui hop dong gia han',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: wmProp.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c8',
+        messages: [
+          {
+            providerMessageId: 'cost-wm-3',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A3: nhan duoc roi nhe.',
+            sentAt: isoAgo(5 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const wmA3Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-wm-3'`,
+      [orgId],
+    );
+    const wmA3Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: wmA3Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(wmA3Ctx?.messageId).toBe(wmA3Row.rows[0]!.id);
+    expect(wmA3Ctx?.priorInboundMessages).toEqual([]);
+
+    // Split-thread outbound reply regression: when an outbound reply lands on a different threadId while
+    // referencing cost-split-1 via reply_to_provider_message_id, a later inbound on the original thread MUST NOT
+    // re-surface cost-split-1 in priorInboundMessages.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c9',
+        messages: [
+          {
+            providerMessageId: 'cost-split-1',
+            threadId: 'th-split-prior',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi lich hop tuan sau',
+            bodyHtml: null,
+            bodyText: 'Chot lich hop thu Ba tuan sau giup chi nhe.',
+            sentAt: isoAgo(40 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const split1Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-split-1'`,
+      [orgId],
+    );
+    const splitReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId: contactBId,
+        replyToMessageId: split1Row.rows[0]!.id,
+        toEmail: contactBEmail,
+        subject: 'Re: Hoi lich hop tuan sau',
+        bodyText: 'Da chot lich thu Ba 10h sang a.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: splitReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: splitReply.id,
+        deliveryStatus: 'sent',
+        providerMessageId: 'gm-split-reply-1',
+        threadId: 'th-split-other',
+      },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c10',
+        messages: [
+          {
+            providerMessageId: 'cost-split-2',
+            threadId: 'th-split-prior',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi lich hop tuan sau',
+            bodyHtml: null,
+            bodyText: 'Cam on em!',
+            sentAt: new Date(Date.now() + 5_000).toISOString(),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const split2Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-split-2'`,
+      [orgId],
+    );
+    const split2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: split2Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(split2Ctx?.messageId).toBe(split2Row.rows[0]!.id);
+    expect(split2Ctx?.priorInboundMessages).toEqual([]);
+    expect(contactBId).toBeTruthy();
+  });
+
+  it('enforces same-sender PDPL erasure safety, mid-flight decision re-check, and split-thread reply cutoff (#13316)', async () => {
+    const { orgId, owner, repA: rep } = await createTestOrg();
+    await api.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
+
+    const repEmail = consumerEmail('pdpl.burst.rep');
+    const oldEmail = consumerEmail('pdpl.burst.old');
+    const newEmail = consumerEmail('pdpl.burst.new');
+
+    const { partyId: keeperId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Khoa Keeper', email: newEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const { partyId: dupId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Khoa Old', email: oldEmail },
+      { actor: asUser(owner), orgId },
+    );
+    await adminPool.query(
+      'UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2',
+      [orgId, dupId, keeperId],
+    );
+
+    const conn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: repEmail,
+        displayName: 'PDPL Burst Rep',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(rep), orgId },
+    );
+
+    const nowMs = Date.now();
+    const isoAgo = (ms: number) => new Date(nowMs - ms).toISOString();
+    const MIN = 60_000;
+
+    // 1. [P1] Merged contact with two addresses (oldEmail + newEmail) on the same thread:
+    //    extract_context MUST only coalesce identical lower(from_email), and proposal_stage MUST reject
+    //    mismatched/missing/erased/out-of-order sourceMessageIds so email-only PDPL erasure always redacts
+    //    both source messages and any synthesized proposal.
+    const mergedBurst = await worker.execute<{ ingested: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c1',
+        messages: [
+          {
+            providerMessageId: 'pdpl-old-1',
+            threadId: 'th-merged-pdpl',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Trao doi gia han',
+            bodyHtml: null,
+            bodyText: 'Old address message 1: send contract draft today.',
+            sentAt: isoAgo(50 * MIN),
+          },
+          {
+            providerMessageId: 'pdpl-old-2',
+            threadId: 'th-merged-pdpl',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Trao doi gia han',
+            bodyHtml: null,
+            bodyText: 'Old address message 2: thanks!',
+            sentAt: isoAgo(40 * MIN),
+          },
+          {
+            providerMessageId: 'pdpl-new-1',
+            threadId: 'th-merged-pdpl',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Trao doi gia han',
+            bodyHtml: null,
+            bodyText: 'New address message 1: switched to my new email.',
+            sentAt: isoAgo(30 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(mergedBurst.ingested).toBe(3);
+    // Both oldEmail's latest (pdpl-old-2) and newEmail's latest (pdpl-new-1) queue independently.
+    expect(mergedBurst.queuedExtract).toBe(2);
+
+    const mergedRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-merged-pdpl'`,
+      [orgId],
+    );
+    const byProv = new Map(mergedRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const old1Id = byProv.get('pdpl-old-1')!;
+    const old2Id = byProv.get('pdpl-old-2')!;
+    const new1Id = byProv.get('pdpl-new-1')!;
+
+    // new1 MUST NOT receive old1/old2 in priorInboundMessages.
+    const new1Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: new1Id }, { actor: systemActor, orgId });
+    expect(new1Ctx?.messageId).toBe(new1Id);
+    expect(new1Ctx?.priorInboundMessages).toEqual([]);
+
+    // old2 coalesces only same-sender old1.
+    const old2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: old2Id }, { actor: systemActor, orgId });
+    expect(old2Ctx?.messageId).toBe(old2Id);
+    expect(old2Ctx?.priorInboundMessages.map((p) => p.id)).toEqual([old1Id]);
+
+    // proposal_stage MUST reject cross-sender, missing, or non-prior sourceMessageIds instead of staging.
+    const mismatchStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: new1Id,
+        sourceMessageIds: [old1Id],
+        kind: 'follow_up_task',
+        summary: 'Cross-sender burst must be skipped',
+        proposedTaskTitle: 'Cross-sender task',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(mismatchStage.proposalId).toBeNull();
+
+    const missingSourceStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: new1Id,
+        sourceMessageIds: [randomUUID()],
+        kind: 'follow_up_task',
+        summary: 'Missing source must be skipped',
+        proposedTaskTitle: 'Missing source task',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(missingSourceStage.proposalId).toBeNull();
+
+    const outOfOrderSourceStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: old1Id,
+        sourceMessageIds: [old2Id],
+        kind: 'follow_up_task',
+        summary: 'Newer sourceMessageId must be skipped',
+        proposedTaskTitle: 'Out of order source',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(outOfOrderSourceStage.proposalId).toBeNull();
+
+    // Same-sender burst proposal on old2 (derived from old1) AND independent proposal on new1 both stay pending
+    // (isolated sender streams of a merged contact never supersede or drop each other's open cards).
+    const sameSenderProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: old2Id,
+        sourceMessageIds: [old1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui ban nhap hop dong gia han cho khach',
+        proposedTaskTitle: 'Gui hop dong gia han',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(sameSenderProp.proposalId).toBeTruthy();
+
+    const newSenderProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: new1Id,
+        kind: 'follow_up_task',
+        summary: 'Cap nhat email moi cua Anh Khoa',
+        proposedTaskTitle: 'Cap nhat email moi',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(newSenderProp.proposalId).toBeTruthy();
+
+    const bothSenderProps = await adminPool.query<{ id: string; status: string }>(
+      'SELECT id, status FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [orgId, [sameSenderProp.proposalId!, newSenderProp.proposalId!]],
+    );
+    expect(bothSenderProps.rows.find((r) => r.id === sameSenderProp.proposalId)?.status).toBe('pending');
+    expect(bothSenderProps.rows.find((r) => r.id === newSenderProp.proposalId)?.status).toBe('pending');
+
+    // Reverse staging order + interleaved sender isolation on a merged contact:
+    // staging new@ first MUST NOT block old@ (newerPendingRows), and a pending commitment on intermediate new@
+    // MUST NOT suppress old@ burst coalescing or staging (handled_m / blocks_source).
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c1b',
+        messages: [
+          {
+            providerMessageId: 'inter-old-1',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'Old 1: gui phu luc hop dong.',
+            sentAt: isoAgo(55 * MIN),
+          },
+          {
+            providerMessageId: 'inter-new-1',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'New 1: hen thu Nam ky.',
+            sentAt: isoAgo(45 * MIN),
+          },
+          {
+            providerMessageId: 'inter-old-2',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'Old 2: cam on em!',
+            sentAt: isoAgo(35 * MIN),
+          },
+          {
+            providerMessageId: 'inter-new-2',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'New 2: gui them lich dao tao.',
+            sentAt: isoAgo(25 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const interRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-interleaved-senders'`,
+      [orgId],
+    );
+    const interByProv = new Map(interRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const interOld1Id = interByProv.get('inter-old-1')!;
+    const interNew1Id = interByProv.get('inter-new-1')!;
+    const interOld2Id = interByProv.get('inter-old-2')!;
+    const interNew2Id = interByProv.get('inter-new-2')!;
+
+    // Stage pending commitment on intermediate inter-new-1 AND pending follow_up_task on newer inter-new-2 first.
+    await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interNew1Id,
+        kind: 'commitment',
+        summary: 'Hen thu Nam ky',
+        proposedTaskTitle: 'Theo doi ky thu Nam',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const interNew2Prop = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interNew2Id,
+        kind: 'follow_up_task',
+        summary: 'Gui lich dao tao',
+        proposedTaskTitle: 'Gui lich dao tao',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(interNew2Prop.proposalId).toBeTruthy();
+
+    // old2 still coalesces old1 despite intermediate new1's pending commitment, and stages follow_up_task even
+    // though strictly newer inter-new-2 already holds a pending follow_up_task.
+    const interOld2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: interOld2Id }, { actor: systemActor, orgId });
+    expect(interOld2Ctx?.priorInboundMessages.map((p) => p.id)).toEqual([interOld1Id]);
+
+    const interOld2Prop = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interOld2Id,
+        sourceMessageIds: [interOld1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui phu luc hop dong cho dia chi cu',
+        proposedTaskTitle: 'Gui phu luc hop dong',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(interOld2Prop.proposalId).toBeTruthy();
+
+    // Provider-split outbound reply to inter-new-2 marks earlier inter-old-2 answered in extract_context & proposal_stage.
+    const interSplitReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId: keeperId,
+        replyToMessageId: interNew2Id,
+        toEmail: newEmail,
+        subject: 'Re: Hoi phu luc',
+        bodyText: 'Em da gui du phu luc va lich dao tao cho anh.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: interSplitReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: interSplitReply.id,
+        deliveryStatus: 'sent',
+        providerMessageId: 'gm-inter-split-reply',
+        threadId: 'th-interleaved-moved',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: interOld2Id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    const answeredOldStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interOld2Id,
+        kind: 'follow_up_task',
+        summary: 'Late follow-up after split reply to inter-new-2',
+        proposedTaskTitle: 'Should be skipped',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(answeredOldStage.proposalId).toBeNull();
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: oldEmail },
+      { actor: asUser(owner), orgId },
+    );
+
+    const afterOldErase = await adminPool.query<{ id: string; from_email: string; body_text: string }>(
+      `SELECT id, from_email, body_text
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [orgId, [old1Id, old2Id, new1Id]],
+    );
+    const msgAfterErase = new Map(afterOldErase.rows.map((r) => [r.id, r]));
+    expect(msgAfterErase.get(old1Id)?.from_email).toBe('[đã xoá]');
+    expect(msgAfterErase.get(old2Id)?.from_email).toBe('[đã xoá]');
+    expect(msgAfterErase.get(new1Id)?.from_email).toBe(newEmail);
+
+    const erasedBurstProp = await adminPool.query<{ summary: string; proposed_task_title: string | null }>(
+      'SELECT summary, proposed_task_title FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, sameSenderProp.proposalId],
+    );
+    expect(erasedBurstProp.rows[0]?.summary).toBe('[đã xoá]');
+    expect(erasedBurstProp.rows[0]?.proposed_task_title).toBeNull();
+
+    // Erased messages cannot be extracted or staged (neither as target nor as sourceMessageId).
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: old2Id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    const erasedTargetStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: old2Id,
+        kind: 'commitment',
+        summary: 'Must not stage on erased message',
+        proposedTaskTitle: 'Blocked erased target',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(erasedTargetStage.proposalId).toBeNull();
+    const erasedSourceStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: new1Id,
+        sourceMessageIds: [old2Id],
+        kind: 'commitment',
+        summary: 'Must not stage with erased source',
+        proposedTaskTitle: 'Blocked erased source',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(erasedSourceStage.proposalId).toBeNull();
+
+    // 2. [P2] Mid-flight source proposal decisions and pending commitments block stale burst re-staging.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c2',
+        messages: [
+          {
+            providerMessageId: 'mf-a1',
+            threadId: 'th-midflight-decide',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi bang gia',
+            bodyHtml: null,
+            bodyText: 'Gui giup anh bao gia goi Pro.',
+            sentAt: isoAgo(45 * MIN),
+          },
+          {
+            providerMessageId: 'mf-a2',
+            threadId: 'th-midflight-decide',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi bang gia',
+            bodyHtml: null,
+            bodyText: 'Cam on em nhe!',
+            sentAt: isoAgo(35 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const mfRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-midflight-decide'`,
+      [orgId],
+    );
+    const mfByProv = new Map(mfRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const mfA1Id = mfByProv.get('mf-a1')!;
+    const mfA2Id = mfByProv.get('mf-a2')!;
+
+    const mfPropA1 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mfA1Id,
+        kind: 'follow_up_task',
+        summary: 'Gui bao gia goi Pro',
+        proposedTaskTitle: 'Gui bao gia goi Pro',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    // Before rep decides mfPropA1, extract_context(mfA2) includes mfA1.
+    const mfA2CtxBefore = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mfA2Id }, { actor: systemActor, orgId });
+    expect(mfA2CtxBefore?.priorInboundMessages.map((p) => p.id)).toEqual([mfA1Id]);
+
+    // Rep dismisses mfPropA1 while Dy is mid-flight on [mfA1, mfA2].
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: mfPropA1.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    const staleReStage = await worker.execute<{ proposalId: string | null; skippedDecidedSource?: boolean }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mfA2Id,
+        sourceMessageIds: [mfA1Id],
+        kind: 'follow_up_task',
+        summary: 'Stale re-staged proposal from mfA1',
+        proposedTaskTitle: 'Should be skipped',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleReStage).toEqual({ proposalId: null, skippedDecidedSource: true });
+
+    // Intermediate pending commitment between earliest sourceMessageId and msg also blocks stale burst staging,
+    // while staging directly on msg without sourceMessageIds still succeeds.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c3',
+        messages: [
+          {
+            providerMessageId: 'mc-1',
+            threadId: 'th-midflight-commit',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Lich thanh toan',
+            bodyHtml: null,
+            bodyText: 'Email 1: cho anh hoi lich thanh toan.',
+            sentAt: isoAgo(45 * MIN),
+          },
+          {
+            providerMessageId: 'mc-2',
+            threadId: 'th-midflight-commit',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Lich thanh toan',
+            bodyHtml: null,
+            bodyText: 'Email 2: thu Sau ben anh chuyen khoan.',
+            sentAt: isoAgo(35 * MIN),
+          },
+          {
+            providerMessageId: 'mc-3',
+            threadId: 'th-midflight-commit',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Lich thanh toan',
+            bodyHtml: null,
+            bodyText: 'Email 3: nho gui hoa don kem theo.',
+            sentAt: isoAgo(25 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcCommitRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-midflight-commit'`,
+      [orgId],
+    );
+    const mcCommitByProv = new Map(mcCommitRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const mc1Id = mcCommitByProv.get('mc-1')!;
+    const mc2Id = mcCommitByProv.get('mc-2')!;
+    const mc3Id = mcCommitByProv.get('mc-3')!;
+
+    await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mc2Id,
+        kind: 'commitment',
+        summary: 'Khach hen chuyen khoan thu Sau',
+        proposedTaskTitle: 'Theo doi chuyen khoan thu Sau',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const blockedByMidCommit = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mc3Id,
+        sourceMessageIds: [mc1Id],
+        kind: 'follow_up_task',
+        summary: 'Stale burst spanning mc1..mc3 after mc2 pending commitment',
+        proposedTaskTitle: 'Should be skipped',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(blockedByMidCommit.proposalId).toBeNull();
+
+    const directMc3Prop = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mc3Id,
+        kind: 'follow_up_task',
+        summary: 'Gui hoa don kem theo tu email 3',
+        proposedTaskTitle: 'Gui hoa don',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(directMc3Prop.proposalId).toBeTruthy();
+
+    // 3. [P2] Provider-split outbound reply to A2 updates last_out cutoff so A1 cannot re-enter priorInboundMessages
+    //    when A3 (and later A4) arrive on the original thread.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c4',
+        messages: [
+          {
+            providerMessageId: 'sc-a1',
+            threadId: 'th-split-cutoff',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'De xuat trien khai',
+            bodyHtml: null,
+            bodyText: 'A1: gui giup anh ke hoach trien khai.',
+            sentAt: isoAgo(50 * MIN),
+          },
+          {
+            providerMessageId: 'sc-a2',
+            threadId: 'th-split-cutoff',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat trien khai',
+            bodyHtml: null,
+            bodyText: 'A2: em xem giup anh chua?',
+            sentAt: isoAgo(40 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const scRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-split-cutoff'`,
+      [orgId],
+    );
+    const scByProv = new Map(scRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const scA2Id = scByProv.get('sc-a2')!;
+
+    // Rep replies specifically to A2, and the provider places the sent reply in a separate threadId.
+    const splitReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId: keeperId,
+        replyToMessageId: scA2Id,
+        toEmail: newEmail,
+        subject: 'Re: De xuat trien khai',
+        bodyText: 'Em da gui ke hoach trien khai chi tiet cho anh.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: splitReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: splitReply.id,
+        deliveryStatus: 'sent',
+        providerMessageId: 'gm-split-cutoff-reply',
+        threadId: 'th-split-cutoff-moved',
+      },
+      { actor: systemActor, orgId },
+    );
+
+    // Later inbound A3 arrives on the original thread -> last_out cutoff from splitReply excludes BOTH A1 and A2.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c5',
+        messages: [
+          {
+            providerMessageId: 'sc-a3',
+            threadId: 'th-split-cutoff',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat trien khai',
+            bodyHtml: null,
+            bodyText: 'A3: anh nhan duoc roi, nho bo sung them moc ban giao.',
+            sentAt: new Date(Date.now() + 5_000).toISOString(),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const scA3Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'sc-a3'`,
+      [orgId],
+    );
+    const scA3Id = scA3Row.rows[0]!.id;
+    const scA3Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: scA3Id }, { actor: systemActor, orgId });
+    expect(scA3Ctx?.messageId).toBe(scA3Id);
+    expect(scA3Ctx?.priorInboundMessages).toEqual([]);
+
+    // Subsequent A4 coalesces only A3 (still excluding pre-reply A1 and A2).
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c6',
+        messages: [
+          {
+            providerMessageId: 'sc-a4',
+            threadId: 'th-split-cutoff',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat trien khai',
+            bodyHtml: null,
+            bodyText: 'A4: cam on em nhieu!',
+            sentAt: new Date(Date.now() + 10_000).toISOString(),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const scA4Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'sc-a4'`,
+      [orgId],
+    );
+    const scA4Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: scA4Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(scA4Ctx?.messageId).toBe(scA4Row.rows[0]!.id);
+    expect(scA4Ctx?.priorInboundMessages.map((p) => p.id)).toEqual([scA3Id]);
   });
 });

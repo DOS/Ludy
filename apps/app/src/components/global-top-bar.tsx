@@ -36,6 +36,7 @@ export interface GlobalTopBarProps {
   canViewAiBudgets: boolean;
   orgs: readonly { orgId: string; slug: string; name: string }[];
   email: string | undefined;
+  identityPending?: boolean | undefined;
   headerRef?: Ref<HTMLElement>;
   toggleRef?: Ref<HTMLButtonElement>;
 }
@@ -76,6 +77,7 @@ export function GlobalTopBar({
   canViewAiBudgets,
   orgs,
   email,
+  identityPending = false,
   headerRef,
   toggleRef,
 }: GlobalTopBarProps) {
@@ -209,13 +211,21 @@ export function GlobalTopBar({
           </Tooltip>
         )}
 
-        <QuickCreateMenu
-          slug={slug}
-          items={quickCreateItems}
-          onOpenQuickCapture={onOpenQuickCapture}
-          variant="topbar"
-          testId="shell-quick-capture-btn"
-        />
+        {quickCreateItems.length > 0 ? (
+          <QuickCreateMenu
+            slug={slug}
+            items={quickCreateItems}
+            onOpenQuickCapture={onOpenQuickCapture}
+            variant="topbar"
+            testId="shell-quick-capture-btn"
+          />
+        ) : identityPending ? (
+          <span
+            aria-hidden="true"
+            data-testid="topbar-quick-create-slot"
+            className="inline-block size-8 shrink-0 rounded-lg"
+          />
+        ) : null}
 
         <Tooltip>
           <TooltipTrigger
@@ -290,7 +300,7 @@ export function GlobalTopBar({
             </Tooltip>
           ))}
 
-        <AccountPopover slug={slug} orgs={orgs} email={email} variant="topbar" />
+        <AccountPopover slug={slug} orgs={orgs} email={email} identityPending={identityPending} variant="topbar" />
       </div>
     </header>
   );

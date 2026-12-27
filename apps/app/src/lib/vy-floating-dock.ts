@@ -18,37 +18,51 @@ export interface VyBackgroundRunStatus {
 
 export const VY_DOCK_MINIMIZED_STORAGE_KEY = 'ludy:vy-dock:minimized';
 
-const HIDDEN_SCREEN_PREFIXES = ['messenger', 'vy', 'social/inbox', 'sign/ceremony'] as const;
+const HIDDEN_SCREEN_PREFIXES = ['messenger', 'vy', 'sign/ceremony'] as const;
+const COMPACT_SCREEN_PREFIXES = ['social/inbox'] as const;
 
-function matchesHiddenScreen(screen: string): boolean {
+function matchesScreenPrefixes(screen: string, prefixes: readonly string[]): boolean {
   const normalized = screen.replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!normalized) return false;
-  return HIDDEN_SCREEN_PREFIXES.some(
+  return prefixes.some(
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
   );
 }
 
-/**
- * Returns true when the Vy Floating Bottom Dock should auto-hide on the given pathname.
- * Covers /messenger, /vy, /social/inbox, and /sign/ceremony (both /$slug/... and /o/$slug/...,
- * plus bare paths without an org prefix, normalizing trailing slashes and query/hash suffixes).
- */
-export function isVyDockHiddenPath(pathname: string): boolean {
+function matchesPathnamePrefixes(pathname: string, prefixes: readonly string[]): boolean {
   const parsed = parseOrgPathname(pathname);
   if (parsed) {
-    if (matchesHiddenScreen(parsed.screen)) return true;
+    if (matchesScreenPrefixes(parsed.screen, prefixes)) return true;
     // Bare paths without an org prefix (/messenger, /vy, /social/inbox, /sign/ceremony)
     if (!parsed.legacy && parsed.segments.length === 0) {
-      return matchesHiddenScreen(parsed.slug);
+      return matchesScreenPrefixes(parsed.slug, prefixes);
     }
     const slugLower = parsed.slug.toLowerCase();
     if (!parsed.legacy && (slugLower === 'social' || slugLower === 'sign')) {
-      return matchesHiddenScreen(`${slugLower}/${parsed.screen}`);
+      return matchesScreenPrefixes(`${slugLower}/${parsed.screen}`, prefixes);
     }
     return false;
   }
   const clean = pathname.split(/[?#]/, 1)[0] ?? '';
-  return matchesHiddenScreen(clean);
+  return matchesScreenPrefixes(clean, prefixes);
+}
+
+/**
+ * Returns true when the Vy Floating Bottom Dock should auto-hide on the given pathname.
+ * Covers /messenger, /vy, and /sign/ceremony (both /$slug/... and /o/$slug/...,
+ * plus bare paths without an org prefix, normalizing trailing slashes and query/hash suffixes).
+ */
+export function isVyDockHiddenPath(pathname: string): boolean {
+  return matchesPathnamePrefixes(pathname, HIDDEN_SCREEN_PREFIXES);
+}
+
+/**
+ * Returns true when the Vy Floating Bottom Dock should render as a compact, non-overlapping
+ * bottom-right trigger that expands on demand (CRM Customer Inbox /social/inbox, #13287).
+ * Covers both /$slug/social/inbox and /o/$slug/social/inbox plus bare /social/inbox paths.
+ */
+export function isVyDockCompactPath(pathname: string): boolean {
+  return matchesPathnamePrefixes(pathname, COMPACT_SCREEN_PREFIXES);
 }
 
 function makeSuggestion(id: string): VyDockSuggestion {

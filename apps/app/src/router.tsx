@@ -3,7 +3,7 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
+import { isMfaRequired, isOrgAccessRevoked } from './lib/errors.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import {
   clearOauthLoginAttempt,
@@ -24,8 +25,8 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
-import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
-import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
+import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
+import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
@@ -52,7 +53,25 @@ import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
-import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import {
+  cancelPendingHydration,
+  confirmOrgAccess,
+  consumeBootHydratedOrg,
+  evictOrgScopedQueriesFromMemory,
+  getHydratedQueryUpdatedAt,
+  getSessionValidationToken,
+  hydrateOrgContentQueryCache,
+  hydrateOrgQueryCache,
+  isOrgAccessConfirmed,
+  isSessionValidationTokenCurrent,
+  recordLiveMeOrgMappings,
+  resolveKnownOrgId,
+  resolveLiveVerifiedOrgId,
+  revokeOrgAccessConfirmation,
+  wipeQueryCache,
+  type SessionValidationToken,
+} from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -315,6 +334,11 @@ async function requireAuth() {
 
 function ErrorPage({ error }: ErrorComponentProps) {
   const t = useTranslations('common');
+  useEffect(() => {
+    // Clear persisted IndexedDB cache locally (broadcast: false) on unhandled root errors so a stale
+    // cached payload shape cannot trap the user in a reload crash loop without disrupting other healthy tabs (#13280).
+    void wipeQueryCache({ reason: 'manual', broadcast: false });
+  }, []);
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
@@ -322,7 +346,17 @@ function ErrorPage({ error }: ErrorComponentProps) {
         <h1 className="text-lg font-semibold text-foreground">{t('error')}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
         <div className="mt-6 flex justify-center gap-2">
-          <Button variant="outline" size="lg" onClick={() => window.location.reload()}>{t('reload')}</Button>
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={() =>
+              void wipeQueryCache({ reason: 'manual', queryClient, broadcast: false }).finally(() =>
+                window.location.reload(),
+              )
+            }
+          >
+            {t('reload')}
+          </Button>
           <Button
             variant="ghost"
             size="lg"
@@ -857,6 +891,11 @@ const oauthCallbackRoute = createRoute({
     } else {
       requireInstalledOutside(matches);
     }
+    // Dual-domain bounce (#13286): check before requireAuth() so users signed in only on an allowlisted alias
+    // origin (e.g. app.ludy.so) redirect cleanly with their query params intact instead of hitting APP_URL/login.
+    if (await maybeBounceOAuthCallbackOrigin(params.provider)) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: OAuthCallbackPage,
@@ -927,13 +966,35 @@ const onboardingRoute = createRoute({
 // Signed in, and the org in the address is the one API calls name.
 async function enterOrg(slug: string) {
   await requireAuth();
-  if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+  const currentOrg = getCurrentOrg();
+  if (currentOrg !== slug) {
+    if (currentOrg === null) {
+      const bootMatch = consumeBootHydratedOrg(slug);
+      if (bootMatch === 'matched_org') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        appsDeniedFor = null;
+        return;
+      }
+      if (bootMatch === 'user_only') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        appsDeniedFor = null;
+        await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
+        return;
+      }
+    }
+    // Cached data belongs to one org; cancel any late IDB hydration, revoke prior org confirmation,
+    // bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    cancelPendingHydration();
+    revokeOrgAccessConfirmation(queryClient);
     bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
+    appsDeniedFor = null;
+    await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
   }
 }
 
@@ -968,32 +1029,208 @@ function cachedChosenEntityId(slug: string): string | null | undefined {
   return chooseEntity(entities, keptEntity(slug));
 }
 
+function isOrgAppsAccessDenied(error: unknown): boolean {
+  if (isMfaRequired(error)) return false;
+  if (isOrgAccessRevoked(error) || isUnauthenticated(error)) return true;
+  const record = error as { status?: unknown; code?: unknown } | null;
+  return (
+    record?.status === 401 ||
+    record?.status === 403 ||
+    record?.code === 'NOT_A_MEMBER' ||
+    record?.code === 'FORBIDDEN'
+  );
+}
+
 // The org's own apps (kernel.org.apps, ADR-0053 slice d): read before a screen opens, once for each org entered, so a menu or a screen never flashes for an app the org switched off.
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
-// network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
+// network. Cached Tier 1 org.apps is ONLY used for zero-CLS Frame 1 shell chrome and NEVER counts as live org-access confirmation: an initial forced server fetch always runs and only
+// on a verified non-cancelled live 200 OK paired with a live me.get (slug, orgId) mapping unlocks Tier 2 sensitive org content hydration from IndexedDB (#13315).
 let appsLoadedFor: string | null = null;
-async function readOrgApps(slug: string) {
+let appsDeniedFor: { slug: string; token: SessionValidationToken } | null = null;
+async function readOrgApps(slug: string, forceRefresh = false) {
+  const startToken = getSessionValidationToken(queryClient);
   try {
-    const answer = await queryClient.fetchQuery({ ...orpc.org.apps.queryOptions(), staleTime: 30_000, retry: false });
+    const orgAppsOptions = orpc.org.apps.queryOptions();
+    const orgAppsHydratedAt = getHydratedQueryUpdatedAt(queryClient, orgAppsOptions.queryKey);
+    const beforeAppsUpdateCount = queryClient.getQueryState(orgAppsOptions.queryKey)?.dataUpdateCount ?? 0;
+    if (forceRefresh) {
+      // Force live network validation even under device clock skew (#13315).
+      void queryClient.invalidateQueries({
+        queryKey: orgAppsOptions.queryKey,
+        exact: true,
+        refetchType: 'none',
+      });
+    }
+    const baseOrgAppsQueryFn = orgAppsOptions.queryFn;
+    let orgAppsFetchedFromNetwork = false;
+    const answer = await queryClient.fetchQuery({
+      ...orgAppsOptions,
+      ...(typeof baseOrgAppsQueryFn === 'function'
+        ? {
+            queryFn: async (ctx) => {
+              const res = await baseOrgAppsQueryFn(ctx);
+              orgAppsFetchedFromNetwork = true;
+              return res;
+            },
+          }
+        : {}),
+      staleTime: forceRefresh ? 0 : 30_000,
+      retry: false,
+    });
     if (getCurrentOrg() !== slug) return;
+    if (!isSessionValidationTokenCurrent(queryClient, startToken)) return;
+
+    const afterAppsState = queryClient.getQueryState(orgAppsOptions.queryKey);
+    const orgAppsConfirmedLive =
+      orgAppsFetchedFromNetwork ||
+      (afterAppsState !== undefined &&
+        afterAppsState.dataUpdateCount > beforeAppsUpdateCount &&
+        (orgAppsHydratedAt === null || afterAppsState.dataUpdatedAt !== orgAppsHydratedAt));
+
     setOrgModules(effectiveModules(getConfig().modules, answer.apps));
     appsLoadedFor = slug;
-  } catch {
+    appsDeniedFor = null;
+
+    // Never treat a cancelled/reverted fetchQuery (TanStack Query revert: true) as live server confirmation (#13315).
+    if (!orgAppsConfirmedLive) return;
+
+    // Resolve the authoritative (slug, orgId) pair ONLY from a live (non-hydrated) me.get response so a
+    // slug rename cannot confirm a stale hydrated orgId (#13315).
+    let verifiedOrgId = resolveLiveVerifiedOrgId(queryClient, slug);
+    if (!verifiedOrgId) {
+      const meOptions = orpc.me.get.queryOptions();
+      const meHydratedAt = getHydratedQueryUpdatedAt(queryClient, meOptions.queryKey);
+      const beforeMeState = queryClient.getQueryState(meOptions.queryKey);
+      const beforeMeUpdateCount = beforeMeState?.dataUpdateCount ?? 0;
+      if (meHydratedAt !== null && beforeMeState?.dataUpdatedAt === meHydratedAt) {
+        void queryClient.invalidateQueries({
+          queryKey: meOptions.queryKey,
+          exact: true,
+          refetchType: 'none',
+        });
+      }
+      const baseMeQueryFn = meOptions.queryFn;
+      let meFetchedFromNetwork = false;
+      const liveMe = await queryClient.fetchQuery({
+        ...meOptions,
+        ...(typeof baseMeQueryFn === 'function'
+          ? {
+              queryFn: async (ctx) => {
+                const res = await baseMeQueryFn(ctx);
+                meFetchedFromNetwork = true;
+                return res;
+              },
+            }
+          : {}),
+        staleTime: 0,
+        retry: false,
+      });
+      if (getCurrentOrg() !== slug) return;
+      if (!isSessionValidationTokenCurrent(queryClient, startToken)) return;
+      const afterMeState = queryClient.getQueryState(meOptions.queryKey);
+      const meConfirmedLive =
+        meFetchedFromNetwork ||
+        (afterMeState !== undefined &&
+          afterMeState.dataUpdateCount > beforeMeUpdateCount &&
+          (meHydratedAt === null || afterMeState.dataUpdatedAt !== meHydratedAt));
+      if (!meConfirmedLive) return;
+      recordLiveMeOrgMappings(queryClient, liveMe);
+      verifiedOrgId = resolveLiveVerifiedOrgId(queryClient, slug);
+    }
+    if (!verifiedOrgId) return;
+
+    const wasConfirmed = isOrgAccessConfirmed(queryClient, { orgSlug: slug, orgId: verifiedOrgId });
+    if (confirmOrgAccess(queryClient, { orgSlug: slug, orgId: verifiedOrgId }) && !wasConfirmed) {
+      void hydrateOrgContentQueryCache({ queryClient, orgSlug: slug, orgId: verifiedOrgId });
+    }
+  } catch (error) {
+    if (isMfaRequired(error)) {
+      // Session is valid pending 2nd factor (#1611/#1912): stay fail-closed for Tier 2 content
+      // without wiping QueryClient/IDB so api.ts retryRefused can resume after MFA completes (#13315).
+      revokeOrgAccessConfirmation(queryClient, slug);
+      cancelPendingHydration();
+      return;
+    }
+    if (isOrgAppsAccessDenied(error)) {
+      revokeOrgAccessConfirmation(queryClient, slug);
+      cancelPendingHydration();
+      if (appsLoadedFor === slug) appsLoadedFor = null;
+      const isForbiddenNotRevoked = !isUnauthenticated(error) && !isOrgAccessRevoked(error);
+      // Resolve the known orgId before evicting org-scoped RAM queries, then evict stale cached org.apps
+      // and other org-scoped queries so router.invalidate() from setOrgModules(null) never re-applies
+      // denied cached modules or loops on 403 NOT_A_MEMBER (#13315).
+      const deniedOrgId = isForbiddenNotRevoked ? resolveKnownOrgId(queryClient, slug) : null;
+      evictOrgScopedQueriesFromMemory(queryClient);
+      // 401/SESSION_REVOKED_IN_ORG are already wiped by api.ts QueryCache.onError; for 403/NOT_A_MEMBER,
+      // purge ONLY the known cached orgId in IndexedDB without clearing user-level queries (avoiding
+      // notMember flicker) and never escalate an unknown/typo slug into a global wipe (#13315).
+      if (deniedOrgId) {
+        void wipeQueryCache({
+          reason: 'org_revoked',
+          orgId: deniedOrgId,
+        });
+        const meKey = orpc.me.get.queryKey();
+        const meHydratedAt = getHydratedQueryUpdatedAt(queryClient, meKey);
+        const meState = queryClient.getQueryState(meKey);
+        if (meHydratedAt !== null && meState?.dataUpdatedAt === meHydratedAt) {
+          void queryClient.invalidateQueries({ queryKey: meKey, exact: true });
+        }
+      }
+      // Capture session-scoped denial token AFTER wipeQueryCache (which bumps wipeGeneration synchronously)
+      // and BEFORE setOrgModules(null) (which triggers router.invalidate() -> loadOrgApps()) (#13315).
+      appsDeniedFor = isForbiddenNotRevoked ? { slug, token: getSessionValidationToken(queryClient) } : null;
+      setOrgModules(null);
+      return;
+    }
     // The first read of an org that fails leaves the deployment's list; one that fails later keeps the last answer.
     if (appsLoadedFor !== slug) setOrgModules(null);
   }
 }
-async function loadOrgApps(slug: string) {
-  if (appsLoadedFor === slug) void readOrgApps(slug);
-  else await readOrgApps(slug);
+async function loadOrgApps(slug: string): Promise<boolean> {
+  // Keep 403/access-denied state stable within the same session/wipe epoch so router.invalidate()
+  // from setOrgModules(null) never re-applies stale cached org.apps or loops, while allowing a
+  // subsequent sign-out and re-login to the same org to revalidate cleanly (#13315).
+  if (appsDeniedFor !== null) {
+    if (appsDeniedFor.slug === slug && isSessionValidationTokenCurrent(queryClient, appsDeniedFor.token)) {
+      return false;
+    }
+    appsDeniedFor = null;
+  }
+  // Only take the 30s SWR fast path when live server access was ALREADY confirmed in this session (#13315).
+  if (appsLoadedFor === slug && isOrgAccessConfirmed(queryClient, { orgSlug: slug })) {
+    void readOrgApps(slug);
+    return true;
+  }
+  const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
+  if (cached && Array.isArray(cached.apps)) {
+    setOrgModules(effectiveModules(getConfig().modules, cached.apps));
+    // Mark display state populated so a transient 5xx does not reset modules and trigger a router.invalidate() loop,
+    // while keeping org-access confirmation false until forced live server validation succeeds (#13315).
+    appsLoadedFor = slug;
+    void readOrgApps(slug, true);
+    return true;
+  }
+  await readOrgApps(slug, true);
+  return false;
 }
 
 // A screen of a module this deployment leaves out (LUDY_MODULES) sends you to the overview (ADR-0031 §3, #3225). The module of
 // every screen comes from the manifests (#1652), so a new module's screens are guarded without a line here. The screen
 // is the matched route's own path ('/$slug/journal' for /acme/JOURNAL), not the address as typed.
-function requireInstalledScreen(slug: string, matches: readonly { fullPath: unknown }[]) {
+async function requireInstalledScreen(
+  slug: string,
+  matches: readonly { fullPath: unknown }[],
+  verifyFreshOnMiss = false,
+) {
   const screen = matches.at(-1)?.fullPath;
-  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/vy', params: { slug } });
+  if (typeof screen !== 'string') return;
+  if (screenInstalled(installedModules(), screen)) return;
+  if (verifyFreshOnMiss) {
+    // Cached org.apps may predate a newly-enabled app: confirm with the server before redirecting (#13280).
+    await readOrgApps(slug, true);
+    if (screenInstalled(installedModules(), screen)) return;
+  }
+  throw redirect({ to: '/$slug/vy', params: { slug } });
 }
 
 // Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
@@ -1052,8 +1289,8 @@ export const orgRoute = createRoute({
     prefetchActiveOrg(params.slug, orpc.me.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
-    await loadOrgApps(params.slug);
-    requireInstalledScreen(params.slug, matches);
+    const usedCachedApps = await loadOrgApps(params.slug);
+    await requireInstalledScreen(params.slug, matches, usedCachedApps);
   },
   component: OrgLayout,
   notFoundComponent: OrgNotFoundPage,
@@ -1491,7 +1728,7 @@ const socialPlanPrintRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   validateSearch: parsePlanSearch,
   component: SocialPlanPrintPage,
@@ -1930,7 +2167,7 @@ const meetingMinutesRoute = createRoute({
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
-    requireInstalledScreen(params.slug, matches);
+    await requireInstalledScreen(params.slug, matches);
   },
   component: lazyPage(['core', 'crm', 'meetings', 'notes'], () => import('./routes/meeting-minutes.tsx'), 'MeetingMinutesPage'),
 });
@@ -2096,7 +2333,8 @@ export const router = createRouter({
   defaultPendingMinMs: 0,
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
-  defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  // Let TanStack Query own cache freshness cleanly without double-caching stale loader results (#13280).
+  defaultPreloadStaleTime: 0,
   defaultViewTransition: buildDefaultViewTransitionOption(),
 });
 

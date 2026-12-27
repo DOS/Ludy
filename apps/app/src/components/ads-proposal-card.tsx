@@ -49,12 +49,27 @@ export function AdsProposalCard({ id, title, slug }: { id: string; title: string
           {change?.change === 'autopilot_policy' && (
             <div className="space-y-3" data-testid="ads-autopilot-cap">
               <div>
-                <p className="text-sm text-muted-foreground">{root('ads.autopilot.monthlyCapLabel')}</p>
+                <p className="text-sm text-muted-foreground">
+                  {change.autoPauseEnabled
+                    ? root('ads.autopilot.monthlyCapLabel')
+                    : root('ads.autopilot.monthlyRebalanceCapLabel')}
+                </p>
                 <p className="text-2xl font-bold text-foreground">{f.money(change.monthlyCap, change.currency)}</p>
                 <p className="text-sm text-muted-foreground">
-                  {root('ads.autopilot.weeklyCapInline', { amount: f.money(change.weeklyCap, change.currency) })}
+                  {change.autoPauseEnabled
+                    ? root('ads.autopilot.weeklyCapInline', { amount: f.money(change.weeklyCap, change.currency) })
+                    : root('ads.autopilot.weeklyRebalanceCapInline', { amount: f.money(change.weeklyCap, change.currency) })}
                 </p>
               </div>
+              <p
+                role="note"
+                data-testid={change.autoPauseEnabled ? 'ads-autopilot-cap-disclosure' : 'ads-autopilot-no-autopause-note'}
+                className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs leading-relaxed text-foreground"
+              >
+                {change.autoPauseEnabled
+                  ? root('ads.autopilot.autoPauseCapDisclaimer')
+                  : root('ads.autopilot.noAutoPauseCapNote')}
+              </p>
               <dl className="grid gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs sm:grid-cols-2">
                 <div>
                   <dt className="text-muted-foreground">{root('ads.autopilot.maxZeroResultLabel')}</dt>
@@ -95,7 +110,16 @@ export function AdsProposalCard({ id, title, slug }: { id: string; title: string
           )}
           <div className="space-y-1">
             <p className="break-words text-base font-semibold text-foreground">{text.title}</p>
-            <p className="text-sm text-muted-foreground">{text.detail}</p>
+            <p className="text-sm text-muted-foreground">
+              {change?.change === 'autopilot_policy' && change.autoPauseEnabled
+                ? root('ads.change.autopilotPolicyDetail', {
+                    weeklyCap: f.money(change.weeklyCap, change.currency),
+                    monthlyCap: f.money(change.monthlyCap, change.currency),
+                    maxZeroResultSpend: f.money(change.maxZeroResultSpend, change.currency),
+                    maxShiftPct: change.maxShiftPct,
+                  })
+                : text.detail}
+            </p>
           </div>
           {noLauncher && (
             <p role="note" data-testid="ads-no-launcher" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm font-medium text-foreground">

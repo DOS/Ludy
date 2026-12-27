@@ -300,6 +300,45 @@ describe('bootApp', () => {
     expect(spies.renderBootFailed).not.toHaveBeenCalled();
     expect(spies.renderRouter).not.toHaveBeenCalled();
   });
+
+  it('starts hydrateQueryCache in parallel with loadConfig and runs verifyHydratedSession before renderRouter (#13280)', async () => {
+    const order: string[] = [];
+    const { deps, spies } = baseDeps({
+      loadConfig: async () => {
+        order.push('loadConfig');
+        return { brandName: 'Ludy' };
+      },
+      hydrateQueryCache: async () => {
+        order.push('hydrateQueryCache');
+      },
+      bootWorkspaceAuthSession: async ({ prepareNavigation }) => {
+        await prepareNavigation();
+        order.push('authSettled');
+      },
+      verifyHydratedSession: async () => {
+        order.push('verifyHydratedSession');
+      },
+      renderRouter: () => {
+        order.push('renderRouter');
+      },
+    });
+    await bootApp(deps);
+    expect(order).toContain('hydrateQueryCache');
+    expect(order.indexOf('hydrateQueryCache')).toBeLessThan(order.indexOf('verifyHydratedSession'));
+    expect(order.indexOf('authSettled')).toBeLessThan(order.indexOf('verifyHydratedSession'));
+    expect(order.indexOf('verifyHydratedSession')).toBeLessThan(order.indexOf('renderRouter'));
+    expect(spies.renderBootFailed).not.toHaveBeenCalled();
+
+    // A failing IndexedDB hydration hook must never break boot.
+    const degraded = baseDeps({
+      hydrateQueryCache: async () => {
+        throw new Error('IDB blocked');
+      },
+    });
+    await bootApp(degraded.deps);
+    expect(degraded.spies.renderRouter).toHaveBeenCalledTimes(1);
+    expect(degraded.spies.renderBootFailed).not.toHaveBeenCalled();
+  });
 });
 
 describe('BootFailed', () => {

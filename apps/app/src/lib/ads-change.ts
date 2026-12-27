@@ -86,12 +86,18 @@ export function adsChangeText(change: AdsChange, t: Translate, money: (amount: s
     case 'autopilot_policy':
       return {
         title: t('ads.change.autopilotPolicy', { account: visibleBidi(change.adAccountName) }),
-        detail: t('ads.change.autopilotPolicyDetail', {
-          weeklyCap: money(change.weeklyCap, change.currency),
-          monthlyCap: money(change.monthlyCap, change.currency),
-          maxZeroResultSpend: money(change.maxZeroResultSpend, change.currency),
-          maxShiftPct: change.maxShiftPct,
-        }),
+        detail: change.autoPauseEnabled
+          ? `${t('ads.change.autopilotPolicyDetail', {
+              weeklyCap: money(change.weeklyCap, change.currency),
+              monthlyCap: money(change.monthlyCap, change.currency),
+              maxZeroResultSpend: money(change.maxZeroResultSpend, change.currency),
+              maxShiftPct: change.maxShiftPct,
+            })} ${t('ads.autopilot.autoPauseCapDisclaimer')}`
+          : t('ads.change.autopilotPolicyDetailNoAutoPause', {
+              weeklyCap: money(change.weeklyCap, change.currency),
+              monthlyCap: money(change.monthlyCap, change.currency),
+              maxShiftPct: change.maxShiftPct,
+            }),
       };
   }
 }

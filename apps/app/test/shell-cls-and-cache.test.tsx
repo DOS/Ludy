@@ -121,8 +121,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(reconcileShellCacheUser(userA, { storage: store })).toBe(false);
     expect(store.getItem(SHELL_CHROME_USER_KEY)).toBe(fpA);
 
-    // Populate shell chrome keys for user A.
-    writeShellChromeCache({ vyBriefCollapsed: true, lastRouteKind: 'vy' }, store);
+    // Populate shell chrome keys for user A (explicit non-default vyBriefCollapsed=false).
+    writeShellChromeCache({ vyBriefCollapsed: false, lastRouteKind: 'vy' }, store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
     store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
     store.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
@@ -131,7 +131,7 @@ describe('non-PII shell chrome cache (#11741)', () => {
     const onSwitchSame = vi.fn();
     expect(reconcileShellCacheUser(userA, { storage: store, onUserSwitch: onSwitchSame })).toBe(false);
     expect(onSwitchSame).not.toHaveBeenCalled();
-    expect(readShellChromeCache(store).vyBriefCollapsed).toBe(true);
+    expect(readShellChromeCache(store).vyBriefCollapsed).toBe(false);
 
     // Different user signing in triggers full shell chrome wipe + onUserSwitch callback.
     const onSwitch = vi.fn();
@@ -176,10 +176,10 @@ describe('non-PII shell chrome cache (#11741)', () => {
     };
     expect(readShellChromeCache(throwingStore)).toEqual({
       version: 1,
-      vyBriefCollapsed: false,
+      vyBriefCollapsed: true,
       lastRouteKind: 'other',
     });
-    expect(() => writeShellChromeCache({ vyBriefCollapsed: true }, throwingStore)).not.toThrow();
+    expect(() => writeShellChromeCache({ vyBriefCollapsed: false }, throwingStore)).not.toThrow();
     expect(() => clearShellChromeCache(throwingStore)).not.toThrow();
     expect(() => reconcileShellCacheUser('user-1', { storage: throwingStore })).not.toThrow();
   });
@@ -193,13 +193,29 @@ describe('matched route skeletons & zero-CLS geometry (#11741)', () => {
     expect(html).not.toContain('lg:grid-cols-2');
   });
 
-  it('renders VyTasksRail skeleton while pending instead of flashing empty state', () => {
-    const pendingHtml = renderWithI18n(
+  it('renders VyTasksRail skeleton while pending even when partial items arrived (prevents 2 -> 9 jump, #13280)', () => {
+    const pendingEmptyHtml = renderWithI18n(
       <VyTasksRail filter="all" onFilterChange={() => {}} items={[]} isPending={true} />,
     );
-    expect(pendingHtml).toContain('data-testid="vy-rail-skeleton"');
-    expect(pendingHtml).not.toContain('data-testid="vy-rail-empty"');
-    expect(pendingHtml).toContain('app-shell-scroll');
+    expect(pendingEmptyHtml).toContain('data-testid="vy-rail-skeleton"');
+    expect(pendingEmptyHtml).not.toContain('data-testid="vy-rail-empty"');
+    expect(pendingEmptyHtml).not.toContain('data-testid="vy-rail-count"');
+    expect(pendingEmptyHtml).toContain('app-shell-scroll');
+
+    const pendingPartialHtml = renderWithI18n(
+      <VyTasksRail
+        filter="all"
+        onFilterChange={() => {}}
+        tasks={[
+          { id: 't1', title: 'Task 1', status: 'inProgress', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+          { id: 't2', title: 'Task 2', status: 'needsInput', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+        ]}
+        isPending={true}
+      />,
+    );
+    expect(pendingPartialHtml).toContain('data-testid="vy-rail-skeleton"');
+    expect(pendingPartialHtml).not.toContain('data-testid="vy-rail-count"');
+    expect(pendingPartialHtml).not.toContain('Task 1');
 
     const emptyHtml = renderWithI18n(
       <VyTasksRail filter="all" onFilterChange={() => {}} items={[]} isPending={false} />,

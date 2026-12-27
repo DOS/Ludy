@@ -74,6 +74,9 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'finance.bank_number_changed',
   // The shared monthly Zalo ZNS VND spend cap was reached (#8178): told to owners once per month, never muted.
   'crm.zns_cap_reached',
+  // Uy Autopilot applied a stop-loss/cap auto-pause or raised an escalation (#13256): told once per account, reason, and day to owners and admins, never muted.
+  'ads.autopilot_paused',
+  'ads.autopilot_escalated',
 ] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
@@ -309,6 +312,8 @@ export function notificationTarget(item: {
     case 'meetings.weekly':
       return { to: 'meetings' };
     case 'kernel.channel_expired':
+    case 'ads.autopilot_paused':
+    case 'ads.autopilot_escalated':
       return { to: 'ads' };
     // The AI budget's notice (#2382) opens the page with this month's use and the budgets, where an owner raises one.
     case 'kernel.ai_budget':

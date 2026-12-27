@@ -19,11 +19,16 @@ const MAX_URL_LENGTH = 2048;
 const MAX_NOTIFICATION_CODE_POINTS = 256;
 const MAX_RAW_NOTIFICATION_INPUT = 4096;
 const MAX_NOTIFICATION_ROUTE_LENGTH = 256;
-const UNSAFE_URL_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
-const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+// \p{DI} (Default_Ignorable_Code_Point) covers what \p{Cf} misses: the combining grapheme joiner, Hangul and
+// Khmer fillers, variation selectors and the whole Unicode Tags block. Braille blank U+2800 is in neither.
+const UNSAFE_URL_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029\p{DI}\u2800]/u;
+const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029\p{DI}\u2800]/gu;
+// U+2028 and U+2029 are stripped, not folded: workspace-shell.test.ts pins that.
+const INLINE_BREAK_RE = /[\t\n\v\f\r\u0085]+/g;
+const REPEATED_SPACE_RE = / {2,}/g;
 const TRAILING_COMBINING_OR_SPACE_RE = /(?:\p{Mn}|\s)+$/u;
 const ORPHAN_TRAILING_COMBINING_RE = /(?:^|\s)\p{Mn}+$/u;
-const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029]/u;
+const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029\p{DI}\u2800]/u;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const ENCODED_TRAVERSAL_OR_SEP_RE = /%(?:2f|5c|2e)/i;
@@ -107,7 +112,9 @@ function sanitizeNotificationText(value: unknown): string {
   const bounded = rawTruncated ? value.slice(0, MAX_RAW_NOTIFICATION_INPUT) : value;
   const cleaned = bounded
     .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(INLINE_BREAK_RE, ' ')
     .replace(UNSAFE_NOTIFICATION_TEXT_RE, '')
+    .replace(REPEATED_SPACE_RE, ' ')
     .normalize('NFC')
     .trim();
   if (cleaned.length === 0) return '';
@@ -241,7 +248,11 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
   const previousOpening = openingWorkspace;
   const allowedOrigin = parsed.origin;
-  workspaceGen += 1;
+  // Bringing the open window back to the front is the same window session: only a new window or a switch of
+  // origin starts a new generation, so notifications the open window raised keep working.
+  const reusesOpenWindow =
+    !previousOpening && workspaceWindowOrigin === allowedOrigin && getWorkspaceWindow() !== null;
+  if (!reusesOpenWindow) workspaceGen += 1;
   const gen = workspaceGen;
 
   const run = async () => {
@@ -252,9 +263,13 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
     if (workspaceWindow && !workspaceWindow.isDestroyed()) {
       if (workspaceWindowOrigin === allowedOrigin) {
-        if (workspaceWindow.isMinimized()) workspaceWindow.restore();
-        workspaceWindow.show();
-        workspaceWindow.focus();
+        try {
+          if (workspaceWindow.isMinimized()) workspaceWindow.restore();
+          workspaceWindow.show();
+          workspaceWindow.focus();
+        } catch {
+          // The window can be destroyed between the check above and these calls.
+        }
         if (workspaceOfflineFallbackActive) {
           const existing = workspaceWindow;
           try {
@@ -327,7 +342,12 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         }
         if (target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
           event.preventDefault();
-          if (workspaceWindow === win && !win.isDestroyed()) {
+          if (
+            !workspaceOfflineFallbackActive &&
+            workspaceWindow === win &&
+            workspaceWindowOrigin === allowedOrigin &&
+            !win.isDestroyed()
+          ) {
             if (target.protocol === 'https:') {
               if (target.username === '' && target.password === '') {
                 void shell.openExternal(target.href).catch(() => undefined);
@@ -353,16 +373,14 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
     win.webContents.setWindowOpenHandler((details) => {
       try {
-        if (workspaceWindow !== win || win.isDestroyed()) {
+        if (workspaceOfflineFallbackActive || workspaceWindow !== win || win.isDestroyed()) {
           return { action: 'deny' };
         }
         const target = parseNavigationUrl(details?.url);
         if (target && target.username === '' && target.password === '') {
           const url = target.href;
           if (target.origin === allowedOrigin) {
-            if (!workspaceOfflineFallbackActive) {
-              void win.loadURL(url).catch(() => undefined);
-            }
+            void win.loadURL(url).catch(() => undefined);
           } else if (target.protocol === 'https:') {
             void shell.openExternal(url).catch(() => undefined);
           }
@@ -374,6 +392,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
     });
 
     win.webContents.on('did-finish-load', () => {
+      if (gen !== workspaceGen) return;
       if (workspaceWindow !== win || workspaceWindowOrigin !== allowedOrigin || win.isDestroyed()) return;
       if (hasExpectedWindowOrigin(win, allowedOrigin)) {
         workspaceOfflineFallbackActive = false;
@@ -459,6 +478,12 @@ export function getWorkspaceWindow(): BrowserWindow | null {
   return workspaceWindow && !workspaceWindow.isDestroyed() ? workspaceWindow : null;
 }
 
+interface WorkspaceSender {
+  readonly origin: string;
+  readonly window: BrowserWindow;
+  readonly gen: number;
+}
+
 let workspaceHandlersRegistered = false;
 let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null = null;
 let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
@@ -509,23 +534,27 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
 
   const getActiveConfig = (): DesktopConfig | null => activeConfig;
 
-  const isSenderValid = (event: IpcMainEvent): boolean => {
+  // Reads config.ludyUrl once, so what was validated and what the caller binds to cannot differ.
+  const readValidSender = (event: IpcMainEvent): WorkspaceSender | null => {
     try {
-      if (!event || typeof event !== 'object') return false;
+      if (!event || typeof event !== 'object') return null;
       const parsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
-      if (!parsed) return false;
+      if (!parsed) return null;
       const allowedOrigin = parsed.origin;
-      if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return false;
-      if (!event.sender || typeof event.sender !== 'object') return false;
-      return isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin);
+      if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return null;
+      if (!event.sender || typeof event.sender !== 'object') return null;
+      if (!isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin)) return null;
+      const window = getWorkspaceWindow();
+      if (!window) return null;
+      return { origin: allowedOrigin, window, gen: workspaceGen };
     } catch {
-      return false;
+      return null;
     }
   };
 
   badgeCountListener = (event: IpcMainEvent, count: unknown) => {
     try {
-      if (!isSenderValid(event)) return;
+      if (!readValidSender(event)) return;
       if (typeof count === 'number' && count >= 0 && count <= 9999 && Number.isInteger(count)) {
         app.setBadgeCount(count);
       }
@@ -537,9 +566,9 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
 
   showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
     try {
-      if (!isSenderValid(event)) return;
-      const createdOrigin = parseWorkspaceUrl(getActiveConfig()?.ludyUrl)?.origin;
-      if (!createdOrigin) return;
+      const sender = readValidSender(event);
+      if (!sender) return;
+      const { origin: createdOrigin, window: targetWin, gen: createdGen } = sender;
       if (!Notification.isSupported()) return;
 
       const safeOptions = isPlainRecord(options) ? options : null;
@@ -560,9 +589,11 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
         const route = rawRoute;
         notification.on('click', () => {
           try {
+            // A click may come long after its window was closed or torn down: only the window that raised it may answer.
+            if (!workspaceHandlersRegistered || workspaceGen !== createdGen) return;
             const currentParsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
             const w = getWorkspaceWindow();
-            if (!currentParsed || currentParsed.origin !== createdOrigin || !w || w.isDestroyed()) return;
+            if (!currentParsed || currentParsed.origin !== createdOrigin || !w || w !== targetWin) return;
             if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== createdOrigin) return;
             if (!isWindowAtOrigin(w, createdOrigin)) return;
             if (w.isMinimized()) w.restore();
