@@ -816,7 +816,10 @@ export async function progressWarmupIfDueInTx(
         })
         .where('org_id', '=', ctx.orgId)
         .execute();
-    } else if (!lastScaled) {
+    } else {
+      // Record today's Vietnam date even when yesterday did not qualify so subsequent
+      // campaign, journey, and sequence dispatches do not re-scan yesterday's mail while
+      // holding the marketing_setting FOR UPDATE lock (#13215).
       await ctx.trx
         .updateTable('ludy_email.marketing_setting')
         .set({ warmup_last_scaled_on: todayStr, updated_at: now })
@@ -831,8 +834,17 @@ export async function progressWarmupIfDueInTx(
       .execute();
   }
 
+  const updatedSettingRow: MarketingSettingRow =
+    scaled || !lastScaled || lastScaled < todayStr
+      ? {
+          ...settingRow,
+          warmup_daily_cap: effectiveWarmupCap,
+          warmup_last_scaled_on: todayStr,
+        }
+      : settingRow;
+
   return {
-    settingRow,
+    settingRow: updatedSettingRow,
     warmupDailyCap: effectiveWarmupCap,
     effectiveDailyCap: Math.min(effectiveWarmupCap, settingRow.max_daily_cap),
     scaled,

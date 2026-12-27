@@ -111,7 +111,13 @@ const LIVE_CONDITION_FIELD_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE
 export type EmailJourneyOrgCapDeferReason = 'guard_paused' | 'daily_cap' | 'monthly_cap';
 export type EmailJourneyDeferReason = 'quiet_hours' | 'domain' | EmailJourneyOrgCapDeferReason;
 
-// Deterministic 1..10 minute spread per enrollment id to prevent thundering herds at midnight UTC+7.
+type JourneyQuietHours = {
+  enabled: boolean;
+  startHour: number;
+  endHour: number;
+};
+
+// Deterministic 1..10 minute spread per enrollment id to prevent thundering herds at midnight or quiet-hours end.
 function capDeferJitterMs(enrollmentId: string): number {
   const hashInt = createHash('sha256').update(enrollmentId, 'utf8').digest().readUInt32BE(0);
   return DEFER_CAP_JITTER_MIN_MS + (hashInt % (DEFER_CAP_JITTER_SPAN_MS + 1));
@@ -124,8 +130,24 @@ function capDeferBaseWakeAt(now: Date, reason: EmailJourneyOrgCapDeferReason): D
   return vietnamDayBounds(vietnamToday(now)).end;
 }
 
-function computeCapDeferWakeAt(now: Date, reason: EmailJourneyOrgCapDeferReason, enrollmentId: string): Date {
-  return new Date(capDeferBaseWakeAt(now, reason).getTime() + capDeferJitterMs(enrollmentId));
+function computeCapDeferWakeAt(
+  now: Date,
+  reason: EmailJourneyOrgCapDeferReason,
+  enrollmentId: string,
+  quietHours?: JourneyQuietHours,
+): Date {
+  const jitter = capDeferJitterMs(enrollmentId);
+  let base = capDeferBaseWakeAt(now, reason);
+  if (quietHours?.enabled && isVietnamQuietHour(base, quietHours.startHour, quietHours.endHour)) {
+    base = nextActiveWindowAfterQuietHours(base, quietHours.startHour, quietHours.endHour);
+  }
+  let wakeAt = new Date(base.getTime() + jitter);
+  if (quietHours?.enabled && isVietnamQuietHour(wakeAt, quietHours.startHour, quietHours.endHour)) {
+    wakeAt = new Date(
+      nextActiveWindowAfterQuietHours(wakeAt, quietHours.startHour, quietHours.endHour).getTime() + jitter,
+    );
+  }
+  return wakeAt;
 }
 
 function assertJourneyLiveCapabilitiesSupported(graph: JourneyGraph): void {
@@ -1925,17 +1947,19 @@ export const emailJourneyDispatchEnrollment = defineCommand({
       reason: EmailJourneyOrgCapDeferReason,
       wakeAt: Date,
     ) => {
-      const latest = await ctx.trx
+      // Journeys are strictly acyclic DAGs so an enrollment visits a node at most once;
+      // suppress duplicate deferred_cap rows for (enrollment_id, node_id) even if another
+      // deferral outcome (quiet hours / domain) interleaved earlier (#13215).
+      const existing = await ctx.trx
         .selectFrom('ludy_email.journey_step_log')
-        .select(['outcome'])
+        .select(['id'])
         .where('org_id', '=', ctx.orgId)
         .where('enrollment_id', '=', enrollment.id)
         .where('node_id', '=', node.id)
-        .orderBy('executed_at', 'desc')
-        .orderBy('id', 'desc')
+        .where('outcome', '=', 'deferred_cap')
         .limit(1)
         .executeTakeFirst();
-      if (latest?.outcome === 'deferred_cap') return;
+      if (existing) return;
       await logStep({
         nodeId: node.id,
         nodeType: node.type,
@@ -1955,8 +1979,18 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         journey_id: string;
         current_node_id: string;
         step_count: number;
+        quiet_hours_enabled: boolean;
+        quiet_start_hour: number;
+        quiet_end_hour: number;
       }>`
-        SELECT e.id, e.journey_id, e.current_node_id, e.step_count
+        SELECT
+          e.id,
+          e.journey_id,
+          e.current_node_id,
+          e.step_count,
+          j.quiet_hours_enabled,
+          j.quiet_start_hour,
+          j.quiet_end_hour
           FROM ludy_email.journey_enrollment e
           JOIN ludy_email.journey j
             ON j.org_id = e.org_id AND j.id = e.journey_id
@@ -1968,6 +2002,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
            AND j.status = 'active'
            AND j.approved_content_hash IS NOT NULL
            AND j.approved_content_hash = j.content_hash
+           AND pg_catalog.jsonb_typeof(j.graph -> 'nodes') = 'array'
            AND EXISTS (
              SELECT 1
                FROM pg_catalog.jsonb_array_elements(j.graph -> 'nodes') AS n
@@ -1990,14 +2025,21 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         journeyIds.push(sibling.journey_id);
         nodeIds.push(sibling.current_node_id);
         stepIndexes.push(Math.min(100, Math.max(1, sibling.step_count + 1)));
-        wakeAtIsos.push(computeCapDeferWakeAt(ctx.now, reason, sibling.id).toISOString());
+        wakeAtIsos.push(
+          computeCapDeferWakeAt(ctx.now, reason, sibling.id, {
+            enabled: sibling.quiet_hours_enabled,
+            startHour: sibling.quiet_start_hour,
+            endHour: sibling.quiet_end_hour,
+          }).toISOString(),
+        );
       }
 
+      // Multi-arg UNNEST must remain unqualified in PostgreSQL FROM clauses.
       await sql`
         UPDATE ludy_email.journey_enrollment AS e
            SET next_run_at = v.wake_at,
                updated_at = ${ctx.now}
-          FROM pg_catalog.unnest(${ids}::uuid[], ${wakeAtIsos}::timestamptz[]) AS v(id, wake_at)
+          FROM unnest(${ids}::uuid[], ${wakeAtIsos}::timestamptz[]) AS v(id, wake_at)
          WHERE e.org_id = ${ctx.orgId}::uuid
            AND e.id = v.id`.execute(ctx.trx);
 
@@ -2025,22 +2067,21 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           v.node_id,
           pg_catalog.jsonb_build_object('reason', ${reason}::text, 'wakeAt', v.wake_at_iso),
           ${ctx.now}
-        FROM pg_catalog.unnest(
+        FROM unnest(
           ${ids}::uuid[],
           ${journeyIds}::uuid[],
           ${nodeIds}::text[],
           ${stepIndexes}::smallint[],
           ${wakeAtIsos}::text[]
         ) AS v(enrollment_id, journey_id, node_id, step_index, wake_at_iso)
-        WHERE COALESCE((
-          SELECT l.outcome
+        WHERE NOT EXISTS (
+          SELECT 1
             FROM ludy_email.journey_step_log l
            WHERE l.org_id = ${ctx.orgId}::uuid
              AND l.enrollment_id = v.enrollment_id
              AND l.node_id = v.node_id
-           ORDER BY l.executed_at DESC, l.id DESC
-           LIMIT 1
-        ), '') <> 'deferred_cap'`.execute(ctx.trx);
+             AND l.outcome = 'deferred_cap'
+        )`.execute(ctx.trx);
 
       return ids;
     };
@@ -2308,6 +2349,12 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           return { action: 'deferred', stepsProcessed, deferReason: 'domain', deferUntil: wakeAt.toISOString() };
         }
 
+        const journeyQuietHours: JourneyQuietHours = {
+          enabled: journey.quiet_hours_enabled,
+          startHour: journey.quiet_start_hour,
+          endHour: journey.quiet_end_hour,
+        };
+
         // Fast-path when the same worker sweep tick already observed an org-wide cap or guard pause
         // and the deferral window has not yet rolled over (avoids re-locking marketing_setting and
         // re-running computeGuardMetrics on remaining claimed rows for this org).
@@ -2318,7 +2365,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         ) {
           const deferReason = input.orgEmailDeferReason;
           const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
-          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id, journeyQuietHours);
           await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
@@ -2341,7 +2388,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         if (guard.paused) {
           const deferReason: EmailJourneyOrgCapDeferReason = 'guard_paused';
           const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
-          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id, journeyQuietHours);
           await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
@@ -2388,7 +2435,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         if (monthlyOver || dailyOver) {
           const deferReason: EmailJourneyOrgCapDeferReason = monthlyOver ? 'monthly_cap' : 'daily_cap';
           const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
-          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id, journeyQuietHours);
           await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')

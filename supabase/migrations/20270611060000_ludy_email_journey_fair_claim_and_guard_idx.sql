@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #13215: Per-org fairness for customer journey due claims, sargable marketing guard indexes,
--- and journey_step_log lookup index for consecutive deferred_cap deduplication.
+-- and journey_step_log lookup index for deferred_cap deduplication.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
@@ -18,16 +18,22 @@ CREATE INDEX IF NOT EXISTS mail_event_org_guard_occurred_idx
   WHERE kind IN ('complaint', 'bounce_hard');
 
 -- ---------------------------------------------------------------------------
--- 2. Lookup index on ludy_email.journey_step_log for latest outcome per
---    (org_id, enrollment_id, node_id) when deduplicating deferred_cap rows.
+-- 2. Supporting indexes on ludy_email journey tables:
+--    - per-org partial due index so LATERAL top-K claim stops after p_per_org_cap rows
+--    - per-(org, enrollment, node, outcome) lookup index for deferred_cap deduplication
 -- ---------------------------------------------------------------------------
-CREATE INDEX IF NOT EXISTS journey_step_log_enrollment_node_exec_idx
-  ON ludy_email.journey_step_log (org_id, enrollment_id, node_id, executed_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS journey_enrollment_org_due_idx
+  ON ludy_email.journey_enrollment (org_id, next_run_at ASC, id ASC)
+  WHERE status IN ('active', 'waiting') AND next_run_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS journey_step_log_enrollment_node_outcome_idx
+  ON ludy_email.journey_step_log (org_id, enrollment_id, node_id, outcome);
 
 -- ---------------------------------------------------------------------------
 -- 3. Per-org fair worker sweep claim helper (ludy_worker only).
 --    Two unambiguous overloads:
---      - (p_limit integer, p_per_org_cap integer): explicit per-org cap
+--      - (p_limit integer, p_per_org_cap integer): explicit per-org cap using
+--        LATERAL top-K per active org so a skewed backlog never scans all rows
 --      - (p_limit integer DEFAULT 50): backward-compatible 0/1-arg entry point
 --        delegating with default per-org cap of 10.
 -- ---------------------------------------------------------------------------
@@ -41,30 +47,38 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  WITH ranked AS (
-    SELECT
-      e.org_id,
-      e.id AS enrollment_id,
-      e.next_run_at,
-      pg_catalog.row_number() OVER (
-        PARTITION BY e.org_id
+  WITH active_orgs AS (
+    SELECT DISTINCT j.org_id
+      FROM ludy_email.journey j
+      JOIN ludy_kernel.tenant t
+        ON t.org_id = j.org_id AND t.status = 'active'
+     WHERE j.status = 'active'
+       AND ludy_kernel.org_app_on(j.org_id, 'email')
+  ),
+  per_org AS (
+    SELECT picked.org_id, picked.enrollment_id, picked.next_run_at, picked.org_rank
+      FROM active_orgs o
+      CROSS JOIN LATERAL (
+        SELECT
+          e.org_id,
+          e.id AS enrollment_id,
+          e.next_run_at,
+          pg_catalog.row_number() OVER (ORDER BY e.next_run_at ASC, e.id ASC) AS org_rank
+        FROM ludy_email.journey_enrollment e
+        JOIN ludy_email.journey j
+          ON j.org_id = e.org_id AND j.id = e.journey_id
+        WHERE e.org_id = o.org_id
+          AND j.status = 'active'
+          AND e.status IN ('active', 'waiting')
+          AND e.next_run_at IS NOT NULL
+          AND e.next_run_at <= pg_catalog.now()
         ORDER BY e.next_run_at ASC, e.id ASC
-      ) AS org_rank
-    FROM ludy_email.journey_enrollment e
-    JOIN ludy_email.journey j
-      ON j.org_id = e.org_id AND j.id = e.journey_id
-    JOIN ludy_kernel.tenant t
-      ON t.org_id = e.org_id AND t.status = 'active'
-    WHERE ludy_kernel.org_app_on(e.org_id, 'email')
-      AND j.status = 'active'
-      AND e.status IN ('active', 'waiting')
-      AND e.next_run_at IS NOT NULL
-      AND e.next_run_at <= pg_catalog.now()
+        LIMIT LEAST(GREATEST(COALESCE(p_per_org_cap, 10), 1), 200)
+      ) picked
   )
-  SELECT r.org_id, r.enrollment_id
-    FROM ranked r
-   WHERE r.org_rank <= LEAST(GREATEST(COALESCE(p_per_org_cap, 10), 1), 200)
-   ORDER BY r.org_rank ASC, r.next_run_at ASC, r.enrollment_id ASC
+  SELECT p.org_id, p.enrollment_id
+    FROM per_org p
+   ORDER BY p.org_rank ASC, p.next_run_at ASC, p.enrollment_id ASC
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
 $$;
 
