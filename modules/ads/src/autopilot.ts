@@ -942,7 +942,7 @@ export const adsAutopilotRun = defineCommand({
     }
 
     for (const notice of appliedPauseNotices.values()) {
-      ctx.emit('ads.autopilot.notified', {
+      await ctx.emit('ads.autopilot.notified', {
         adAccountId: notice.adAccountId,
         noticeKind: 'paused',
         reasonCode: notice.reasonCode,
@@ -1221,7 +1221,7 @@ export const adsAutopilotRun = defineCommand({
               const escKey = `${policy.ad_account_id}:${today}:${decision.reasonCode}`;
               if (!notifiedEscalations.has(escKey)) {
                 notifiedEscalations.add(escKey);
-                ctx.emit('ads.autopilot.notified', {
+                await ctx.emit('ads.autopilot.notified', {
                   adAccountId: policy.ad_account_id,
                   noticeKind: 'escalated',
                   reasonCode: decision.reasonCode,
