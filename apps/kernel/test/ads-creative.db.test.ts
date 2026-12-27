@@ -334,7 +334,24 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       ),
     ).rejects.toMatchObject({ code: 'ADS_DRAFT_REFERENCE' });
 
-    // Same-org draft save succeeds with per-variant creativeAssetId and mediaFileId.
+    // Mismatched variant creativeAssetId and mediaFileId (or missing mediaFileId alongside creativeAssetId) is refused.
+    const otherSocialFile = await seedFile(o1, 'social');
+    await expect(
+      rt.execute(
+        'ads.campaign.draft_save',
+        {
+          adAccountId: o1.accountId,
+          plan: {
+            name: 'Chiến dịch lệch tệp',
+            objective: 'traffic',
+            variants: [{ headline: 'H', primaryText: 'P', callToAction: 'shop_now', creativeAssetId: saved.id, mediaFileId: otherSocialFile }],
+          },
+        },
+        { actor: asUser(o1.member), orgId: o1.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_DRAFT_REFERENCE' });
+
+    // Same-org draft save succeeds with matching per-variant creativeAssetId and mediaFileId.
     const draft = await rt.execute<AdsCampaignDraftView>(
       'ads.campaign.draft_save',
       {
@@ -357,7 +374,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       {
         draftId: draft.id,
         adAccountId: o1.accountId,
-        plan: { dailyBudget: '250000' },
+        plan: { name: 'Chiến dịch gắn mẫu', objective: 'traffic', dailyBudget: '250000' },
       },
       { actor: asUser(o1.member), orgId: o1.orgId },
     );
@@ -371,7 +388,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
           plan: {
             name: 'Chiến dịch mẫu cũ',
             objective: 'traffic',
-            variants: [{ headline: 'H', primaryText: 'P', callToAction: 'learn_more', creativeAssetId: saved.id }],
+            variants: [{ headline: 'H', primaryText: 'P', callToAction: 'learn_more', creativeAssetId: saved.id, mediaFileId: socialFile }],
           },
         },
         { actor: asUser(o1.member), orgId: o1.orgId },
@@ -389,11 +406,14 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     });
     const styledReq = await rt.execute<AdsCreativeGenerateAsked>(
       'ads.creative.generate_request',
-      { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF, styleProfileId },
+      { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF },
       { actor: asUser(o1.member), orgId: o1.orgId },
     );
     expect(await runAdsCreative({ runtime: worker, store, writer: null }, { orgId: o1.orgId, requestId: styledReq.requestId })).toBe('written');
-    const styledReqRow = (await rows<{ asset_id: string }>('SELECT asset_id FROM ludy_ads.ad_creative_request WHERE org_id = $1 AND id = $2', [o1.orgId, styledReq.requestId]))[0]!;
+    const styledReqRow = (await rows<{ asset_id: string; style_profile_id: string | null }>('SELECT asset_id, style_profile_id FROM ludy_ads.ad_creative_request WHERE org_id = $1 AND id = $2', [o1.orgId, styledReq.requestId]))[0]!;
+    expect(styledReqRow.style_profile_id).toBe(styleProfileId);
+    const beforeStyleDeleteAsset = await rows<{ style_profile_id: string | null }>('SELECT style_profile_id FROM ludy_ads.ad_creative_asset WHERE org_id = $1 AND id = $2', [o1.orgId, styledReqRow.asset_id]);
+    expect(beforeStyleDeleteAsset[0]?.style_profile_id).toBe(styleProfileId);
     await rt.execute('ads.creative.archive', { assetId: styledReqRow.asset_id }, { actor: asUser(o1.member), orgId: o1.orgId });
     await admin(async (c) => {
       await c.query('DELETE FROM ludy_ads.ad_style_profile WHERE org_id = $1 AND id = $2', [o1.orgId, styleProfileId]);

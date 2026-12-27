@@ -281,10 +281,10 @@ async function refuseUnknownMediaFile(ctx: Db, mediaFileId: string): Promise<voi
   if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc thư viện media của tổ chức này');
 }
 
-async function refuseUnknownCreativeAsset(ctx: Db, creativeAssetId: string, allowArchived = false): Promise<void> {
+async function refuseUnknownCreativeAsset(ctx: Db, creativeAssetId: string, allowArchived = false): Promise<{ id: string; file_id: string }> {
   let query = ctx.trx
     .selectFrom('ludy_ads.ad_creative_asset')
-    .select('id')
+    .select(['id', 'file_id'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', creativeAssetId);
   if (!allowArchived) {
@@ -292,6 +292,7 @@ async function refuseUnknownCreativeAsset(ctx: Db, creativeAssetId: string, allo
   }
   const asset = await query.executeTakeFirst();
   if (!asset) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tài sản sáng tạo đã chọn không tồn tại hoặc đã lưu trữ trong tổ chức này');
+  return asset;
 }
 
 async function refuseUnknownVariantReferences(
@@ -301,15 +302,22 @@ async function refuseUnknownVariantReferences(
 ): Promise<void> {
   if (!variants || variants.length === 0) return;
   const seenMedia = new Set<string>();
-  const seenAssets = new Set<string>();
+  const assetFileById = new Map<string, string>();
   for (const variant of variants) {
     if (variant.mediaFileId && !seenMedia.has(variant.mediaFileId)) {
       seenMedia.add(variant.mediaFileId);
       await refuseUnknownMediaFile(ctx, variant.mediaFileId);
     }
-    if (variant.creativeAssetId && !seenAssets.has(variant.creativeAssetId)) {
-      seenAssets.add(variant.creativeAssetId);
-      await refuseUnknownCreativeAsset(ctx, variant.creativeAssetId, allowedArchivedAssets?.has(variant.creativeAssetId) === true);
+    if (variant.creativeAssetId) {
+      let expectedFileId = assetFileById.get(variant.creativeAssetId);
+      if (expectedFileId === undefined) {
+        const asset = await refuseUnknownCreativeAsset(ctx, variant.creativeAssetId, allowedArchivedAssets?.has(variant.creativeAssetId) === true);
+        expectedFileId = asset.file_id;
+        assetFileById.set(variant.creativeAssetId, expectedFileId);
+      }
+      if (variant.mediaFileId !== expectedFileId) {
+        throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp media của biến thể không khớp với tài sản sáng tạo đã chọn');
+      }
     }
   }
 }

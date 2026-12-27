@@ -16531,8 +16531,37 @@ export function createRpcHandler(
       campaignDraft: os.ads.campaignDraft.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.draft', input, { actor, orgId }))),
       flights: os.ads.flights.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.flights', input, { actor, orgId }))),
       saveCampaignDraft: os.ads.saveCampaignDraft.handler(({ context, input }) =>
-        inAds(context, (orgId, actor) => {
+        inAds(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          if (social) {
+            const requestedIds = new Set<string>();
+            if (rest.plan.mediaFileId) requestedIds.add(rest.plan.mediaFileId);
+            for (const variant of rest.plan.variants ?? []) {
+              if (variant.mediaFileId) requestedIds.add(variant.mediaFileId);
+            }
+            if (requestedIds.size > 0) {
+              const existingIds = new Set<string>();
+              if (rest.draftId) {
+                const existing = (await runtime
+                  .query('ads.campaign.draft', { draftId: rest.draftId }, { actor, orgId })
+                  .catch(() => null)) as { plan?: { mediaFileId?: string | null; variants?: Array<{ mediaFileId?: string | null }> } } | null;
+                if (existing?.plan?.mediaFileId) existingIds.add(existing.plan.mediaFileId);
+                for (const variant of existing?.plan?.variants ?? []) {
+                  if (variant.mediaFileId) existingIds.add(variant.mediaFileId);
+                }
+              }
+              const newlyAdded = [...requestedIds].filter((id) => !existingIds.has(id));
+              for (let i = 0; i < newlyAdded.length; i += 4) {
+                try {
+                  // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) on newly attached media;
+                  // let missing/non-social IDs or Social-off orgs fall through to ads.campaign.draft_save.
+                  await runtime.query('social.media.draft_images', { fileIds: newlyAdded.slice(i, i + 4) }, { actor, orgId });
+                } catch (err) {
+                  if (!(err instanceof DomainError && (err.code === 'MEDIA_NOT_FOUND' || err.code === 'APP_OFF'))) throw err;
+                }
+              }
+            }
+          }
           return runtime.execute('ads.campaign.draft_save', rest, { actor, orgId, idempotencyKey });
         }),
       ),

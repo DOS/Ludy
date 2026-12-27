@@ -46,8 +46,15 @@ export interface AdsCreativeWorkerDeps {
 
 export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreativeJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const none = (code: string) =>
-    deps.runtime.execute('ads.creative.request_record', { requestId: job.requestId, outcome: 'none', code }, options);
+  const none = async (code: string): Promise<void> => {
+    try {
+      await deps.runtime.execute('ads.creative.request_record', { requestId: job.requestId, outcome: 'none', code }, options);
+    } catch (error) {
+      // Never rethrow post-generation settlement errors into pg-boss retries (which would repeat billed AI calls);
+      // the stale-request sweep expires any unsettled row cleanly.
+      console.error('[ads-creative] settle failed', { requestId: job.requestId, code, error: safeErrorTag(error) });
+    }
+  };
 
   const source = await deps.runtime.query<AdsCreativeRequestSource | null>(
     'ads.creative.request_source',
@@ -164,11 +171,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
     } catch (error) {
       console.error('[ads-creative] persist failed', { requestId: job.requestId, attempt: attempt + 1, error: safeErrorTag(error) });
       if (attempt === 1) {
-        try {
-          await none('STORAGE_ERROR');
-        } catch {
-          // Best-effort settlement; stale sweep will expire the request if DB is unavailable.
-        }
+        await none('STORAGE_ERROR');
         return 'error';
       }
     }
