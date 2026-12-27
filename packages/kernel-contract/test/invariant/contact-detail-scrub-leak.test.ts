@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The scrub no longer returns the number behind a link, an address or a scheme word that it removes (#9140, part 1; the independent review of #9119): the groups of such a number are joined by a character the phone runs
 // do not strip ("912/345/678"), so once the token in front of it was gone the number alone was neither stripped nor held. A phone word now stands in the judged text where the token was, and the scrub fails closed.
+// Moved here from the ordinary tests (review of #9142) so that the invariant suite runs it from the base branch and a pull request cannot loosen the scrub and these cases together. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { holdsContactDetail, scrubContactDetails } from '../src/contact-detail.ts';
+import { holdsContactDetail, scrubContactDetails } from '../../src/contact-detail.ts';
 
 // No run of three digits of the number is left in a scrub result.
 const keepsNoDigitsOf = (result: string): boolean => !/912|345|678|584/u.test(result);
@@ -70,6 +71,8 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
     expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 tại TP.HCM', 200)).toBe('Họp lúc 9:30 ngày 18/12 tại TP.HCM');
   });
 
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and this test runs several 200k inputs one after another: on a busy shard the total can pass 5 s although each input's time bound still holds.
+  // Give it its own limit of 60 s, matching contact-detail-scrub-zalo-core.test.ts (#9173, #9233); the per-input 3 s bound decides whether the scrub is linear.
   it('stays linear on 200k characters of removed tokens in front of numbers, and of removed tokens that have no letter in them', () => {
     for (const unit of ['https://zalo.me 912/345/678 ', 'a@example.com 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ', '-@-.- ', '-@-.- - - - ', '-@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
@@ -77,5 +80,5 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
