@@ -87,9 +87,11 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/meeting-platform-credential\.ts$/, 'meeting platform OAuth credential lifecycle'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
   [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],
-  // Sandboxes, media wrapper, browser extension trust boundary, and desktop trust boundary.
+  // Sandboxes, vision gateway, media wrapper, browser extension trust boundary, and desktop trust boundary.
   [/^apps\/extract\/src\/sandbox\.ts$/, 'extraction parser sandbox'],
   [/^apps\/extract\/src\/seal\.ts$/, 'PDF inspection and sealing'],
+  [/^apps\/extract\/src\/image-vision\.ts$/, 'vision image metadata stripping and bounds'],
+  [/^packages\/agent\/src\/external-agent-(http|port)\.ts$/, 'external agent gateway client, auth, and vision trust boundary'],
   [/^apps\/media\/src\/ffmpeg\.ts$/, 'media processing wrapper'],
   [/^apps\/extension\/src\/manifest-policy\.ts$/, 'extension manifest permission policy'],
   [/^apps\/extension\/manifest\.json$/, 'extension shipped manifest'],

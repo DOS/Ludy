@@ -17,7 +17,7 @@ import {
   type ExternalAgentImageAttachment,
   type ExternalAgentStreamEvent,
   type SendExternalAgentMessageInput,
-} from '../src/index.ts';
+} from '../../src/index.ts';
 
 const { privateKey } = generateKeyPairSync('ec', {
   namedCurve: 'P-256',

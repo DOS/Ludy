@@ -2,8 +2,8 @@
 // The image a vision model may see (#13114 Phase 2): rebuilt without metadata, bounded, and refused when it is not a plain image.
 import { describe, expect, it } from 'vitest';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { prepareImageForVision } from '../src/image-vision.ts';
-import { parse } from '../src/parse.ts';
+import { prepareImageForVision } from '../../src/image-vision.ts';
+import { parse } from '../../src/parse.ts';
 
 const SECRET = 'GPS 10.7769N 106.7009E Nguyen Van A';
 const text = (value: string) => Buffer.from(value, 'latin1');
