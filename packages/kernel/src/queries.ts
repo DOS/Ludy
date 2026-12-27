@@ -1228,7 +1228,7 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
     if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
   // HR evidence files (#13235) are readable only by HR managers within legal-entity scope, the linked employee
-  // via ludy_hr.employee_certificate RLS, or the uploading owner/admin before attachment (404 non-existence parity).
+  // via ludy_hr.employee_certificate RLS, or a whole-org owner/admin when unattached (404 non-existence parity).
   if (isHrEvidenceFileSource(file.source)) {
     if (!(await canReadHrEvidenceFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }

@@ -563,13 +563,16 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     const openedWin = { opener: {} as unknown, closed: false, location: { href: '' }, close: vi.fn() };
     const createObjectURL = vi.fn(() => 'blob:https://ludy.test/evidence-1');
     const revokeObjectURL = vi.fn();
-    const prevWindow = globalThis.window;
-    const prevDocument = globalThis.document;
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+    const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
     const prevCreate = URL.createObjectURL;
     const prevRevoke = URL.revokeObjectURL;
 
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
+      writable: true,
       value: {
         open: vi.fn(() => openedWin),
         setTimeout: () => 0,
@@ -577,6 +580,7 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     });
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
+      writable: true,
       value: {
         createElement: () => {
           const el = {
@@ -611,8 +615,10 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
       expect(openedWin.location.href).toBe('blob:https://ludy.test/evidence-1');
       expect(clicked).toHaveLength(0);
     } finally {
-      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
-      Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDocument });
+      if (hadWindow && prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
+      else delete (globalThis as { window?: unknown }).window;
+      if (hadDocument && prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+      else delete (globalThis as { document?: unknown }).document;
       URL.createObjectURL = prevCreate;
       URL.revokeObjectURL = prevRevoke;
     }
