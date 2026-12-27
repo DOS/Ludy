@@ -277,6 +277,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/help-center/:orgSlug': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_list -> opaque 404)' },
   '/api/help-center/:orgSlug/articles/:articleSlug': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_article -> opaque 404)' },
   '/api/help-center/:orgSlug/articles/:articleSlug/vote': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_article_public_vote -> opaque 404)' },
+  // #13308 (Help Center Slice 3 Step 0): public website escalation inquiry route; Step 1 moves this route from 'pending' to app: 'crm', gate: 'sql'.
+  '/api/help-center/:orgSlug/inquiry': { app: 'pending', gate: 'pending', why: '#13308 (Help Center Slice 3 Step 0: public FAQ website escalation inquiry gated via publicPageAllowed + ludy_crm.help_center_public_inquiry_submit -> opaque 404 in Step 1)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
