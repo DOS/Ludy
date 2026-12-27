@@ -3,7 +3,7 @@
 - **Date:** 2026-12-27
 - **Issue:** https://github.com/DOS/Ludy/issues/13237 (`priority:P2`, `line:frontend`, `web`)
 - **Co-owners:** Platform & Frontend PO (shell navigation, AppRail pinning, responsive Day/Week/Month UX) and Teamwork PO (calendar aggregation, internal events, Meetings/Tasks/Notes sync, Vy scheduling tools)
-- **Status:** Draft for Teamwork PO review and Owner approval before Slice 1 implementation
+- **Status:** Owner-approved on 2026-12-27 (UC-1A, UC-2A, UC-3A); pending Teamwork PO review of Section 3 before merge and Slice 1 implementation
 - **Related Docs:** [calendar.md](./calendar.md), [scope.md](../product/scope.md), [ui-shell-top-bar-and-home.md](./ui-shell-top-bar-and-home.md), [AGENTS.md](../../AGENTS.md), [DESIGN.md](../../DESIGN.md)
 
 ---
@@ -36,7 +36,7 @@ Per owner decision on 2026-12-27 ([#13237](https://github.com/DOS/Ludy/issues/13
 - **Canonical route:** `/$slug/calendar` (matches Teamwork's flat route convention in [packages/kernel-contract/src/screens.ts](../../packages/kernel-contract/src/screens.ts): `/$slug/tasks`, `/$slug/projects`, `/$slug/notes`, `/$slug/meetings`, `/$slug/my-work`).
 - **Module ownership:** Declared in `KERNEL_SCREENS` (`app: 'teamwork'`, `group: 'work'`, `path: 'calendar'`, `label: 'calendar'`) so Calendar stays available even when optional modules (`meetings`, `notes`, `crm`, `hr`, `finance`, `social`) are turned off per org (`LUDY_MODULES` / `apps_off`). Each optional calendar layer appears only when its module is installed and the caller's role permits it.
 - **Sidebar & Command Palette (`Ctrl K` / `⌘K`):**
-  - Added to `ITEM_ORDER.teamwork` in [apps/app/src/lib/apps.ts](../../apps/app/src/lib/apps.ts): `['tasks', 'calendar', 'projects', 'notes', 'meetings']` (see Open Decision UC-2).
+  - Added to `ITEM_ORDER.teamwork` in [apps/app/src/lib/apps.ts](../../apps/app/src/lib/apps.ts): `['tasks', 'calendar', 'projects', 'notes', 'meetings']` (confirmed in Decision UC-2).
   - Added to `NAV_KEYWORDS` in `apps/app/src/lib/apps.ts`: `'lich lich bieu calendar schedule cuoc hop hop su kien'`.
   - Bookmarkable URL search params: `?view=day|week|month&date=YYYY-MM-DD`.
 
@@ -303,12 +303,12 @@ Each slice ships as its own PR targeting `dev` (migration + kernel/module + cont
 
 ---
 
-## 5. Open Decisions for Owner & Teamwork PO
+## 5. Decisions (Confirmed 2026-12-27)
 
-Please confirm these three defaults before Slice 1 implementation begins:
+Confirmed by the owner on 2026-12-27 before Slice 1 implementation begins:
 
-| # | Decision | Options | Recommendation |
+| # | Decision | Confirmed Choice | Rationale |
 | :--- | :--- | :--- | :--- |
-| **UC-1** | **Where external Google Calendar titles live when `meetings` module is toggled off** | (A) Keep extended `[-7d, +45d]` cache in `ludy_meetings.calendar_agenda` (already enabled by default for both `solo` and `team` orgs) and fall back to busy-only `ludy_kernel.calendar_event` blocks if an org manually disables `meetings`.<br>(B) Create a new kernel table `ludy_kernel.calendar_external_event` and migrate `meetings` to read from it. | **(A)** Zero duplicate tables and fastest path for Slice 1; revisit (B) only if real SME orgs turn off `meetings` while relying on Calendar. |
-| **UC-2** | **Menu position in Teamwork & default `AppRail` pin state** | (A) Place `Lịch` second in Teamwork (`Việc -> Lịch -> Dự án -> Ghi chú -> Cuộc họp`), unpinned by default with a prominent 1-click `Ghim lên thanh trái` toggle in the Calendar header.<br>(B) Place `Lịch` first in Teamwork or auto-pin on `AppRail` for new orgs. | **(A)** Keeps `Việc` as Teamwork's familiar landing screen and keeps the default left rail uncluttered while giving 1-click Lark-style pinning. |
-| **UC-3** | **External calendar provider onboarding in the Calendar pane** | (A) Feature **Google Calendar** as the sole 1-click connect CTA inside Calendar (per [scope.md](../product/scope.md) §1), while passively displaying events/busy blocks from any Microsoft 365 or CalDAV calendar already connected in Settings.<br>(B) Show Google + Microsoft + CalDAV connect buttons directly in the Calendar pane. | **(A)** Matches the Vietnamese SME scope gate and keeps the left pane clean and low-friction. |
+| **UC-1** | **Where external Google Calendar titles live when `meetings` module is toggled off** | **(A)** Extend `ludy_meetings.calendar_agenda` (`[-7d, +45d]`, `all_day`, `rsvp_status`) and fall back to busy-only `ludy_kernel.calendar_event` blocks if an org manually disables `meetings`. | `meetings` is enabled by default for both `solo` and `team` orgs; avoids a duplicate table in Slice 1 and keeps migration scope minimal. |
+| **UC-2** | **Menu position in Teamwork & default `AppRail` pin state** | **(A)** Place `Lịch` second in Teamwork (`Việc -> Lịch -> Dự án -> Ghi chú -> Cuộc họp`), unpinned by default with a prominent 1-click `Ghim lên thanh trái` toggle in the Calendar header. | Keeps `Việc` as Teamwork's familiar landing screen and keeps the default left rail uncluttered while giving 1-click Lark-style pinning. |
+| **UC-3** | **External calendar provider onboarding in the Calendar pane** | **(A)** Feature **Google Calendar** as the sole 1-click connect CTA inside Calendar (per [scope.md](../product/scope.md) §1), while passively displaying events and busy blocks from any Microsoft 365 or CalDAV calendar already connected in Settings. | Matches the Vietnamese SME scope gate and keeps the left pane clean and low-friction. |
