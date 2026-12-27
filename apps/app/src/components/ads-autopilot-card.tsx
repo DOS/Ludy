@@ -130,7 +130,7 @@ export function AdsAutopilotCard({
     ...orpc.ads.autopilotActions.queryOptions({ input: { ...(accountId ? { adAccountId: accountId } : {}), limit: 20 } }),
     enabled: canManage && accounts.length > 0,
     refetchInterval: (query) => {
-      const items = query.state.data?.items;
+      const items = query.state.data;
       if (items?.some((a) => a.state === 'queued' || a.state === 'pending_lower' || a.state === 'pending_raise')) {
         return 15_000;
       }

@@ -188,9 +188,9 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       await c.query(
         `INSERT INTO ludy_ads.ad_object
            (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
-         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'active'),
-                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'active'),
-                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'active')`,
+         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'paused'),
+                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'paused'),
+                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'paused')`,
         [
           o.orgId,
           randomUUID(),
