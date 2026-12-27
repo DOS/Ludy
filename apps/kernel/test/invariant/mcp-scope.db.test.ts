@@ -144,6 +144,8 @@ const REACHABLE = [
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.booking_slots:ludy.read',
+  // Customer Support Help Center published articles search read for Dy (#13307, Slice 2, graduated from Step 0 #13336): owner/admin company grants holding `ludy.read` only; returns bounded published public FAQ articles (<= 10, excerpt <= 2000 chars, canonical public URL, `tainted: true`) only when Help Center is enabled; zero drafts, archived content, or PII. Pinned in test/invariant/mcp-help-articles.db.test.ts.
+  'crm.mcp.help_articles:ludy.read',
   // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
   'crm.mcp.zns_status:ludy.read',
   // Deterministic weekly sales summary (#8181; graduated from CRM_READS in Step 1, step 0 was #8497): Monday..Sunday Vietnam-calendar counts, decimal-string money per currency, open deals by stage, and top 5 largest stale deal IDs (zero PII); member-bound grants read strictly what their member may read under RLS. Pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
@@ -372,8 +374,7 @@ const CRM_READS: readonly string[] = [
   // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
   // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
-  // #13307 (Help Center Slice 2, Step 0): read-only published Help Center article search for Dy (`ludy_help_articles_search`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`, sanitized (`plainLine`/`plainText`), bounded (`<= 10` rows, excerpt `<= 2000` chars), zero PII, published articles only when Help Center is enabled; Step 1 graduates into REACHABLE and pins projections and isolations under test/invariant/.
-  'crm.mcp.help_articles:ludy.read',
+  // #13307 (Help Center Slice 2, graduated from Step 0 #13336): crm.mcp.help_articles moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

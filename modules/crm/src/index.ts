@@ -833,9 +833,12 @@ import { helpCenterCommands, helpCenterQueries } from './help-center.ts';
 export {
   HELP_CENTER_STARTER_ARTICLES,
   HELP_CENTER_STARTER_COLLECTION,
+  HELP_FAQ_EXTRACT_MESSAGES_MAX,
   helpCenterCommands,
+  helpCenterFaqExtractSource,
   helpCenterQueries,
   slugifyHelpTitle,
+  type HelpCenterFaqExtractSource,
   type HelpStarterTemplate,
 } from './help-center.ts';
 export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...affiliateCommands, ...attributionCommands, ...crmCustomFieldCommands, ...eventTypeCommands, ...bookingCommands, ...bookingDepositCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...repMailboxCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...promoCodeCommands, ...quotePaymentCommands, ...orderPaymentCommands, ...orderReturnCommands, ...paymentMilestoneCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands, ...retainerCommands, ...customerPortalCommands, ...loyaltyCommands, ...priceListCommands, ...servicePackCommands, ...groupSessionCommands, ...giftCardCommands, ...lifecycleCommands, ...leadScoringCommands, ...restockWaitlistCommands, ...feedbackCommands, ...helpCenterCommands, ...referralCommands];

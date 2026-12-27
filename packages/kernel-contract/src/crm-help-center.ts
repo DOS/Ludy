@@ -217,6 +217,33 @@ export const zHelpCenterStarterSeedResult = z.strictObject({
 });
 export type HelpCenterStarterSeedResult = z.infer<typeof zHelpCenterStarterSeedResult>;
 
+// ---- Metered AI FAQ Draft Extraction from Inbox (#13307, Slice 2) ----
+
+export const HELP_ARTICLE_DRAFT_AI_STATES = [
+  'used',
+  'off',
+  'words_off',
+  'no_text',
+  'budget',
+  'busy',
+  'refused',
+  'failed',
+] as const;
+export type HelpArticleDraftAiState = (typeof HELP_ARTICLE_DRAFT_AI_STATES)[number];
+
+export const zHelpArticleDraftFromConversationInput = z.strictObject({
+  conversationId: zId,
+  collectionId: zId.nullable().optional(),
+});
+export type HelpArticleDraftFromConversationInput = z.infer<typeof zHelpArticleDraftFromConversationInput>;
+
+export const zHelpArticleDraftFromConversationResult = z.strictObject({
+  ai: z.enum(HELP_ARTICLE_DRAFT_AI_STATES),
+  tainted: z.literal(true),
+  article: zHelpArticleItem.nullable(),
+});
+export type HelpArticleDraftFromConversationResult = z.infer<typeof zHelpArticleDraftFromConversationResult>;
+
 // ---- Public Portal Contracts ----
 
 export const zHelpCenterPublicPortal = z.strictObject({
