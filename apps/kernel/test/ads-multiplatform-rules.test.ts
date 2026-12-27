@@ -44,8 +44,8 @@ describe('multi-platform campaign rule parity (W6d, #9085)', () => {
       x_ads: new XAdWriter({ hubBacked: true }),
     } as const;
 
-    // Google, TikTok, X and Sandbox writers match objectives, media support and currency lists identically.
-    for (const platform of ['sandbox_ads', 'google_ads', 'tiktok_ads', 'x_ads'] as const) {
+    // Meta, Google, TikTok, X and Sandbox writers match objectives, media support and currency lists identically (#13206).
+    for (const platform of ['sandbox_ads', 'meta_ads', 'google_ads', 'tiktok_ads', 'x_ads'] as const) {
       const rule = AD_PLATFORM_CAMPAIGN_RULES[platform];
       const caps = writers[platform].capabilities;
       expect([...caps.objectives].sort(), `${platform} objectives`).toEqual([...rule.objectives].sort());
@@ -57,10 +57,6 @@ describe('multi-platform campaign rule parity (W6d, #9085)', () => {
       }
     }
 
-    // Meta builder drafts support W1 objectives while MetaAdWriter capabilities pin launch currencies and media.
-    const metaRule = AD_PLATFORM_CAMPAIGN_RULES.meta_ads;
-    expect(writers.meta_ads.capabilities.media).toBe(metaRule.supportsMedia);
-    expect([...(metaRule.currencies ?? [])].sort()).toEqual([...(writers.meta_ads.capabilities.currencies ?? [])].sort());
     expect([...(AD_PLATFORM_CAMPAIGN_RULES.google_ads.currencies ?? [])].sort()).toEqual([...GOOGLE_BUDGET_CURRENCIES].sort());
     expect([...(AD_PLATFORM_CAMPAIGN_RULES.tiktok_ads.currencies ?? [])].sort()).toEqual([...TIKTOK_BUDGET_CURRENCIES].sort());
   });

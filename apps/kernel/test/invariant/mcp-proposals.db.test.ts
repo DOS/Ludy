@@ -175,17 +175,18 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
     for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);
   });
 
-  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208): only server-prepared R3 launch proposals under their line scope', () => {
-    // Step 0 two-step allowance (#13208): optional before Step 1 registers it; graduates into an exact required list in Step 1.
-    const PREPARED_TWINS_PENDING: Record<string, string> = {
-      'ads.campaign.launch': 'ludy.ads.draft',
+  it('pins the exact commands that declare mode prepared_proposal (Wave K3, #13208): only server-prepared R3 launch proposals under their line scope and preparer', () => {
+    // Graduated from Step 0 #13218: exact required list of server-prepared MCP proposal commands, their scope, and their server-side preparer.
+    const PREPARED_TWINS: Record<string, { scope: string; preparer: string }> = {
+      'ads.campaign.launch': { scope: 'ludy.ads.draft', preparer: 'ads.campaign.prepare_launch' },
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
-    expect(declared.filter((c) => !Object.hasOwn(PREPARED_TWINS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    expect(declared.map((c) => c.name).sort()).toStrictEqual(Object.keys(PREPARED_TWINS).sort());
     for (const c of declared) {
-      expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(PREPARED_TWINS_PENDING[c.name]);
-      expect(Object.hasOwn(PROPOSAL_PREPARERS, c.name), c.name).toBe(true);
+      const expected = PREPARED_TWINS[c.name]!;
+      expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(expected.scope);
+      expect(PROPOSAL_PREPARERS[c.name as keyof typeof PROPOSAL_PREPARERS], c.name).toBe(expected.preparer);
     }
   });
 });

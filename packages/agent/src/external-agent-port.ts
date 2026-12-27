@@ -46,11 +46,33 @@ export interface ExternalAgentSession {
   createdAt?: string | undefined;
 }
 
+// Images a vision-capable gateway may see (#13114 Phase 2, docs/plan/vy-chat-attachments.md section 3).
+export const EXTERNAL_AGENT_VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type ExternalAgentVisionMimeType = (typeof EXTERNAL_AGENT_VISION_MIME_TYPES)[number];
+export const EXTERNAL_AGENT_VISION_MAX_IMAGES = 3;
+export const EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+/** What the AI meter reserves for each image before a turn; the gateway's reported usage is what is recorded after it. */
+export const EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE = 1_500;
+
+export interface ExternalAgentImageAttachment {
+  readonly attachmentId: string;
+  readonly mimeType: ExternalAgentVisionMimeType;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  /** `data:<mimeType>;base64,...` of the image with its metadata already removed. No other scheme is accepted. */
+  readonly mediaUrl: string;
+  readonly detail?: 'auto' | 'low' | 'high' | undefined;
+}
+
 export interface SendExternalAgentMessageInput {
   agentId: string;
   sessionId: string;
   scope: ExternalAgentScope;
   text: string;
+  /** Sent only when the port's `visionEnabled` is true; ignored otherwise. */
+  attachments?: readonly ExternalAgentImageAttachment[] | undefined;
+  /** The text of the same turn for a gateway that is not shown the images; `text` when absent. */
+  textWithoutImages?: string | undefined;
   idempotencyKey: string;
   signal?: AbortSignal | undefined;
 }
@@ -152,6 +174,8 @@ export interface ExternalAgentEventPage {
 }
 
 export interface ExternalAgentChatPort {
+  /** True when the operator turned image forwarding on (AGENT_GATEWAY_VISION_ENABLED); absent or false: text only. */
+  readonly visionEnabled?: boolean | undefined;
   createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession>;
   sendMessage(input: SendExternalAgentMessageInput): AsyncIterable<ExternalAgentStreamEvent>;
   listEvents(input: ListExternalAgentEventsInput): Promise<ExternalAgentEventPage>;

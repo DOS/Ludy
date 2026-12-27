@@ -330,9 +330,9 @@ describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () =>
       query,
     ).map((e) => e.id);
 
-  it('draws four items, with no Việc của tôi or Việc nhóm link, and Việc current on both screens and in any case', () => {
-    expect(menuNames(shell('/acme/tasks'))).toEqual(['Việc', 'Dự án', 'Ghi chú', 'Cuộc họp']);
-    expect(menuNames(shell('/acme/tasks', 'en'))).toEqual(['Tasks', 'Projects', 'Notes', 'Meetings']);
+  it('draws five items including Calendar, with no Việc của tôi or Việc nhóm link, and Việc current on both screens and in any case', () => {
+    expect(menuNames(shell('/acme/tasks'))).toEqual(['Việc', 'Lịch', 'Dự án', 'Ghi chú', 'Cuộc họp']);
+    expect(menuNames(shell('/acme/tasks', 'en'))).toEqual(['Tasks', 'Calendar', 'Projects', 'Notes', 'Meetings']);
     for (const path of ['tasks', 'tasks/0190-abc', 'my-work', 'MY-WORK', 'My-Work/']) expect(currentMenuItem(`/acme/${path}`), path).toBe('/$slug/tasks');
     expect(appOfPath('/acme/my-work')).toBe('teamwork');
     expect(TAB_GROUPS.find((g) => g.menu === 'tasks')?.tabs.map((tab) => tab.path)).toEqual(['tasks', 'my-work']);

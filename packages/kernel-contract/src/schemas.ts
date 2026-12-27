@@ -184,6 +184,39 @@ export const zCategorizationRule = z.object({
 });
 export type CategorizationRule = z.infer<typeof zCategorizationRule>;
 
+// Optional costing dimension tag attached to ledger lines, vouchers, expense claim lines, and invoice lines (#13187).
+export const COST_OBJECT_KINDS = ['project', 'contract', 'department'] as const;
+export const zCostObjectKind = z.enum(COST_OBJECT_KINDS);
+export type CostObjectKind = z.infer<typeof zCostObjectKind>;
+
+export const zCostObjectCode = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((s) => {
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) return false;
+    }
+    return true;
+  }, 'no control characters')
+  .transform((s) => s.toUpperCase())
+  .refine((s) => s !== 'UNASSIGNED' && s !== 'OTHER_ASSIGNED', 'reserved cost object code');
+
+export const zCostObjectTag = z.strictObject({
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  id: zId.nullable().optional(),
+});
+export type CostObjectTag = z.infer<typeof zCostObjectTag>;
+
+// What a list row says of a cost tag (#13204): its kind and code, never the id it points at.
+export const zCostObjectSummary = zCostObjectTag.omit({ id: true });
+export type CostObjectSummary = z.infer<typeof zCostObjectSummary>;
+// The most distinct cost tags one Inbox row carries: every line of the longest journal voucher with a tag of its own.
+export const INBOX_COST_OBJECTS_MAX = 50;
+
 const zProposedLineFields = z.object({
   lineNo: z.number().int().positive(),
   description: z.string().max(2000),
@@ -197,6 +230,8 @@ const zProposedLineFields = z.object({
   // the vendor's/customer's own or every vendor's/customer's), the vendor's default account, the built-in keyword list,
   // or a user who picked it on a revision. Absent on proposals made before #1399.
   accountRule: zAccountRule.optional(),
+  // Optional costing dimension tag for project/contract/department P&L (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 type ProposedLineOutput = z.infer<typeof zProposedLineFields> & { account: string };
 
@@ -233,8 +268,8 @@ export const zProposedLine = zProposedLineFields
 // `account` and accepts legacy `debitAccount` for backward compatibility, refusing mismatched values.
 export const zLineAccount = z
   .union([
-    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional() }),
-    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode }),
+    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional(), costObject: zCostObjectTag.nullable().optional() }),
+    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode, costObject: zCostObjectTag.nullable().optional() }),
   ])
   .superRefine((line, ctx) => {
     if (line.account !== undefined && line.debitAccount !== undefined && line.account !== line.debitAccount) {
@@ -248,6 +283,7 @@ export const zLineAccount = z
   .transform((line) => ({
     lineNo: line.lineNo,
     account: (line.account ?? line.debitAccount) as string,
+    ...(line.costObject !== undefined ? { costObject: line.costObject } : {}),
   }));
 export type LineAccountInput = z.input<typeof zLineAccount>;
 export type LineAccount = z.infer<typeof zLineAccount>;
@@ -784,6 +820,9 @@ export const zInboxItem = z.object({
   // learned rule set (#2379): what the Inbox groups clean proposals by. Empty and 0 for any other kind.
   learnedRuleIds: z.array(zId).max(LEARNED_RULE_IDS_MAX),
   otherRuleLines: z.number().int().nonnegative(),
+  // The distinct cost tags (project, contract, department) an approval would post on the lines of an invoice, a cash or bank voucher
+  // or a journal voucher (#13204), so the approver sees them before a bulk approval. Absent when no line is tagged.
+  costObjects: z.array(zCostObjectSummary).max(INBOX_COST_OBJECTS_MAX).optional(),
   // The invoice's signature verification (#674); null for other kinds and for invoices read before it.
   signatureStatus: zSignatureStatus.nullable(),
   duplicateOf: zId.nullable(),
@@ -912,6 +951,8 @@ export const zVoucherLine = z.object({
   amount: zVoucherAmount,
   // Diễn giải of the line; the voucher's reason when empty.
   memo: z.string().trim().max(300).optional(),
+  // Optional costing dimension tag overriding voucher-level costObject (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type VoucherLine = z.infer<typeof zVoucherLine>;
 
@@ -1028,6 +1069,8 @@ export const zCashVoucherProposal = z.object({
   legalEntityId: zId.optional(),
   // The posted ad invoice (#9174): written by prepare, checked at approval.
   adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
+  // Optional voucher-level costing dimension tag (#13187), inherited by lines without their own tag.
+  costObject: zCostObjectTag.nullable().optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -1049,6 +1092,8 @@ export const zJournalVoucherLine = z.object({
   debit: zJournalAmount,
   credit: zJournalAmount,
   memo: z.string().max(300).optional(),
+  // Optional costing dimension tag for project/contract/department P&L (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type JournalVoucherLine = z.infer<typeof zJournalVoucherLine>;
 
@@ -1082,6 +1127,8 @@ export const zJournalVoucherProposal = z.object({
   fixedAssetEnd: zFixedAssetEndTag.optional(),
   // The posted ad invoice (#9174): written by prepare, checked at approval.
   adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
+  // Optional voucher-level costing dimension tag (#13187), inherited by lines without their own tag.
+  costObject: zCostObjectTag.nullable().optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -1667,7 +1714,15 @@ export const zJournalEntry = z.object({
   sourceType: z.string(),
   sourceId: zId,
   lines: z.array(
-    z.object({ lineNo: z.number().int(), accountCode: z.string(), accountName: z.string(), debit: zMoney, credit: zMoney }),
+    z.object({
+      lineNo: z.number().int(),
+      accountCode: z.string(),
+      accountName: z.string(),
+      debit: zMoney,
+      credit: zMoney,
+      // The line's cost tag (#13187), so a copy of the voucher keeps it (#13204). Absent on an untagged line.
+      costObject: zCostObjectTag.optional(),
+    }),
   ),
   // The reversal link, both ways (#138): the entry this one reverses, and the entry that reversed this one.
   reverses: zEntryRef.nullable(),
@@ -2381,6 +2436,10 @@ export const zAgentTemplate = z.object({
   moduleEnabled: z.boolean(),
 });
 
+export const AI_PRICE_CURRENCIES = ['VND', 'USD'] as const;
+export const zAiPriceCurrency = z.enum(AI_PRICE_CURRENCIES);
+export type AiPriceCurrency = z.infer<typeof zAiPriceCurrency>;
+
 export const zAgentBudget = z.object({
   id: zId,
   scope: zAgentScope,
@@ -2391,6 +2450,8 @@ export const zAgentBudget = z.object({
   // What this month's model calls it covers cost so far (the AI budget meter's ledger, #2382).
   spent: z.string(),
   updatedAt: z.string(),
+  // Currency unit of the deployment's AI_PRICE_* table (#7351); null when unset (self-hosted default).
+  currency: zAiPriceCurrency.nullable().optional(),
 });
 
 // The small meter beside Vy's panels (#2382), for every member: where the tightest org or module AI budget stands, in
@@ -2412,6 +2473,8 @@ export const zAiUsageReport = z.object({
   resetAt: z.string(),
   spent: z.string(),
   calls: z.number().int(),
+  // Currency unit of the deployment's AI_PRICE_* table (#7351); null when unset (self-hosted default).
+  currency: zAiPriceCurrency.nullable().optional(),
   byFeature: z.array(z.object({ feature: z.string(), module: z.string(), calls: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int(), cost: z.string() })),
   byAgent: z.array(z.object({ agentId: zId, name: z.string().nullable(), calls: z.number().int(), cost: z.string() })),
 });

@@ -40,9 +40,13 @@ suite('the chain of an Engage twin (#3863)', () => {
     return id;
   };
 
-  it('holds exactly the 19 twins in the catalog, each with its scope and kind, and no other row', async () => {
+  it('holds exactly the Engage twins and Wave K3 server-prepared launch command in the catalog, each with its scope and kind, and no other row', async () => {
     const rows = (await h.q<{ command: string; scope: string; kind: string; adr: string }>('SELECT command, scope, kind, adr FROM ludy_kernel.mcp_proposal_command ORDER BY command')).rows;
-    expect(rows).toEqual(ENGAGE_PROPOSALS.map((p) => ({ command: p.command, scope: p.scope, kind: p.kind, adr: 'ADR-0051' })).sort((a, b) => (a.command < b.command ? -1 : 1)));
+    const expected = [
+      ...ENGAGE_PROPOSALS.map((p) => ({ command: p.command, scope: p.scope, kind: p.kind, adr: 'ADR-0051' })),
+      { command: 'ads.campaign.launch', scope: 'ludy.ads.draft', kind: 'ads.campaign_launch', adr: 'ADR-0051' },
+    ].sort((a, b) => (a.command < b.command ? -1 : 1));
+    expect(rows).toEqual(expected);
   });
 
   it('reads back grant -> proposal -> approver -> action: the original runs as the approver, under the proposal, and never as the grant', async () => {
@@ -72,7 +76,7 @@ suite('the chain of an Engage twin (#3863)', () => {
     expect((await audit('kernel.conversation.reply', made.proposalId))[0]?.detail).toMatchObject({ under_proposal: made.proposalId });
     // And the approval itself is the person's, with the policy it ran under.
     const approval = await audit('kernel.proposal.approve');
-    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 54, aal: 'aal2' });
+    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 55, aal: 'aal2' });
   });
 
   // What a decision tells the connected app that proposed (#6817): one outbox event of ids and the outcome word, never the reason, raised in the deciding transaction by approve (the nested R3 path above), reject and

@@ -19,6 +19,7 @@ import { kernelErrorMessage } from '../lib/kernel-errors.ts';
 import { effectiveModules } from '../lib/modules.ts';
 import { clearOAuthHandoff, peekOAuthHandoff, type OAuthHandoff, type OAuthSurface } from '../lib/oauth.ts';
 import { providerName } from '../lib/social.ts';
+import { OAuthCallbackErrorCard } from './social-oauth-error-card.tsx';
 import { OAUTH_SELECTION_AVATAR_KEY, SocialOAuthPicker } from './social-oauth-picker.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -133,6 +134,7 @@ function OAuthResult({ handoff, open, onClose }: { handoff: OAuthHandoff; open: 
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         {outcome.kind === 'cancelled' && !guidedSoftState && <p className="text-sm text-muted-foreground">{t('oauthCancelled')}</p>}
+        {outcome.kind === 'oauth_error' && <OAuthCallbackErrorCard provider={provider} error={outcome.callbackError} />}
         {outcome.kind === 'error' && !guidedSoftState && <ErrorText>{errorMessage(outcome.error)}</ErrorText>}
         {pendingSelection && (
           <>

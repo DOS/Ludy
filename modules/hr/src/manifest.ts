@@ -345,10 +345,10 @@ export const hrManifest = defineModule({
         ],
         { serial_number: 'pii', notes: 'pii', acknowledged_note: 'pii' },
       ),
-      // Employee training courses and mandatory certificate/license expiry tracking (#6408 Stage 10D S10-4): owners/admins manage, linked employee reads own items.
+      // Employee training courses, skills matrix, and mandatory certificate/license expiry tracking (#6408 Stage 10D, #13210 Stage 47-1): owners/admins manage, linked employee reads own items.
       employee_certificate: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
-        { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'record_kind', 'proficiency_level', 'training_hours', 'completion_status', 'is_mandatory', 'file_id', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii', issuer: 'pii', certificate_no: 'pii', skill_area: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
       // Employee document vault & onboarding mandatory file checklist (#6670 Stage 12A S12-1): owners/admins manage, linked active employee submits/updates pending uploads.
       employee_document: columns(
@@ -417,6 +417,7 @@ export const hrManifest = defineModule({
           'new_piece_rate',
           'reason_code',
           'contract_addendum_id',
+          'review_participant_id',
           'applied_employment_id',
           'approved_by',
           'approved_at',
@@ -435,6 +436,7 @@ export const hrManifest = defineModule({
           new_job_title: 'pii',
           note: 'pii',
           decision_note: 'pii',
+          allowance_changes: 'sensitive',
         },
       ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
@@ -622,7 +624,7 @@ export const hrManifest = defineModule({
       // KPI bonus and sales commission entries reviewed by owner/admin before rolling into draft payroll (#5424 Stage 8C).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): Stage 8C commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       kpi_commission_entry: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'review_participant_id', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', note: 'pii', decision_note: 'pii' },
       ),
       // Annual leave year-end carry-over, Q1 expiry, and unused-leave payout settlement ledger (#6514 Stage 11B).

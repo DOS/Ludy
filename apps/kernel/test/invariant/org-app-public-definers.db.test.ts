@@ -188,33 +188,9 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
+  // #13111 (Wave J4, graduated from Step 0 #13118 and Step 0b #13158): all 5 ludy_crm.rep_mailbox_* sealed-context definers graduated to EXEMPT below.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
-  [
-    'ludy_crm.rep_mailbox_oauth_begin(text,text,text,integer)',
-    'sealed-context definer storing a single-use short-TTL OAuth CSRF state and PKCE verifier in ludy_kernel.oauth_state for ctx_org_id and ctx_user_id (active org + editor member + CRM enabled checked inside Runtime command crm.rep_mailbox.oauth_begin) (#13111)',
-    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state begin definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.rep_mailbox_oauth_consume(text,text)',
-    'sealed-context definer atomically consuming a single-use unexpired OAuth CSRF state bound strictly to (ctx_org_id, ctx_user_id, provider) inside Runtime command crm.rep_mailbox.oauth_consume (#13111)',
-    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state consume definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.rep_mailbox_credential_put(uuid,text,bytea)',
-    'sealed-context definer storing a CredentialBroker-sealed OAuth token envelope in definer-only ludy_crm.rep_mailbox_credential; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
-    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential put definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.rep_mailbox_credential_drop(uuid)',
-    'sealed-context definer wiping a connection row in definer-only ludy_crm.rep_mailbox_credential on disconnect or cleanup; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
-    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential drop definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.rep_mailbox_private_erase(text,text,uuid[],boolean)',
-    'ADR-0053 keeping duty (owner-only PDPL erasure helper redacting rep_mailbox_message and rep_mailbox_proposal rows across all reps, including private_to_rep rows, returning aggregate redaction counts only; enforces ctx_org_id, active/offboarding tenant, non-MCP/non-member-Vy human user actor, and active non-disabled owner role in SQL) (#13111)',
-    { reason: '#13111 (Wave J4 Step 0b: sales rep mailbox owner-only PDPL private_erase definer, Step 1 PR #13156 pending)', expires: '2027-06-30' },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -478,6 +454,11 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_crm.enrichment_connector_secret_drop(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert or crm.enrichment.connector.remove to drop sealed BYO connector credentials (#9548)'],
   ['ludy_crm.enrichment_connector_secret_get(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and active org member role, limiting non-admin members to enabled connectors); only reachable after Runtime enforces MODULE_OFF and CRM entitlement for BYO lookup/test via crm.enrichment.connector.execution_context (#9548)'],
   ['ludy_crm.enrichment_connector_secret_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert to seal BYO connector credentials (#9548)'],
+  ['ludy_crm.rep_mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a connection row in definer-only ludy_crm.rep_mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active non-disabled editor owner in SQL so a rep can always revoke tokens even while CRM is off or offboarding (#13111, graduated from Step 0 #13118)'],
+  ['ludy_crm.rep_mailbox_credential_put(uuid,text,bytea)', 'sealed-context definer storing a CredentialBroker-sealed OAuth token envelope in definer-only ludy_crm.rep_mailbox_credential; enforces ctx_org_id and either system context or active tenant + org_app_on(ctx_org_id, crm) + active editor owner in SQL (#13111, graduated from Step 0 #13118)'],
+  ['ludy_crm.rep_mailbox_oauth_begin(text,text,text,integer)', 'sealed-context definer storing a single-use short-TTL OAuth CSRF state and PKCE verifier in ludy_kernel.oauth_state; enforces ctx_org_id, ctx_user_id, active tenant, org_app_on(ctx_org_id, crm), and active editor member in SQL (#13111, graduated from Step 0 #13118)'],
+  ['ludy_crm.rep_mailbox_oauth_consume(text,text)', 'sealed-context definer atomically consuming a single-use unexpired OAuth CSRF state bound strictly to (ctx_org_id, ctx_user_id, provider); enforces active tenant, org_app_on(ctx_org_id, crm), and active editor member in SQL (#13111, graduated from Step 0 #13118)'],
+  ['ludy_crm.rep_mailbox_private_erase(text,text,uuid[],boolean)', 'ADR-0053 keeping duty (owner-only PDPL erasure helper redacting rep_mailbox_message and rep_mailbox_proposal rows across all reps, including private_to_rep rows, returning aggregate redaction counts only; enforces ctx_org_id, active/offboarding tenant, non-MCP/non-member-Vy human user actor, and active non-disabled owner role in SQL) (#13111, graduated from Step 0b #13158)'],
   ['ludy_email.chat_opt_out_suppress(uuid,uuid)', 'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],

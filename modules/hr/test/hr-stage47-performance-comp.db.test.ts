@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 47 S47-2 (#13211): Integration tests on PostgreSQL 17 for the KPI/OKR
+// performance-linked compensation engine:
+// - non-finalized appraisal refused by command and DB trigger;
+// - cycle_workbench aggregates OKR progress, active allowances, linked proposal/bonus, and budget;
+// - simulate calculates exact decimal.js VN + Global pay/allowance/bonus deltas and budget headroom;
+// - propose creates canonical Stage 43 employee_lifecycle_change (+ optional addendum draft) and
+//   optional 1-time kpi_commission_entry bonus draft with zero raw amounts/names in audit_event;
+// - duplicate-raise guard, duplicate-bonus guard;
+// - atomic history-preserving recurring_allowance upsert/deactivate
+//   -> prior-month (July) payroll keeps old allowance AND target month (August) pays new allowance;
+// - 2 content-free Vy watches (`hr-perf-comp-pending-proposal`, `hr-perf-comp-unsigned-addendum`);
+// - per_worked_day budget fallback, explicit null-rate noDelta, allowance-only ceiling check, addendum summary;
+// - brief_read zero-PII pseudonymization + Global Mode zero-VN-wording.
+// (Security invariants live in apps/kernel/test/invariant/hr-stage47-performance-comp.db.test.ts.)
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  HrAppraisalCycleView,
+  HrAppraisalListResult,
+  HrJobPayChangeApplyDueResult,
+  HrJobPayChangeView,
+  HrPerformanceCompCycleWorkbenchResult,
+  HrPerformanceCompProposeResult,
+  HrPerformanceCompSimulateResult,
+  HrRecurringAllowanceActionResult,
+  HrWritten,
+  TodayItem,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
+import {
+  hrCommands,
+  hrManifest,
+  hrQueries,
+  type HrPerformanceCompBriefSourceData,
+} from '../src/index.ts';
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: Object.freeze(
+      real.PAYROLL_RULES.map((row) => Object.freeze({ ...row, status: 'confirmed' as const })),
+    ),
+  };
+});
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+type PoolHandle = ReturnType<typeof createPool>;
+
+const WATCH_PENDING = 'hr-perf-comp-pending-proposal';
+const WATCH_UNSIGNED = 'hr-perf-comp-unsigned-addendum';
+const VN_STATUTORY_RE = /BHXH|BHYT|BHTN|KPCĐ|KPCD|minimum wage|tối thiểu vùng|bảo hiểm/iu;
+
+async function withVietnamDate<T>(dateIso: string, work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(`${dateIso}T03:00:00Z`));
+  try {
+    return await work();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
+  const dbName = `ludy_test_hr47_2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: PoolHandle;
+  let appPool: PoolHandle;
+  let rt: Runtime;
+
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asMfa = (userId: string, ageSec = 0): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000) - ageSec,
+  });
+
+  beforeAll(async () => {
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1, resetOnRelease: false });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+
+    const shipped = ['kernel', 'hr'] as const;
+    rt = new Runtime(createDb(appPool), {
+      manifests: [kernelManifest.tables, hrManifest.tables],
+      subjectVault: new SubjectVault(
+        new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO),
+      ),
+      readAuditKey: randomBytes(32),
+      stepUp: 'required',
+    }).register({
+      commands: [...buildKernelCommands({ shippedModules: shipped }), ...hrCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped, deployment: shipped, entitlements: async () => ['full'] },
+        }),
+        ...hrQueries,
+      ],
+    });
+  }, 420_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await adminPool?.end();
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
+  });
+
+  async function setupOrg(
+    prefix: string,
+    locale?: { countryCode: string; localizationPack: 'vn' | 'global'; baseCurrency: string },
+  ) {
+    const tag = `${prefix}-${randomUUID().slice(0, 8)}`;
+    const db = createDb(appPool);
+    const person = (role: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr47-2',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr47-2.test`,
+        name: `${role} S47`,
+      });
+    const owner = await person('owner');
+    const admin = await person('admin');
+    const staff = await person('staff');
+    const viewer = await person('viewer');
+
+    const created = await createOrg(rt, asUser(owner), `Org ${tag}`, undefined, undefined, locale);
+    const orgId = created.orgId;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgId, admin, staff, viewer],
+    );
+    const legalEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const exec = <O>(userId: string, name: string, input: unknown = {}, actor = asMfa(userId)) =>
+      rt.execute<O>(name, input, { actor, orgId, idempotencyKey: randomUUID() });
+    const query = <O>(userId: string, name: string, input: unknown = {}, actor = asUser(userId)) =>
+      rt.query<O>(name, input, { actor, orgId });
+
+    const addEmployee = async (displayName: string, baseWage: string, userId?: string) => {
+      const added = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+        legalEntityId,
+        displayName,
+        ...(userId ? { userId } : {}),
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage },
+      });
+      return added.employeeId as string;
+    };
+
+    const createFinalizedReview = async (employeeId: string, finalize = true) => {
+      const cycle = await exec<HrAppraisalCycleView>(owner, 'hr.appraisal.cycle.create', {
+        legalEntityId,
+        title: `Cycle ${tag}`,
+        periodLabel: '2026-H1',
+        okrQuarter: '2026-Q2',
+        startsOn: '2026-01-01',
+        endsOn: '2026-06-30',
+        employeeIds: [employeeId],
+        openImmediately: true,
+      });
+      const list = await query<HrAppraisalListResult>(owner, 'hr.appraisal.list', {
+        cycleId: cycle.id,
+        limit: 10,
+      });
+      const participant = list.participants[0]!;
+      await exec(owner, 'hr.appraisal.manager.submit', {
+        participantId: participant.id,
+        managerSummary: 'Consistent delivery across sprint targets.',
+        managerRatingBand: 'exceeds',
+      });
+      if (finalize) {
+        await exec(owner, 'hr.appraisal.finalize', {
+          participantId: participant.id,
+          finalRatingBand: 'exceeds',
+          finalOutcome: 'commend',
+        });
+      }
+      return { cycleId: cycle.id, participantId: participant.id };
+    };
+
+    return {
+      orgId,
+      legalEntityId,
+      owner,
+      admin,
+      staff,
+      viewer,
+      exec,
+      query,
+      addEmployee,
+      createFinalizedReview,
+    };
+  }
+
+  it('runs end-to-end VN appraisal -> simulate -> propose -> MFA approve -> preserves July allowance & updates August payroll + Vy watches', async () => {
+    const o = await setupOrg('vn-e2e');
+    const empId = await o.addEmployee('Nguyen Thi Perf S47', '18000000', o.staff);
+
+    // Seed an existing phone allowance active from Jan 2026.
+    const oldPhone = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empId,
+      code: 'phone',
+      label: 'Phone old',
+      amount: '300000',
+      taxExemptAmount: '300000',
+      namedInContract: true,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Annual budget plan + tight Aug 2026 monthly budget plan.
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: null,
+      scopeType: 'org',
+      payrollCapVnd: '360000000',
+      employerBurdenIncluded: true,
+    });
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '22000000',
+      employerBurdenIncluded: true,
+    });
+
+    const { cycleId, participantId } = await o.createFinalizedReview(empId, true);
+
+    const wb = await o.query<HrPerformanceCompCycleWorkbenchResult>(o.owner, 'hr.performance_comp.cycle_workbench', {
+      cycleId,
+    });
+    expect(wb.items).toHaveLength(1);
+    expect(wb.items[0]!.reviewParticipantId).toBe(participantId);
+    expect(wb.items[0]!.activeAllowances).toHaveLength(1);
+    expect(wb.budgetSummary).not.toBeNull();
+
+    const sim = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newBaseWage: '22000000',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
+          code: 'phone',
+          label: 'Phone revised',
+          amount: '500000',
+          taxExemptAmount: '500000',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+        {
+          op: 'upsert',
+          code: 'lunch',
+          label: 'Lunch allowance',
+          amount: '730000',
+          taxExemptAmount: '730000',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+      kpiBonusAmount: '3000000',
+      bonusPeriodMonth: '2026-08',
+    });
+    expect(sim.localizationPack).toBe('vn');
+    expect(sim.hasPayChange).toBe(true);
+    expect(sim.hasAllowanceChange).toBe(true);
+    expect(sim.hasBonusProposal).toBe(true);
+    expect(sim.budgetImpact?.exceedsCap).toBe(true);
+    expect(sim.allowanceMonthlyBefore).toBe('300000');
+    expect(sim.allowanceMonthlyAfter).toBe('1230000');
+    expect(sim.allowanceMonthlyDelta).toBe('930000');
+
+    const proposal = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newBaseWage: '22000000',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
+          code: 'phone',
+          label: 'Phone revised',
+          amount: '500000',
+          taxExemptAmount: '500000',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+        {
+          op: 'upsert',
+          code: 'lunch',
+          label: 'Lunch allowance',
+          amount: '730000',
+          taxExemptAmount: '730000',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+      kpiBonusAmount: '3000000',
+      bonusPeriodMonth: '2026-08',
+      createAddendumDraft: true,
+    });
+    expect(proposal.change).not.toBeNull();
+    expect(proposal.change?.reviewParticipantId).toBe(participantId);
+    expect(proposal.change?.allowanceChanges).toHaveLength(2);
+    expect(proposal.bonusEntry).not.toBeNull();
+    expect(proposal.contractAddendumId).not.toBeNull();
+    const changeId = proposal.change!.id;
+
+    // Audit trail holds zero raw amounts or employee names.
+    const auditRows = await adminPool.query<{ detail: unknown }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'hr.performance_comp.propose'`,
+      [o.orgId],
+    );
+    const auditText = JSON.stringify(auditRows.rows);
+    expect(auditText).not.toContain('22000000');
+    expect(auditText).not.toContain('3000000');
+    expect(auditText).not.toContain('Nguyen Thi Perf S47');
+
+    // Duplicate-raise and duplicate-bonus guards block second proposal.
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: participantId,
+        effectiveOn: '2026-09-01',
+        newBaseWage: '23000000',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PERF_COMP_DUPLICATE_PROPOSAL', status: 409 });
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: participantId,
+        effectiveOn: '2026-09-01',
+        kpiBonusAmount: '1000000',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PERF_COMP_DUPLICATE_BONUS', status: 409 });
+
+    // Pending approval emits the pending-proposal watch; unsigned-addendum watch waits until the change is scheduled
+    // so its count matches its destination queue (`filter=scheduled_changes`).
+    const todayPending = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const pendingWatch = todayPending.find((i) => i.id === WATCH_PENDING);
+    expect(pendingWatch).toMatchObject({ count: 1, title: { key: 'hr.perfCompPendingProposal', params: { count: 1 } } });
+    expect(todayPending.find((i) => i.id === WATCH_UNSIGNED)).toBeUndefined();
+    expect(JSON.stringify(pendingWatch)).not.toContain('Nguyen Thi Perf S47');
+    expect(JSON.stringify(pendingWatch)).not.toContain('22000000');
+
+    // Approve before the effective date -> transitions to `scheduled`, emitting the unsigned-addendum watch.
+    const approved = await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId }, asMfa(o.admin)),
+    );
+    expect(approved.status).toBe('scheduled');
+
+    const todayScheduled = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    expect(todayScheduled.find((i) => i.id === WATCH_PENDING)).toBeUndefined();
+    const unsignedWatch = todayScheduled.find((i) => i.id === WATCH_UNSIGNED);
+    expect(unsignedWatch).toMatchObject({ count: 1, title: { key: 'hr.perfCompUnsignedAddendum', params: { count: 1 } } });
+    expect(JSON.stringify(unsignedWatch)).not.toContain('Nguyen Thi Perf S47');
+    expect(JSON.stringify(unsignedWatch)).not.toContain('22000000');
+
+    // Apply on effective date -> applies employment + history-preserving recurring_allowance atomically!
+    const applied = await withVietnamDate('2026-08-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', { changeId }),
+    );
+    expect(applied.appliedCount).toBe(1);
+
+    // History check: July 2026 unpaid run STILL pays the old 300,000 phone allowance (not lost!).
+    const julyRun = await o.exec<{ runId: string }>(o.owner, 'hr.payroll.run.open', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-07',
+    });
+    const julyLine = await adminPool.query<{ gross: string; inputs: { allowances?: Array<{ amount: string }> } }>(
+      `SELECT gross::text, inputs FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND employee_id = $3`,
+      [o.orgId, julyRun.runId, empId],
+    );
+    const julyAllowanceSum = (julyLine.rows[0]?.inputs.allowances ?? []).reduce(
+      (acc, a) => acc.plus(money(a.amount)),
+      money('0'),
+    );
+    expect(julyAllowanceSum.toFixed()).toBe('300000');
+    expect(money(julyLine.rows[0]!.gross).toFixed()).toBe('18300000');
+
+    // August 2026 draft run pays the NEW 500,000 phone + 730,000 lunch = 1,230,000 + 22,000,000 base.
+    const augRun = await o.exec<{ runId: string }>(o.owner, 'hr.payroll.run.open', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-08',
+    });
+    const augLine = await adminPool.query<{ gross: string; inputs: { allowances?: Array<{ amount: string }> } }>(
+      `SELECT gross::text, inputs FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND employee_id = $3`,
+      [o.orgId, augRun.runId, empId],
+    );
+    const augAllowanceSum = (augLine.rows[0]?.inputs.allowances ?? []).reduce(
+      (acc, a) => acc.plus(money(a.amount)),
+      money('0'),
+    );
+    expect(augAllowanceSum.toFixed()).toBe('1230000');
+    expect(money(augLine.rows[0]!.gross).toFixed()).toBe('23230000');
+
+    // Watches clear once proposal is applied.
+    const todayAfter = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    expect(todayAfter.find((i) => i.id === WATCH_PENDING)).toBeUndefined();
+    expect(todayAfter.find((i) => i.id === WATCH_UNSIGNED)).toBeUndefined();
+  }, 180_000);
+
+  it('computes per_worked_day budget fallback, ignores explicit null rates in noDelta, checks ceilings on allowance-only changes, and states allowance terms in addendum summary', async () => {
+    const o = await setupOrg('vn-p2');
+    // Include an unused hourlyRate on the monthly employment row to verify explicit null rates stay no-ops.
+    const addedP2 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Van P2 S47',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        payBasis: 'monthly',
+        baseWage: '46000000',
+        hourlyRate: '100000',
+      },
+    });
+    const empId = addedP2.employeeId as string;
+
+    // Seed a per_worked_day lunch allowance (100,000/day, cap 26 -> 2,600,000/month fallback).
+    await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empId,
+      code: 'lunch',
+      label: 'Daily meal',
+      amount: '100000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'per_worked_day',
+      prorateCapDays: '26',
+      effectiveFrom: '2026-01-01',
+    });
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '50000000',
+      employerBurdenIncluded: false,
+    });
+
+    const { participantId } = await o.createFinalizedReview(empId, true);
+
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: participantId,
+        effectiveOn: '2026-08-01',
+        newHourlyRate: null,
+        newPieceRate: null,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PERF_COMP_NO_DELTA', status: 422 });
+
+    // No payroll run exists yet: budget fallback must include 26 * 100,000 = 2,600,000, not 100,000.
+    const sim = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'responsibility',
+          label: 'Lead stipend',
+          amount: '2000000',
+          taxExemptAmount: '0',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
+    });
+    expect(sim.hasPayChange).toBe(false);
+    expect(sim.hasAllowanceChange).toBe(true);
+    expect(money(sim.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('48600000');
+
+    // Allowance-only change with namedInContract=true crossing the 2026-07+ social insurance ceiling (20 * 2,530,000 = 50,600,000) must be flagged.
+    const briefSrc = await o.query<HrPerformanceCompBriefSourceData>(o.owner, 'hr.performance_comp.brief_read', {
+      reviewParticipantId: participantId,
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'responsibility',
+          label: 'Lead stipend',
+          amount: '5000000',
+          taxExemptAmount: '0',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
+      lang: 'vi',
+      checksOnly: true,
+    });
+    expect(briefSrc.source.hasPayChange).toBe(false);
+    expect(briefSrc.source.crossesSocialCeiling).toBe(true);
+
+    // Addendum changeSummary must state calcBasis, prorateCapDays, and effectiveTo for the PDF.
+    const proposal = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'phone',
+          label: 'Field phone',
+          amount: '50000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'per_worked_day',
+          prorateCapDays: '22',
+          effectiveFrom: '2026-08-01',
+          effectiveTo: '2026-12-31',
+        },
+      ],
+      createAddendumDraft: true,
+    });
+    const addendum = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [o.orgId, proposal.contractAddendumId],
+    );
+    const summary = addendum.rows[0]!.change_summary;
+    expect(summary).toContain('/ngày công');
+    expect(summary).toContain('22');
+    expect(summary).toContain('2026-12-31');
+  }, 180_000);
+
+  it('supports Global Mode USD decimals, zero VN statutory wording in brief_read, and rejects 3-decimal storage truncation', async () => {
+    const o = await setupOrg('global', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const empId = await o.addEmployee('Global Secret Name S47', '4000.00');
+    const { participantId } = await o.createFinalizedReview(empId, true);
+
+    const sim = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: participantId,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newBaseWage: '4600.00',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          code: 'housing',
+          label: 'Remote stipend',
+          amount: '250.00',
+          namedInContract: true,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+      kpiBonusAmount: '500.00',
+    });
+    expect(sim.localizationPack).toBe('global');
+    expect(sim.currency).toBe('USD');
+    expect(sim.before.gross).toBe('4000.00');
+    expect(sim.after.gross).toBe('4850.00');
+    expect(sim.allowanceMonthlyAfter).toBe('250.00');
+
+    const briefSrc = await o.query<HrPerformanceCompBriefSourceData>(o.owner, 'hr.performance_comp.brief_read', {
+      reviewParticipantId: participantId,
+      effectiveOn: '2026-08-01',
+      newBaseWage: '4600.00',
+      lang: 'en',
+      checksOnly: true,
+    });
+    expect(briefSrc.forbiddenTerms).toContain('Global Secret Name S47');
+    expect(JSON.stringify(briefSrc.source)).not.toContain('Global Secret Name S47');
+    expect(VN_STATUTORY_RE.test(JSON.stringify(briefSrc.source))).toBe(false);
+    expect(briefSrc.source.belowMinimumWage).toBe(false);
+    expect(briefSrc.source.crossesSocialCeiling).toBe(false);
+    expect(briefSrc.source.crossesUnemploymentCeiling).toBe(false);
+  }, 180_000);
+});

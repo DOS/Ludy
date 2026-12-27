@@ -379,4 +379,50 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     const pilotOff = config(['docker-compose.yml', 'compose.pilot.yml'], { MEETINGS_DESKTOP_CAPTURE: 'off' });
     expect(pilotOff['api']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('off');
   });
+
+  it('defaults CRM_MAILBOX_SANDBOX to false in docker-compose.yml, forwards explicit true locally, and forces it false on pilot api and worker (#13111)', () => {
+    expect(config(['docker-compose.yml'])['ludy']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+    expect(
+      config(['docker-compose.yml'], { CRM_MAILBOX_SANDBOX: 'true' })['ludy']?.environment?.['CRM_MAILBOX_SANDBOX'],
+    ).toBe('true');
+
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    expect(pilotDefault['api']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+    expect(pilotDefault['worker']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+
+    const pilotEvenIfHostSetsTrue = config(['docker-compose.yml', 'compose.pilot.yml'], { CRM_MAILBOX_SANDBOX: 'true' });
+    expect(pilotEvenIfHostSetsTrue['api']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+    expect(pilotEvenIfHostSetsTrue['worker']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+  });
+
+  it('keeps TERMS_URL and PRIVACY_URL empty by default and forwards configured values to ludy and pilot api (#13185)', () => {
+    const envStrings = (svc: Service | undefined): Record<string, string> =>
+      Object.fromEntries(Object.entries(svc?.environment ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+
+    const soloDefault = config(['docker-compose.yml'])['ludy'];
+    expect(soloDefault?.environment?.['TERMS_URL']).toBe('');
+    expect(soloDefault?.environment?.['PRIVACY_URL']).toBe('');
+    const soloDefaultLoaded = loadConfig(envStrings(soloDefault));
+    expect(soloDefaultLoaded.TERMS_URL).toBeUndefined();
+    expect(soloDefaultLoaded.PRIVACY_URL).toBeUndefined();
+
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    expect(pilotDefault['api']?.environment?.['TERMS_URL']).toBe('');
+    expect(pilotDefault['api']?.environment?.['PRIVACY_URL']).toBe('');
+
+    const legalEnv = {
+      TERMS_URL: 'https://example.test/terms',
+      PRIVACY_URL: 'https://example.test/privacy',
+    };
+    const soloConfigured = config(['docker-compose.yml'], legalEnv)['ludy'];
+    expect(soloConfigured?.environment?.['TERMS_URL']).toBe(legalEnv.TERMS_URL);
+    expect(soloConfigured?.environment?.['PRIVACY_URL']).toBe(legalEnv.PRIVACY_URL);
+    const soloConfiguredLoaded = loadConfig(envStrings(soloConfigured));
+    expect(soloConfiguredLoaded.TERMS_URL).toBe(legalEnv.TERMS_URL);
+    expect(soloConfiguredLoaded.PRIVACY_URL).toBe(legalEnv.PRIVACY_URL);
+
+    const pilotConfigured = config(['docker-compose.yml', 'compose.pilot.yml'], legalEnv);
+    expect(pilotConfigured['api']?.environment?.['TERMS_URL']).toBe(legalEnv.TERMS_URL);
+    expect(pilotConfigured['api']?.environment?.['PRIVACY_URL']).toBe(legalEnv.PRIVACY_URL);
+  });
 });

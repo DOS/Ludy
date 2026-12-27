@@ -269,7 +269,18 @@ function toClaimLineView(row: {
   receipt_file_id: string | null;
   vat_non_cash_risk: boolean;
   missing_vat_invoice: boolean;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
+  cost_object_id: string | null;
 }): ExpenseClaimLineView {
+  const costObject =
+    row.cost_object_kind && row.cost_object_code
+      ? {
+          kind: row.cost_object_kind as 'project' | 'contract' | 'department',
+          code: row.cost_object_code,
+          id: row.cost_object_id,
+        }
+      : null;
   return {
     id: row.id,
     claimId: row.claim_id,
@@ -291,6 +302,7 @@ function toClaimLineView(row: {
     receiptFileId: row.receipt_file_id,
     vatNonCashRisk: row.vat_non_cash_risk,
     missingVatInvoice: row.missing_vat_invoice,
+    ...(costObject ? { costObject } : {}),
   };
 }
 
@@ -1038,9 +1050,9 @@ async function resolvePurchaseDocsForClaim(
   legalEntityId: string,
   docIds: readonly string[],
   options: { excludeClaimId?: string; lock?: boolean; claimDate?: string; regime?: AccountingRegime | undefined } = {},
-): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string }>> {
+): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string; sourceFileId: string | null }>> {
   const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))].sort();
-  const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string }>();
+  const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string; sourceFileId: string | null }>();
   if (uniqueIds.length === 0) return map;
 
   if (options.lock) {
@@ -1091,6 +1103,7 @@ async function resolvePurchaseDocsForClaim(
     .select([
       'd.id',
       'd.total',
+      'd.source_file_id',
       sql<string>`coalesce(p.duplicate_of, p.id)::text`.as('supplier_party_id'),
     ])
     .where('d.org_id', '=', ctx.orgId)
@@ -1225,6 +1238,7 @@ async function resolvePurchaseDocsForClaim(
       supplierPartyId: r.supplier_party_id,
       total: canonical(money(r.total)),
       openPayable: openBySupplier.get(r.supplier_party_id) ?? '0',
+      sourceFileId: r.source_file_id ? r.source_file_id.toLowerCase() : null,
     });
   }
   return map;
@@ -1315,12 +1329,38 @@ export const expenseClaimCreate = defineCommand({
     if (linkedFileIds.length > 0) {
       const files = await ctx.trx
         .selectFrom('ludy_kernel.file')
-        .select('id')
+        .select(['id', 'source', 'upload_entity_id', 'original_deleted_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', linkedFileIds)
         .execute();
-      if (files.length !== linkedFileIds.length) {
-        throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+      const fileById = new Map(files.map((f) => [f.id.toLowerCase(), f]));
+      const allowedStandaloneReceiptSources = new Set(['expense_receipt', 'upload', 'email']);
+      const allowedLinkedDocSources = new Set(['expense_receipt', 'upload', 'email', 'social']);
+      const targetEntity = legalEntityId.toLowerCase();
+      for (const l of input.lines) {
+        if (!l.receiptFileId) continue;
+        const fid = l.receiptFileId.toLowerCase();
+        const file = fileById.get(fid);
+        if (!file || file.original_deleted_at !== null) {
+          throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+        }
+        const linkedDocSourceFileId = l.purchaseDocumentId
+          ? docMap.get(l.purchaseDocumentId.toLowerCase())?.sourceFileId ?? null
+          : null;
+        if (fid === linkedDocSourceFileId) {
+          // Entity ownership is already verified by resolvePurchaseDocsForClaim(legalEntityId), including
+          // re-read (readAgainIn) bills whose underlying file keeps its original upload_entity_id.
+          if (!allowedLinkedDocSources.has(file.source)) {
+            throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+          }
+          continue;
+        }
+        if (
+          !allowedStandaloneReceiptSources.has(file.source) ||
+          (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== targetEntity)
+        ) {
+          throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+        }
       }
     }
 
@@ -1354,6 +1394,15 @@ export const expenseClaimCreate = defineCommand({
         invoiceDate: l.invoiceDate ?? null,
         purchaseDocumentId: docId,
         receiptFileId: l.receiptFileId ? l.receiptFileId.toLowerCase() : null,
+        ...(l.costObject
+          ? {
+              costObject: {
+                kind: l.costObject.kind,
+                code: l.costObject.code.trim().toUpperCase(),
+                id: l.costObject.id ? l.costObject.id.toLowerCase() : null,
+              },
+            }
+          : {}),
       };
     });
 
@@ -1435,6 +1484,9 @@ export const expenseClaimCreate = defineCommand({
           receipt_file_id: l.receiptFileId,
           vat_non_cash_risk: l.vatNonCashRisk,
           missing_vat_invoice: l.missingVatInvoice,
+          cost_object_kind: l.costObject?.kind ?? null,
+          cost_object_code: l.costObject ? l.costObject.code.trim().toUpperCase() : null,
+          cost_object_id: l.costObject?.id ?? null,
         })),
       )
       .returningAll()
@@ -1863,14 +1915,20 @@ export const expenseClaimApprove = defineCommand({
         throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
       }
       const hasPrebookedDocs = evaluated.lines.some((l) => l.purchaseDocumentId !== null);
-      const voucherLines: Array<{ account: string; amount: string; memo?: string }> = [];
+      const voucherLines: Array<{
+        account: string;
+        amount: string;
+        memo?: string;
+        costObject?: { kind: 'project' | 'contract' | 'department'; code: string; id?: string | null | undefined } | null | undefined;
+      }> = [];
       if (!hasPrebookedDocs) {
         for (const l of evaluated.lines) {
           const net = money(l.amountNet);
           const vat = money(l.vatAmount);
+          const tag = l.costObject ? { costObject: l.costObject } : {};
           if (l.vatDeductible && vat.greaterThan(0)) {
             if (net.greaterThan(0)) {
-              voucherLines.push({ account: l.expenseAccount, amount: canonical(net), memo: l.description.slice(0, 200) });
+              voucherLines.push({ account: l.expenseAccount, amount: canonical(net), memo: l.description.slice(0, 200), ...tag });
             }
             voucherLines.push({
               account: accounts.inputVat,
@@ -1878,7 +1936,7 @@ export const expenseClaimApprove = defineCommand({
               memo: (intl ? `Input tax - ${l.description}` : `Thuế GTGT đầu vào - ${l.description}`).slice(0, 200),
             });
           } else {
-            voucherLines.push({ account: l.expenseAccount, amount: l.total, memo: l.description.slice(0, 200) });
+            voucherLines.push({ account: l.expenseAccount, amount: l.total, memo: l.description.slice(0, 200), ...tag });
           }
         }
       }

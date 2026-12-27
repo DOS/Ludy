@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { DirectOrderLineInput, EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import { zId, type DirectOrderLineInput, type EmailSequenceStepInput, type EmailSequenceTriggerConfig, type EmailSequenceTriggerKind, type McpWhatsAppTemplateStatus, type McpWriteScopeId, type McpZnsStatus, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { assertDirectOrderProposalLinesValid, crmEngageProposalCommands } from '@ludy/mod-crm';
@@ -32,6 +32,8 @@ interface ToolSpec {
   title: string;
   description: string;
   module?: string;
+  prepared?: true;
+  argsSchema?: z.ZodType<Record<string, unknown>>;
 }
 
 // Every twin of ENGAGE_PROPOSALS has a tool (a test pins it). A tool is listed only when the client can read the ids it needs: a quote's `version` is in ludy_quote (E1, #4150) and a launch's ids are in
@@ -430,6 +432,16 @@ const SPECS: readonly ToolSpec[] = [
       'Proposes pausing, resuming, or adjusting milestone triggers (triggerSalesOrderPaid, triggerDealWon, triggerBookingScheduled) on ONE configured outbound Ad Conversions API destination (destinationId from ludy_ads_conversions_health; action: "pause", "resume", or "update_triggers"; optional reason). Never touches API tokens or customer data; a person must approve this proposal in Ludy before the destination changes.' + HOW,
     module: 'ads',
   },
+  {
+    command: 'ads.campaign.launch',
+    tool: 'ludy_ads_campaign_launch_propose',
+    title: 'Propose launching a saved ads campaign draft',
+    description:
+      'Proposes launching ONE saved ads campaign draft (draftId from ludy_ads_campaign_draft_save or ludy_ads_drafts_list). Runs server-side ads.campaign.prepare_launch so maxSpend, planHash, write switches (write_enabled, account write_enabled, launches_blocked), and org/account spend caps are computed and locked exclusively on the server; client- or AI-supplied spend or plan fields are refused. Opens ONE tainted R3 human-approval proposal in Ludy requiring owner/admin approval with fresh MFA; it NEVER approves or launches automatically.' + HOW,
+    module: 'ads',
+    prepared: true,
+    argsSchema: z.strictObject({ draftId: zId }),
+  },
 ];
 
 const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, occasionPackApplyApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
@@ -448,6 +460,11 @@ const SCHEMAS = new Map<string, { payload: z.ZodType<Record<string, unknown>>; i
 function schemasOf(spec: ToolSpec) {
   const known = SCHEMAS.get(spec.command);
   if (known) return known;
+  if (spec.argsSchema) {
+    const made = { payload: spec.argsSchema, inputSchema: schemaOf(spec.argsSchema) };
+    SCHEMAS.set(spec.command, made);
+    return made;
+  }
   const twin = TWINS.get(spec.command);
   if (!twin) throw new Error(`engage proposal tool ${spec.tool}: ${spec.command} is not registered`);
   const payload = (twin.input as z.ZodObject<{ payload: z.ZodType<Record<string, unknown>> }>).shape.payload;
@@ -586,6 +603,9 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
         }
         if (spec.command === 'crm.sales_order.create_direct_approved') {
           assertDirectOrderProposalLinesValid(args.lines as readonly DirectOrderLineInput[]);
+        }
+        if (spec.prepared) {
+          return await runtime.execute<Record<string, unknown>>(spec.command, args, { actor, orgId });
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

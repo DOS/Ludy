@@ -51,6 +51,21 @@ type TenantMailRatchetEntry = {
 
 // Explicit closure decisions for every tenant-readable mail/inbound/digest table across all non-system schemas.
 const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
+  'ludy_crm.rep_mailbox_connection': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) sales rep Gmail/Microsoft 365 mailbox connection metadata: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
+  'ludy_crm.rep_mailbox_message': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) privacy-fenced sales rep synced email log: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
+  'ludy_crm.rep_mailbox_proposal': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'CRM Wave J4 (#13111, graduated from Step 0 #13118) Dy next-step/commitment extraction proposals from synced rep emails: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+  },
   'ludy_hr.candidate_email_delivery': {
     mcp: 'mcp_sealed_closed',
     memberVy: 'member_vy_sealed_closed',
@@ -105,28 +120,12 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 // `Invariant suite (from base)` stays green while Step 2 lands, then promote into TENANT_READABLE_MAIL_RATCHET.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
-  'ludy_crm.rep_mailbox_connection': {
-    mcp: 'mcp_sealed_closed',
-    memberVy: 'member_vy_sealed_closed',
-    reason: 'CRM Wave J4 (#13111) sales rep Gmail/Microsoft 365 mailbox connection metadata: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
-    expires: '2027-06-30',
-  },
-  'ludy_crm.rep_mailbox_message': {
-    mcp: 'mcp_sealed_closed',
-    memberVy: 'member_vy_sealed_closed',
-    reason: 'CRM Wave J4 (#13111) privacy-fenced sales rep synced email log: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
-    expires: '2027-06-30',
-  },
-  'ludy_crm.rep_mailbox_proposal': {
-    mcp: 'mcp_sealed_closed',
-    memberVy: 'member_vy_sealed_closed',
-    reason: 'CRM Wave J4 (#13111) Dy next-step/commitment extraction proposals from synced rep emails: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
-    expires: '2027-06-30',
-  },
+  // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to TENANT_READABLE_MAIL_RATCHET above.
 };
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
 const INTERNAL_MAIL_RATCHET: Record<string, string> = {
+  'ludy_crm.rep_mailbox_credential': 'CRM Wave J4 (#13111, graduated from Step 0 #13118) sealed OAuth tokens for rep Gmail/Microsoft 365 mailboxes; RLS enabled with no policies, definer-only (zero ludy_tenant/PUBLIC privileges).',
   'ludy_kernel.auth_email_send': 'Global Auth email SHA-256 rate-limit bucket; RLS enabled with no policies, definer-only.',
   'ludy_kernel.conversation_inbound_first_seen': 'Webhook replay deduplication keys; RLS enabled with no policies, definer-only.',
   'ludy_kernel.conversation_inbound_pending': 'Pending inbound conversation webhook queue; RLS enabled with no policies, definer-only.',
@@ -139,10 +138,7 @@ const INTERNAL_MAIL_RATCHET: Record<string, string> = {
 
 // Step 0 pre-registrations for upcoming definer-only mail tables (promoted into INTERNAL_MAIL_RATCHET in Step 1).
 const PENDING_INTERNAL_MAIL_RATCHET: Record<string, { readonly reason: string; readonly expires: string }> = {
-  'ludy_crm.rep_mailbox_credential': {
-    reason: 'CRM Wave J4 (#13111) sealed OAuth tokens for rep Gmail/Microsoft 365 mailboxes; RLS enabled with no policies, definer-only (zero ludy_tenant/PUBLIC privileges).',
-    expires: '2027-06-30',
-  },
+  // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_credential graduated to INTERNAL_MAIL_RATCHET above.
 };
 
 suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)', () => {

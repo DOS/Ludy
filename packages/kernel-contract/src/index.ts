@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './ads-creative.ts';
 export * from './viettel-post-provinces.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
@@ -125,6 +126,7 @@ export * from './crm-price-lists.ts';
 export * from './crm-promo-codes.ts';
 export * from './crm-quotes.ts';
 export * from './crm-rep-style.ts';
+export * from './crm-rep-mailbox.ts';
 export * from './crm-retainers.ts';
 export * from './crm-sales-orders.ts';
 export * from './crm-sales-week.ts';
@@ -185,6 +187,8 @@ export const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
 // statement arrives as a ZIP and is told from an archive of invoices when the worker reads it.
 // The signed agreement of an invoice correction (#2504): a PDF, or the photo or scan of the signed paper.
 export const AGREEMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+// A standalone TK 141 expense-claim receipt (#13193): a PDF, or the photo or scan of a receipt.
+export const EXPENSE_RECEIPT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 export const ACCEPTED_UPLOAD_TYPES = ['application/xml', 'text/xml', 'application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
 // Bulk intake (#314): a ZIP of documents, up to MAX_UPLOAD_BYTES like any document. It is stored as a file, opened in
 // the parsing sandbox by the worker, and every entry the sandbox returns becomes a document of its own.
@@ -222,7 +226,8 @@ export const MEETING_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'
 // never read as a document; the module that imports it has it read in the parsing sandbox.
 // sign_document: a PDF contract uploaded for eSign (#3323), stored with source 'sign_document' and never sent to Finance extraction.
 // agreement: the signed agreement of an e-invoice correction (#2504), a PDF or an image, stored with source 'agreement': never extracted, never in the Inbox. Direct and staged uploads.
-export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement'] as const;
+// expense_receipt: a standalone receipt for a TK 141 expense claim (#13193), a PDF or an image, stored with source 'expense_receipt': never extracted, never in the Inbox, reuses existing upload/email files cleanly. Direct and staged uploads.
+export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt'] as const;
 // An import spreadsheet is an .xlsx workbook (a ZIP container) of at most this size.
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -380,6 +385,7 @@ export * from './projects-meta-fields.ts';
 export * from './ads.ts';
 export * from './channel-providers.ts';
 export * from './ads-autoboost.ts';
+export * from './ads-autopilot.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-conversions.ts';
@@ -448,6 +454,7 @@ export * from './hr-stage43.ts';
 export * from './hr-stage44.ts';
 export * from './hr-stage45.ts';
 export * from './hr-stage46.ts';
+export * from './hr-stage47-perf-comp.ts';
 export * from './projects-client-delivery-brief.ts';
 export * from './projects-esign-handoff.ts';
 export * from './capitalization-guard.ts';

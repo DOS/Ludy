@@ -367,9 +367,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved')).toBe(true);
-    const hasAdsAutopilotPolicy = registeredPolicies.some((p) => p.command === 'ads.autopilot.policy_activate');
-    const expectedPolicyVersion = 54 + Number(hasAdsAutopilotPolicy);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
+    expect(registeredPolicies.some((p) => p.command === 'ads.autopilot.policy_activate')).toBe(true);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(55);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

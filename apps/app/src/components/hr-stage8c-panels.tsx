@@ -32,6 +32,7 @@ import {
   resolveRecurringAllowanceCap,
   toMoney,
 } from '@ludy/l10n-vn';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -43,6 +44,7 @@ import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segm
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { safeHrHref } from '../lib/vy-hr-watches.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -997,11 +999,13 @@ export function HrKpiCommissionsPanel({
 
 export function HrRaiseSimulatorPanel({
   legalEntityId,
+  orgSlug,
   defaultOpen = false,
   simulationOverride,
   impactOverride,
 }: {
   legalEntityId?: string;
+  orgSlug?: string | undefined;
   defaultOpen?: boolean;
   simulationOverride?: HrRaiseSimulateResult;
   impactOverride?: HrRaiseImpactResult;
@@ -1077,6 +1081,11 @@ export function HrRaiseSimulatorPanel({
   });
 
   const sim = simulationOverride ?? simQ.data;
+  const targetAppraisals = safeHrHref('/hr/employees?tab=records&section=appraisals') ?? '/hr';
+  const trimmedSlug = orgSlug?.trim() ?? '';
+  const stage47Href = trimmedSlug && !/[\\/\s?#]/.test(trimmedSlug)
+    ? `/${encodeURIComponent(trimmedSlug)}${targetAppraisals}`
+    : targetAppraisals;
 
   return (
     <Card className="mb-6 block p-4" data-testid="hr-stage8c-raise-simulator">
@@ -1097,6 +1106,20 @@ export function HrRaiseSimulatorPanel({
           {open ? t('simToggleClose') : t('simToggleOpen')}
         </Button>
       </div>
+
+      <Alert className="mt-3" data-testid="hr-raise-sim-stage47-banner">
+        <AlertTitle>{t('simStage47BannerTitle')}</AlertTitle>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>{t('simStage47BannerBody')}</span>
+          <a
+            href={stage47Href}
+            className="inline-flex min-h-11 items-center font-medium text-link underline"
+            data-testid="hr-raise-sim-stage47-link"
+          >
+            {t('simStage47BannerCta')}
+          </a>
+        </AlertDescription>
+      </Alert>
 
       {open && (
         <div className="mt-4 space-y-4">

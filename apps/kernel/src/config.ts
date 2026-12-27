@@ -22,8 +22,10 @@ import {
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
   YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   parseAccountingPartnerDirectory,
+  zAiPriceCurrency,
   zExtensionId,
   type AccountingPartnerDirectory,
+  type AiPriceCurrency,
   type ModuleId,
   type TranslationFlaggedTarget,
 } from '@ludy/kernel-contract';
@@ -449,6 +451,10 @@ const schema = z.object({
   ORG_LIMIT_AI_COST_PER_DAY: z.string().regex(/^\d{1,9}(\.\d{1,6})?$/).default('20'),
   AI_PRICE_INPUT_PER_MTOK: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
   AI_PRICE_OUTPUT_PER_MTOK: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
+  // Currency unit of AI_PRICE_INPUT_PER_MTOK, AI_PRICE_OUTPUT_PER_MTOK, AI_PRICE_AUDIO_PER_MIN, and org AI budget
+  // limits (#7351): 'VND' or 'USD'. Unset by default so self-hosted deployments run with zero extra config; falls back
+  // to BILLING_AI_CURRENCY when set, and fails fast if both are explicitly set to different values.
+  AI_PRICE_CURRENCY: optional.pipe(zAiPriceCurrency.optional()),
   // The monthly AI budget (#2382) an org with none of its own gets, in the unit of the AI_PRICE_* prices: at 100% new model
   // calls are refused while the books keep working, and an owner can raise it for their org (an R3 command with a fresh
   // second factor). Unset: no default budget, so an org has none until an owner sets one. It counts only with prices set.
@@ -721,8 +727,12 @@ const schema = z.object({
   // screen; neither hides it. It may be the same app as the Pages one above (a classic app holds Facebook Login and the
   // Marketing API together), so the same id and secret can be given twice; but a Meta user token carries every permission
   // the person ever granted that app, so with a shared app the ads token can also hold the Pages ones (the connection
-  // records the full set), and a separate app keeps it to ads_read. The app's valid OAuth redirect URI is
-  // APP_URL/channels/oauth/meta_ads/callback. The Graph version is CHANNEL_META_GRAPH_VERSION.
+  // records the full set), and a separate app keeps it to ads_read.
+  // Valid OAuth redirect URI in Meta App Dashboard:
+  // - Direct self-hosted mode (default): <APP_URL>/channels/oauth/meta_ads/callback (or <PUBLIC_URL>/channels/oauth/meta_ads/callback).
+  // - External OAuth Hub mode (when `meta_ads` is listed in CHANNEL_OAUTH_HUB_PROVIDERS): <CHANNEL_OAUTH_HUB_URL>/oauth/meta-ads/callback,
+  //   with the hub returning the browser to <APP_URL>/channels/oauth/meta_ads/callback.
+  // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_APP_ID: optional,
   CHANNEL_META_ADS_APP_SECRET: optional,
   // The secret CHANNEL_META_ADS_APP_SECRET replaces while deletion requests match pre-rotation ad-account grants (#2776).
@@ -737,7 +747,11 @@ const schema = z.object({
   // person included: with the one app, switching running ads off closes the Meta reading connections too, and a deployment others reach
   // needs an app of its own (neither the read ads app nor the Pages app), so no reading token can hold the permission (#2366). Either
   // way Meta's data deletion callback verifies a request against this app's secret too, and finds the person's write grant by the hash
-  // keyed with it; set the callback address in both apps. The app's valid OAuth redirect URI is APP_URL/channels/oauth/metawrite_ads/callback.
+  // keyed with it; set the callback address in both apps.
+  // Valid OAuth redirect URI in Meta App Dashboard:
+  // - Direct self-hosted mode (default): <APP_URL>/channels/oauth/metawrite_ads/callback (or <PUBLIC_URL>/channels/oauth/metawrite_ads/callback).
+  // - External OAuth Hub mode (when `metawrite_ads` is listed in CHANNEL_OAUTH_HUB_PROVIDERS): <CHANNEL_OAUTH_HUB_URL>/oauth/metawrite-ads/callback,
+  //   with the hub returning the browser to <APP_URL>/channels/oauth/metawrite_ads/callback.
   // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_WRITE_APP_ID: optional,
   CHANNEL_META_ADS_WRITE_APP_SECRET: optional,
@@ -780,9 +794,11 @@ const schema = z.object({
   // CHANNEL_X_ADS_* (read-only) and CHANNEL_X_* (Social posting), with callback URI APP_URL/channels/oauth/xwrite_ads/callback.
   CHANNEL_X_ADS_WRITE_CLIENT_ID: optional,
   CHANNEL_X_ADS_WRITE_CLIENT_SECRET: optional,
-  // Optional external OAuth hub adapter for hosted Ads and Social connections (ADR-0025, #8077, #9255): unset by default
+  // Optional external OAuth hub adapter for hosted Ads and Social connections (ADR-0025, #8077, #9255, #13206): unset by default
   // so self-hosted deployments keep direct OAuth with zero behavior change. When set, listed providers delegate OAuth
   // and token lifecycle to the pinned hub origin while Ludy stores only sealed hub pointers in its credential vault.
+  // In hub mode, the platform app dashboard registers <CHANNEL_OAUTH_HUB_URL>/oauth/<slug>/callback (for Meta Ads:
+  // `meta-ads` and `metawrite-ads`), and the hub redirects the browser back to <APP_URL>/channels/oauth/<provider>/callback.
   CHANNEL_OAUTH_HUB_URL: optional.transform((value, ctx): string | undefined => {
     if (value === undefined) return undefined;
     try {
@@ -880,6 +896,14 @@ const schema = z.object({
   CALENDAR_MICROSOFT_CLIENT_ID: optional,
   CALENDAR_MICROSOFT_CLIENT_SECRET: optional,
   CALENDAR_MICROSOFT_TENANT: optional,
+  // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4): optional operator OAuth web clients
+  // with redirect URIs APP_URL/crm/mailbox/oauth/{gmail,outlook}/callback. When absent locally, sandbox mode stays usable in docker compose up.
+  CRM_GMAIL_CLIENT_ID: optional,
+  CRM_GMAIL_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_CLIENT_ID: optional,
+  CRM_OUTLOOK_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_TENANT: optional,
+  CRM_MAILBOX_SANDBOX: optional.pipe(z.enum(['true', 'false']).optional()),
   // Zoom recordings (Meetings C3, #3175): the operator's own Zoom OAuth app, a user-managed app (authorization code with PKCE; a self-hoster's own private app needs no Zoom review) with the granular
   // cloud recording read scopes and the redirect URL APP_URL/meetings/oauth/zoom/callback (docs/runbooks/meetings-zoom.md). Off by default: with neither set there is no Zoom adapter and no Zoom connection. Both or neither.
   ZOOM_OAUTH_CLIENT_ID: optional,
@@ -961,6 +985,10 @@ const schema = z.object({
   AI_BASE_URL: optional,
   AI_API_KEY: optional,
   AI_MODEL: optional,
+  // Optional OpenAI-compatible image generation model for Ads Creative Asset Studio (Wave K2, #13207); unset uses deterministic template visuals.
+  AI_IMAGE_MODEL: optional,
+  // Optional per-image price in the unit of AI_PRICE_* (default 0: counted, not priced).
+  AI_PRICE_IMAGE: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('0'),
   // The model takes images (#817): the composer may ask it for an image's alt text.
   AI_VISION: z.enum(['true', 'false']).default('false'),
   AI_STRUCTURED_OUTPUTS: z.enum(['true', 'false']).default('true'),
@@ -1200,7 +1228,7 @@ const schema = z.object({
   BILLING_ENTITLEMENTS_SECRET: optional,
   BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: optional,
   BILLING_ENTITLEMENTS_PREVIOUS_SECRET: optional,
-  BILLING_AI_CURRENCY: optional.pipe(z.enum(['VND', 'USD']).optional()),
+  BILLING_AI_CURRENCY: optional.pipe(zAiPriceCurrency.optional()),
   BILLING_USAGE_REPORT_URL: optional,
   // Role passwords applied by `migrate` (self-host).
   LUDY_APP_DB_PASSWORD: optional,
@@ -1221,7 +1249,25 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   ADS_SANDBOX: 'true' | 'false';
   externalAgentGateway: ExternalAgentHttpConfig | null;
   accountingPartnerDirectory: AccountingPartnerDirectory;
+  // Resolved currency unit of the AI_PRICE_* table and org AI budgets (AI_PRICE_CURRENCY ?? BILLING_AI_CURRENCY ?? null, #7351).
+  aiPriceCurrency: AiPriceCurrency | null;
 };
+
+export function resolveAiPriceCurrency(values: {
+  AI_PRICE_CURRENCY?: AiPriceCurrency | undefined;
+  BILLING_AI_CURRENCY?: AiPriceCurrency | undefined;
+}): AiPriceCurrency | null {
+  if (
+    values.AI_PRICE_CURRENCY !== undefined &&
+    values.BILLING_AI_CURRENCY !== undefined &&
+    values.AI_PRICE_CURRENCY !== values.BILLING_AI_CURRENCY
+  ) {
+    throw new Error(
+      `AI_PRICE_CURRENCY (${values.AI_PRICE_CURRENCY}) and BILLING_AI_CURRENCY (${values.BILLING_AI_CURRENCY}) must match when both are set`,
+    );
+  }
+  return values.AI_PRICE_CURRENCY ?? values.BILLING_AI_CURRENCY ?? null;
+}
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
   ['CROVE_APP_DB_PASSWORD', 'LUDY_APP_DB_PASSWORD', 'local-app-password'],
@@ -1309,6 +1355,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     externalAgentGateway,
     accountingPartnerDirectory,
+    aiPriceCurrency: resolveAiPriceCurrency(raw),
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {
@@ -1743,6 +1790,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CALENDAR_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CALENDAR_GOOGLE_CLIENT_ID)) throw new Error('CALENDAR_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CALENDAR_MICROSOFT_CLIENT_ID) !== Boolean(config.CALENDAR_MICROSOFT_CLIENT_SECRET)) throw new Error('set both CALENDAR_MICROSOFT_CLIENT_ID and CALENDAR_MICROSOFT_CLIENT_SECRET, or neither');
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CALENDAR_MICROSOFT_CLIENT_ID)) throw new Error('CALENDAR_MICROSOFT_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
+  if (Boolean(config.CRM_GMAIL_CLIENT_ID) !== Boolean(config.CRM_GMAIL_CLIENT_SECRET)) throw new Error('set both CRM_GMAIL_CLIENT_ID and CRM_GMAIL_CLIENT_SECRET, or neither');
+  if (config.CRM_GMAIL_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CRM_GMAIL_CLIENT_ID)) throw new Error('CRM_GMAIL_CLIENT_ID is the client id of a Google OAuth web client');
+  if (Boolean(config.CRM_OUTLOOK_CLIENT_ID) !== Boolean(config.CRM_OUTLOOK_CLIENT_SECRET)) throw new Error('set both CRM_OUTLOOK_CLIENT_ID and CRM_OUTLOOK_CLIENT_SECRET, or neither');
+  if (config.CRM_OUTLOOK_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CRM_OUTLOOK_CLIENT_ID)) throw new Error('CRM_OUTLOOK_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
   if (Boolean(config.MEETINGS_GOOGLE_CLIENT_ID) !== Boolean(config.MEETINGS_GOOGLE_CLIENT_SECRET)) throw new Error('set both MEETINGS_GOOGLE_CLIENT_ID and MEETINGS_GOOGLE_CLIENT_SECRET, or neither');
   if (config.MEETINGS_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.MEETINGS_GOOGLE_CLIENT_ID)) throw new Error('MEETINGS_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY) !== Boolean(config.MEETINGS_GOOGLE_PICKER_APP_ID)) throw new Error('set both MEETINGS_GOOGLE_PICKER_API_KEY and MEETINGS_GOOGLE_PICKER_APP_ID, or neither');
@@ -1959,6 +2010,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       if (!URL.canParse(origin) || new URL(origin).origin !== origin) throw new Error('MCP_ALLOWED_ORIGINS lists origins only (scheme, host, optional port), comma separated');
     }
   }
+  // Wave J4 (#13111): the offline rep mailbox sandbox lets a member log synthetic emails and mark them sent
+  // without contacting Gmail or Microsoft 365, so refuse CRM_MAILBOX_SANDBOX=true on any non-local deployment URL.
+  if (
+    config.CRM_MAILBOX_SANDBOX === 'true' &&
+    (!isLocalUrl(config.PUBLIC_URL) || (config.APP_URL !== undefined && !isLocalUrl(config.APP_URL)))
+  ) {
+    throw new Error(
+      'CRM_MAILBOX_SANDBOX=true simulates mailbox sync and outbound replies without a provider; it is for local development only: set CRM_MAILBOX_SANDBOX=false',
+    );
+  }
   if (!isLocalUrl(config.PUBLIC_URL)) {
     // A hosted login on this machine would send every visitor to their own localhost.
     for (const [name, value] of [['AUTH_HOSTED_LOGIN_URL', config.AUTH_HOSTED_LOGIN_URL], ['AUTH_HOSTED_LOGIN_TOKEN_URL', config.AUTH_HOSTED_LOGIN_TOKEN_URL]] as const) {
@@ -2103,7 +2164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.CRM_GMAIL_CLIENT_ID, config.CRM_OUTLOOK_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }

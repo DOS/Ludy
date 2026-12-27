@@ -91,6 +91,9 @@ export const QUEUES = {
   // Created by the Dy action bundle migration (#9313): zero-egress deterministic event evaluator and AI bundle generator.
   crmDyBundleEval: 'crm-dy-bundle-eval',
   crmDyBundleGenerate: 'crm-dy-bundle-generate',
+  // Created by the 2-way sales rep mailbox sync migration (20270610110000, #13111): Gmail/Microsoft 365 delta sync & reply delivery, and metered Dy next-step/commitment extraction.
+  crmRepMailboxSync: 'crm-rep-mailbox-sync',
+  crmRepMailboxExtract: 'crm-rep-mailbox-extract',
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
@@ -166,6 +169,8 @@ export const QUEUES = {
   adsSync: 'ads-sync',
   // Created by the automatic Boost queue migration (20270512140000): one stately job per org, dispatched by the hourly ads sweep (#6832).
   adsAutoboost: 'ads-autoboost',
+  // Created by the Uy Autopilot migration (20270611010000): one stately job per org, dispatched by the hourly ads sweep (#13209, Wave K4).
+  adsAutopilot: 'ads-autopilot',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
   // Created by the campaign replies migration (20270601220000): two-stage Uy opt-out classifier on campaign replies (#9834).
@@ -183,6 +188,8 @@ export const QUEUES = {
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
   adsCampaignDraft: 'ads-campaign-draft',
+  // Created by the AI Creative Asset Studio migration (20270611010000, #13207): metered image + copy generation with deterministic AI-off fallback.
+  adsCreative: 'ads-creative',
   // Created by the token revoke migration (20261122050000): a sweep on a schedule with no data at all, that removes at the platform the permissions of a
   // closed ads connection's token from its sealed copy, the copy being opened by a worker-only definer (#2296, W2-1).
   adsRevoke: 'ads-revoke',
@@ -348,6 +355,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmDyBundleEval]: 'none',
   // Event-driven Dy bundle generator (#9313): reads verified facts and calls DyBundleWriter (provider:ai) or deterministic fallback.
   [QUEUES.crmDyBundleGenerate]: ['provider:ai'],
+  // 2-way sales rep mailbox sync & reply send (#13111): calls host-allowlisted Gmail/Microsoft Graph endpoints through guardedRequest (['tenant_url']); local sandbox makes zero outbound calls.
+  [QUEUES.crmRepMailboxSync]: ['tenant_url'],
+  // Dy next-step/commitment/stage proposal extractor for synced sales rep emails (#13111): calls DyBundleWriter.extractMailboxNextStep (['provider:ai']) or deterministic AI-off fallback.
+  [QUEUES.crmRepMailboxExtract]: ['provider:ai'],
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
@@ -422,6 +433,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsSync]: ['provider:ad_platform'],
   // Automatic Boost per-org sweep (#6832): reads due rules, Social candidates and waiting posts, and runs ads.autoboost.run_one / kernel.proposal.request_system through the runtime; reaches no external host directly (launches reach the platform via QUEUES.adsLaunch).
   [QUEUES.adsAutoboost]: 'none',
+  // Uy Autopilot per-org sweep (#13209, Wave K4): runs deterministic stop-loss / lower-first rebalance via ads.autopilot.run and optionally attaches metered Uy Vietnamese commentary via AdsAutopilotNoteWriter ('provider:ai'); never calls ad platforms directly (changes execute via QUEUES.adsManage).
+  [QUEUES.adsAutopilot]: ['provider:ai'],
   // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
   [QUEUES.emailDomainCheck]: ['provider:mail'],
   // Campaign reply deterministic opt-out evaluator (#9834): reads inbound reply via runtime and stages a proposal or queues AI classification; never calls a model directly.
@@ -444,6 +457,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.conversationCommentMine]: ['provider:ai'],
   // The model reads a member's brief and writes a campaign's creative part (packages/agent's AdsCampaignWriter): the AI endpoint, nothing else.
   [QUEUES.adsCampaignDraft]: ['provider:ai'],
+  // AI Creative Asset Studio worker (#13207): reaches the deployment's OpenAI-compatible AI endpoint when mode is ai and AI is configured; deterministic AI-off fallback reaches nothing.
+  [QUEUES.adsCreative]: ['provider:ai'],
   // The one revoking call of the ad platform's writer (DELETE /me/permissions), through the narrowed `channels.adRevokers`: nothing else is reachable.
   [QUEUES.adsRevoke]: ['provider:ad_platform'],
   // The calls of a launch of the ad platform's writer (create a campaign, an ad set, a creative and an ad, every one paused; find them by their tag; resolve the
@@ -522,6 +537,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.agentWake]: 'stately',
   [QUEUES.adsSync]: 'stately',
   [QUEUES.adsAutoboost]: 'stately',
+  [QUEUES.adsAutopilot]: 'stately',
   [QUEUES.adsConversionDeliver]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
@@ -529,6 +545,8 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.messengerHookDeliver]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.crmDyBundleGenerate]: 'stately',
+  [QUEUES.crmRepMailboxSync]: 'stately',
+  [QUEUES.crmRepMailboxExtract]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
   [QUEUES.meetingsImport]: 'stately',

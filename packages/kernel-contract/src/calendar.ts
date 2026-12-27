@@ -6,6 +6,7 @@
 // Reference for the slot rules: Cal.diy (MIT, https://github.com/calcom/cal.diy), studied for behavior; no code copied.
 import { z } from 'zod';
 import { isVietnamHoliday } from './holidays.ts';
+import { zAgendaRsvpStatus } from './meeting-agenda.ts';
 import { zId } from './schemas.ts';
 
 const MINUTE_MS = 60_000;
@@ -24,6 +25,59 @@ export type CalendarEventKind = (typeof CALENDAR_EVENT_KINDS)[number];
 export const CALENDAR_EVENT_MAX_DAYS = 31;
 // How far a free/busy or slot query may reach.
 export const CALENDAR_RANGE_MAX_DAYS = 120;
+// Unified Calendar Slice 1 (#13243): sync window and unified read bounds.
+export const CALENDAR_AGENDA_BACK_DAYS = 7;
+export const CALENDAR_AGENDA_AHEAD_DAYS = 45;
+export const CALENDAR_UNIFIED_MAX_DAYS = 42;
+export const CALENDAR_UNIFIED_MAX_ITEMS = 500;
+export const CALENDAR_UNIFIED_MAX_PER_LAYER = 150;
+
+export const CALENDAR_LAYER_IDS = [
+  'my_calendar',
+  'my_tasks',
+  'meetings',
+  'crm_bookings',
+  'hr_events',
+  'finance_tax',
+  'social_posts',
+] as const;
+export const zCalendarLayerId = z.enum(CALENDAR_LAYER_IDS);
+export type CalendarLayerId = z.infer<typeof zCalendarLayerId>;
+
+export const DEFAULT_ON_CALENDAR_LAYERS: readonly CalendarLayerId[] = [
+  'my_calendar',
+  'my_tasks',
+  'meetings',
+  'crm_bookings',
+];
+
+export const CALENDAR_GRID_ITEM_SOURCES = [
+  'calendar_event',
+  'task',
+  'todo',
+  'meeting',
+  'external_agenda',
+  'external_busy',
+  'crm_booking',
+  'hr_leave',
+  'hr_interview',
+  'tax_deadline',
+  'social_post',
+] as const;
+export const zCalendarGridItemSource = z.enum(CALENDAR_GRID_ITEM_SOURCES);
+export type CalendarGridItemSource = z.infer<typeof zCalendarGridItemSource>;
+
+export const CALENDAR_GRID_ITEM_STATUSES = [
+  'confirmed',
+  'tentative',
+  'needs_action',
+  'overdue',
+  'scheduled',
+  'published',
+  'pending',
+] as const;
+export const zCalendarGridItemStatus = z.enum(CALENDAR_GRID_ITEM_STATUSES);
+export type CalendarGridItemStatus = z.infer<typeof zCalendarGridItemStatus>;
 
 export const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
@@ -348,6 +402,73 @@ export function canWriteBackWith(provider: string, scopes: readonly string[]): b
   const scope = calendarWriteScope(provider);
   return scope !== null && scopes.includes(scope);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Unified Calendar Slice 1 (#13243)
+
+export const zCalendarUnifiedRangeInput = z
+  .strictObject({
+    from: zInstant,
+    to: zInstant,
+    timeZone: zTimeZone.optional().default(DEFAULT_TIME_ZONE),
+    layers: z.array(zCalendarLayerId).min(1).max(CALENDAR_LAYER_IDS.length).optional(),
+    legalEntityId: zId.optional(),
+  })
+  .refine((v) => Date.parse(v.to) > Date.parse(v.from), {
+    message: 'to must be after from',
+    path: ['to'],
+  })
+  // Allow +1 hour over CALENDAR_UNIFIED_MAX_DAYS * DAY_MS so a 42-day Month view crossing a DST fall-back
+  // transition (1,009 hours) preserves the full final local day without cutting off 23:00-24:00.
+  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= CALENDAR_UNIFIED_MAX_DAYS * DAY_MS + 3_600_000, {
+    message: `a unified calendar range spans at most ${CALENDAR_UNIFIED_MAX_DAYS} days`,
+    path: ['to'],
+  });
+export type CalendarUnifiedRangeInput = z.input<typeof zCalendarUnifiedRangeInput>;
+
+export const zCalendarGridItem = z.strictObject({
+  id: z.string().min(1).max(200),
+  layer: zCalendarLayerId,
+  source: zCalendarGridItemSource,
+  title: z.string().max(240),
+  startsAt: zInstant,
+  endsAt: zInstant,
+  allDay: z.boolean(),
+  timeZone: zTimeZone,
+  status: zCalendarGridItemStatus,
+  rsvpStatus: zAgendaRsvpStatus.optional(),
+  provider: z.enum(CALENDAR_PROVIDERS).optional(),
+  joinUrl: z.string().max(500).nullable(),
+  href: z.string().max(300).nullable(),
+  meta: z.record(z.string().max(40), z.union([z.string().max(120), z.number(), z.boolean(), z.null()])).optional(),
+});
+export type CalendarGridItem = z.infer<typeof zCalendarGridItem>;
+
+export const zCalendarHolidayItem = z.strictObject({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  name: z.string().max(120),
+  kind: z.enum(['public_holiday', 'company_holiday', 'compensatory_workday']),
+});
+export type CalendarHolidayItem = z.infer<typeof zCalendarHolidayItem>;
+
+export const zCalendarLayerMeta = z.strictObject({
+  available: z.boolean(),
+  truncated: z.boolean(),
+  count: z.number().int().min(0),
+});
+export type CalendarLayerMeta = z.infer<typeof zCalendarLayerMeta>;
+
+export const zCalendarUnifiedRangeResult = z.strictObject({
+  from: zInstant,
+  to: zInstant,
+  timeZone: zTimeZone,
+  workingHours: zWorkingHours,
+  holidays: z.array(zCalendarHolidayItem),
+  items: z.array(zCalendarGridItem).max(CALENDAR_UNIFIED_MAX_ITEMS),
+  truncated: z.boolean(),
+  layerMeta: z.record(zCalendarLayerId, zCalendarLayerMeta),
+});
+export type CalendarUnifiedRangeResult = z.infer<typeof zCalendarUnifiedRangeResult>;
 // The grant a provider's connection must carry for the member's meetings to be read through it, or null for a provider that has none.
 export function calendarReadScope(provider: string): string | null {
   return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_READ_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_READ_SCOPE : null;

@@ -832,7 +832,7 @@ export function ProjectsPage() {
   const filterTabs: readonly ProjectStatusFilter[] = ['open', ...PROJECT_STATUSES, 'all'];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="projects-workspace">
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}

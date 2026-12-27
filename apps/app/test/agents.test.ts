@@ -15,6 +15,7 @@ import {
   isEveryEntity,
   meetingItemOf,
   meetingSourceOf,
+  parseBudgetLimitInput,
   resolvePositionTitle,
   resolveTemplateTitle,
   scopeNames,
@@ -22,6 +23,7 @@ import {
   stripAiSuffix,
   taskDueDay,
   taskDueFromDay,
+  tidyBudgetLimitInput,
   toggleScopeEntity,
 } from '../src/lib/agents.ts';
 
@@ -65,6 +67,40 @@ describe('budgets', () => {
   it('accepts the amounts the server accepts', () => {
     for (const ok of ['0', '150', '150.5', '1.123456', ' 12 ']) expect(isBudgetAmount(ok), ok).toBe(true);
     for (const bad of ['', '-1', '1.1234567', '1e3', '1,5', '1234567890123']) expect(isBudgetAmount(bad), bad).toBe(false);
+  });
+
+  it('parses VND budget limits with Vietnamese and standard grouping and tidies on blur (#7351)', () => {
+    expect(parseBudgetLimitInput('1.500', 'VND')).toBe('1500');
+    expect(parseBudgetLimitInput('5.000.000', 'VND')).toBe('5000000');
+    expect(parseBudgetLimitInput('5,000,000', 'VND')).toBe('5000000');
+    expect(parseBudgetLimitInput('20,5', 'VND')).toBe('20.5');
+    expect(parseBudgetLimitInput('20.5', 'VND')).toBe('20.5');
+    expect(parseBudgetLimitInput('5.000.000,50', 'VND')).toBe('5000000.50');
+    expect(parseBudgetLimitInput('0', 'VND')).toBe('0');
+    expect(parseBudgetLimitInput('00500', 'VND')).toBe('500');
+    for (const bad of ['', '-100', '1.234,567', '1234567890123', 'abc']) {
+      expect(parseBudgetLimitInput(bad, 'VND'), bad).toBeNull();
+    }
+    expect(tidyBudgetLimitInput('5000000', 'VND')).toBe('5.000.000');
+    expect(tidyBudgetLimitInput('5,000,000', 'VND')).toBe('5.000.000');
+    expect(tidyBudgetLimitInput('20.5', 'VND')).toBe('20,5');
+    expect(tidyBudgetLimitInput('1234567890123', 'VND')).toBe('1234567890123');
+    expect(tidyBudgetLimitInput('abc', 'VND')).toBe('abc');
+  });
+
+  it('keeps USD and unset budget limits as plain decimals so 1.500 never 1000x-es (#7351)', () => {
+    for (const mode of ['USD', null, undefined] as const) {
+      expect(parseBudgetLimitInput('1.500', mode), String(mode)).toBe('1.5');
+      expect(parseBudgetLimitInput('1.000', mode), String(mode)).toBe('1');
+      expect(parseBudgetLimitInput('0.0045', mode), String(mode)).toBe('0.0045');
+      expect(parseBudgetLimitInput('0020.50', mode), String(mode)).toBe('20.5');
+      expect(parseBudgetLimitInput('0', mode), String(mode)).toBe('0');
+      for (const bad of ['5.000.000', '5,000,000', '20,5', '-1', '1.1234567', '1234567890123', '']) {
+        expect(parseBudgetLimitInput(bad, mode), `${String(mode)}:${bad}`).toBeNull();
+      }
+      expect(tidyBudgetLimitInput('1.500', mode), String(mode)).toBe('1.500');
+      expect(tidyBudgetLimitInput('5000000', mode), String(mode)).toBe('5000000');
+    }
   });
 
   it('says how far a budget is spent, exactly and as the run gate counts it', () => {
@@ -368,6 +404,18 @@ describe('activeCoworkers (#3594)', () => {
     const ly = out.find((c) => c.key === 'finance');
     expect(ly?.coveredModules).toEqual(['hr']);
     expect(ly?.budget?.monthlyLimit).toBe('10');
+    expect(ly?.budget?.currency).toBeNull();
+  });
+
+  it('propagates configured budget currency onto coworker summaries (#7351)', () => {
+    const withVnd = activeCoworkers({
+      modules: ['kernel', 'finance'],
+      agents: [],
+      templateModules,
+      killSwitches: [],
+      budgets: [{ scope: 'org', target: '*', monthlyLimit: '5000000', spent: '100000', warnPercent: 80, hardStop: true, currency: 'VND' }],
+    });
+    expect(withVnd[0]?.budget?.currency).toBe('VND');
   });
 });
 

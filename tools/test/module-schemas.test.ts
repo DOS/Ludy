@@ -83,6 +83,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'the public Digital Gift Card and Store Credit balance viewer route (/api/gift-card/view, #12629) calls ludy_crm.gift_card_link_view after publicPageAllowedOrg / publicPageAllowed, mounted only when crm is installed (http.ts)',
   },
+  'apps/kernel/src/rep-mailbox-sync.ts': {
+    modules: ['crm'],
+    why: 'the sales rep mailbox sync, disconnect revocation, and sweep worker (#13111, Wave J4) calls ludy_crm.rep_mailbox_* worker-only definers only when crm is installed (worker.ts)',
+  },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
@@ -178,6 +182,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/meta-deletion.ts': { modules: ['ads'], why: "Meta's one data deletion callback fans a verified request out to the Ads side (crove_ads.deletion_request) as well as to the conversations (CV6, #2305): the Ads definers are called only for a secret the deployment holds for the Ads app" },
   'apps/kernel/src/minutes-link.ts': { modules: ['meetings'], why: "the public read of published minutes by link (#4822): POST /api/minutes/view has no org and no member, so it calls the one definer ludy_meetings.minutes_link_view with the token and returns its page; it reads no table and takes no org from the caller" },
   'apps/kernel/src/ads-conversions.ts': { modules: ['ads'], why: 'the outbound Ad Conversions API worker, minute sweep, and delivery job (#13108, Wave J1): calls worker-only ludy_ads.conversion_event_sweep_due and ludy_ads.conversion_destination_secret_worker_get, worked and scheduled only when ads is installed (worker.ts)' },
+  'apps/kernel/src/ads-creative-worker.ts': { modules: ['ads'], why: 'the AI Creative Asset Studio worker and stale-request sweep (#13207, Wave K2): calls worker-only ludy_ads.creative_request_sweep, worked and scheduled only when ads is installed (worker.ts)' },
   'apps/kernel/src/ads-deletion.ts': { modules: ['ads'], why: "Meta's data deletion callback of the Ads connection: its signed request, the status page, and the worker's erasure of the accounts a request names, only when ads is installed (http.ts, worker.ts)" },
   'apps/kernel/src/ads-revoke.ts': { modules: ['ads'], why: "the revoke at the platform of a closed ads connection's token (#2296, W2-1): the sweep's worker-only definers (crove_ads.token_revoke_due, token_seal_get, token_revoke_expire, write_orphans), worked and scheduled only when ads is installed (worker.ts)" },
   'apps/kernel/src/ads-state-prune.ts': { modules: ['ads'], why: 'the nightly retention sweep of old ads object state-read rows in external_call (#3385, #3419): calls ludy_ads.state_read_prune_due (worker login only), run only when ads is installed (worker.ts)' },
@@ -192,6 +197,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-feed.ts': { modules: ['crm'], why: 'the booking calendar feed, served only when crm is installed (http.ts)' },
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
+  'apps/kernel/src/calendar-layers.ts': {
+    modules: ['crm', 'hr', 'meetings', 'notes', 'social'],
+    why: 'Unified Calendar Slice 1 (#13243) composition-root CalendarLayerProvider registry: keeps packages/kernel free of module imports; each provider is registered only when its module is installed (kernel.ts) and gated by ctx.appEnabled(module) before querying',
+  },
   'apps/kernel/src/crm-worker.ts': { modules: ['crm', 'meetings'], why: 'CRM worker sweeps run only when crm is installed (worker.ts); upcoming org-visible CRM-linked meeting discovery calls ludy_meetings.pre_meeting_brief_orgs strictly guarded on runtime.installed(\'meetings\') (#9751)' },
   'apps/kernel/src/credential-reseal.ts': { modules: ['ads', 'crm', 'email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; outbound Ad Conversions API destination tokens (ludy_ads.conversion_destination_secret, #13108) are resealed only when ads is installed and counted whatever is installed; CRM BYO enrichment connector keys (#9548) are resealed only when crm is installed and counted whatever is installed; the chat alert targets and BYO social listening webhook signing secrets (#9894) are resealed only when social is installed and counted whatever is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },

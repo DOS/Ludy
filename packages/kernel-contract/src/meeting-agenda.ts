@@ -9,8 +9,11 @@ import { zId } from './schemas.ts';
 export const AGENDA_OVERLAP_MINUTES = 15;
 export const AGENDA_LIST_MAX = 50;
 export const AGENDA_UPCOMING_DAYS = 7;
-// The most events one replace carries (the adapter's own cut).
-export const AGENDA_REPLACE_MAX = 300;
+// The most events one replace carries (the adapter's own cut; raised to 500 for Unified Calendar [-7d, +45d] window, #13243).
+export const AGENDA_REPLACE_MAX = 500;
+export const AGENDA_RSVP_STATUSES = ['accepted', 'tentative', 'needs_action', 'declined'] as const;
+export const zAgendaRsvpStatus = z.enum(AGENDA_RSVP_STATUSES);
+export type AgendaRsvpStatus = z.infer<typeof zAgendaRsvpStatus>;
 // What the extension's "Sắp họp" card may read (B2, #3166): at most this many events, starting within this many minutes (or running now).
 export const AGENDA_NEXT_MAX = 5;
 export const AGENDA_NEXT_MINUTES = 30;
@@ -256,6 +259,10 @@ export const zAgendaReplaceEvent = z.strictObject({
   attendeeEmails: z.array(z.string().min(3).max(320)).max(50).optional().default([]),
   // The provider's recurring event id when the event is an occurrence of one (#3542); the database keeps a hash of it. Absent or null: not part of a series.
   series: z.string().min(1).max(1024).nullable().default(null),
+  // Optional Ludy externalId carried on provider events (e.g. Microsoft Graph extended property) for 2-way sync and echo suppression.
+  externalId: z.string().min(1).max(1024).optional(),
+  allDay: z.boolean().optional().default(false),
+  rsvpStatus: zAgendaRsvpStatus.optional().default('accepted'),
 });
 export const zAgendaReplace = z.strictObject({ connectionId: zId, from: z.iso.datetime({ offset: true }), events: z.array(zAgendaReplaceEvent).max(AGENDA_REPLACE_MAX) });
 export const zAgendaReplaced = z.strictObject({ connectionId: zId, written: z.number().int().min(0) });

@@ -252,6 +252,18 @@ const NOT_SHOWN: Record<string, string> = {
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',
+  // 2-Way Sales Rep Mailbox Sync worker/adapter internal refusals (#13111, Wave J4): raised only inside background worker sync/send/revoke or sealed-credential contract guards, never returned to the SPA.
+  CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
+  CREDENTIAL_REQUIRED: 'rep mailbox connect contract',
+  MAILBOX_HOST_BLOCKED: 'rep mailbox adapter egress',
+  MAILBOX_REVOKE_RETRY: 'rep mailbox worker revoke',
+  MAILBOX_SEND_FAILED: 'rep mailbox adapter send',
+  MAILBOX_SEND_UNKNOWN: 'rep mailbox adapter send',
+  MAILBOX_SYNC_FAILED: 'rep mailbox adapter sync',
+  MAILBOX_URL_INVALID: 'rep mailbox adapter egress',
+  OAUTH_EXPIRED: 'rep mailbox worker token refresh',
+  OAUTH_REFRESH_FAILED: 'rep mailbox worker token refresh',
+  SANDBOX_ONLY: 'rep mailbox sandbox adapter',
 };
 
 function sources(dir: string): string[] {

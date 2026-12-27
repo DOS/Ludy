@@ -210,6 +210,16 @@ import {
   zHrJobPayChangeView,
 } from './hr-stage43.ts';
 import {
+  zHrPerformanceCompBriefAsk,
+  zHrPerformanceCompBriefResult,
+  zHrPerformanceCompCycleWorkbenchInput,
+  zHrPerformanceCompCycleWorkbenchResult,
+  zHrPerformanceCompProposeInput,
+  zHrPerformanceCompProposeResult,
+  zHrPerformanceCompSimulateInput,
+  zHrPerformanceCompSimulateResult,
+} from './hr-stage47-perf-comp.ts';
+import {
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedAiStatusResult,
   zHrPayrollGuidedBriefAsk,
@@ -292,6 +302,29 @@ import {
   zRepStyleProfile,
   zRepStyleSetInput,
 } from './crm-rep-style.ts';
+import {
+  zRepMailboxConnectSandboxInput,
+  zRepMailboxConnectionRef,
+  zRepMailboxConnectionView,
+  zRepMailboxContactEmailsInput,
+  zRepMailboxDealEmailsInput,
+  zRepMailboxDisconnectResult,
+  zRepMailboxFinishOAuthInput,
+  zRepMailboxListInput,
+  zRepMailboxListResult,
+  zRepMailboxMessageView,
+  zRepMailboxProposalApproveInput,
+  zRepMailboxProposalDecisionResult,
+  zRepMailboxProposalDismissInput,
+  zRepMailboxSendReplyInput,
+  zRepMailboxSetPausedInput,
+  zRepMailboxSetVisibilityInput,
+  zRepMailboxStartOAuthInput,
+  zRepMailboxStartOAuthResult,
+  zRepMailboxSyncNowResult,
+  zRepMailboxTimelineResult,
+  zRepMailboxUpdateSettingsInput,
+} from './crm-rep-mailbox.ts';
 import {
   zCrmCompanyDossier,
   zCrmDossierAnalyzeInput,
@@ -1439,6 +1472,8 @@ import {
   zHrCertificateWriteResult,
   zHrSelfCertificateListAsk,
   zHrSelfCertificateListResult,
+  zHrSkillsMatrixAsk,
+  zHrSkillsMatrixResult,
 } from './hr-certificates.ts';
 import {
   zHrEmployeeDocumentChecklistAsk,
@@ -1969,6 +2004,23 @@ export const crmContract = {
   repStyle: {
     get: oc.input(zRepStyleGetInput).output(zRepStyleProfile),
     set: oc.input(zRepStyleSetInput).output(zRepStyleProfile),
+  },
+  // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4).
+  repMailbox: {
+    list: oc.input(zRepMailboxListInput).output(zRepMailboxListResult),
+    startOAuth: oc.input(zRepMailboxStartOAuthInput).output(zRepMailboxStartOAuthResult),
+    finishOAuth: oc.input(zRepMailboxFinishOAuthInput).output(zRepMailboxConnectionView),
+    connectSandbox: oc.input(zRepMailboxConnectSandboxInput).output(zRepMailboxConnectionView),
+    updateSettings: oc.input(zRepMailboxUpdateSettingsInput).output(zRepMailboxConnectionView),
+    setPaused: oc.input(zRepMailboxSetPausedInput).output(zRepMailboxConnectionView),
+    syncNow: oc.input(zRepMailboxConnectionRef).output(zRepMailboxSyncNowResult),
+    disconnect: oc.input(zRepMailboxConnectionRef).output(zRepMailboxDisconnectResult),
+    contactEmails: oc.input(zRepMailboxContactEmailsInput).output(zRepMailboxTimelineResult),
+    dealEmails: oc.input(zRepMailboxDealEmailsInput).output(zRepMailboxTimelineResult),
+    sendReply: oc.input(zRepMailboxSendReplyInput).output(zRepMailboxMessageView),
+    setMessageVisibility: oc.input(zRepMailboxSetVisibilityInput).output(zRepMailboxMessageView),
+    approveProposal: oc.input(zRepMailboxProposalApproveInput).output(zRepMailboxProposalDecisionResult),
+    dismissProposal: oc.input(zRepMailboxProposalDismissInput).output(zRepMailboxProposalDecisionResult),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {
@@ -2794,6 +2846,12 @@ export const hrContract = {
     list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
     brief: oc.input(zHrJobPayChangeBriefAsk).output(zHrJobPayChangeBriefResult),
   },
+  performanceComp: {
+    cycleWorkbench: oc.input(zHrPerformanceCompCycleWorkbenchInput).output(zHrPerformanceCompCycleWorkbenchResult),
+    simulate: oc.input(zHrPerformanceCompSimulateInput).output(zHrPerformanceCompSimulateResult),
+    propose: oc.input(zHrPerformanceCompProposeInput).output(zHrPerformanceCompProposeResult),
+    brief: oc.input(zHrPerformanceCompBriefAsk).output(zHrPerformanceCompBriefResult),
+  },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
     draftSummary: oc.input(zHrProbationDraftAsk).output(zHrProbationDraftResult),
@@ -2831,6 +2889,7 @@ export const hrContract = {
     update: oc.input(zHrCertificateUpdate).output(zHrCertificateWriteResult),
     renew: oc.input(zHrCertificateRenew).output(zHrCertificateWriteResult),
     revoke: oc.input(zHrCertificateRevoke).output(zHrCertificateWriteResult),
+    skillsMatrix: oc.input(zHrSkillsMatrixAsk).output(zHrSkillsMatrixResult),
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),

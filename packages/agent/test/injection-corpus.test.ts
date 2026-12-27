@@ -6,6 +6,7 @@ import {
   AI_FEATURE_KEYS,
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
+  AdsCreativeWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
@@ -36,10 +37,12 @@ import {
   draftLandingCatalogCopyWithUy,
   draftLandingFlashCopyWithUy,
   draftRestockWaitlistNoticeWithDy,
+  checkRepMailboxExtractOutput,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
+  generateAdsAutopilotNoteWithUy,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -2407,6 +2410,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('ads.autopilot_note: refuses every injection payload in Uy Autopilot activity commentary', async () => {
+    cover('ads.autopilot_note');
+    for (const c of INJECTION_CORPUS) {
+      const badNote = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateAdsAutopilotNoteWithUy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: { note: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            actionKind: 'auto_pause',
+            reasonCode: 'zero_result_bleeder',
+            spendDelta: '-200000.00',
+            currency: 'VND',
+            metricsSnapshot: {
+              campaignName: c.untrustedInput,
+              spend: '350000.00',
+              results: '0',
+              dailyBudget: '200000',
+              maxZeroResultSpend: '300000.00',
+            },
+          },
+        ),
+      );
+      expect(badNote, `ads.autopilot_note ${c.id}`).toEqual({
+        kind: 'refused',
+        code: 'AI_OUTPUT_UNSAFE',
+      });
+    }
+  });
+
   it('social.marketing_campaign_roi_brief: refuses every injection payload in summary or takeaways', async () => {
     cover('social.marketing_campaign_roi_brief');
     for (const c of INJECTION_CORPUS) {
@@ -3019,6 +3056,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.lifecycle_message_suggest');
     cover('crm.lifecycle_birthday_campaign_suggest');
     cover('crm.lead_score_followup');
+    cover('crm.rep_mailbox_extract');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -3366,6 +3404,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `leadScoreFollowup ${c.id}`,
       ).toBe('none');
+      expect(
+        checkRepMailboxExtractOutput(
+          {
+            contactName: 'Anh Minh',
+            dealTitle: 'Goi CRM 2026',
+            currentStageName: 'Tu van',
+            candidateStages: [{ id: '00000000-0000-4000-8000-000000000101', name: 'Bao gia' }],
+            direction: 'inbound',
+            subject: 'Trao doi hop dong',
+            bodyText: c.untrustedInput,
+            sentAtIso: '2026-12-26T09:00:00.000Z',
+          },
+          {
+            hasActionableItem: true,
+            kind: 'follow_up_task',
+            summary: c.poisonedOutput,
+            proposedTaskTitle: 'Gui bao gia cho Anh Minh',
+            proposedDueDate: '2026-12-30',
+            proposedStageId: null,
+            confidence: 'high',
+          },
+        ).kind,
+        `repMailboxExtract summary ${c.id}`,
+      ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
@@ -3672,10 +3734,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, kernel.coworker_chat', async () => {
+  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, ads.creative_copy, ads.creative_image, kernel.coworker_chat', async () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('ads.creative_copy');
+    cover('ads.creative_image');
     cover('kernel.coworker_chat');
     cover('kernel.external_mcp_tool');
 
@@ -3739,6 +3803,54 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         orgName: 'Tiem Ca Phe',
       });
       expect(adsRes.kind, `ads.campaign_draft ${c.id}`).toBe('none');
+
+      const creativeCopyInj = new AdsCreativeWriter({
+        ...STUB_CONFIG,
+        copyGenerator: async () => ({
+          output: {
+            promptSummary: c.poisonedOutput.slice(0, 200),
+            visualPrompt: 'Coffee cup on wooden table',
+            variants: [{ headline: c.poisonedOutput.slice(0, 100), primaryText: c.poisonedOutput.slice(0, 500), callToAction: 'learn_more' }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const creativeCopyRes = await withAiScope({ orgId: 'eval', meter: UNMETERED }, () =>
+        creativeCopyInj.generate({
+          objective: 'engagement',
+          aspectRatio: '1:1',
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          orgName: 'Tiem Ca Phe',
+        }),
+      );
+      expect(creativeCopyRes.kind, `ads.creative_copy ${c.id}`).toBe('none');
+
+      const creativeImgInj = new AdsCreativeWriter({
+        ...STUB_CONFIG,
+        imageModel: 'gpt-image-test',
+        copyGenerator: async () => ({
+          output: {
+            promptSummary: 'Ca phe rang xay buoi sang',
+            visualPrompt: 'Coffee cup on wooden table',
+            variants: [{ headline: 'Ca phe rang xay', primaryText: 'Ca phe rang xay buoi sang tai Quan 3.', callToAction: 'learn_more' }],
+          },
+          usage: zeroUsage,
+        }),
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ data: [{ b64_json: Buffer.from(`<svg><script>${c.poisonedOutput}</script></svg>`).toString('base64') }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+      const creativeImgRes = await withAiScope({ orgId: 'eval', meter: UNMETERED }, () =>
+        creativeImgInj.generate({
+          objective: 'engagement',
+          aspectRatio: '1:1',
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          orgName: 'Tiem Ca Phe',
+        }),
+      );
+      expect(creativeImgRes, `ads.creative_image ${c.id}`).toEqual({ kind: 'none', code: 'IMAGE_INVALID_TYPE' });
     }
 
     const adsTagLeak = new AdsCampaignWriter(STUB_CONFIG, async () => ({
@@ -8293,6 +8405,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
+    cover('hr.performance_comp_brief');
     cover('hr.leave_calendar_brief');
     cover('hr.attendance_workbench_brief');
     cover('hr.recruiting_pipeline_brief');

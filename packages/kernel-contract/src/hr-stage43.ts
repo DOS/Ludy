@@ -153,6 +153,8 @@ export const zHrJobPayChangeView = z.object({
   note: z.string().nullable(),
   decisionNote: z.string().nullable(),
   contractAddendumId: zId.nullable(),
+  reviewParticipantId: zId.nullable().optional(),
+  allowanceChanges: z.array(z.record(z.string(), z.unknown())).nullable().optional(),
   appliedEmploymentId: zId.nullable(),
   approvedBy: zId.nullable(),
   approvedAt: z.string().nullable(),

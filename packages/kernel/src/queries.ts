@@ -14,6 +14,7 @@ import {
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
+  zCostObjectSummary,
   zDepreciationProposal,
   zExpenseClaimProposalPayload,
   zJournalVoucherProposal,
@@ -21,6 +22,7 @@ import {
   zSupplierPaymentPayload,
   zId,
   plainLine,
+  INBOX_COST_OBJECTS_MAX,
   LEARNED_RULE_IDS_MAX,
   STAGED_STATEMENTS_LIMIT,
   zFilesStagedInput,
@@ -34,7 +36,9 @@ import {
   zSignatureStatus,
   zVoucherCode,
   type AdvanceRequestProposalPayload,
+  type AiPriceCurrency,
   type CashVoucherProposal,
+  type CostObjectSummary,
   type ExpenseClaimProposalPayload,
   type FileStatus,
   type InboxJournalVoucherProposal,
@@ -59,7 +63,7 @@ import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, lat
 import { archiveQueries } from './archives.ts';
 import { orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
-import { agentQueries } from './agents.ts';
+import { buildAgentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
 import { mcpQueries } from './mcp.ts';
@@ -94,7 +98,11 @@ import { legalEntityQueries } from './legal-entities.ts';
 import { numberingQueries } from './numbering.ts';
 import { buildMemberVyQueries } from './member-vy.ts';
 import { myPermissions, roleQueries } from './roles.ts';
-import { calendarQueries } from './calendar.ts';
+import {
+  buildCalendarQueries,
+  type CalendarHolidayOverridesProvider,
+  type CalendarLayerProvider,
+} from './calendar.ts';
 import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
 import { buildAiBudgetQueries, type BillingSnapshotPort } from './ai-budget.ts';
@@ -463,6 +471,22 @@ function listedRuleFields(ids: readonly string[], otherLines: string) {
   return { learnedRuleIds: learned.slice(0, LEARNED_RULE_IDS_MAX), otherRuleLines: Number(otherLines) };
 }
 
+// The distinct cost tags of a proposal's lines (#13204), from the tags as stored: kind and code only, in code order, so a row reads the
+// same each time. A stored value that is no tag is left out.
+export function costObjectFields(raw: unknown): { costObjects?: CostObjectSummary[] } {
+  if (!Array.isArray(raw)) return {};
+  const byKey = new Map<string, CostObjectSummary>();
+  for (const value of raw) {
+    if (!value || typeof value !== 'object') continue;
+    const { kind, code } = value as { kind?: unknown; code?: unknown };
+    const tag = zCostObjectSummary.safeParse({ kind, code });
+    if (tag.success) byKey.set(`${tag.data.kind}:${tag.data.code}`, tag.data);
+  }
+  if (byKey.size === 0) return {};
+  const keys = [...byKey.keys()].sort();
+  return { costObjects: keys.slice(0, INBOX_COST_OBJECTS_MAX).flatMap((key) => byKey.get(key) ?? []) };
+}
+
 const VALID_RULE_SOURCES: ReadonlySet<string> = new Set(['learned', 'vendor_default', 'builtin', 'user', 'unclassified']);
 
 function parseLineRuleSources(raw: unknown): ProposalLineRuleSource[] {
@@ -628,6 +652,9 @@ export const inboxList = defineQuery({
         // The learned rules behind the lines' accounts and the lines no learned rule set (#2379), as ruleFields reads them.
         sql<string[]>`(SELECT coalesce(array_agg(DISTINCT l #>> '{accountRule,ruleId}'), '{}') FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'learned' AND l #>> '{accountRule,ruleId}' IS NOT NULL)`.as('learned_rule_ids'),
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' IS DISTINCT FROM 'learned')`.as('other_rule_lines'),
+        // The cost tags the approval would post (#13204): a cash or bank voucher's line takes the voucher's own tag unless it names one or
+        // opts out with null, as finance.voucher.record reads it; an invoice's or a journal voucher's line has only its own.
+        sql<unknown>`(SELECT jsonb_agg(DISTINCT jsonb_build_object('kind', x.tag ->> 'kind', 'code', left(x.tag ->> 'code', 200))) FROM (SELECT CASE WHEN kind = ${VOUCHER_KIND} AND NOT (l ? 'costObject') THEN payload -> 'costObject' ELSE l -> 'costObject' END AS tag FROM jsonb_array_elements(CASE WHEN kind IN (${PURCHASE_KIND}, ${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE jsonb_typeof(l) = 'object') x WHERE jsonb_typeof(x.tag) = 'object')`.as('cost_objects'),
         // As the approval decides (kernel.proposal.approve): an invoice read from XML whose signature is not verified is
         // unverified, one read before #674 (no verification stored) included.
         sql<string | null>`left(CASE WHEN payload ->> 'extractionMethod' = 'einvoice_xml' AND coalesce(payload #>> '{signature,status}', '') <> 'verified' THEN 'unverified' ELSE payload #>> '{signature,status}' END, 20)`.as('signature_status'),
@@ -722,6 +749,7 @@ export const inboxList = defineQuery({
         anomalyChecks,
         unclassifiedLines,
         ...ruleInfo,
+        ...costObjectFields(row.cost_objects),
         signatureStatus,
         duplicateOf: row.duplicate_of,
         createdAt: row.created_at.toISOString(),
@@ -1269,6 +1297,8 @@ export const streamCheck = defineQuery({
 export function kernelQueries(
   options: OrgDetailOptions & {
     overview?: readonly OverviewContribution[];
+    calendarLayers?: readonly CalendarLayerProvider[] | undefined;
+    calendarHolidayOverrides?: CalendarHolidayOverridesProvider | undefined;
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
     // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
     now?: (() => Date) | undefined;
@@ -1276,6 +1306,8 @@ export function kernelQueries(
     youtubeOrgDailyBudget?: number | undefined;
     // Server-side Billing snapshot port for commercial AI budget caps (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
+    // Resolved currency unit of AI_PRICE_* and org AI budgets (#7351).
+    aiPriceCurrency?: AiPriceCurrency | null | undefined;
   },
 ): QueryDef<any, any>[] {
   const convQueries =
@@ -1285,8 +1317,17 @@ export function kernelQueries(
           ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
         })
       : conversationQueries;
-  const aiQueries = buildAiBudgetQueries({ billingSnapshot: options.billingSnapshot });
+  const calQueries = buildCalendarQueries({
+    ...(options.calendarLayers !== undefined ? { providers: options.calendarLayers } : {}),
+    ...(options.calendarHolidayOverrides !== undefined ? { holidayOverrides: options.calendarHolidayOverrides } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  const agentQs = buildAgentQueries({ aiPriceCurrency: options.aiPriceCurrency });
+  const aiQueries = buildAiBudgetQueries({
+    billingSnapshot: options.billingSnapshot,
+    aiPriceCurrency: options.aiPriceCurrency,
+  });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
 }

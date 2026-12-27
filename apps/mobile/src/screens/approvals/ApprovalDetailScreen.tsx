@@ -40,6 +40,7 @@ import {
   rejectInboxProposal,
 } from './actions.ts';
 import type { CachedApprovalSummary, CachedCoworkerDirectory } from './cache.ts';
+import { buildAdsProposalCardView } from './ads-format.ts';
 import { buildEngageProposalCardView } from './engage-format.ts';
 import {
   bookedInvoiceCurrency,
@@ -325,7 +326,10 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     : null;
   const adsView = adsRefused ? null : (adsQuery.data ?? null);
   const adsChange = adsView?.change ?? null;
-  const adsCanLaunch = adsView?.canLaunch ?? null;
+  const adsCard = useMemo(
+    () => buildAdsProposalCardView(adsView, { locale, t }),
+    [adsView, locale],
+  );
   const socialPost = socialRefused ? null : (socialDetailQuery.data ?? null);
   const journalDetail = journalRefused ? null : (journalQuery.data ?? null);
 
@@ -1031,59 +1035,61 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
         ) : null}
 
         {/* Ads Proposal */}
-        {adsChange ? (
+        {adsChange && adsCard ? (
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <Body>{`Ads: ${adsChange.change}`}</Body>
-            {'adAccountName' in adsChange && adsChange.adAccountName ? (
-              <Text style={[styles.meta, { color: palette.muted }]}>
-                {`${t('approvals.detail.adsAccount')}: ${adsChange.adAccountName}`}
-              </Text>
+            <View style={styles.row}>
+              <Body>{adsCard.title}</Body>
+              {adsCard.platformLabel ? <Badge label={adsCard.platformLabel} tone="info" /> : null}
+            </View>
+            {adsCard.accountLine ? (
+              <Text style={[styles.meta, { color: palette.muted }]}>{adsCard.accountLine}</Text>
             ) : null}
-            {'amount' in adsChange ? (
-              <Text style={[styles.amount, { color: palette.text }]}>
-                {formatMoney(adsChange.amount, adsChange.currency, locale)}
-              </Text>
+            {adsCard.amountText ? (
+              <Text style={[styles.amount, { color: palette.text }]}>{adsCard.amountText}</Text>
             ) : null}
-            {adsChange.change === 'campaign_launch' && adsCanLaunch === false ? (
+            {adsCard.showNoLauncherWarning ? (
               <Banner tone="warn">
                 <Body tone="warning">{t('approvals.detail.adsNoLauncher')}</Body>
               </Banner>
             ) : null}
-            {adsChange.change === 'campaign_launch' ? (
+            {adsCard.campaign ? (
               <View style={{ gap: 6, marginTop: 4 }}>
-                <Body>{adsChange.plan.name}</Body>
+                <View style={styles.row}>
+                  <Body>{adsCard.campaign.name}</Body>
+                  {adsCard.campaign.aiDraftedBadge ? (
+                    <Badge label={adsCard.campaign.aiDraftedBadge} tone="info" />
+                  ) : null}
+                </View>
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {`${t('approvals.detail.adsObjective')}: ${adsChange.plan.objective}`}
+                  {adsCard.campaign.objectiveLine}
                 </Text>
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {`${t('approvals.detail.adsDailyBudget')}: ${formatMoney(adsChange.plan.dailyBudget, adsChange.currency, locale)} (${t('approvals.detail.adsDaysCount', { days: String(adsChange.days) })})`}
+                  {adsCard.campaign.dailyBudgetLine}
                 </Text>
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {`${t('approvals.detail.adsSchedule')}: ${formatDateShort(adsChange.plan.startOn, locale)} - ${formatDateShort(adsChange.plan.endOn, locale)}`}
+                  {adsCard.campaign.maxSpendLine}
                 </Text>
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {`${t('approvals.detail.adsAudience')}: ${adsChange.plan.targeting.locations
-                    .map((loc) => (loc.region ? `${loc.country} (${loc.region})` : loc.country))
-                    .join(', ')} | ${adsChange.plan.targeting.ageMin}-${adsChange.plan.targeting.ageMax} | ${adsChange.plan.targeting.gender}${
-                    adsChange.plan.targeting.interests.length > 0
-                      ? ` | ${adsChange.plan.targeting.interests.join(', ')}`
-                      : ''
-                  }`}
+                  {adsCard.campaign.scheduleLine}
                 </Text>
-                {adsChange.plan.linkUrl ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {adsCard.campaign.audienceLine}
+                </Text>
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {adsCard.campaign.creativePreviewLine}
+                </Text>
+                {adsCard.campaign.destinationLine ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>
-                    {`${t('approvals.detail.adsDestination')}: ${adsChange.plan.linkUrl}`}
+                    {adsCard.campaign.destinationLine}
                   </Text>
                 ) : null}
-                <SectionHeading>
-                  {t('approvals.detail.adsVariants', { count: String(adsChange.plan.variants.length) })}
-                </SectionHeading>
-                {adsChange.plan.variants.map((variant, idx) => (
+                <SectionHeading>{adsCard.campaign.variantsHeading}</SectionHeading>
+                {adsCard.campaign.variants.map((variant) => (
                   <View
-                    key={idx}
+                    key={variant.index}
                     style={{ borderTopWidth: 1, borderTopColor: palette.border, paddingTop: 6, gap: 2 }}
                   >
-                    <Body>{`${idx + 1}. ${variant.headline} [${variant.callToAction}]`}</Body>
+                    <Body>{`${variant.index}. ${variant.headline} [${variant.ctaLabel}]`}</Body>
                     <Text style={[styles.meta, { color: palette.muted }]}>{variant.primaryText}</Text>
                   </View>
                 ))}

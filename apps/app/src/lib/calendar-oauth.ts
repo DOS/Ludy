@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Small facts about the calendar providers the screens need (Meetings B3, #3167): which OAuth dialog a stored connection belongs to, and whether an answer that came back through the
 // address bar means the member's Microsoft tenant needs its administrator to allow the app first.
-import type { CalendarOAuthProvider } from '@ludy/kernel-contract';
+import type { CalendarConnectionView, CalendarOAuthProvider } from '@ludy/kernel-contract';
 import { takeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const MICROSOFT_AUTH_HOST = 'login.microsoftonline.com';
@@ -205,4 +205,14 @@ export function takeAdminLink(state: string): string | null {
   } catch {
     return null;
   }
+}
+
+// Connecting again grants exactly what is asked, so reconnect asks for the capabilities the member's connection already has
+// (it must not silently drop write-back or the read of meetings).
+export function keepOf(
+  rows: readonly CalendarConnectionView[],
+  provider: 'google' | 'microsoft',
+): { writeBack?: boolean; readEvents?: boolean } {
+  const own = rows.find((c) => c.provider === provider);
+  return { ...(own?.canWriteBack ? { writeBack: true } : {}), ...(own?.canReadEvents ? { readEvents: true } : {}) };
 }

@@ -19,7 +19,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { adProviderRequiresFacebookPage, zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
+import { adProviderRequiresFacebookPage, isSafeAdsHttpsUrl, zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
 import { planHash } from './campaign-plan.ts';
 import { todayIn } from './domain.ts';
 import { contextBase, draftPlanOf } from './campaign-draft.ts';
@@ -67,7 +67,7 @@ export type LaunchWriterCaps = z.infer<typeof zLaunchWriter>;
 export type LaunchRequest =
   | { level: 'campaign'; name: string; objective: AdsCampaignPlan['objective'] }
   | { level: 'ad_set'; name: string; campaignId: string; objective: AdsCampaignPlan['objective']; dailyBudget: string; startTime: string; endTime: string; targeting: TargetingNames; pageId?: string }
-  | { level: 'creative'; name: string; pageId?: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
+  | { level: 'creative'; name: string; pageId?: string; objective?: AdsCampaignPlan['objective']; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
   | { level: 'ad'; name: string; adSetId: string; creativeId: string };
 
 // Facebook Page connections are required for Meta and the offline sandbox (which exercises the Meta page flow);
@@ -305,15 +305,21 @@ export const adsLaunchBegin = defineCommand({
         ? 'page_required'
         : !requiresPage && !explicitLinkUrl
           ? 'link_url_required'
-          : !writer.objectives.includes(plan.objective)
-            ? 'objective_unsupported'
-            : writer.currencies !== null && !writer.currencies.includes(launch.currency)
-              ? 'currency_unsupported'
-              : plan.mediaFileId !== null && !writer.media
-                ? 'media_unsupported'
-                : launch.end_text < todayIn(account.time_zone as string, ctx.now)
-                  ? 'flight_over'
-                  : null;
+          : explicitLinkUrl !== null && !isSafeAdsHttpsUrl(explicitLinkUrl)
+            ? 'link_url_invalid'
+            : !writer.objectives.includes(plan.objective)
+              ? 'objective_unsupported'
+              : (connection.provider === 'metawrite_ads' || connection.provider === 'meta_ads') &&
+                  plan.objective === 'messenger' &&
+                  plan.variants.some((v) => v.callToAction !== 'send_message')
+                ? 'call_to_action_unsupported'
+                : writer.currencies !== null && !writer.currencies.includes(launch.currency)
+                  ? 'currency_unsupported'
+                  : plan.mediaFileId !== null && !writer.media
+                    ? 'media_unsupported'
+                    : launch.end_text < todayIn(account.time_zone as string, ctx.now)
+                      ? 'flight_over'
+                      : null;
       if (defect) {
         await setLaunch(ctx, launch.id, { state: 'launching' });
         await failLaunch(ctx, launch.id, defect);
@@ -343,7 +349,7 @@ export const adsLaunchBegin = defineCommand({
       }
       return none('flight_over');
     }
-    if (requiresPage && (!page || page.status !== 'active' || page.provider !== 'facebook_page')) {
+    if (requiresPage && (!page || page.status !== 'active' || page.provider !== 'facebook_page' || page.external_account_id.trim() === '')) {
       await needAttention(ctx, launch.id, 'page_inactive');
       return none('page_inactive');
     }
@@ -453,11 +459,12 @@ export const adsLaunchBegin = defineCommand({
         level,
         name,
         pageId,
+        objective: plan.objective,
         linkUrl: requiresPage ? (explicitLinkUrl ?? `https://www.facebook.com/${pageId}`) : (explicitLinkUrl as string),
         headline: variant.headline,
         primaryText: variant.primaryText,
         callToAction: variant.callToAction,
-        mediaFileId: plan.mediaFileId,
+        mediaFileId: variant.mediaFileId === undefined ? plan.mediaFileId : variant.mediaFileId,
       };
     } else {
       request = { level, name, adSetId: idOf.get('ad_set') as string, creativeId: idOf.get(`creative_${stepVariant(next)}`) as string };

@@ -270,7 +270,12 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     );
 
     // Col 1 facets present with live counts (All matches active status 'new' = 5)
-    expect(container.querySelector('[data-testid="inbox-facets"]')).not.toBeNull();
+    const facetsEl = container.querySelector('[data-testid="inbox-facets"]')!;
+    expect(facetsEl).not.toBeNull();
+    // Buried bottom CRM footer links are removed from InboxFacetRail (#13245); CRM navigation lives in the top header.
+    expect(facetsEl.querySelector('a[href="/$slug/contacts"]')).toBeNull();
+    expect(facetsEl.querySelector('a[href="/$slug/deals"]')).toBeNull();
+    expect(facetsEl.querySelector('a[href="/$slug/bookings"]')).toBeNull();
     expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
     expect(container.querySelector('[data-testid="inbox-facet-view-me-count"]')?.textContent).toBe('3');
     expect(container.querySelector('[data-testid="inbox-facet-view-unassigned-count"]')?.textContent).toBe('4');

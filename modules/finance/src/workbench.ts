@@ -34,7 +34,10 @@ export const financeWorkbenchSummaryQuery = defineQuery({
       WHERE i.org_id = ${ctx.orgId}
         AND i.legal_entity_id = ${legalEntityId}
         AND i.status IN ('pending', 'classified')
-        AND f.source = ANY(${[...INTAKE_ALLOWED_FILE_SOURCES]}::text[])
+        AND (
+          f.source = ANY(${[...INTAKE_ALLOWED_FILE_SOURCES]}::text[])
+          OR (f.source = 'expense_receipt' AND f.promoted_at IS NOT NULL)
+        )
         AND f.created_by IS NOT NULL
         AND f.created_by = i.created_by
         AND f.original_deleted_at IS NULL

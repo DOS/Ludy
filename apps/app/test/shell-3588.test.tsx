@@ -465,6 +465,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
       'affiliates',
       'bank',
       'bankTemplates',
+      'calendar',
       'declarations',
       'documents',
       'employees',

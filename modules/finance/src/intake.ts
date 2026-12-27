@@ -153,6 +153,24 @@ function consumeIntakeAiApplyAuth(
   intakeAiApplyGrants.delete(key);
 }
 
+async function isPromotedExpenseReceipt(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  fileId: string,
+): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select('promoted_at')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', fileId)
+    .executeTakeFirst();
+  return row?.promoted_at != null;
+}
+
+const intakeEligibleFileSourceSql = () => sql<boolean>`(
+  f.source = ANY(${[...INTAKE_ALLOWED_FILE_SOURCES]}::text[])
+  OR (f.source = 'expense_receipt' AND f.promoted_at IS NOT NULL)
+)`;
+
 async function assertValidIntakeFile(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   fileId: string,
@@ -165,7 +183,10 @@ async function assertValidIntakeFile(
   if (file.id.toLowerCase() !== fileId.toLowerCase()) {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
-  if (!isAllowedIntakeFileSource(file.source)) {
+  const sourceAllowed =
+    isAllowedIntakeFileSource(file.source) ||
+    (file.source === 'expense_receipt' && (await isPromotedExpenseReceipt(ctx, file.id)));
+  if (!sourceAllowed) {
     throw new DomainError(
       'FORBIDDEN',
       403,
@@ -675,7 +696,7 @@ export const approveIntakeBatch = defineCommand({
       .selectAll('i')
       .where('i.org_id', '=', ctx.orgId)
       .where('i.batch_id', '=', batch.id)
-      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where(intakeEligibleFileSourceSql())
       .where('f.created_by', 'is not', null)
       .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
       .where('f.original_deleted_at', 'is', null)
@@ -783,7 +804,7 @@ export const approveIntakeBatch = defineCommand({
       .where('i.org_id', '=', ctx.orgId)
       .where('i.batch_id', '=', batch.id)
       .where('i.status', 'in', ['pending', 'classified'])
-      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where(intakeEligibleFileSourceSql())
       .where('f.created_by', 'is not', null)
       .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
       .where('f.original_deleted_at', 'is', null)
@@ -916,7 +937,7 @@ export const getIntakeBatch = defineQuery({
       .selectAll('i')
       .where('i.org_id', '=', ctx.orgId)
       .where('i.batch_id', '=', batch.id)
-      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where(intakeEligibleFileSourceSql())
       .where('f.created_by', 'is not', null)
       .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
       .where('f.original_deleted_at', 'is', null)

@@ -540,6 +540,8 @@ export const morningMailContent = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', memberUserId)
       .where('connection_id', 'in', connectionIds)
+      .where('all_day', '=', false)
+      .where('rsvp_status', '<>', 'declined')
       .where('starts_at', '>=', new Date(window.window_from))
       .where('starts_at', '<', new Date(window.window_to))
       .orderBy('starts_at')

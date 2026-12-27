@@ -3028,7 +3028,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 data-testid="hr-payroll-planning-disclosure"
               >
                 <div className="space-y-6">
-                  <HrRaiseSimulatorPanel />
+                  <HrRaiseSimulatorPanel orgSlug={orgSlugProp} />
                   <HrRecurringAllowancesPanel />
                   <HrPolicyPublishPanel />
                 </div>

@@ -127,6 +127,7 @@ describe('module screens against the router (#1652)', () => {
       '/clients',
       '/connect',
       '/connect/done',
+      '/crm/mailbox/oauth/$provider/callback',
       '/kiosk',
       '/login',
       '/marketplace/oauth/$provider/callback',
@@ -155,6 +156,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/customer': 'crm',
       '/-/feedback': 'crm',
       '/-/gift': 'crm',
+      '/crm/mailbox/oauth/$provider/callback': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
       '/-/intake/$token': 'projects',
@@ -260,8 +262,8 @@ describe('module screens against the router (#1652)', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
       // Messenger promoted to top-level App Rail item (#10087).
       ['messenger', [['messenger', ['messenger']]]],
-      // Lean nav F4 (#4794): Việc, Dự án, Ghi chú, Cuộc họp.
-      ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
+      // Teamwork (#4794, #13243): Việc, Lịch, Dự án, Ghi chú, Cuộc họp.
+      ['teamwork', [['work', ['tasks', 'calendar', 'projects', 'notes', 'meetings']]]],
       [
         'finance',
         // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
@@ -301,7 +303,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -576,7 +578,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
     messenger: ['messenger'],
-    teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+    teamwork: ['tasks', 'calendar', 'projects', 'notes', 'meetings'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     crm: ['socialInbox', 'contacts', 'deals'],
     marketing: ['social'],

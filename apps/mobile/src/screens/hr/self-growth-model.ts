@@ -1398,6 +1398,14 @@ export function certificateCategoryMessageKey(category: HrCertificateCategory): 
       return 'hr.selfGrowth.certificates.category.food_hygiene';
     case 'training_course':
       return 'hr.selfGrowth.certificates.category.training_course';
+    case 'ehs_safety':
+      return 'hr.selfGrowth.certificates.category.ehs_safety';
+    case 'data_privacy':
+      return 'hr.selfGrowth.certificates.category.data_privacy';
+    case 'anti_harassment':
+      return 'hr.selfGrowth.certificates.category.anti_harassment';
+    case 'professional_license':
+      return 'hr.selfGrowth.certificates.category.professional_license';
     case 'other':
       return 'hr.selfGrowth.certificates.category.other';
   }

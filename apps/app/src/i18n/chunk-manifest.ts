@@ -151,6 +151,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'glossary',
       'roles',
       'workingHours',
+      'calendarScreen',
       'tasks',
       'guide',
       'clients',
@@ -226,6 +227,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'giftCards',
       'affiliates',
       'leadScoring',
+      'repMailbox',
     ],
   },
 
@@ -306,6 +308,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'customers',
       'accountingPartnerInbox',
       'journalVoucher',
+      'costObject',
       'financeCosting',
       'marketplaceVatRate',
       'voucherRecovery',

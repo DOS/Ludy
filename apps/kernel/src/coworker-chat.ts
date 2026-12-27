@@ -70,8 +70,10 @@ import {
   assertWorkflowMimeAllowed,
   buildFramedTurnMessage,
   extractCoworkerAttachment,
+  loadTurnImages,
   moduleForWorkflowTarget,
   validateCoworkerAttachmentUpload,
+  withVisionCopy,
 } from './coworker-chat-attachments.ts';
 import {
   analyzeCompanyDossier,
@@ -912,13 +914,15 @@ export function mountCoworkerChatRoutes(
           throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
         }
         let messageText = parsed.data.text ?? '';
+        let turnAttachments: CoworkerAttachmentForTurn[] = [];
         if (uniqueAttachmentIds.length > 0) {
           const resolved = await runtime.query<{ attachments: CoworkerAttachmentForTurn[] }>(
             'kernel.coworker.attachment.resolve_for_turn',
             { threadId, attachmentIds: uniqueAttachmentIds },
             { actor, orgId },
           );
-          messageText = buildFramedTurnMessage(parsed.data.text, resolved.attachments);
+          turnAttachments = resolved.attachments;
+          messageText = buildFramedTurnMessage(parsed.data.text, turnAttachments);
         }
 
         const slotKey = `${orgId}:${user.userId}`;
@@ -975,6 +979,8 @@ export function mountCoworkerChatRoutes(
         const idempotencyKey = parsed.data.idempotencyKey ?? randomUUID();
 
         try {
+          // The images themselves, only where the operator turned vision on; the plain text is kept for a gateway that refuses them.
+          const images = externalAgentChat.visionEnabled === true ? await loadTurnImages(deps.store, orgId, turnAttachments) : [];
           const iterator = externalAgentChat
             .sendMessage({
               agentId: thread.externalAgentId,
@@ -983,7 +989,13 @@ export function mountCoworkerChatRoutes(
                 { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
                 verified,
               ),
-              text: messageText,
+              ...(images.length > 0
+                ? {
+                    text: buildFramedTurnMessage(parsed.data.text, turnAttachments, images.map((image) => image.attachmentId)),
+                    textWithoutImages: messageText,
+                    attachments: images,
+                  }
+                : { text: messageText }),
               idempotencyKey,
               signal: turnAbort.signal,
             })[Symbol.asyncIterator]();
@@ -1290,13 +1302,19 @@ export function mountCoworkerChatRoutes(
           if (extractClient) {
             // Single-process / direct-extract path: extract in sandbox BEFORE admitting quota or writing to
             // BlobStore so corrupt/encrypted files or extractor outages never leave orphaned blobs behind.
-            const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
+            const text = await extractCoworkerAttachment(extractClient, validated, bytes);
             await runtime.execute<{ counted: boolean }>(
               'kernel.file.upload.admit',
               { sizeBytes: bytes.byteLength },
               { actor, orgId },
             );
             const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+            const extracted = await withVisionCopy(
+              { enabled: externalAgentChat.visionEnabled === true, extract: extractClient, store: deps.store, orgId },
+              validated,
+              bytes,
+              text,
+            );
             const attachment = await runtime.execute<CoworkerAttachmentView>(
               'kernel.coworker.attachment.create',
               {

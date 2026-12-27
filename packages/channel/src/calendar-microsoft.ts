@@ -151,10 +151,10 @@ export function idTokenClaims(idToken: unknown, clientId: string): { email: stri
   return { email: email.slice(0, 200), name: name.slice(0, 200) };
 }
 
-// The most events one read returns, the pieces it is asked in, and how many pieces at most (a busy calendar's blocks are many more than its meetings).
-const EVENTS_MAX = 300;
+// The most events one read returns, the pieces it is asked in, and how many pieces at most (raised to 500 / 3 pages for [-7d, +45d], #13243).
+const EVENTS_MAX = 500;
 const PAGE = 250;
-const EVENTS_PAGES = 2;
+const EVENTS_PAGES = 3;
 const BUSY_PAGES = 12;
 // The fields asked for. The event reads select `location` solely to extract an allowlisted Zoom, Google Meet or Teams join link from `location.displayName` in memory when `onlineMeeting.joinUrl` is absent (raw location text, room names and street addresses are never kept); no `body`, `bodyPreview`, organizer or attachment is ever asked for, and the attendees are asked for only to count invitees and compute transient in-memory normalized attendee emails for keyed HMAC hashing (raw emails are never kept). The busy read selects times and the availability flag alone.
 const EVENT_FIELDS = 'id,subject,seriesMasterId,start,end,isAllDay,isCancelled,location,onlineMeeting,responseStatus,attendees';
@@ -411,6 +411,10 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
             }
             seen.add(event.id);
             events.push(event);
+            if (events.length >= EVENTS_MAX) {
+              hitCap = true;
+              return false;
+            }
           }
           return true;
         },

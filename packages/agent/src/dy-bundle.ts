@@ -31,6 +31,12 @@ import {
 } from './injection-guards.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { metered, type AiUsageSink } from './meter.ts';
+import {
+  extractRepMailboxNextStep,
+  type RepMailboxExtractFacts,
+  type RepMailboxExtractGenerator,
+  type RepMailboxExtractResult,
+} from './rep-mailbox-extract.ts';
 import { NAME_GLUE } from './name-glue.ts';
 import { hasAddress, hasNumberWords } from './reminder.ts';
 
@@ -1002,9 +1008,13 @@ export function buildFallbackDyBundle(facts: DyBundleFacts): DyBundleGeneratedDr
 }
 
 export class DyBundleWriter {
+  private readonly config: AiConfig;
   private readonly generator: DyBundleGenerator;
+  private readonly mailboxGenerator: RepMailboxExtractGenerator | undefined;
 
-  constructor(config: AiConfig, generator?: DyBundleGenerator) {
+  constructor(config: AiConfig, generator?: DyBundleGenerator, mailboxGenerator?: RepMailboxExtractGenerator) {
+    this.config = config;
+    this.mailboxGenerator = mailboxGenerator;
     this.generator =
       generator ??
       (async ({ system, prompt }) => {
@@ -1030,5 +1040,12 @@ export class DyBundleWriter {
     });
     if (usage) onUsage?.(usage);
     return checkDyBundleOutput(facts, output);
+  }
+
+  async extractMailboxNextStep(
+    facts: RepMailboxExtractFacts,
+    onUsage?: AiUsageSink,
+  ): Promise<RepMailboxExtractResult> {
+    return extractRepMailboxNextStep(this.config, facts, onUsage, this.mailboxGenerator);
   }
 }

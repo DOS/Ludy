@@ -2,7 +2,7 @@
 // Standalone TK 141 Employee Advances & Multi-line Expense Claims contracts (#10102, Wave 5C-B1; Refs #10099).
 // Zero ludy_hr dependency: employee/founder identity is ludy_kernel.party only.
 import { z } from 'zod';
-import { zAccountCode, zBaseCurrency, zId, zLocalDate, zMoney } from './schemas.ts';
+import { zAccountCode, zBaseCurrency, zCostObjectTag, zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const ADVANCE_REQUEST_COMMAND = 'finance.advance_request.approve';
 export const ADVANCE_REQUEST_KIND = 'finance.advance_request';
@@ -227,6 +227,7 @@ export const zExpenseClaimLineInput = z.strictObject({
   invoiceDate: zLocalDate.nullable().optional(),
   purchaseDocumentId: zId.nullable().optional(),
   receiptFileId: zId.nullable().optional(),
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type ExpenseClaimLineInput = z.infer<typeof zExpenseClaimLineInput>;
 
@@ -323,6 +324,7 @@ export const zExpenseClaimLineView = z.strictObject({
   receiptFileId: zId.nullable(),
   vatNonCashRisk: z.boolean(),
   missingVatInvoice: z.boolean(),
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type ExpenseClaimLineView = z.infer<typeof zExpenseClaimLineView>;
 

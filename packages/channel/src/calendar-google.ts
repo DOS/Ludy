@@ -86,6 +86,10 @@ export interface CalendarAgendaEvent {
   series: string | null;
   // Optional Ludy externalId carried on provider events (e.g. Microsoft Graph singleValueExtendedProperties) for 2-way inbound sync (#7086).
   externalId?: string;
+  // True for provider date-only all-day events (#13243).
+  allDay?: boolean;
+  // Self attendee RSVP response status (#13243).
+  rsvpStatus?: 'accepted' | 'tentative' | 'needs_action' | 'declined';
 }
 // scope: the grant lacks the events-read permission (the member untick it, or connected before it existed).
 // truncated: true when the provider had more pages or more than EVENTS_MAX items, so callers must not infer deletions from absence.
@@ -195,11 +199,15 @@ export function joinUrlOf(candidate: unknown): string | null {
   return JOIN_HOSTS.some((h) => host === h || host.endsWith(`.${h}`)) ? url.toString() : null;
 }
 
-// The most events one read returns and the pieces it is asked in.
-const EVENTS_MAX = 300;
+// The most events one read returns and the pieces it is asked in (#13243: raised to 500 for [-7d, +45d] window).
+const EVENTS_MAX = 500;
 const EVENTS_PAGE = 250;
+const EVENTS_MAX_PAGES = 3;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // The fields asked for: attendee emails and flags only (no displayName, description, attachment, location, organizer, or creator).
-const EVENTS_FIELDS = 'nextPageToken,items(id,status,summary,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attendees(email,self,responseStatus,optional,resource))';
+const EVENTS_FIELDS = 'nextPageToken,timeZone,items(id,status,eventType,summary,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attendees(email,self,responseStatus,optional,resource))';
+// Exclude daily workingLocation ("Home"/"Office") and birthday entries so all-day reads do not pollute Meetings or consume the 500-event budget (#13243).
+const INCLUDED_EVENT_TYPES = ['default', 'focusTime', 'outOfOffice', 'fromGmail'] as const;
 
 // One event of the answer as B1 keeps it, or null: an all-day event (it has no time to match a recording to), a cancelled one, one the member declined, or one without a usable id or time.
 // A title the database can hold: no NUL (JSON text with one is refused), no lone surrogate (it makes the whole JSON text invalid), cut at 200 units without splitting a pair. A title that would break
@@ -213,19 +221,52 @@ export function titleOf(summary: unknown): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
-export function agendaEventOf(event: Record<string, unknown>): CalendarAgendaEvent | null {
+function rsvpStatusOf(attendees: readonly { self?: unknown; responseStatus?: unknown }[]): 'accepted' | 'tentative' | 'needs_action' | 'declined' {
+  const self = attendees.find((a) => a?.self === true);
+  switch (self?.responseStatus) {
+    case 'declined':
+      return 'declined';
+    case 'tentative':
+      return 'tentative';
+    case 'needsAction':
+      return 'needs_action';
+    default:
+      return 'accepted';
+  }
+}
+
+function parseAllDayDateMs(value: unknown): number {
+  if (typeof value !== 'string' || !ISO_DATE_RE.test(value)) return Number.NaN;
+  const parsed = Date.parse(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed)) return Number.NaN;
+  return new Date(parsed).toISOString().slice(0, 10) === value ? parsed : Number.NaN;
+}
+
+export function agendaEventOf(event: Record<string, unknown>, calendarTimeZone?: string): CalendarAgendaEvent | null {
   if (typeof event.id !== 'string' || event.id === '' || event.id.length > 1024 || event.status === 'cancelled') return null;
-  const start = event.start as { dateTime?: unknown; timeZone?: unknown } | undefined;
-  const end = event.end as { dateTime?: unknown } | undefined;
-  if (typeof start?.dateTime !== 'string' || typeof end?.dateTime !== 'string') return null;
-  const startMs = Date.parse(start.dateTime);
-  const endMs = Date.parse(end.dateTime);
+  if (event.eventType === 'workingLocation' || event.eventType === 'birthday') return null;
+  const start = event.start as { dateTime?: unknown; date?: unknown; timeZone?: unknown } | undefined;
+  const end = event.end as { dateTime?: unknown; date?: unknown } | undefined;
+  let startMs: number;
+  let endMs: number;
+  let allDay = false;
+  if (typeof start?.dateTime === 'string' && typeof end?.dateTime === 'string') {
+    startMs = Date.parse(start.dateTime);
+    endMs = Date.parse(end.dateTime);
+  } else if (typeof start?.date === 'string' && typeof end?.date === 'string') {
+    startMs = parseAllDayDateMs(start.date);
+    endMs = parseAllDayDateMs(end.date);
+    allDay = true;
+  } else {
+    return null;
+  }
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs || endMs - startMs > 31 * 86_400_000) return null;
   const attendees = Array.isArray(event.attendees) ? (event.attendees as Array<{ email?: unknown; self?: unknown; responseStatus?: unknown; resource?: unknown }>) : [];
-  if (attendees.some((a) => a?.self === true && a.responseStatus === 'declined')) return null;
+  const rsvpStatus = rsvpStatusOf(attendees);
   const data = event.conferenceData as { entryPoints?: Array<{ entryPointType?: unknown; uri?: unknown }> } | undefined;
   const joinUrl = [event.hangoutLink, ...(data?.entryPoints ?? []).filter((p) => p?.entryPointType === 'video').map((p) => p.uri)].map(joinUrlOf).find((u) => u !== null) ?? null;
-  const zone = typeof start.timeZone === 'string' && start.timeZone !== '' && start.timeZone.length <= 64 ? start.timeZone : 'UTC';
+  const fallbackZone = typeof calendarTimeZone === 'string' && calendarTimeZone !== '' && calendarTimeZone.length <= 64 ? calendarTimeZone : 'UTC';
+  const zone = typeof start.timeZone === 'string' && start.timeZone !== '' && start.timeZone.length <= 64 ? start.timeZone : fallbackZone;
   return {
     id: event.id,
     title: titleOf(event.summary),
@@ -236,6 +277,8 @@ export function agendaEventOf(event: Record<string, unknown>): CalendarAgendaEve
     invitees: Math.min(attendees.length, 1000),
     attendeeEmails: normalizeAttendeeEmails(attendees, (a) => (a !== null && typeof a === 'object' ? (a as { email?: unknown; self?: unknown; resource?: unknown }) : null)),
     series: seriesOf(event.recurringEventId),
+    allDay,
+    rsvpStatus,
   };
 }
 
@@ -340,7 +383,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     }
   }
 
-  // The member's own primary calendar from `from` to `to`, recurring events unfolded and sorted by start. One request per 250 events, two at most; the list is cut at 300.
+  // The member's own primary calendar from `from` to `to`, recurring events unfolded and sorted by start. One request per 250 events, three at most; the list is cut at 500.
   async events(secret: string, from: Date, to: Date, timeoutMs?: number): Promise<CalendarEventsResult> {
     const s = googleCalendarSecretOf(secret);
     if (!s) return { refused: 'NO_ACCESS_TOKEN' };
@@ -348,7 +391,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const seen = new Set<string>();
     let pageToken: string | null = null;
     let truncated = false;
-    for (let page = 0; page < 2; page += 1) {
+    for (let page = 0; page < EVENTS_MAX_PAGES; page += 1) {
       const url = new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
       url.searchParams.set('timeMin', from.toISOString());
       url.searchParams.set('timeMax', to.toISOString());
@@ -357,6 +400,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       url.searchParams.set('showDeleted', 'false');
       url.searchParams.set('maxResults', String(EVENTS_PAGE));
       url.searchParams.set('fields', EVENTS_FIELDS);
+      for (const eventType of INCLUDED_EVENT_TYPES) url.searchParams.append('eventTypes', eventType);
       if (pageToken) url.searchParams.set('pageToken', pageToken);
       let body: Record<string, unknown>;
       try {
@@ -367,8 +411,9 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         if (error.status === 403 && (error.reason === 'insufficientPermissions' || error.reason === 'forbidden' || error.reason === 'PERMISSION_DENIED')) return { scope: true };
         return { failed: error.reason ?? String(error.status) };
       }
+      const calendarTimeZone = typeof body.timeZone === 'string' ? body.timeZone : undefined;
       for (const item of Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []) {
-        const event = item !== null && typeof item === 'object' ? agendaEventOf(item) : null;
+        const event = item !== null && typeof item === 'object' ? agendaEventOf(item, calendarTimeZone) : null;
         if (event && !seen.has(event.id)) {
           if (events.length >= EVENTS_MAX) {
             truncated = true;
@@ -384,7 +429,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         break;
       }
       if (truncated || !nextToken) break;
-      if (page === 1) {
+      if (page === EVENTS_MAX_PAGES - 1) {
         truncated = true;
         break;
       }

@@ -99,10 +99,10 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   if (!rules.objectives.includes(draft.objective)) {
     error('objective_unsupported', 'objective', { objective: draft.objective, provider: rules.platform });
   }
-  if (!rules.supportsMedia && draft.mediaFileId) {
+  if (!rules.supportsMedia && (draft.mediaFileId || (draft.variants ?? []).some((v) => v.mediaFileId || v.creativeAssetId))) {
     error('media_unsupported', 'mediaFileId', { provider: rules.platform });
   }
-  if ((rules.requiresLinkUrlAlways || draft.objective !== 'messenger') && rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
+  if (rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
     error('link_unsafe', 'linkUrl');
   }
 
@@ -140,7 +140,13 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
     if (!rules.callsToAction.includes(variant.callToAction)) {
       error('call_to_action_unsupported', 'variants', { variant: variantNum, provider: rules.platform });
     } else if (rules.requiresFacebookPage && draft.objective === 'messenger' && variant.callToAction !== 'send_message') {
-      warning('messenger_call_to_action', 'variants', { variant: variantNum });
+      // Meta Click-to-Messenger requires MESSAGE_PAGE (send_message); reject at draft/approval validation so an
+      // approver cannot sign off on a frozen plan that launch-run would always fail (#13206).
+      if (rules.platform === 'meta_ads') {
+        error('messenger_call_to_action', 'variants', { variant: variantNum });
+      } else {
+        warning('messenger_call_to_action', 'variants', { variant: variantNum });
+      }
     }
   }
   if (rules.requiresFacebookPage && draft.pageConnectionId && context.pageOk === false) error('page_not_found', 'pageConnectionId');

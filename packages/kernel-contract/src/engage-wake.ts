@@ -49,6 +49,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'social.wake.facts',
   'social.wake.occasions',
   'ads.mcp.flags',
+  'ads.wake.autopilot',
 ] as const;
 export type EngageWakeReadName = (typeof ENGAGE_WAKE_READ_NAMES)[number];
 export const zEngageWakeReadName = z.enum(ENGAGE_WAKE_READ_NAMES);
@@ -700,8 +701,41 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.autoboost_refused', scope: 'ludy.ads.draft' },
+  { type: 'ads.autopilot_paused', scope: 'ludy.ads.draft' },
+  { type: 'ads.autopilot_escalation', scope: 'ludy.ads.draft' },
 ] as const;
 export type EngageWakeType = (typeof ENGAGE_WAKE_RULES)[number]['type'];
+
+// Uy Autopilot wake events (#13209, Wave K4): ids, closed reason/kind words, and Vietnam calendar day only (zero PII, names, or AI notes).
+export const ADS_AUTOPILOT_WAKE_PAUSE_REASONS = ['budget_cap_reached', 'zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'kill_switch_halt'] as const;
+export type AdsAutopilotWakePauseReason = (typeof ADS_AUTOPILOT_WAKE_PAUSE_REASONS)[number];
+export const ADS_AUTOPILOT_WAKE_ESCALATION_KINDS = ['escalate_cap_raise', 'escalate_fatigue'] as const;
+export type AdsAutopilotWakeEscalationKind = (typeof ADS_AUTOPILOT_WAKE_ESCALATION_KINDS)[number];
+export const zEngageWakeAdsAutopilot = z.strictObject({
+  paused: z
+    .array(
+      z.strictObject({
+        policyId: zId,
+        adAccountId: zId,
+        actionId: zId,
+        reasonCode: z.enum(ADS_AUTOPILOT_WAKE_PAUSE_REASONS),
+        pausedAt: zInstant,
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+  escalations: z
+    .array(
+      z.strictObject({
+        policyId: zId,
+        adAccountId: zId,
+        actionId: zId,
+        kind: z.enum(ADS_AUTOPILOT_WAKE_ESCALATION_KINDS),
+        escalatedAt: zInstant,
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeAdsAutopilot = z.infer<typeof zEngageWakeAdsAutopilot>;
 
 // A person's decision on a proposal that a connected AI app made (#6817, ADR-0051 decisions 10 and 13): approve, reject and expiry each raise one outbox event, `kernel.proposal.decided`, for a proposal that has a
 // grant (`requested_by_grant`), and the worker turns it into the wake `engage.proposal_decided` for that grant alone. The event and the wake carry the proposal's id, one of three outcome words and the day (Vietnam's calendar);

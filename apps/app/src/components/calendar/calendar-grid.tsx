@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Responsive Day / Week / Month grid and mobile 375px Day/Agenda view for Unified Calendar Slice 1 (#13243).
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import type {
+  CalendarGridItem,
+  CalendarHolidayItem,
+  WorkingHours,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { cn } from '@ludy/ui/lib/utils';
+import {
+  CALENDAR_LAYER_VISUALS,
+  addDaysYmd,
+  indexItemsByDay,
+  isTentativeOrPending,
+  isoWeekdayOfYmd,
+  nonWorkingBandsForDay,
+  packDayOverlaps,
+  parseYmd,
+  startOfWeekMonYmd,
+  zonedPartsOf,
+  type CalendarViewMode,
+} from './calendar-layout.ts';
+
+export interface CalendarGridProps {
+  readonly view: CalendarViewMode;
+  readonly anchorYmd: string;
+  readonly todayYmd: string;
+  readonly days: readonly string[];
+  readonly timeZone: string;
+  readonly workingHours: WorkingHours;
+  readonly holidays: readonly CalendarHolidayItem[];
+  readonly items: readonly CalendarGridItem[];
+  readonly onSelectItem: (item: CalendarGridItem) => void;
+  readonly onSelectDay: (ymd: string) => void;
+}
+
+const HOUR_HEIGHT_PX = 48;
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+
+function formatShortTime(iso: string, locale: string, timeZone: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return '';
+  }
+}
+
+export function CalendarGrid({
+  view,
+  anchorYmd,
+  todayYmd,
+  days,
+  timeZone,
+  workingHours,
+  holidays,
+  items,
+  onSelectItem,
+  onSelectDay,
+}: CalendarGridProps) {
+  const t = useTranslations('calendarScreen');
+  const locale = useLocale();
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Live current-time indicator updated once per minute.
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowDate(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const nowParts = useMemo(() => zonedPartsOf(nowDate, timeZone), [nowDate, timeZone]);
+  const nowMinute = nowParts.hour * 60 + nowParts.minute;
+
+  // Auto-scroll time grid to working hours start (or 08:00) on mount / view change.
+  useEffect(() => {
+    if (view === 'month') return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const earliestWindow = workingHours.windows.reduce(
+      (min, w) => Math.min(min, w.start),
+      workingHours.windows.length > 0 ? 24 * 60 : 8 * 60,
+    );
+    const targetHour = Math.max(0, Math.floor(earliestWindow / 60) - 1);
+    el.scrollTop = targetHour * HOUR_HEIGHT_PX;
+  }, [view, workingHours.windows]);
+
+  const holidaysByDay = useMemo(() => {
+    const map = new Map<string, CalendarHolidayItem[]>();
+    for (const h of holidays) {
+      const list = map.get(h.date);
+      if (list) list.push(h);
+      else map.set(h.date, [h]);
+    }
+    return map;
+  }, [holidays]);
+
+  // Mobile 7-day strip around anchorYmd (used for compact 375px Day/Agenda view).
+  const mobileWeekDays = useMemo(() => {
+    const start = startOfWeekMonYmd(anchorYmd);
+    return Array.from({ length: 7 }, (_, i) => addDaysYmd(start, i));
+  }, [anchorYmd]);
+
+  // Precompute items indexed by day ONCE per render for all visible + mobile strip days (O(days + items)).
+  const itemsByDay = useMemo(() => {
+    const uniqueDays = Array.from(new Set([...days, ...mobileWeekDays, anchorYmd]));
+    return indexItemsByDay(uniqueDays, items, timeZone);
+  }, [days, mobileWeekDays, anchorYmd, items, timeZone]);
+
+  const allDayByDay = useMemo(() => {
+    const map = new Map<string, CalendarGridItem[]>();
+    for (const day of days) {
+      const matched = (itemsByDay.get(day) ?? []).filter((item) => item.allDay);
+      if (matched.length > 0) map.set(day, matched);
+    }
+    return map;
+  }, [days, itemsByDay]);
+
+  const displayTitle = (item: CalendarGridItem): string =>
+    item.source === 'external_busy' && (!item.title || item.title === 'Busy')
+      ? t('popover.busyTitle')
+      : item.title;
+
+  const agendaDayItems = useMemo(() => {
+    const matching = itemsByDay.get(anchorYmd) ?? [];
+    const allDay = matching.filter((item) => item.allDay);
+    const timed = matching
+      .filter((item) => !item.allDay)
+      .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
+    return { allDay, timed };
+  }, [itemsByDay, anchorYmd]);
+
+  const mobileAgendaView = (
+    <div className="flex flex-col md:hidden" data-testid="calendar-mobile-agenda">
+      {/* 7-day horizontal strip */}
+      <div className="grid grid-cols-7 gap-1 border-b border-border bg-background px-2 py-2">
+        {mobileWeekDays.map((ymd) => {
+          const parts = parseYmd(ymd);
+          const weekdayIdx = isoWeekdayOfYmd(ymd) - 1;
+          const isSelected = ymd === anchorYmd;
+          const isToday = ymd === todayYmd;
+          const hasItems = (itemsByDay.get(ymd)?.length ?? 0) > 0;
+          return (
+            <button
+              key={ymd}
+              type="button"
+              onClick={() => onSelectDay(ymd)}
+              aria-pressed={isSelected}
+              className={cn(
+                'flex min-h-11 flex-col items-center justify-center rounded-lg px-1 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                isSelected
+                  ? 'bg-primary text-primary-foreground font-semibold'
+                  : isToday
+                    ? 'bg-primary/10 text-primary font-semibold'
+                    : 'text-foreground hover:bg-muted',
+              )}
+            >
+              <span className="text-xs opacity-80">{t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}</span>
+              <span className="mt-0.5 tabular-nums">{parts?.day ?? ''}</span>
+              {hasItems && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'mt-0.5 size-1 rounded-full',
+                    isSelected ? 'bg-primary-foreground' : 'bg-primary',
+                  )}
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Agenda list for selected day */}
+      <div className="space-y-3 p-3">
+        {(holidaysByDay.get(anchorYmd) ?? []).map((holiday) => {
+          const isMakeUp = holiday.kind === 'compensatory_workday';
+          return (
+            <div
+              key={`${holiday.date}-${holiday.kind}-${holiday.name}`}
+              className={cn(
+                'flex items-center justify-between rounded-lg border px-3 py-2 text-xs',
+                isMakeUp ? 'border-primary/30 bg-primary/5' : 'border-border bg-muted/40',
+              )}
+            >
+              <span className="font-medium text-foreground">{holiday.name}</span>
+              <Badge variant={isMakeUp ? 'outline' : 'secondary'}>
+                {isMakeUp ? t('compensatoryWorkdayBadge') : t('holidayBadge')}
+              </Badge>
+            </div>
+          );
+        })}
+
+        {agendaDayItems.allDay.length === 0 && agendaDayItems.timed.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+            <p>{t('emptyDay')}</p>
+            <p className="mt-1 text-xs">{t('emptyHint')}</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {agendaDayItems.allDay.map((item) => {
+              const visual = CALENDAR_LAYER_VISUALS[item.layer];
+              const tentative = isTentativeOrPending(item);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectItem(item)}
+                  data-testid={`calendar-agenda-item-${item.id}`}
+                  data-rsvp={item.rsvpStatus ?? 'none'}
+                  className={cn(
+                    'flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-l-[3px] px-3 py-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    visual.cardBg,
+                    visual.accentBorder,
+                    tentative && 'border-dashed',
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t('allDayLabel')}
+                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                    </p>
+                  </div>
+                  <Badge variant="secondary" className="shrink-0 text-xs">
+                    {t(`layers.${item.layer}`)}
+                  </Badge>
+                </button>
+              );
+            })}
+            {agendaDayItems.timed.map((item) => {
+              const visual = CALENDAR_LAYER_VISUALS[item.layer];
+              const tentative = isTentativeOrPending(item);
+              const startStr = formatShortTime(item.startsAt, locale, timeZone);
+              const endStr = formatShortTime(item.endsAt, locale, timeZone);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectItem(item)}
+                  data-testid={`calendar-agenda-item-${item.id}`}
+                  data-rsvp={item.rsvpStatus ?? 'none'}
+                  className={cn(
+                    'flex min-h-11 w-full items-start justify-between gap-2 rounded-lg border border-l-[3px] px-3 py-2.5 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    visual.cardBg,
+                    visual.accentBorder,
+                    tentative && 'border-dashed',
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                      {startStr} - {endStr}
+                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {item.joinUrl && <ProjectIcon name="video" className="size-3.5 text-primary" />}
+                    <Badge variant="secondary" className="text-xs">
+                      {t(`layers.${item.layer}`)}
+                    </Badge>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // Month view (desktop full grid + compact mobile month grid when explicitly switched to month)
+  if (view === 'month') {
+    const anchorParts = parseYmd(anchorYmd);
+    const activeMonth = anchorParts?.month ?? 1;
+    return (
+      <>
+        {/* Compact mobile month grid so switching to Month on 375px shows the actual selected month */}
+        <div className="flex flex-col md:hidden" data-testid="calendar-mobile-month-grid">
+          <div className="grid grid-cols-7 border-b border-border bg-muted/20 text-center text-xs font-medium text-muted-foreground">
+            {WEEKDAY_KEYS.map((wk) => (
+              <div key={wk} className="py-1.5">
+                {t(`weekdayShort.${wk}`)}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-y-0.5 p-1">
+            {days.map((ymd) => {
+              const parts = parseYmd(ymd);
+              const inMonth = parts?.month === activeMonth;
+              const isToday = ymd === todayYmd;
+              const isSelected = ymd === anchorYmd;
+              const dayItems = itemsByDay.get(ymd) ?? [];
+              const dayHoliday = holidaysByDay.get(ymd)?.[0];
+              return (
+                <button
+                  key={ymd}
+                  type="button"
+                  onClick={() => onSelectDay(ymd)}
+                  aria-label={ymd}
+                  aria-pressed={isSelected}
+                  className={cn(
+                    'flex min-h-11 flex-col items-center justify-center rounded-lg px-0.5 py-1 text-xs tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    !inMonth && 'text-muted-foreground/50',
+                    isSelected && !isToday && 'bg-accent font-semibold text-accent-foreground',
+                    isToday && 'bg-primary font-semibold text-primary-foreground',
+                    !isSelected && !isToday && 'hover:bg-muted',
+                  )}
+                >
+                  <span>{parts?.day ?? ''}</span>
+                  <div className="mt-0.5 flex items-center gap-0.5">
+                    {dayItems.slice(0, 3).map((it) => (
+                      <span
+                        key={it.id}
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1 rounded-full',
+                          isToday ? 'bg-primary-foreground' : CALENDAR_LAYER_VISUALS[it.layer].dotBg,
+                        )}
+                      />
+                    ))}
+                    {dayItems.length === 0 && dayHoliday && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1 rounded-full',
+                          isToday ? 'bg-primary-foreground/80' : 'bg-muted-foreground/70',
+                        )}
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
+          data-testid="calendar-month-grid"
+        >
+          <div className="grid grid-cols-7 border-b border-border bg-muted/20 text-center text-xs font-medium text-muted-foreground">
+            {WEEKDAY_KEYS.map((wk) => (
+              <div key={wk} className="border-r border-border/60 py-2 last:border-r-0">
+                {t(`weekdayShort.${wk}`)}
+              </div>
+            ))}
+          </div>
+          <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6 overflow-y-auto">
+            {days.map((ymd) => {
+              const parts = parseYmd(ymd);
+              const inMonth = parts?.month === activeMonth;
+              const isToday = ymd === todayYmd;
+              const dayHolidays = holidaysByDay.get(ymd) ?? [];
+              const dayItems = [...(itemsByDay.get(ymd) ?? [])].sort(
+                (a, b) => Number(b.allDay) - Number(a.allDay) || Date.parse(a.startsAt) - Date.parse(b.startsAt),
+              );
+              const visible = dayItems.slice(0, 3);
+              const extraCount = dayItems.length - visible.length;
+
+              return (
+                <div
+                  key={ymd}
+                  data-testid={`calendar-month-cell-${ymd}`}
+                  className={cn(
+                    'flex min-h-24 flex-col gap-1 border-r border-b border-border/60 p-1.5 last:border-r-0',
+                    !inMonth && 'bg-muted/20 text-muted-foreground',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectDay(ymd)}
+                      className={cn(
+                        'inline-flex size-6 items-center justify-center rounded-full text-xs tabular-nums transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring',
+                        isToday && 'bg-primary font-semibold text-primary-foreground hover:bg-primary/90',
+                      )}
+                    >
+                      {parts?.day ?? ''}
+                    </button>
+                    {dayHolidays[0] && (
+                      <span
+                        className={cn(
+                          'truncate rounded px-1 py-0.5 text-xs font-medium',
+                          dayHolidays[0].kind === 'compensatory_workday'
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-muted text-muted-foreground',
+                        )}
+                      >
+                        {dayHolidays[0].name}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {visible.map((item) => {
+                      const visual = CALENDAR_LAYER_VISUALS[item.layer];
+                      const tentative = isTentativeOrPending(item);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectItem(item)}
+                          data-testid={`calendar-event-chip-${item.id}`}
+                          data-rsvp={item.rsvpStatus ?? 'none'}
+                          className={cn(
+                            'flex w-full items-center gap-1 truncate rounded border border-l-2 px-1.5 py-0.5 text-left text-xs leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                            visual.cardBg,
+                            visual.accentBorder,
+                            tentative && 'border-dashed',
+                          )}
+                        >
+                          {!item.allDay && (
+                            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                              {formatShortTime(item.startsAt, locale, timeZone)}
+                            </span>
+                          )}
+                          <span className="truncate font-medium">{displayTitle(item)}</span>
+                        </button>
+                      );
+                    })}
+                    {extraCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectDay(ymd)}
+                        className="px-1 text-left text-xs font-medium text-primary hover:underline"
+                      >
+                        {t('moreCount', { count: String(extraCount) })}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  // Day or Week time-grid view
+  const hasAnyAllDayRow = days.some(
+    (d) => (allDayByDay.get(d)?.length ?? 0) > 0 || (holidaysByDay.get(d)?.length ?? 0) > 0,
+  );
+
+  return (
+    <>
+      {mobileAgendaView}
+      <div
+        className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
+        data-testid={view === 'week' ? 'calendar-week-grid' : 'calendar-day-grid'}
+      >
+        {/* Sticky column headers */}
+        <div className="grid shrink-0 grid-cols-[56px_1fr] border-b border-border bg-background">
+          <div className="border-r border-border/60" />
+          <div
+            className="grid"
+            style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
+          >
+            {days.map((ymd) => {
+              const parts = parseYmd(ymd);
+              const weekdayIdx = isoWeekdayOfYmd(ymd) - 1;
+              const isToday = ymd === todayYmd;
+              const dayHolidays = holidaysByDay.get(ymd) ?? [];
+              return (
+                <div
+                  key={ymd}
+                  className="flex flex-col items-center justify-center gap-0.5 border-r border-border/60 px-1 py-2 last:border-r-0"
+                >
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectDay(ymd)}
+                    className={cn(
+                      'inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring',
+                      isToday && 'bg-primary text-primary-foreground hover:bg-primary/90',
+                    )}
+                  >
+                    {parts?.day ?? ''}
+                  </button>
+                  {dayHolidays[0] && (
+                    <span
+                      className={cn(
+                        'max-w-full truncate rounded px-1.5 py-0.5 text-xs font-medium',
+                        dayHolidays[0].kind === 'compensatory_workday'
+                          ? 'bg-primary/10 text-primary'
+                          : 'bg-muted text-muted-foreground',
+                      )}
+                    >
+                      {dayHolidays[0].name}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* All-day strip (bounded height + independent scroll so timed grid below is never crushed) */}
+        {hasAnyAllDayRow && (
+          <div
+            className="grid max-h-28 shrink-0 grid-cols-[56px_1fr] overflow-y-auto border-b border-border bg-muted/15"
+            data-testid="calendar-all-day-strip"
+          >
+            <div className="flex items-center justify-end border-r border-border/60 pr-2 text-xs font-medium text-muted-foreground">
+              {t('allDayLabel')}
+            </div>
+            <div
+              className="grid"
+              style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
+            >
+              {days.map((ymd) => {
+                const dayAllDay = allDayByDay.get(ymd) ?? [];
+                return (
+                  <div
+                    key={ymd}
+                    className="flex flex-col gap-1 border-r border-border/60 p-1 last:border-r-0"
+                  >
+                    {dayAllDay.map((item) => {
+                      const visual = CALENDAR_LAYER_VISUALS[item.layer];
+                      const tentative = isTentativeOrPending(item);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectItem(item)}
+                          data-testid={`calendar-allday-item-${item.id}`}
+                          data-rsvp={item.rsvpStatus ?? 'none'}
+                          className={cn(
+                            'flex w-full items-center gap-1 truncate rounded border border-l-[3px] px-1.5 py-0.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                            visual.cardBg,
+                            visual.accentBorder,
+                            tentative && 'border-dashed',
+                          )}
+                        >
+                          <span className="truncate">{displayTitle(item)}</span>
+                          {tentative && item.rsvpStatus && (
+                            <span className="shrink-0 text-xs opacity-80">
+                              ({t(`rsvp.${item.rsvpStatus}`)})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Scrollable 24-hour time grid */}
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div
+            className="grid grid-cols-[56px_1fr]"
+            style={{ height: `${24 * HOUR_HEIGHT_PX}px` }}
+          >
+            {/* Hour gutter */}
+            <div className="relative border-r border-border/60">
+              {HOURS.map((hour) => (
+                <div
+                  key={hour}
+                  className="relative pr-2 text-right text-xs text-muted-foreground tabular-nums"
+                  style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                >
+                  {hour > 0 && (
+                    <span className="relative -top-2">{`${String(hour).padStart(2, '0')}:00`}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Day columns */}
+            <div
+              className="grid"
+              style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
+            >
+              {days.map((ymd) => {
+                const dayHolidays = holidaysByDay.get(ymd) ?? [];
+                const isCompensatoryWorkday = dayHolidays.some((h) => h.kind === 'compensatory_workday');
+                const isHolidayOff = !isCompensatoryWorkday && dayHolidays.some((h) => h.kind !== 'compensatory_workday');
+                const shadedBands = isHolidayOff
+                  ? [{ start: 0, end: 1440 }]
+                  : nonWorkingBandsForDay(workingHours, ymd, timeZone, isCompensatoryWorkday);
+                const placements = packDayOverlaps(itemsByDay.get(ymd) ?? [], ymd, timeZone);
+                const showNowLine = ymd === nowParts.ymd;
+
+                return (
+                  <div
+                    key={ymd}
+                    data-testid={`calendar-day-col-${ymd}`}
+                    className="relative border-r border-border/60 last:border-r-0"
+                  >
+                    {/* Non-working hours shading (preserves mid-day breaks & workingHours.timeZone conversion) */}
+                    {shadedBands.map((band) => (
+                      <div
+                        key={`${band.start}-${band.end}`}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bg-muted/30"
+                        style={{
+                          top: `${(band.start / 60) * HOUR_HEIGHT_PX}px`,
+                          height: `${((band.end - band.start) / 60) * HOUR_HEIGHT_PX}px`,
+                        }}
+                      />
+                    ))}
+
+                    {/* Hour grid hairlines */}
+                    {HOURS.map((hour) => (
+                      <div
+                        key={hour}
+                        aria-hidden="true"
+                        className="pointer-events-none border-b border-border/40"
+                        style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                      />
+                    ))}
+
+                    {/* Red current-time indicator hairline + dot */}
+                    {showNowLine && (
+                      <div
+                        aria-hidden="true"
+                        data-testid="calendar-now-line"
+                        className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+                        style={{ top: `${(nowMinute / 60) * HOUR_HEIGHT_PX}px` }}
+                      >
+                        <span className="-ml-1 size-2 rounded-full bg-destructive" />
+                        <span className="h-0.5 flex-1 bg-destructive" />
+                      </div>
+                    )}
+
+                    {/* Timed event cards */}
+                    {placements.map((placement) => {
+                      const { item, startMinute, endMinute, column, columns } = placement;
+                      const visual = CALENDAR_LAYER_VISUALS[item.layer];
+                      const tentative = isTentativeOrPending(item);
+                      const topPx = (startMinute / 60) * HOUR_HEIGHT_PX;
+                      const heightPx = Math.max(22, ((endMinute - startMinute) / 60) * HOUR_HEIGHT_PX - 2);
+                      const widthPct = 100 / columns;
+                      const leftPct = column * widthPct;
+                      const startStr = formatShortTime(item.startsAt, locale, timeZone);
+
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectItem(item)}
+                          data-testid={`calendar-event-card-${item.id}`}
+                          data-rsvp={item.rsvpStatus ?? 'none'}
+                          data-col={String(column)}
+                          data-cols={String(columns)}
+                          style={{
+                            top: `${topPx}px`,
+                            height: `${heightPx}px`,
+                            left: `calc(${leftPct}% + 2px)`,
+                            width: `calc(${widthPct}% - 4px)`,
+                          }}
+                          className={cn(
+                            'absolute z-10 flex flex-col overflow-hidden rounded-md border border-l-[3px] px-1.5 py-1 text-left text-xs shadow-2xs transition-colors focus-visible:z-30 focus-visible:outline-2 focus-visible:outline-ring',
+                            visual.cardBg,
+                            visual.accentBorder,
+                            tentative && 'border-dashed',
+                          )}
+                        >
+                          <div className="flex items-center gap-1 leading-tight">
+                            <span className="truncate font-medium">{displayTitle(item)}</span>
+                            {item.joinUrl && (
+                              <ProjectIcon name="video" className="size-3 shrink-0 text-primary" />
+                            )}
+                          </div>
+                          {heightPx >= 34 && (
+                            <span className="truncate text-xs text-muted-foreground tabular-nums">
+                              {startStr}
+                              {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
