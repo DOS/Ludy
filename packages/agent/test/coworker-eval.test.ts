@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURE_KEYS,
   AdsCampaignWriter,
+  AdsCreativeWriter,
   AskBooksCoworker,
+  renderTemplateBannerPng,
   ConversationWriter,
   DyBundleWriter,
   EmailReplyOptOutWriter,
@@ -2187,6 +2189,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPerformanceCompBrief: async () => ({
+      output: {
+        summary: 'Performance compensation proposal for E1 takes effect on 2026-10-01: gross pay rises from 4000.00 USD to 4600.00 USD.',
+        highlights: ['Includes 1 allowance update and a 500.00 USD one-time bonus within budget headroom.'],
+        nextActions: ['Review the proposal for E1 before MFA approval.'],
+      },
+      usage: zeroUsage,
+    }),
     hrLeaveCalendarBrief: async () => ({
       output: {
         summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
@@ -2366,6 +2376,31 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     })),
+    adsCreative: new AdsCreativeWriter({
+      ...STUB_CONFIG,
+      imageModel: 'gpt-image-test',
+      copyGenerator: async () => ({
+        output: {
+          promptSummary: 'Quang ba ca phe rang xay nguyen chat tai quan',
+          visualPrompt: 'Minimalist roasted coffee cup on wooden table in warm light',
+          variants: [
+            { headline: 'Ca phe rang xay nguyen chat', primaryText: 'Thuong thuc huong vi ca phe rang xay moi ngay tai quan.', callToAction: 'learn_more' },
+            { headline: 'Huong vi ca phe tai quan', primaryText: 'Ca phe rang xay nguyen chat phuc vu moi sang.', callToAction: 'shop_now' },
+            { headline: 'Ghe quan thuong thuc ca phe', primaryText: 'Ca phe rang xay nguyen chat cho ngay lam viec tinh tao.', callToAction: 'contact_us' },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      fetchImpl: async (_url, init) => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { size?: string }) : {};
+        const ratio = body.size === '1024x1536' ? '4:5' : body.size === '1536x1024' ? '1.91:1' : '1:1';
+        const png = renderTemplateBannerPng(ratio, 'traffic', 'coworker-eval');
+        return new Response(JSON.stringify({ id: 'img-eval', data: [{ b64_json: Buffer.from(png).toString('base64') }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    }),
     today: new TodayWriter(STUB_CONFIG, async () => ({ sentences: ['Hom nay co 1 nhac nho va 2 de xuat can xem xet.'] })),
     weekly: new WeeklyWriter(STUB_CONFIG, async () => ({ sentences: ['Tuan nay da chot 1 giao dich tri gia 5.000.000 dong.'] })),
     scheduling: new SchedulingReader(STUB_CONFIG, async () => ({ asksForMeeting: true, windows: [{ date: '2026-10-08', from: '14:00', to: '15:00' }] })),

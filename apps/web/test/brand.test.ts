@@ -152,7 +152,7 @@ describe('brand on the landing page (#1683)', () => {
   });
 
   it('keeps the roster by role and no name written in the copy', () => {
-    expect(Object.keys(ROSTER).sort()).toEqual(['finance', 'gm', 'marketing', 'sales', 'system']);
+    expect(Object.keys(ROSTER).sort()).toEqual(['finance', 'gm', 'hr', 'marketing', 'sales', 'sign', 'system']);
     // The copy reads names from content/roster.ts (`${N.finance}`): a name typed into a string is the edit a rename must not need.
     const names = new RegExp(`\\b(${Object.values(ROSTER).map((c) => c.name).join('|')})\\b(?! work)`);
     const written = sourceFiles(join(src, 'content'))
@@ -200,21 +200,27 @@ describe('brand on the landing page (#1683)', () => {
       'Ludy HR',
       'Ludy eSign',
     ]);
-    expect(vi.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
+    expect(vi.appCards.apps.map((item) => [item.name, item.coworker])).toEqual([
       ['Ludy Finance', N.finance],
       ['Ludy Teamwork', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
       ['Ludy HRM', N.finance],
-      ['Ludy eSign', N.gm]
+      ['Ludy eSign', N.gm],
+      ['Ludy Messenger', N.gm],
+      ['Ludy Analytics', N.gm],
+      ['Ludy AI', N.gm],
     ]);
-    expect(en.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
+    expect(en.appCards.apps.map((item) => [item.name, item.coworker])).toEqual([
       ['Ludy Finance', N.finance],
       ['Ludy Teamwork', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
       ['Ludy HR', N.finance],
-      ['Ludy eSign', N.gm]
+      ['Ludy eSign', N.gm],
+      ['Ludy Messenger', N.gm],
+      ['Ludy Analytics', N.gm],
+      ['Ludy AI', N.gm],
     ]);
   });
 

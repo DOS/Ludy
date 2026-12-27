@@ -10,8 +10,11 @@ import type { HashAnchorProvider } from '@ludy/sign';
 import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
+import { calendarHolidayOverridesFor, calendarLayerProviders } from './calendar-layers.ts';
 import {
+  AdsAutopilotNoteWriter,
   AdsCampaignWriter,
+  AdsCreativeWriter,
   ConversationWriter,
   DyBundleWriter,
   EmailReplyOptOutWriter,
@@ -294,8 +297,8 @@ export interface KernelAdapters {
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
-  // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
-  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
+  // Dy's event-driven pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null uses deterministic fallbacks with zero model calls.
+  dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
@@ -306,6 +309,10 @@ export interface KernelAdapters {
   weekly?: Pick<WeeklyWriter, 'weekly'> | null;
   // The AI coworker's campaign drafts for running ads (W1b, #2295) through the same endpoint; null: no draft is made and a request says so (AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Uy's metered Vietnamese commentary for Uy Autopilot guardrail actions (#13209, Wave K4); null uses deterministic Vietnamese notes with zero model calls.
+  adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
+  // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
+  adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // The Inbox's suggested intent and likely contacts (CV3, #2306) through the same endpoint; null: no suggestion, the inbox as it is.
   // The model behind the recorder's Vy summary of a meeting (#2580); the route is on only with MEETINGS_SUMMARY=on as well.
   summaryModel?: ModelPort | null;
@@ -325,7 +332,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'chatOrderDraft' | 'crmFollowupWords' | 'retainerRenewalWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'hrGuidedPayrollBrief' | 'hrJobPayChangeBrief' | 'hrLeaveCalendarBrief' | 'hrAttendanceWorkbenchBrief' | 'hrRecruitingPipelineBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectBoqAdvisor' | 'projectWarrantyAdvisor' | 'projectProofAdvisor' | 'projectSiteLogAdvisor' | 'projectSubcontractAdvisor' | 'projectMaterialReceiptAdvisor' | 'projectPunchHandoverAdvisor' | 'projectEquipmentAdvisor' | 'projectDrawingAdvisor' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'chatOrderDraft' | 'crmFollowupWords' | 'retainerRenewalWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'hrGuidedPayrollBrief' | 'hrJobPayChangeBrief' | 'hrPerformanceCompBrief' | 'hrLeaveCalendarBrief' | 'hrAttendanceWorkbenchBrief' | 'hrRecruitingPipelineBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectBoqAdvisor' | 'projectWarrantyAdvisor' | 'projectProofAdvisor' | 'projectSiteLogAdvisor' | 'projectSubcontractAdvisor' | 'projectMaterialReceiptAdvisor' | 'projectPunchHandoverAdvisor' | 'projectEquipmentAdvisor' | 'projectDrawingAdvisor' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -584,6 +591,10 @@ export function moduleDefinitions(
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
           overview: overviewContributions(config),
+          calendarLayers: calendarLayerProviders(config.LUDY_MODULES),
+          ...(calendarHolidayOverridesFor(config.LUDY_MODULES) !== undefined
+            ? { calendarHolidayOverrides: calendarHolidayOverridesFor(config.LUDY_MODULES) }
+            : {}),
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,
@@ -592,6 +603,7 @@ export function moduleDefinitions(
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
           billingSnapshot,
+          aiPriceCurrency: config.aiPriceCurrency,
         }),
       };
     },
@@ -1578,6 +1590,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     today: adapters.today ?? null,
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
+    adsAutopilotNoteWriter: adapters.adsAutopilotNoteWriter ?? null,
+    adsCreativeWriter: adapters.adsCreativeWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
     emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
     inboxReader: adapters.inboxReader ?? null,
@@ -1805,7 +1819,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           aiEnabled: resolved.ai !== null,
           aiMeter: (actor) =>
             memberMeter(runtime, actor, {
-              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK },
+              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, imagePerUnit: config.AI_PRICE_IMAGE },
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
                 : SELF_HOST_BILLING_SNAPSHOT,
@@ -2009,7 +2023,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             extractor: resolved.ai,
             conversationWriter: resolved.conversationWriter,
             agentProvisioning: resolved.agentProvisioning,
+            coworkerVision: config.externalAgentGateway?.visionEnabled === true,
             adsCampaignWriter: resolved.adsCampaignWriter,
+            adsAutopilotNoteWriter: resolved.adsAutopilotNoteWriter,
+            adsCreativeWriter: resolved.adsCreativeWriter,
             dyBundleWriter: resolved.dyBundleWriter,
             emailReplyOptOutWriter: resolved.emailReplyOptOutWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
@@ -2043,6 +2060,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK,
               outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK,
               audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN,
+              imagePerUnit: config.AI_PRICE_IMAGE,
               defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null,
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
@@ -2284,6 +2302,8 @@ export function defaultAdapters(config: Config): KernelAdapters {
     today: aiConfig ? new TodayWriter(aiConfig) : null,
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
+    adsAutopilotNoteWriter: aiConfig ? new AdsAutopilotNoteWriter(aiConfig) : null,
+    adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,
     inboxReader: aiConfig ? new InboxReader(aiConfig) : null,

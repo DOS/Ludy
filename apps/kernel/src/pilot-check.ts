@@ -219,6 +219,14 @@ function transcribeProviderProblems(env: Env): (string | null)[] {
   return problems;
 }
 
+// AI image generation is priced per generated image: on with a zero price, the hard-stop budget never refuses an image (#13207).
+function imagePriceProblem(env: Env): string | null {
+  if (value(env, 'AI_IMAGE_MODEL') === undefined) return null;
+  return isPositivePrice(value(env, 'AI_PRICE_IMAGE') ?? '0')
+    ? null
+    : 'AI_IMAGE_MODEL is set while AI_PRICE_IMAGE is 0: image generation then costs nothing to the AI budget and its hard stop never refuses one; set the price of one generated image';
+}
+
 // The per-org AI cost limit counts tokens at AI_PRICE_*; with both at 0 every call costs nothing to the cap.
 function aiCostProblem(env: Env): string | null {
   if (value(env, 'AI_API_KEY') === undefined) return null;
@@ -299,6 +307,33 @@ const MISA_PRODUCTS = [
 ] as const;
 // The shape config.ts accepts for a MISA ClientID.
 const MISA_CLIENT_ID_SHAPE = /^[0-9A-Za-z._-]{8,128}$/;
+
+// Meta Ads OAuth providers audited for effective direct vs OAuth Hub callback URIs (#13206).
+const META_ADS_OAUTH_SPECS = [
+  { provider: 'meta_ads', hubSlug: 'meta-ads', appId: 'CHANNEL_META_ADS_APP_ID', appSecret: 'CHANNEL_META_ADS_APP_SECRET' },
+  { provider: 'metawrite_ads', hubSlug: 'metawrite-ads', appId: 'CHANNEL_META_ADS_WRITE_APP_ID', appSecret: 'CHANNEL_META_ADS_WRITE_APP_SECRET' },
+] as const;
+const META_APP_ID_SHAPE = /^\d{1,32}$/;
+const OAUTH_HUB_APP_ID_SHAPE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+// Validates and normalizes an http(s) base URL with no credentials, query, or hash for OAuth callback audit output.
+function safeOAuthBaseUrl(raw: string | undefined, requirePublicHttps: boolean): string | null {
+  if (raw === undefined) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '' || raw.includes('#')) {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const local = isLocalHost(parsed.hostname);
+  if (requirePublicHttps && (parsed.protocol !== 'https:' || local)) return null;
+  if (!requirePublicHttps && parsed.protocol !== 'https:' && !local) return null;
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
 
 const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
 
@@ -449,6 +484,116 @@ export function checkIntegrations(env: Env): CheckResult[] {
           },
     );
   }
+
+  // Meta Ads OAuth callback audit (#13206): outputs the exact effective Meta App Dashboard Valid OAuth Redirect URI
+  // for `meta_ads` and `metawrite_ads` in either direct self-hosted mode (ADR-0027) or external OAuth Hub mode,
+  // matching config.ts startup rules without ever printing any app secret, query parameter, or hub API key.
+  const hubUrlRaw = value(env, 'CHANNEL_OAUTH_HUB_URL');
+  const hubApiKey = value(env, 'CHANNEL_OAUTH_HUB_API_KEY');
+  const hubAppIdRaw = value(env, 'CHANNEL_OAUTH_HUB_APP_ID');
+  const hubProviders = new Set(list(value(env, 'CHANNEL_OAUTH_HUB_PROVIDERS')?.toLowerCase(), /,/));
+  const safeAppBase = safeOAuthBaseUrl(value(env, 'APP_URL') ?? value(env, 'PUBLIC_URL'), publicDeployment);
+  for (const spec of META_ADS_OAUTH_SPECS) {
+    const inHub = hubProviders.has(spec.provider);
+    const directId = value(env, spec.appId);
+    const directSecret = value(env, spec.appSecret);
+    const directConfigured = directId !== undefined || directSecret !== undefined;
+    if (!inHub && !directConfigured) continue;
+
+    const item = `Meta Ads OAuth (${spec.provider})`;
+    if (safeAppBase === null) {
+      results.push({
+        item,
+        status: 'fail',
+        message: `APP_URL/PUBLIC_URL is missing or not a clean http(s) base URL (no credentials, query, or fragment): cannot build /channels/oauth/${spec.provider}/callback. Cần làm: đặt APP_URL (hoặc PUBLIC_URL) là địa chỉ https sạch của Ludy.`,
+      });
+      continue;
+    }
+    const appCallback = `${safeAppBase}/channels/oauth/${spec.provider}/callback`;
+
+    // config.ts always validates direct Meta App ID/Secret pairs when either var is set, even in hybrid hub mode.
+    if (directConfigured) {
+      if ((directId === undefined) !== (directSecret === undefined)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `set both ${spec.appId} and ${spec.appSecret}, or neither (the server refuses to start with half a pair). Cần làm: đặt đủ cả hai biến hoặc bỏ cả hai.`,
+        });
+        continue;
+      }
+      if (directId !== undefined && !META_APP_ID_SHAPE.test(directId)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `${spec.appId} must be numeric digits (the server refuses to start). Cần làm: nhập lại App ID dạng chữ số từ Meta App Dashboard.`,
+        });
+        continue;
+      }
+    }
+
+    if (inHub) {
+      if (hubUrlRaw === undefined) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `CHANNEL_OAUTH_HUB_PROVIDERS includes ${spec.provider} without CHANNEL_OAUTH_HUB_URL (the server refuses to start). Cần làm: đặt CHANNEL_OAUTH_HUB_URL hoặc bỏ ${spec.provider} khỏi CHANNEL_OAUTH_HUB_PROVIDERS.`,
+        });
+        continue;
+      }
+      const hubBase = safeOAuthBaseUrl(hubUrlRaw, publicDeployment);
+      if (hubBase === null) {
+        results.push({
+          item,
+          status: 'fail',
+          message:
+            'CHANNEL_OAUTH_HUB_URL must be a valid https base URL without credentials, query, fragment, or loopback host on a public deployment (the server refuses to start). Cần làm: sửa CHANNEL_OAUTH_HUB_URL về địa chỉ https hợp lệ của OAuth Hub.',
+        });
+        continue;
+      }
+      if (hubApiKey === undefined) {
+        results.push({
+          item,
+          status: 'fail',
+          message: `CHANNEL_OAUTH_HUB_API_KEY is unset while CHANNEL_OAUTH_HUB_PROVIDERS includes ${spec.provider} (the server refuses to start). Cần làm: đặt CHANNEL_OAUTH_HUB_API_KEY qua quy trình bí mật.`,
+        });
+        continue;
+      }
+      if (publicDeployment && (KNOWN_DEFAULTS.has(hubApiKey) || /change-?me/i.test(hubApiKey))) {
+        results.push({
+          item,
+          status: 'fail',
+          message: 'CHANNEL_OAUTH_HUB_API_KEY still has a placeholder/sample value on a public deployment (the server refuses to start). Cần làm: thay CHANNEL_OAUTH_HUB_API_KEY bằng khóa thật qua quy trình bí mật.',
+        });
+        continue;
+      }
+      if (hubAppIdRaw !== undefined && !OAUTH_HUB_APP_ID_SHAPE.test(hubAppIdRaw)) {
+        results.push({
+          item,
+          status: 'fail',
+          message: 'CHANNEL_OAUTH_HUB_APP_ID has an invalid format (the server refuses to start). Cần làm: sửa CHANNEL_OAUTH_HUB_APP_ID chỉ gồm chữ thường, chữ số, dấu gạch ngang hoặc gạch dưới.',
+        });
+        continue;
+      }
+      const hubCallback = `${hubBase}/oauth/${spec.hubSlug}/callback`;
+      const hybridNote = directConfigured
+        ? ` Direct env vars (${spec.appId}/${spec.appSecret}) are also set; OAuth Hub takes precedence.`
+        : '';
+      results.push({
+        item,
+        status: 'manual',
+        message: `mode=hub: register ${hubCallback} as the Valid OAuth Redirect URI in Meta App Dashboard, and allow return URI ${appCallback} on the OAuth Hub (verify live /oauth/${spec.hubSlug}/connect redirect_uri alignment with tools/deploy/live-preflight.mjs; docs/runbooks/ads-live-check.md).${hybridNote}`,
+      });
+      continue;
+    }
+
+    // Direct self-hosted mode (ADR-0027): no OAuth Hub required.
+    results.push({
+      item,
+      status: 'manual',
+      message: `mode=direct (self-hosted): register ${appCallback} as the Valid OAuth Redirect URI in Meta App Dashboard (docs/runbooks/ads-live-check.md)`,
+    });
+  }
+
   return results;
 }
 
@@ -521,6 +666,11 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
         : 'transcription is off',
     );
     add('AI cost cap', [aiCostProblem(env)], value(env, 'AI_API_KEY') === undefined ? 'no AI key is set: no AI call is made' : 'AI_PRICE_* is set, so ORG_LIMIT_AI_COST_PER_DAY counts the AI cost');
+    add(
+      'AI image price',
+      [imagePriceProblem(env)],
+      value(env, 'AI_IMAGE_MODEL') === undefined ? 'no AI image model is set: template banners are used' : 'AI_PRICE_IMAGE is set, so the AI budget counts image generation',
+    );
   }
 
   // Secrets: none left at a value this public repository ships.

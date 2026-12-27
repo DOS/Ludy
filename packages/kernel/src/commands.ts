@@ -171,6 +171,8 @@ const PROPOSAL_COMMANDS = new Set([
   'ads.cap.set',
   // An automatic Boost rule with its monthly cap (ads W6, #6511): asked for through ads.autoboost.prepare_enable, approved like a cap. Posts nothing to the ledger.
   'ads.autoboost.enable',
+  // Uy Autopilot standing guardrail policy (Wave K4, #13209): asked for through ads.autopilot.policy_propose, approved like a cap. Posts nothing to the ledger.
+  'ads.autopilot.policy_activate',
   'ads.launches.unblock',
   'ads.campaign.launch',
   // Managing a running ad (ADR-0043, #3835, W4): what can start or raise spend on a live launch, approved like a launch. None posts to the ledger.
@@ -942,13 +944,22 @@ async function lockPendingProposal(ctx: CommandContext, id: string, revision?: n
   return proposal;
 }
 
-// True when lineAccounts asks for any account other than the one stored in the revision.
+// True when lineAccounts asks for any account or costObject other than the one stored in the revision.
 function changesContent(payload: unknown, lineAccounts: z.infer<typeof zLineAccounts>): boolean {
   if (lineAccounts.length === 0) return false;
   const parsed = zPurchaseProposal.safeParse(payload);
   if (!parsed.success) return true;
-  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.account]));
-  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.account);
+  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l]));
+  return lineAccounts.some((l) => {
+    const prev = stored.get(l.lineNo);
+    if (!prev || prev.account !== l.account) return true;
+    if (l.costObject === undefined) return false;
+    const a = prev.costObject ?? null;
+    const b = l.costObject ?? null;
+    if (!a && !b) return false;
+    if (!a || !b) return true;
+    return a.kind !== b.kind || a.code.trim().toUpperCase() !== b.code.trim().toUpperCase() || (a.id ?? null) !== (b.id ?? null);
+  });
 }
 
 // Edits a pending proposal: the new content becomes a new revision authored by the editor (plan §8.3), and
@@ -1213,7 +1224,7 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
 // The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
 // #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
 // item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {

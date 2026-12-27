@@ -14,6 +14,7 @@ import {
   VOUCHER_TYPES,
   type AccountingRegime,
   type CashVoucherPage,
+  type CostObjectTag,
   type OpenForeignInvoice,
   type VoucherCursor,
   type VoucherBankFeeSettlement,
@@ -23,6 +24,7 @@ import {
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import type { ChartAccount } from './accounts.ts';
+import { resolveEffectiveVoucherLineCostObject } from './costing-project-pnl.ts';
 import { isZeroAmount, toUnits } from './decimal.ts';
 import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
@@ -171,7 +173,7 @@ export interface VoucherCopyStart {
   partyId: string;
   personName: string;
   description: string;
-  lines: Array<{ account: string; amount: string }>;
+  lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }>;
   // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy (a staff advance to settle, #6916).
   note?: string;
 }
@@ -180,7 +182,7 @@ export interface VoucherCopyStart {
 // voucher moves; every other line sits on the opposite side and adds up to the amount. A foreign-currency settlement is never copied (an invoice cannot be settled twice) and neither is an entry that does not reduce to
 // one cash line and counter lines on one side (it needs a person's hand). A voucher made from a bank statement line copies as a plain one: the copy names no line, so it never settles one twice. Line notes are not in the
 // entry view, so a copy has none.
-export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string }> } | { ok: false; reason: 'foreign' | 'complex' };
+export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }> } | { ok: false; reason: 'foreign' | 'complex' };
 
 const voucherAmountOf = (value: string, currency = 'VND'): string | null => {
   const minor = minorUnitsOf(currency);
@@ -204,7 +206,7 @@ const voucherAmountOf = (value: string, currency = 'VND'): string | null => {
 
 export function voucherCopyOf(
   voucher: { type: VoucherType; cashAccount: string; amount: string; fxSettlements?: readonly unknown[] | undefined },
-  entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> },
+  entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string; costObject?: CostObjectTag | undefined }> },
   currency = 'VND',
 ): VoucherCopy {
   if (voucher.fxSettlements && voucher.fxSettlements.length > 0) return { ok: false, reason: 'foreign' };
@@ -216,7 +218,7 @@ export function voucherCopyOf(
   const expected = new Decimal(amount);
   let cash = new Decimal(0);
   let counter = new Decimal(0);
-  const lines: Array<{ account: string; amount: string }> = [];
+  const lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }> = [];
   for (const line of entry.lines.toSorted((a, b) => a.lineNo - b.lineNo)) {
     const onCash = !isZeroAmount(line[cashSide]);
     const onCounter = !isZeroAmount(line[counterSide]);
@@ -229,7 +231,7 @@ export function voucherCopyOf(
       const value = voucherAmountOf(line[counterSide], currency);
       if (value === null) return { ok: false, reason: 'complex' };
       counter = counter.plus(value);
-      lines.push({ account: line.accountCode, amount: value });
+      lines.push({ account: line.accountCode, amount: value, ...(line.costObject ? { costObject: line.costObject } : {}) });
     }
   }
   if (lines.length === 0 || lines.length > VOUCHER_MAX_LINES || !cash.equals(expected) || !counter.equals(expected)) {
@@ -469,6 +471,8 @@ export interface VoucherJournalLine {
   credit: string;
   // The line's own description, when it has one (the cash or bank line has none).
   memo?: string;
+  // Effective costing dimension tag inherited from voucher-level default unless overridden (#13188).
+  costObject?: CostObjectTag | null | undefined;
 }
 
 export function isFxGainAccount(account: string | null | undefined): boolean {
@@ -488,7 +492,15 @@ export function previewVoucherJournal(
     type: VoucherType;
     cashAccount: string;
     description?: string | undefined;
-    lines: ReadonlyArray<{ account: string; amount: string; amountLocale?: Locale | undefined; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
+    costObject?: CostObjectTag | null | undefined;
+    lines: ReadonlyArray<{
+      account: string;
+      amount: string;
+      amountLocale?: Locale | undefined;
+      memo?: string | undefined;
+      fxSettlement?: VoucherFxSettlement | undefined;
+      costObject?: CostObjectTag | null | undefined;
+    }>;
     feeSettlement?: VoucherBankFeeSettlement | undefined;
   },
   options?: { feeMemo?: string | undefined; currency?: string | undefined; locale?: Locale | undefined },
@@ -501,6 +513,7 @@ export function previewVoucherJournal(
   if (voucher.feeSettlement && voucher.lines.length === 1) {
     const fee = voucher.feeSettlement;
     const only = voucher.lines[0]!;
+    const effectiveTag = resolveEffectiveVoucherLineCostObject(only.costObject, voucher.costObject);
     const feeAmount = normalizeAmount(fee.feeAmount, currency);
     const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount, currency);
     const feeMemo = options?.feeMemo?.trim() || 'Phí ngân hàng / cổng thanh toán';
@@ -510,18 +523,22 @@ export function previewVoucherJournal(
       debit: feeAmount,
       credit: '0',
       memo: feeMemo,
+      // Mirrors modules/finance/src/cash-voucher.ts: feeLine carries voucherLineNo: 1 and is tagged on posting.
+      ...(effectiveTag ? { costObject: effectiveTag } : {}),
     };
     const controlLine: VoucherJournalLine = {
       accountCode: only.account,
       debit: inflow ? '0' : invoiceOpenAmount,
       credit: inflow ? invoiceOpenAmount : '0',
       ...(controlMemo ? { memo: controlMemo } : {}),
+      ...(effectiveTag ? { costObject: effectiveTag } : {}),
     };
     return inflow ? [cash, feeLine, controlLine] : [controlLine, feeLine, cash];
   }
   const lines: VoucherJournalLine[] = [];
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;
+    const effectiveTag = resolveEffectiveVoucherLineCostObject(l.costObject, voucher.costObject);
     if (!fx) {
       const amount = normalizeAmount(l.amount, currency, l.amountLocale ?? locale);
       lines.push({
@@ -529,6 +546,7 @@ export function previewVoucherJournal(
         debit: inflow ? '0' : amount,
         credit: inflow ? amount : '0',
         ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+        ...(effectiveTag ? { costObject: effectiveTag } : {}),
       });
       continue;
     }
@@ -537,6 +555,7 @@ export function previewVoucherJournal(
       debit: inflow ? '0' : fx.bookVnd,
       credit: inflow ? fx.bookVnd : '0',
       ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+      ...(effectiveTag ? { costObject: effectiveTag } : {}),
     });
     if (fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)) {
       const isGain = isFxGainAccount(fx.fxDiffAccount);

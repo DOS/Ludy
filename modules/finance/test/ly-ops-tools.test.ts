@@ -21,7 +21,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('LY_FINANCE_TOOLS closed catalog', () => {
-  it('contains exactly the 9 read-only Finance tools with VI/EN trace labels', () => {
+  it('contains exactly the 10 read-only Finance tools with VI/EN trace labels', () => {
     expect(LY_FINANCE_TOOL_NAMES).toEqual([
       'ly_finance_overview',
       'ly_receivables_aging',
@@ -30,6 +30,7 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
       'ly_vat_position',
       'ly_month_close',
       'ly_expense_variance',
+      'ly_budget_variance',
       'ly_unusual_entries',
       'ly_employee_advances',
     ]);
@@ -82,6 +83,10 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
 
     await expect(
       executeLyFinanceTool(runner, 'ly_receivables_aging', { limit: 100 }, { actor: USER_ACTOR, orgId: ORG_ID }),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
+
+    await expect(
+      executeLyFinanceTool(runner, 'ly_budget_variance', { period: '2026-Q5' }, { actor: USER_ACTOR, orgId: ORG_ID }),
     ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
 
     expect(query).not.toHaveBeenCalled();
@@ -371,6 +376,60 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
       openInvoicesRestricted: true,
     });
     expect(JSON.stringify(result.maskedPayload)).not.toContain('Nha cung cap A');
+  });
+
+  it('dispatches ly_budget_variance read-only across Monthly/Quarterly/YTD and bounds alerts', async () => {
+    const calls: Array<{ name: string; input: unknown; orgId: string; userId: string }> = [];
+    const runner: LyFinanceQueryRunner = {
+      async query<O>(name: string, rawInput: unknown, options: { actor: UserActor; orgId: string }): Promise<O> {
+        calls.push({ name, input: rawInput, orgId: options.orgId, userId: options.actor.userId });
+        return {
+          legalEntityId: LEGAL_ENTITY_ID,
+          period: '2026-Q2',
+          granularity: 'quarter',
+          periodState: 'closed',
+          fromDate: '2026-04-01',
+          toDate: '2026-06-30',
+          regime: 'tt133',
+          currency: 'VND',
+          summary: {
+            revenue: { category: 'revenue_target', budget: '300000000', actual: '200000000', variance: '-100000000' },
+          },
+          alerts: [
+            { category: 'revenue_target', kind: 'revenue_shortfall', severity: 'critical' },
+            { category: 'ads', kind: 'over_budget', severity: 'critical' },
+            { category: 'rent', kind: 'pacing_at_risk', severity: 'warning' },
+          ],
+        } as O;
+      },
+    };
+
+    const result = await executeLyFinanceTool(
+      runner,
+      'ly_budget_variance',
+      { period: '2026-Q2', limit: 2 },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID },
+    );
+
+    expect(calls).toEqual([
+      {
+        name: 'finance.expense_budgets.rollup',
+        input: { period: '2026-Q2', legalEntityId: LEGAL_ENTITY_ID },
+        orgId: ORG_ID,
+        userId: USER_ACTOR.userId,
+      },
+    ]);
+    expect(result.traceChip.status).toBe('truncated');
+    expect(result.traceChip.periodLabel).toBe('2026-Q2');
+    expect(result.rawFactsCount).toBe(2);
+    expect(result.maskedPayload).toMatchObject({
+      period: '2026-Q2',
+      totalAlerts: 3,
+      alerts: [
+        { category: 'revenue_target', kind: 'revenue_shortfall' },
+        { category: 'ads', kind: 'over_budget' },
+      ],
+    });
   });
 
   it('returns PII-safe open/overdue TK 141 advances and flagged pending claims for ly_employee_advances', async () => {

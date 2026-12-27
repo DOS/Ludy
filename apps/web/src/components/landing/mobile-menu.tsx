@@ -3,7 +3,7 @@
 
 import { ArrowRight, Menu, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { appPagePath, type AppPageKey } from '../../content/site';
+import { appCardHref } from '../../content/site';
 import type { Dictionary } from '../../content/vi';
 
 type Link = { label: string; href: string };
@@ -13,6 +13,8 @@ export function MobileMenu({
   apps,
   allProductsHref,
   allProductsLabel,
+  signUpHref,
+  homeBase = '',
   links,
   openLabel,
   closeLabel,
@@ -21,6 +23,8 @@ export function MobileMenu({
   apps: Dictionary['appCards']['apps'];
   allProductsHref: string;
   allProductsLabel: string;
+  signUpHref: string;
+  homeBase?: string;
   links: Link[];
   openLabel: string;
   closeLabel: string;
@@ -68,7 +72,7 @@ export function MobileMenu({
             {apps.map((item) => (
               <li key={item.key}>
                 <a
-                  href={appPagePath(item.key as AppPageKey)}
+                  href={appCardHref(item.key, { homeBase, signUpHref })}
                   onClick={() => setOpen(false)}
                   className="flex min-h-11 items-center justify-between gap-2 rounded-md px-2 text-base text-fg hover:bg-surface-2"
                 >

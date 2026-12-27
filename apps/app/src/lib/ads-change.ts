@@ -83,6 +83,16 @@ export function adsChangeText(change: AdsChange, t: Translate, money: (amount: s
         title: t('ads.change.scheduleExtend', { campaign: visibleBidi(change.campaignName), account: visibleBidi(change.adAccountName), from: date(change.fromEndOn), to: date(change.toEndOn) }),
         detail: t('ads.change.scheduleExtendDetail', { previous: money(change.previousAmount, change.currency), amount: money(change.amount, change.currency), daily: money(change.dailyBudget, change.currency), until: date(change.toEndOn) }),
       };
+    case 'autopilot_policy':
+      return {
+        title: t('ads.change.autopilotPolicy', { account: visibleBidi(change.adAccountName) }),
+        detail: t('ads.change.autopilotPolicyDetail', {
+          weeklyCap: money(change.weeklyCap, change.currency),
+          monthlyCap: money(change.monthlyCap, change.currency),
+          maxZeroResultSpend: money(change.maxZeroResultSpend, change.currency),
+          maxShiftPct: change.maxShiftPct,
+        }),
+      };
   }
 }
 
@@ -93,7 +103,7 @@ export const isAdsManageChange = (change: AdsChange): change is Extract<AdsChang
 // One line of the Ads screen's list of waiting requests: the sentence, and for a cap the amounts too.
 export function adsChangeLine(change: AdsChange, t: Translate, money: (amount: string, currency: string) => string, date?: (day: string) => string, canLaunch: boolean | null = null): string {
   const { title, detail } = adsChangeText(change, t, money, date, canLaunch);
-  return change.change === 'cap_set' || change.change === 'campaign_launch' || isAdsManageChange(change) ? `${title} ${detail}` : title;
+  return change.change === 'cap_set' || change.change === 'campaign_launch' || change.change === 'autopilot_policy' || isAdsManageChange(change) ? `${title} ${detail}` : title;
 }
 
 // The characters that change how text is ordered or make part of it invisible: they are shown as a visible code, never applied, so that a hostile ad text
@@ -129,6 +139,7 @@ export interface AdsAdPreview {
   headline: ClampedText;
   primaryText: ClampedText;
   button: string;
+  mediaFileId?: string;
 }
 
 // The whole plan an approver signs, in the reader's words, read from the stored plan alone: nothing here is computed by a model, and every text is data (the card
@@ -218,6 +229,15 @@ export function adsChangePlan(change: AdsChange, t: Translate, fmt: AdsPlanForma
     // A Messenger plan names the Page the chat opens with when the server read its name (#3344), with the characters that reorder text made visible like every other
     // plan text; a change without one (an older server, a Page no longer connected) keeps the general words.
     destination: plan.linkUrl === null ? { shown: pageName ? t('ads.change.plan.messengerPage', { name: visibleBidi(pageName) }) : t('ads.change.plan.messenger'), full: null } : clampText(plan.linkUrl),
-    ads: plan.variants.map((v) => ({ headline: clampText(v.headline), primaryText: clampText(v.primaryText), button: buttonText(v.callToAction, t) })),
+    ads: plan.variants.map((v) => {
+      const resolvedMedia = v.mediaFileId === undefined ? plan.mediaFileId : v.mediaFileId;
+      const mediaFileId = resolvedMedia ?? undefined;
+      return {
+        headline: clampText(v.headline),
+        primaryText: clampText(v.primaryText),
+        button: buttonText(v.callToAction, t),
+        ...(mediaFileId ? { mediaFileId } : {}),
+      };
+    }),
   };
 }

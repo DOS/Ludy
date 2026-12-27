@@ -54,6 +54,7 @@ const ISSUER = 'ludy-oauth-test';
 
 const suite = ADMIN ? describe : describe.skip;
 
+const CLEAN_IMAGE = Buffer.from('image without metadata');
 const SAMPLE_PDF = new TextEncoder().encode('%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n');
 
 interface Account {
@@ -116,8 +117,10 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
   let app: ReturnType<typeof createHttpApp>;
   let store: ReturnType<typeof createMemoryBlobStore>;
   let gatewayPort: ReturnType<typeof createExternalAgentHttpClient>;
+  let visionPort: ReturnType<typeof createExternalAgentHttpClient>;
 
   const sentPrompts: string[] = [];
+  const sentImages: string[][] = [];
   const extractCalls: ExtractKind[] = [];
   const externalAgentId = randomUUID();
   const externalGrantId = randomUUID();
@@ -200,6 +203,9 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
           amount: null,
         } as never;
       }
+      if (kind === 'image_vision') {
+        return { ok: true, kind, mimeType: 'image/png', width: 4, height: 3, imageBase64: CLEAN_IMAGE.toString('base64') } as never;
+      }
       return { ok: false, code: 'invalid', message: 'unsupported in fake extract' } as never;
     },
   };
@@ -222,12 +228,13 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       );
     }
     if (url.endsWith(`/v1/apps/agents/${externalAgentId}/sessions/${externalSessionId}/messages`) && method === 'POST') {
-      const parsed = JSON.parse(body) as { text?: string; content?: Array<{ type?: string; text?: string }> };
+      const parsed = JSON.parse(body) as { text?: string; content?: Array<{ type?: string; text?: string; image_url?: { url?: string } }> };
       const text =
         typeof parsed.text === 'string'
           ? parsed.text
           : parsed.content?.find((part) => part.type === 'text' && typeof part.text === 'string')?.text;
       if (typeof text === 'string') sentPrompts.push(text);
+      sentImages.push((parsed.content ?? []).flatMap((part) => (part.type === 'image_url' ? [part.image_url?.url ?? ''] : [])));
       const encoder = new TextEncoder();
       const frames = [
         `event: agent.message\ndata: ${JSON.stringify({ type: 'agent.message', session_id: externalSessionId, message_id: 'msg-attach-1', role: 'assistant', text: 'Đã đọc tệp đính kèm', run_id: 'run-1', usage: { input_tokens: 80, output_tokens: 20 } })}\n\n`,
@@ -327,6 +334,10 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       },
       { fetch: fakeFetch },
     );
+    visionPort = createExternalAgentHttpClient(
+      { gatewayUrl: 'https://gateway.example.test', clientId: 'ludy-test-client', keyId: 'kid-1', privateKeyPem, visionEnabled: true },
+      { fetch: fakeFetch },
+    );
 
     store = createMemoryBlobStore();
     const baseConfig = loadConfig({
@@ -356,12 +367,14 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
 
   beforeEach(() => {
     sentPrompts.length = 0;
+    sentImages.length = 0;
     extractCalls.length = 0;
     store.putCalls.length = 0;
   });
 
   afterAll(async () => {
     gatewayPort?.close?.();
+    visionPort?.close?.();
     await pool?.end();
     await workerPool?.end();
     if (!ADMIN) return;
@@ -838,5 +851,70 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
     const completed = listed.attachments.find((a) => a.id === pendingAtt.id);
     expect(completed?.extractionStatus).toBe('ready');
     expect(completed?.preview).toContain('HOA DON GTGT');
+  });
+
+  it('shows Vy an attached image only where vision is on, in the split topology, and never to another member (Phase 2)', async () => {
+    const config = loadConfig({
+      DATABASE_URL: appUrl, AUTH_JWT_SECRET: JWT_SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent',
+    });
+    const register = (on: Db) =>
+      new Runtime(on, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
+        commands: kernelCommands,
+        queries: kernelQueries({ inboundDomain: null }),
+      });
+    const apiRuntime = register(db);
+    const workerRuntime = register(workerDb);
+    const appWith = (externalAgentChat: typeof visionPort) =>
+      createHttpApp({
+        config,
+        runtime: apiRuntime,
+        store,
+        authenticate: createAuthenticator(config, db),
+        pool,
+        aiEnabled: true,
+        aiMeter: (actor) => memberMeter(apiRuntime, actor, { price: { inputPerMTok: '1.000000', outputPerMTok: '2.000000' } }),
+        externalAgentChat,
+      });
+
+    const token = await tokenFor(accounts.memberA);
+    const thread = await createThreadFor(accounts.memberA);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('GPS 10.7769N')]);
+    const form = new FormData();
+    form.set('file', new File([png], 'receipt.png', { type: 'image/png' }));
+    const uploaded = await appWith(visionPort).request(`/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}` }, body: form,
+    });
+    expect(uploaded.status).toBe(202);
+    const { attachment } = (await uploaded.json()) as { attachment: CoworkerAttachmentView };
+    expect(
+      await runCoworkerAttachmentExtractJob({ runtime: workerRuntime, workerDb, store, extract: fakeExtract, visionEnabled: true, orgId, attachmentId: attachment.id }),
+    ).toEqual({ completed: true, status: 'image_no_text' });
+
+    const send = async (port: typeof visionPort, account: Account) => {
+      const res = await appWith(port).request(`/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await tokenFor(account)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Ảnh này là gì?', attachmentIds: [attachment.id] }),
+      });
+      await res.text();
+      return res.status;
+    };
+
+    expect(await send(gatewayPort, accounts.memberA)).toBe(200);
+    expect(sentImages).toEqual([[]]);
+    expect(sentPrompts[0]).not.toContain('Ảnh số 1');
+
+    expect(await send(visionPort, accounts.memberA)).toBe(200);
+    expect(sentImages[1]).toEqual([`data:image/png;base64,${CLEAN_IMAGE.toString('base64')}`]);
+    expect(sentPrompts[1]).toContain('Ảnh số 1');
+
+    expect(await send(visionPort, accounts.owner)).toBe(404);
+    expect(sentImages).toHaveLength(2);
+
+    // The copy was swept from tmp/: the turn still goes out, as text.
+    for (const key of store.blobs.keys()) if (key.startsWith(`tmp/${orgId}/`)) store.blobs.delete(key);
+    expect(await send(visionPort, accounts.memberA)).toBe(200);
+    expect(sentImages[2]).toEqual([]);
+    expect(sentPrompts[2]).not.toContain('Ảnh số 1');
   });
 });

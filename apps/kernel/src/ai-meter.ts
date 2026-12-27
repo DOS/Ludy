@@ -51,6 +51,7 @@ export interface AiPrice {
   inputPerMTok: string;
   outputPerMTok: string;
   audioPerMinute?: string | undefined;
+  imagePerUnit?: string | undefined;
 }
 
 export interface MeterOptions {

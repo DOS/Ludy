@@ -276,6 +276,7 @@ async function eventsNear(ctx: Pick<CommandContext, 'trx' | 'orgId'>, userId: st
     FROM ludy_meetings.calendar_agenda a
     JOIN ludy_kernel.calendar_connection c ON c.org_id = a.org_id AND c.id = a.connection_id
     WHERE a.org_id = ${ctx.orgId}::uuid AND a.user_id = ${userId}::uuid AND c.status = 'active' AND c.read_events
+      AND a.all_day = false AND a.rsvp_status <> 'declined'
       AND a.meeting_id IS NULL AND a.ends_at - a.starts_at <= ${`${CAPTURE_EVENT_MAX_HOURS} hours`}::interval
       AND a.starts_at < ${to}::timestamptz AND a.ends_at > ${from}::timestamptz
     ORDER BY a.starts_at, a.id LIMIT ${limit}::integer`.execute(ctx.trx);

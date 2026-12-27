@@ -244,6 +244,9 @@ describe('rows left out of the bulk approval (#3598)', () => {
     expect(bulkExclusion({ ...clean, unclassifiedLines: 1 }, 'reversal')).toBe('account');
     expect(bulkExclusion({ ...clean, anomalyChecks: 2 }, 'reversal')).toBe('anomaly');
     expect(bulkExclusion({ ...clean, kind: 'ads.open_spend' }, 'reversal')).toBe('own_page');
+    // #13204: a row shows up to three cost tags; with more, the proposal is approved where all of them are shown.
+    expect(bulkExclusion({ ...clean, costObjects: [1, 2, 3] }, 'reversal')).toBeNull();
+    expect(bulkExclusion({ ...clean, costObjects: [1, 2, 3, 4] }, 'reversal')).toBe('cost_objects');
   });
 
   it('agrees with bulkSelectable, so the count in "Chọn tất cả" is the rows without a reason', () => {

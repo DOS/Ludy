@@ -22,6 +22,7 @@ export interface GroupableItem {
   total: string | null;
   learnedRuleIds?: readonly string[];
   otherRuleLines?: number;
+  costObjects?: readonly unknown[] | undefined;
 }
 
 // The fewest proposals that make a group: one alone is approved as any other.
@@ -31,13 +32,15 @@ export const RULE_OFTEN_CORRECTED = 2;
 
 // A proposal a group may hold: a pending purchase that can be approved in bulk with no check at all besides the passes
 // (no failed or warning check, which includes an unverified signature and every anomaly flag), no line waiting for an
-// account, and not one an AI agent asked for (its output is tainted: a person reads it one by one).
+// account, no cost tag (the group's card does not show one, #13204; its own row does), and not one an AI agent asked for (its
+// output is tainted: a person reads it one by one).
 export function isCleanPurchase(item: GroupableItem, reversalKind: string): boolean {
   return (
     item.direction === 'purchase' &&
     bulkSelectable(item, reversalKind) &&
     item.warnChecks === 0 &&
     item.signatureStatus !== 'unverified' &&
+    (item.costObjects?.length ?? 0) === 0 &&
     item.requestedByAgent === null
   );
 }

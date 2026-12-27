@@ -6,12 +6,18 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
+  BUDGET_LINE_CATEGORIES,
+  BUDGET_ROLLUP_GRANULARITIES,
   EXPENSE_BUDGET_CATEGORIES,
+  EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
   RECURRING_EXPENSE_GENERATION_STATUSES,
   RECURRING_EXPENSE_VOUCHER_TYPES,
   isGlobalPack,
+  type BudgetLineCategory,
+  type BudgetRollupGranularity,
+  type BudgetRollupLine,
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetKpis,
@@ -33,9 +39,11 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
   BudgetEditDialog,
+  BudgetRollupSummaryPanel,
   LyBudgetAlertCard,
   RecurringExpensesPanel,
   RecurringTemplateSheet,
+  type BudgetEditTarget,
 } from '../components/finance-budgets-panels.tsx';
 import {
   CardSkeleton,
@@ -61,8 +69,11 @@ import {
 } from '../lib/budget-pacing.ts';
 import {
   BUDGETS_WORKBENCH_TABS,
+  budgetRollupCsvFilename,
   budgetVsActualCsvFilename,
+  buildBudgetRollupCsv,
   buildBudgetVsActualCsv,
+  buildBudgetVyPrompt,
   canGenerateRecurringDrafts,
   clampProgressPercent,
   countBudgetRowsByFilter,
@@ -71,10 +82,13 @@ import {
   isBudgetManagerRole,
   isNegativeDecimal,
   recentBudgetMonths,
+  recentBudgetQuarters,
+  recentBudgetYears,
   type BudgetStatusFilter,
   type BudgetsWorkbenchTab,
 } from '../lib/finance-budgets.ts';
 import { resolveTabFromUrl, syncTabToUrl } from '../lib/finance-nav-prefs.ts';
+import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { toast } from '../lib/toast.ts';
 
 function statusBadgeVariant(status: ExpenseBudgetStatus) {
@@ -502,6 +516,11 @@ export function BudgetVsActualTable({
                 <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`budget-status-${row.category}`}>
                   {t(`status.${row.status}`)}
                 </Badge>
+                {row.warningPct !== undefined && row.warningPct !== EXPENSE_BUDGET_WARNING_PCT_DEFAULT ? (
+                  <Badge variant="outline" className="font-mono tabular-nums" data-testid={`budget-threshold-${row.category}`}>
+                    {t('rollup.warningThresholdChip', { percent: String(row.warningPct) })}
+                  </Badge>
+                ) : null}
                 {rowPacing?.atRiskOverspend ? (
                   <Badge variant="warning" className="accounting-status-badge" data-testid={`budget-pacing-badge-${row.category}`}>
                     {t('pacing.atRiskBadge')}
@@ -531,9 +550,104 @@ export function BudgetVsActualTable({
   );
 }
 
+export function BudgetRollupOpexTable({
+  rows,
+  currency,
+}: {
+  rows: readonly BudgetRollupLine[];
+  currency: string;
+}) {
+  const t = useTranslations('financeBudgets');
+  const f = useFormat();
+  const head = [
+    t('table.category'),
+    t('rollup.budget'),
+    t('rollup.actual'),
+    t('rollup.variance'),
+    t('table.utilization'),
+    t('rollup.warningPctCol'),
+    t('table.status'),
+  ];
+  return (
+    <div className="accounting-table-region">
+      <DataTable head={head} numeric={[1, 2, 3, 5]} stickyFirstCol>
+        {rows.map((row) => {
+          const categoryName = t(`categories.${row.category}`);
+          const pctWidth = clampProgressPercent(row.percentUsed);
+          const varianceNeg = isNegativeDecimal(row.variance);
+          return (
+            <TableRow key={row.category} data-testid={`rollup-opex-row-${row.category}`}>
+              <TableCell className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="font-medium text-foreground">{categoryName}</span>
+                {row.accountPrefixes.length > 0 ? (
+                  <span className="block font-mono text-xs text-muted-foreground">
+                    {row.accountPrefixes.join(', ')}
+                  </span>
+                ) : null}
+              </TableCell>
+              <TableCell className="text-right">
+                <div className="flex flex-col items-end gap-0.5">
+                  <MoneyText>{f.money(row.budget, currency)}</MoneyText>
+                  <span className="text-xs text-muted-foreground">{t(`source.${row.source}`)}</span>
+                </div>
+              </TableCell>
+              <TableCell className="text-right">
+                <MoneyText>{f.money(row.actual, currency)}</MoneyText>
+              </TableCell>
+              <TableCell className="text-right">
+                <MoneyText className={varianceNeg ? 'text-destructive' : undefined}>
+                  {f.money(row.variance, currency)}
+                </MoneyText>
+              </TableCell>
+              <TableCell className="min-w-36">
+                <div className="flex items-center gap-2">
+                  <div
+                    role="progressbar"
+                    aria-label={t('table.progressLabel', { category: categoryName })}
+                    aria-valuenow={pctWidth}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-2 flex-1 overflow-hidden rounded-full bg-muted"
+                  >
+                    <div
+                      className={cn(
+                        'h-full w-full origin-left rounded-full motion-safe:transition-transform motion-safe:duration-200 motion-reduce:transition-none',
+                        progressBarClass(row.status),
+                      )}
+                      style={{ transform: `scaleX(${String(pctWidth / 100)})` }}
+                    />
+                  </div>
+                  <span className="w-12 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                    {row.percentUsed === null ? '-' : `${row.percentUsed}%`}
+                  </span>
+                </div>
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                {`>= ${String(row.warningPct)}%`}
+              </TableCell>
+              <TableCell>
+                {(row.coveredMonths ?? row.monthsInPeriod) < row.monthsInPeriod ? (
+                  <Badge variant="outline" className="accounting-status-badge">
+                    {row.coveredMonths === 0 ? t('source.none') : t('rollup.partialTarget')}
+                  </Badge>
+                ) : (
+                  <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge">
+                    {t(`status.${row.status}`)}
+                  </Badge>
+                )}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </DataTable>
+    </div>
+  );
+}
+
 export function FinanceBudgetsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('financeBudgets');
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
   const orgCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -549,14 +663,21 @@ export function FinanceBudgetsPage() {
 
   const todayIso = useMemo(() => resolveBudgetCalendarToday(isGlobalOrg), [isGlobalOrg]);
   const monthChoices = useMemo(() => recentBudgetMonths(todayIso, 12), [todayIso]);
+  const quarterChoices = useMemo(() => recentBudgetQuarters(todayIso, 8), [todayIso]);
+  const yearChoices = useMemo(() => recentBudgetYears(todayIso, 4), [todayIso]);
   const defaultMonth = monthChoices[0] ?? todayIso.slice(0, 7);
+  const defaultQuarter = quarterChoices[0] ?? `${todayIso.slice(0, 4)}-Q1`;
+  const defaultYear = yearChoices[0] ?? todayIso.slice(0, 4);
 
+  const [granularity, setGranularity] = useState<BudgetRollupGranularity>('month');
   const [userSelectedMonth, setUserSelectedMonth] = useState<string | null>(null);
+  const [userSelectedQuarter, setUserSelectedQuarter] = useState<string | null>(null);
+  const [userSelectedYear, setUserSelectedYear] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<BudgetStatusFilter>('all');
   const [tab, setTab] = useState<BudgetsWorkbenchTab>(() =>
     resolveTabFromUrl(BUDGETS_WORKBENCH_TABS, 'budgets'),
   );
-  const [editingRow, setEditingRow] = useState<ExpenseBudgetCategoryRow | null>(null);
+  const [editingRow, setEditingRow] = useState<BudgetEditTarget | null>(null);
   const [templateSheetOpen, setTemplateSheetOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<RecurringExpenseTemplateView | null>(null);
   const [lastGenerateResult, setLastGenerateResult] = useState<FinanceRecurringExpenseGenerateDraftsResult | null>(null);
@@ -578,11 +699,22 @@ export function FinanceBudgetsPage() {
     setLastGenerateResult(null);
     setStatusFilter('all');
     setUserSelectedMonth(null);
+    setUserSelectedQuarter(null);
+    setUserSelectedYear(null);
+    setGranularity('month');
   }
 
   const month = userSelectedMonth && monthChoices.includes(userSelectedMonth)
     ? userSelectedMonth
     : defaultMonth;
+  const quarter = userSelectedQuarter && quarterChoices.includes(userSelectedQuarter)
+    ? userSelectedQuarter
+    : defaultQuarter;
+  const year = userSelectedYear && yearChoices.includes(userSelectedYear)
+    ? userSelectedYear
+    : defaultYear;
+  const activePeriod = granularity === 'quarter' ? quarter : granularity === 'year' ? year : month;
+  const periodChoices = granularity === 'quarter' ? quarterChoices : granularity === 'year' ? yearChoices : monthChoices;
 
   const handleTabChange = (next: string) => {
     if (next !== 'budgets' && next !== 'recurring') return;
@@ -597,6 +729,16 @@ export function FinanceBudgetsPage() {
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
+    enabled: entity.ready && orgMatchesSlug && granularity === 'month',
+  });
+
+  const rollupQuery = useQuery({
+    ...orpc.financeExpenseBudgets.rollup.queryOptions({
+      input: {
+        period: activePeriod,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
     enabled: entity.ready && orgMatchesSlug,
   });
 
@@ -607,7 +749,7 @@ export function FinanceBudgetsPage() {
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && orgMatchesSlug && tab === 'recurring',
+    enabled: entity.ready && orgMatchesSlug && granularity === 'month' && tab === 'recurring',
   });
 
   const resetAllMutation = useMutation({
@@ -710,6 +852,7 @@ export function FinanceBudgetsPage() {
   }, [slug, currentLegalEntityId, resetGenerateDrafts]);
 
   const data = orgMatchesSlug ? budgetsQuery.data : undefined;
+  const rollupData = orgMatchesSlug ? rollupQuery.data : undefined;
   const scopedTemplates = orgMatchesSlug ? (templatesQuery.data?.templates ?? []) : [];
 
   const filterCounts = useMemo(
@@ -736,7 +879,51 @@ export function FinanceBudgetsPage() {
   );
 
   const handleExportCsv = () => {
-    if (!orgMatchesSlug || !data || filteredCategories.length === 0) return;
+    if (!orgMatchesSlug) return;
+    if (granularity !== 'month' && rollupData) {
+      const categoryNames: Partial<Record<BudgetLineCategory, string>> = {};
+      for (const cat of BUDGET_LINE_CATEGORIES) {
+        categoryNames[cat] = t(`categories.${cat}`);
+      }
+      try {
+        const csv = buildBudgetRollupCsv({
+          rollup: rollupData,
+          headers: {
+            period: t('rollup.csvHeaders.period'),
+            lineType: t('rollup.csvHeaders.lineType'),
+            categoryCode: t('rollup.csvHeaders.categoryCode'),
+            accountCodes: t('rollup.csvHeaders.accountCodes'),
+            lineName: t('rollup.csvHeaders.lineName'),
+            currency: t('rollup.csvHeaders.currency'),
+            budget: t('rollup.csvHeaders.budget'),
+            actual: t('rollup.csvHeaders.actual'),
+            variance: t('rollup.csvHeaders.variance'),
+            utilizationPct: t('rollup.csvHeaders.utilizationPct'),
+            warningPct: t('rollup.csvHeaders.warningPct'),
+            status: t('rollup.csvHeaders.status'),
+          },
+          categoryNames,
+          summaryNames: {
+            grossProfit: t('rollup.grossProfit'),
+            opexTotal: t('rollup.opexTotal'),
+            netProfit: t('rollup.netProfit'),
+          },
+          kindNames: {
+            revenue: t('rollup.kind.revenue'),
+            cogs: t('rollup.kind.cogs'),
+            opex: t('rollup.kind.opex'),
+            summary: t('rollup.kind.summary'),
+          },
+        });
+        if (downloadBudgetVsActualCsv(budgetRollupCsvFilename(rollupData.period, slug), csv)) {
+          toast(t('rollup.exportCsvDone', { period: rollupData.period }), 'success');
+        }
+      } catch (err) {
+        toast(errorMessage(err), 'error');
+      }
+      return;
+    }
+    if (!data || filteredCategories.length === 0) return;
     const categoryNames: Partial<Record<ExpenseBudgetCategory, string>> = {};
     for (const cat of EXPENSE_BUDGET_CATEGORIES) {
       categoryNames[cat] = t(`categories.${cat}`);
@@ -773,6 +960,25 @@ export function FinanceBudgetsPage() {
     } catch (err) {
       toast(errorMessage(err), 'error');
     }
+  };
+
+  const handleAnalyzeWithVy = () => {
+    if (!orgMatchesSlug) return;
+    const alertsCount = rollupData?.alerts.length ?? 0;
+    const criticalCount = rollupData?.alerts.filter((a) => a.severity === 'critical').length ?? 0;
+    const summaryFacts = rollupData
+      ? `${rollupData.currency}: rev ${rollupData.summary.revenue.actual}/${rollupData.summary.revenue.budget}, cogs ${rollupData.summary.cogs.actual}/${rollupData.summary.cogs.budget}, opex ${rollupData.summary.opexTotal.actual}/${rollupData.summary.opexTotal.budget}, op_profit ${rollupData.summary.netProfit.actual}${rollupData.alerts.length > 0 ? `; alerts: ${rollupData.alerts.slice(0, 5).map((a) => `${a.category}:${a.kind}`).join(', ')}` : ''}`
+      : undefined;
+    dispatchOpenVyDrawer({
+      prompt: buildBudgetVyPrompt({
+        period: activePeriod,
+        granularity,
+        lang,
+        alertsCount,
+        criticalCount,
+        summaryFacts,
+      }),
+    });
   };
 
   const handleExportRecurringCsv = () => {
@@ -839,11 +1045,14 @@ export function FinanceBudgetsPage() {
     ];
   }, [statusFilter, t]);
 
-  const activeLegalEntityId = data?.legalEntityId ?? entity.legalEntityId ?? '';
-  const activeRegime = data?.regime ?? 'tt133';
+  const activeLegalEntityId = data?.legalEntityId ?? rollupData?.legalEntityId ?? entity.legalEntityId ?? '';
+  const activeRegime = data?.regime ?? rollupData?.regime ?? 'tt133';
   const budgetExportLabel = t('actions.exportCsv');
   // WCAG 2.5.3: aria-label begins verbatim with visible button text in both EN and VI.
-  const budgetExportAriaLabel = `${budgetExportLabel} (${bookCurrency}, ${month})`;
+  const budgetExportAriaLabel = `${budgetExportLabel} (${bookCurrency}, ${activePeriod})`;
+  const canExportCurrent = granularity === 'month'
+    ? Boolean(orgMatchesSlug && data && !budgetsQuery.isError && filteredCategories.length > 0)
+    : Boolean(orgMatchesSlug && rollupData && !rollupQuery.isError);
 
   return (
     <PageCanvas variant="wide">
@@ -853,52 +1062,64 @@ export function FinanceBudgetsPage() {
         info={<p>{t('headerInfo')}</p>}
         infoLabel={t('headerInfoLabel')}
         actions={
-          tab === 'budgets' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11 md:min-h-9"
-                disabled={!orgMatchesSlug || !data || budgetsQuery.isError || filteredCategories.length === 0}
-                aria-label={budgetExportAriaLabel}
-                onClick={handleExportCsv}
-                data-testid="budgets-export-csv"
-              >
-                {budgetExportLabel}
-              </Button>
-              {canManage && (data?.kpis.manualCount ?? 0) > 0 ? (
-                <ConfirmDialog
-                  title={t('actions.resetConfirmTitle')}
-                  description={t('actions.resetConfirmDesc', { month })}
-                  confirm={t('actions.resetConfirmButton')}
-                  onConfirm={() => resetAllMutation.mutate()}
-                  render={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="max-md:min-h-11"
-                      disabled={!orgMatchesSlug || resetAllMutation.isPending}
-                      data-testid="budgets-reset-all"
-                    />
-                  }
-                >
-                  {t('actions.resetDefaults')}
-                </ConfirmDialog>
-              ) : null}
-            </div>
-          ) : tab === 'recurring' && canManage ? (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              className="max-md:min-h-11"
-              onClick={() => {
-                setEditingTemplate(null);
-                setTemplateSheetOpen(true);
-              }}
-              data-testid="budgets-header-add-template"
+              variant="outline"
+              className="min-h-11 md:min-h-9"
+              disabled={!orgMatchesSlug}
+              onClick={handleAnalyzeWithVy}
+              data-testid="budgets-ask-vy"
             >
-              {t('actions.addTemplate')}
+              {t('rollup.analyzeWithVy')}
             </Button>
-          ) : undefined
+            {granularity !== 'month' || tab === 'budgets' ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 md:min-h-9"
+                  disabled={!canExportCurrent}
+                  aria-label={budgetExportAriaLabel}
+                  onClick={handleExportCsv}
+                  data-testid="budgets-export-csv"
+                >
+                  {budgetExportLabel}
+                </Button>
+                {granularity === 'month' && canManage && (data?.kpis.manualCount ?? 0) > 0 ? (
+                  <ConfirmDialog
+                    title={t('actions.resetConfirmTitle')}
+                    description={t('actions.resetConfirmDesc', { month })}
+                    confirm={t('actions.resetConfirmButton')}
+                    onConfirm={() => resetAllMutation.mutate()}
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={!orgMatchesSlug || resetAllMutation.isPending}
+                        data-testid="budgets-reset-all"
+                      />
+                    }
+                  >
+                    {t('actions.resetDefaults')}
+                  </ConfirmDialog>
+                ) : null}
+              </>
+            ) : tab === 'recurring' && canManage ? (
+              <Button
+                type="button"
+                className="max-md:min-h-11"
+                onClick={() => {
+                  setEditingTemplate(null);
+                  setTemplateSheetOpen(true);
+                }}
+                data-testid="budgets-header-add-template"
+              >
+                {t('actions.addTemplate')}
+              </Button>
+            ) : null}
+          </div>
         }
       />
 
@@ -906,27 +1127,50 @@ export function FinanceBudgetsPage() {
         className="mb-6"
         filters={
           <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('rollup.granularityLabel')}>
+              {BUDGET_ROLLUP_GRANULARITIES.map((mode) => {
+                const active = granularity === mode;
+                return (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    aria-pressed={active}
+                    className="max-md:min-h-11"
+                    onClick={() => setGranularity(mode)}
+                    data-testid={`budgets-granularity-${mode}`}
+                  >
+                    {t(`rollup.granularity.${mode}`)}
+                  </Button>
+                );
+              })}
+            </div>
+
             <label htmlFor="budgets-month-select" className="text-xs font-medium text-muted-foreground">
-              {t('monthLabel')}
+              {granularity === 'month' ? t('monthLabel') : t('rollup.periodLabel')}
             </label>
             <NativeSelect
               id="budgets-month-select"
-              value={month}
+              value={activePeriod}
               onChange={(e) => {
-                setUserSelectedMonth(e.target.value);
+                const next = e.target.value;
+                if (granularity === 'quarter') setUserSelectedQuarter(next);
+                else if (granularity === 'year') setUserSelectedYear(next);
+                else setUserSelectedMonth(next);
                 setLastGenerateResult(null);
               }}
               className="w-36 font-mono tabular-nums [&_select]:max-md:min-h-11"
               data-testid="budgets-month-select"
             >
-              {monthChoices.map((ym) => (
-                <NativeSelectOption key={ym} value={ym}>
-                  {ym}
+              {periodChoices.map((choice) => (
+                <NativeSelectOption key={choice} value={choice}>
+                  {choice}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
 
-            {tab === 'budgets' ? (
+            {granularity === 'month' && tab === 'budgets' ? (
               <BudgetVarianceFilterPills
                 value={statusFilter}
                 counts={filterCounts}
@@ -936,7 +1180,7 @@ export function FinanceBudgetsPage() {
           </div>
         }
         activeChips={
-          tab === 'budgets' && filterChips.length > 0 ? (
+          granularity === 'month' && tab === 'budgets' && filterChips.length > 0 ? (
             <ActiveFilterChips
               chips={filterChips}
               onClearAll={() => setStatusFilter('all')}
@@ -946,7 +1190,29 @@ export function FinanceBudgetsPage() {
         }
       />
 
-      {orgMatchesSlug && budgetsQuery.isError ? (
+      {granularity !== 'month' ? (
+        orgMatchesSlug && rollupQuery.isError ? (
+          <LoadError
+            error={rollupQuery.error}
+            refetch={() => void rollupQuery.refetch()}
+            isFetching={rollupQuery.isFetching}
+          />
+        ) : !orgMatchesSlug || rollupQuery.isPending || !rollupData ? (
+          <div className="space-y-6">
+            <TableSkeleton columns={7} rows={5} rowClassName="min-h-11 py-2" />
+            <TableSkeleton columns={7} rows={7} rowClassName="min-h-11 py-2" />
+          </div>
+        ) : (
+          <>
+            <BudgetRollupSummaryPanel
+              rollup={rollupData}
+              canEditTargets={false}
+              onEditLine={() => undefined}
+            />
+            <BudgetRollupOpexTable rows={rollupData.opexCategories} currency={bookCurrency} />
+          </>
+        )
+      ) : orgMatchesSlug && budgetsQuery.isError ? (
         <LoadError
           error={budgetsQuery.error}
           refetch={() => void budgetsQuery.refetch()}
@@ -967,6 +1233,31 @@ export function FinanceBudgetsPage() {
             {`${month} · ${t(`filters.${statusFilter}`)}: ${String(filteredCategories.length)}`}
           </p>
           <BudgetKpiStrip kpis={data.kpis} currency={bookCurrency} />
+
+          {rollupQuery.isError ? (
+            <div className="mb-6">
+              <LoadError
+                error={rollupQuery.error}
+                refetch={() => void rollupQuery.refetch()}
+                isFetching={rollupQuery.isFetching}
+              />
+            </div>
+          ) : rollupData ? (
+            <BudgetRollupSummaryPanel
+              rollup={rollupData}
+              canEditTargets={canManage}
+              onEditLine={(line) => {
+                const matchedOpex = data.categories.find((c) => c.category === line.category);
+                setEditingRow({
+                  category: line.category,
+                  budget: line.budget,
+                  defaultBudget: matchedOpex?.defaultBudget ?? '0',
+                  source: line.source,
+                  warningPct: line.warningPct,
+                });
+              }}
+            />
+          ) : null}
 
           {data.categories.some((row) => row.status === 'warning' || row.status === 'over') ? (
             <div className="accounting-panel-reveal">
@@ -1058,6 +1349,7 @@ export function FinanceBudgetsPage() {
             legalEntityId={activeLegalEntityId}
             month={month}
             row={orgMatchesSlug && canManage ? editingRow : null}
+            currency={bookCurrency}
           />
 
           <RecurringTemplateSheet

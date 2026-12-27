@@ -134,6 +134,7 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
+import { financeCostingProjectPnlQuery } from './costing-projects.ts';
 import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
 import { financeInventoryHealthWorkbenchQuery } from './inventory-health.ts';
 import {
@@ -188,15 +189,29 @@ export {
   mapProposalStatusToGenerationStatus,
 } from './domain/recurring-expenses.ts';
 export {
+  budgetRollupAccountPrefixes,
+  buildBudgetRollup,
   buildExpenseBudgets,
   categoryAccountPrefixes,
   classifyExpenseAccount,
+  cogsAccountPrefixes,
   evaluateBudgetStatus,
+  evaluateRevenueStatus,
+  isCogsAccount,
   isOperatingExpenseAccount,
+  isPnlOperatingExpenseAccount,
+  isRevenueAccount,
+  resolveBudgetRollupPeriod,
+  revenueAccountPrefixes,
   usableDefaultMonths,
+  type BuildBudgetRollupInput,
+  type BuildBudgetRollupOutput,
   type BuildExpenseBudgetsInput,
   type BuildExpenseBudgetsOutput,
+  type ManualBudgetEntry,
   type OrgAccountCategoryRule,
+  type ResolvedBudgetRollupPeriod,
+  type RollupMonthLedgerAmounts,
 } from './domain/expense-budgets.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
@@ -1037,6 +1052,7 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  financeCostingProjectPnlQuery,
   financeWorkingCapitalWorkbenchQuery,
   financeInventoryHealthWorkbenchQuery,
   financeTaxCalendarHubQuery,
@@ -1093,6 +1109,7 @@ export * from './domain/risk-control.ts';
 export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
+export * from './domain/costing-projects.ts';
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';

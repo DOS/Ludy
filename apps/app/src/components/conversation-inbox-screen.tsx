@@ -48,7 +48,6 @@ import { ContactPanel } from './conversation-contact-panel.tsx';
 import { ChannelCornerBadge } from './conversation-avatar.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
 import { readCrmDrawerPreference, resolveCrmDrawerOpen, writeCrmDrawerPreference } from '../lib/inbox-crm-drawer.ts';
-import { installedModules } from '../lib/org-modules.ts';
 
 const SEARCH_PAUSE_MS = 300;
 const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
@@ -564,7 +563,6 @@ function InboxFacetRail({
   onRetryFacets,
   showCounts,
   canWrite,
-  crmEnabled,
   onChange,
 }: {
   slug: string;
@@ -576,11 +574,9 @@ function InboxFacetRail({
   onRetryFacets: () => void;
   showCounts: boolean;
   canWrite: boolean;
-  crmEnabled: boolean;
   onChange: (next: { [K in keyof InboxSearch]?: InboxSearch[K] | undefined }) => void;
 }) {
   const ti = useTranslations('conversations.inbox');
-  const tNav = useTranslations('nav');
   const statusListRef = useRef<HTMLDivElement>(null);
   const byAssignee = facets?.byAssignee;
   const byStatus = facets?.byStatus;
@@ -776,48 +772,6 @@ function InboxFacetRail({
           </nav>
         </div>
       </div>
-      {crmEnabled && (
-        <div className="shrink-0 border-t border-border/60 p-2">
-          <p className="mb-1 px-2 text-xs font-semibold text-muted-foreground">
-            {ti('facets.crmLinks')}
-          </p>
-          <div className="grid grid-cols-3 gap-1">
-            <Link
-              to="/$slug/contacts"
-              params={{ slug }}
-              className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                TOUCH_BUTTON,
-              )}
-            >
-              <NavIcon name="contacts" className="size-3.5" />
-              <span className="truncate">{tNav('contactsMenu')}</span>
-            </Link>
-            <Link
-              to="/$slug/deals"
-              params={{ slug }}
-              className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                TOUCH_BUTTON,
-              )}
-            >
-              <NavIcon name="deals" className="size-3.5" />
-              <span className="truncate">{tNav('deals')}</span>
-            </Link>
-            <Link
-              to="/$slug/bookings"
-              params={{ slug }}
-              className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                TOUCH_BUTTON,
-              )}
-            >
-              <NavIcon name="bookings" className="size-3.5" />
-              <span className="truncate">{tNav('bookings')}</span>
-            </Link>
-          </div>
-        </div>
-      )}
     </aside>
   );
 }
@@ -1402,7 +1356,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
     activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
-  const crmEnabled = installedModules().includes('crm');
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
     <Button
@@ -1435,7 +1388,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             onRetryFacets={() => void facets.refetch()}
             showCounts={showFacetCounts}
             canWrite={canWrite}
-            crmEnabled={crmEnabled}
             onChange={change}
           />
         )}

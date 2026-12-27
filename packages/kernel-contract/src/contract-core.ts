@@ -97,6 +97,8 @@ import {
   zCalendarRange,
   zCalendarSlot,
   zCalendarSlotsQuery,
+  zCalendarUnifiedRangeInput,
+  zCalendarUnifiedRangeResult,
   zMyCalendar,
   zWorkingHours,
 } from './calendar.ts';
@@ -313,6 +315,7 @@ export const coreContractParts = {
   // booking page of theirs would offer. Viewers read; owners, admins and members change their own.
   calendar: {
     get: oc.input(zCalendarRange).output(zMyCalendar),
+    unifiedRange: oc.input(zCalendarUnifiedRangeInput).output(zCalendarUnifiedRangeResult),
     slots: oc.input(zCalendarSlotsQuery).output(z.array(zCalendarSlot)),
     saveHours: oc.input(zWorkingHours).output(z.strictObject({ hours: zWorkingHours, saved: z.boolean() })),
     addEvent: oc.input(zCalendarEventAdd).output(zCalendarEventView),

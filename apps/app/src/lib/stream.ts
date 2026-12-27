@@ -98,6 +98,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthEnd.tbSupportingRollForward' ||
         path === 'financeMonthEnd.taxAuditDossierPreview' ||
         path === 'financePartnerConnect.partnerInbox' ||
+        path === 'ads.autopilotState' ||
+        path === 'ads.autopilotActions' ||
         (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
       );
     case 'file':
@@ -179,8 +181,14 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
     case 'social_post': {
-      // The calendar, that post, and the queues whose free slots a schedule change moves (and the calendar's open slots, #1158).
-      if (path === 'social.posts.list' || path === 'social.queues.get' || path === 'social.queues.openSlots') return true;
+      // The calendar, that post, and the queues whose free slots a schedule change moves (and the calendar's open slots, #1158, #13243).
+      if (
+        path === 'social.posts.list' ||
+        path === 'social.queues.get' ||
+        path === 'social.queues.openSlots' ||
+        path === 'calendar.unifiedRange'
+      )
+        return true;
       const options = query.queryKey[1] as { input?: { postId?: unknown } } | undefined;
       return path === 'social.posts.get' && options?.input?.postId === id;
     }
@@ -194,12 +202,12 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // A member's note (#1671): the notes lists and panels read again, and that note.
     case 'note':
       return path.startsWith('notes.');
-    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, and Global Home layout read again (#4925).
+    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, Global Home layout, and unified calendar layers read again (#4925, #13243).
     case 'org_apps':
-      return path === 'org.apps' || path === 'overview.homeLayout.get';
-    // A member's own to-do (#1673): their to-do lists, calendar overlay (#6751), and linked record notes panels (#2595) read again.
+      return path === 'org.apps' || path === 'overview.homeLayout.get' || path === 'calendar.unifiedRange';
+    // A member's own to-do (#1673): their to-do lists, calendar overlays (#6751, #13243), and linked record notes panels (#2595) read again.
     case 'todo':
-      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get';
+      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get' || path === 'calendar.unifiedRange';
     // A deal created, changed, moved or deleted by anyone in the org (#3293): the deal board and list, the deal of that id, a contact's deals and timeline (the hint does not name
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {

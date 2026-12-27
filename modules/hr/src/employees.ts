@@ -1121,12 +1121,13 @@ export const employeeErase = defineCommand({
       'new_job_title',
       'note',
       'decision_note',
+      'allowance_changes',
       'cancelled_by',
       'cancelled_at',
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'skill_area', 'file_id', 'note', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_document', ['erased_at', 'status', 'title', 'file_id', 'issuer', 'notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_recognition_discipline', ['status', 'revoked_at', 'revoked_by', 'title', 'summary', 'hearing_reference', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
@@ -1431,6 +1432,20 @@ export const employeeErase = defineCommand({
         new_job_title: null,
         note: sql<string | null>`CASE WHEN note IS NOT NULL THEN '[erased]' ELSE NULL END`,
         decision_note: sql<string | null>`CASE WHEN decision_note IS NOT NULL THEN '[erased]' ELSE NULL END`,
+        allowance_changes: sql<string | null>`CASE
+          WHEN allowance_changes IS NOT NULL THEN (
+            SELECT pg_catalog.jsonb_agg(
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem) = 'object' AND elem ? 'label'
+                  THEN pg_catalog.jsonb_set(elem, '{label}', '"Phụ cấp"'::jsonb, false)
+                ELSE elem
+              END
+              ORDER BY ord
+            )
+            FROM pg_catalog.jsonb_array_elements(allowance_changes) WITH ORDINALITY AS t(elem, ord)
+          )
+          ELSE NULL
+        END`,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1441,6 +1456,12 @@ export const employeeErase = defineCommand({
           eb('new_job_title', 'is not', null),
           eb.and([eb('note', 'is not', null), eb('note', '!=', '[erased]')]),
           eb.and([eb('decision_note', 'is not', null), eb('decision_note', '!=', '[erased]')]),
+          sql<boolean>`(allowance_changes IS NOT NULL AND EXISTS (
+            SELECT 1 FROM pg_catalog.jsonb_array_elements(allowance_changes) AS elem
+             WHERE pg_catalog.jsonb_typeof(elem) = 'object'
+               AND elem ? 'label'
+               AND elem ->> 'label' IS DISTINCT FROM 'Phụ cấp'
+          ))`,
         ]),
       )
       .returning('id')
@@ -1637,6 +1658,8 @@ export const employeeErase = defineCommand({
         title: '[erased]',
         issuer: null,
         certificate_no: null,
+        skill_area: null,
+        file_id: null,
         note: null,
         revoke_reason: null,
         updated_at: ctx.now,
@@ -1648,6 +1671,8 @@ export const employeeErase = defineCommand({
           eb('title', '!=', '[erased]'),
           eb('issuer', 'is not', null),
           eb('certificate_no', 'is not', null),
+          eb('skill_area', 'is not', null),
+          eb('file_id', 'is not', null),
           eb('note', 'is not', null),
           eb('revoke_reason', 'is not', null),
         ]),

@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -24,7 +24,12 @@ import {
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
-import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
+import {
+  HR_CERTIFICATE_RENEWAL_SWEEP_MS,
+  HR_NOTIFICATION_REMINDERS_SWEEP_MS,
+  runHrCertificateRenewalSweep,
+  runHrNotificationRemindersSweep,
+} from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -100,6 +105,13 @@ import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
+import {
+  runRepMailboxExtractJob,
+  runRepMailboxSyncJob,
+  syncDueRepMailboxes,
+  type RepMailboxExtractJob,
+  type RepMailboxSyncJob,
+} from './rep-mailbox-sync.ts';
 import { AVAILABLE_MODULES } from './config.ts';
 import { JOB_SCHEMA, QUEUES, SOCIAL_PUBLISH_QUEUES, socialPublishQueue } from './jobs-schema.ts';
 import { systemMeter } from './ai-meter.ts';
@@ -297,9 +309,11 @@ import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
 import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } from './ads-autoboost.ts';
+import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
+import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
 import { failAttachmentAiUnconfigured, failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, resetAttachmentAiUnconfigured, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationAttachmentAi, runConversationDraft, type ConversationAttachmentAiJob, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
@@ -1639,11 +1653,17 @@ export interface WorkerDeps {
   conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
+  // Prepare the images attached to a Vy chat for a vision model (#13114 Phase 2, AGENT_GATEWAY_VISION_ENABLED). Absent: off.
+  coworkerVision?: boolean | undefined;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
-  // Event-driven Dy pre-staged action bundle writer (#9313); null stages deterministic fallback templates.
-  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
+  // Uy's metered Vietnamese commentary for Uy Autopilot actions (#13209, Wave K4); null uses deterministic Vietnamese notes with zero model calls.
+  adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
+  // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
+  adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
+  // Event-driven Dy pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null stages deterministic fallback templates.
+  dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null runs deterministic keyword opt-out rules only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
@@ -1790,6 +1810,7 @@ export interface WorkerDeps {
     inputPerMTok: string;
     outputPerMTok: string;
     audioPerMinute?: string;
+    imagePerUnit?: string;
     defaultMonthlyBudget?: string | null;
     // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
@@ -3347,6 +3368,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         store: deps.store,
         extract: deps.extract,
+        visionEnabled: deps.coworkerVision === true,
         orgId: job.data.orgId,
         attachmentId: job.data.attachmentId,
       });
@@ -3731,6 +3753,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   await boss.work<DyBundleGenerateJob>(QUEUES.crmDyBundleGenerate, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
     await runDyBundleGenerate(
+      {
+        runtime: deps.runtime,
+        dyBundleWriter: deps.dyBundleWriter ?? null,
+        meter: deps.dyBundleWriter ? aiMeter : null,
+      },
+      job.data,
+    );
+  });
+  // 2-way sales rep mailbox sync, outbound reply delivery, disconnect revocation, and metered Dy extraction (#13111, Wave J4).
+  await boss.work<RepMailboxSyncJob>(QUEUES.crmRepMailboxSync, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runRepMailboxSyncJob(
+      {
+        runtime: deps.runtime,
+        broker: wakeBroker ?? null,
+        workerDb: deps.workerDb,
+      },
+      job.data,
+    );
+  });
+  await boss.work<RepMailboxExtractJob>(QUEUES.crmRepMailboxExtract, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runRepMailboxExtractJob(
       {
         runtime: deps.runtime,
         dyBundleWriter: deps.dyBundleWriter ?? null,
@@ -4740,6 +4785,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
         // The automatic Boost rules (#6539, #6832): queue one stately job per eligible org so a slow org never delays the rest and one org's failure never stops the others.
         await enqueueAdsAutoboostOrgs(boss, boostOrgs);
+        // Uy Autopilot stop-loss and lower-first rebalance (#13209, Wave K4): queue one stately job per eligible org.
+        await enqueueAdsAutopilotOrgs(boss, boostOrgs);
         // The runs older than 90 days.
         const pruned = await pruneAdsRuns(deps.workerDb, new Date());
         if (pruned > 0) console.log(`[ads] pruned ${pruned} old sync run(s)`);
@@ -4775,6 +4822,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
       } catch (error) {
         console.warn(`[ads-autoboost] ${job.data.orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); pg-boss will retry`);
+        throw error;
+      }
+    });
+
+    // Uy Autopilot per-org sweep (#13209, Wave K4): deterministic stop-loss, lower-first rebalance, and optional metered Uy Vietnamese commentary.
+    await boss.work<AdsAutopilotJob>(QUEUES.adsAutopilot, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      try {
+        const res = await runAdsAutopilotForOrg(
+          {
+            runtime: deps.runtime,
+            noteWriter: deps.adsAutopilotNoteWriter ?? null,
+            meter: deps.adsAutopilotNoteWriter ? aiMeter : null,
+          },
+          job.data.orgId,
+        );
+        if (!res.skipped && (res.actionsCreated > 0 || res.actionsReconciled > 0 || res.policiesExpired > 0)) {
+          console.log(
+            `[ads-autopilot] ${job.data.orgId}: ${res.policiesEvaluated} policy(s) evaluated, ${res.policiesExpired} expired, ${res.actionsCreated} action(s) created, ${res.actionsReconciled} reconciled, ${res.queuedChanges} manage change(s) queued, ${res.notesAttached} note(s) attached`,
+          );
+        }
+      } catch (error) {
+        console.warn(`[ads-autopilot] ${job.data.orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); pg-boss will retry`);
         throw error;
       }
     });
@@ -5187,6 +5257,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job) return;
       const outcome = await runAdsCampaignDraft({ runtime: deps.runtime, writer: adsWriter, meter: aiMeter, budget: draftBudget }, job.data);
       console.log(`[ads] campaign draft ${job.data.requestId}: ${outcome}`);
+    });
+  }
+
+  // Creative Asset Studio (Wave K2, #13207): always worked when ads is installed; falls back deterministically to branded template banners when AI is off.
+  if (deps.runtime.installed('ads')) {
+    await boss.work<AdsCreativeJob>(QUEUES.adsCreative, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const outcome = await runAdsCreative(
+        { runtime: deps.runtime, store: deps.store, writer: deps.adsCreativeWriter ?? null, meter: aiMeter, budget: draftBudget },
+        job.data,
+      );
+      console.log(`[ads] creative ${job.data.requestId}: ${outcome}`);
     });
   }
 
@@ -6177,6 +6259,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     hrNotificationRemindersTimer.unref();
   }
 
+  let hrCertRenewalSweeping = false;
+  let hrCertRenewalCursorOrgId: string | null = null;
+  const hrCertRenewalSweep = async () => {
+    if (hrCertRenewalSweeping || stopped) return;
+    hrCertRenewalSweeping = true;
+    try {
+      const totals = await runHrCertificateRenewalSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        cursorOrgId: hrCertRenewalCursorOrgId,
+      });
+      hrCertRenewalCursorOrgId = totals.nextCursorOrgId;
+    } catch (error) {
+      console.error('[hr-certificate-renewal] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrCertRenewalSweeping = false;
+    }
+  };
+  const hrCertRenewalTimer = deps.runtime.installed('hr')
+    ? setInterval(() => void hrCertRenewalSweep(), HR_CERTIFICATE_RENEWAL_SWEEP_MS)
+    : null;
+  if (hrCertRenewalTimer) {
+    hrCertRenewalTimer.unref();
+  }
+
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
   // deleted or expired meeting are removed, every minute; after a restore, the references delete again what the restore brought back (ADR-0017 section 8).
   // Each pass catches its own errors: a store that is down is tried again on the next one.
@@ -6341,6 +6448,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const calendarTimer = channels ? setInterval(() => void calendarSweep(), CALENDAR_SYNC_SWEEP_MS) : null;
   calendarTimer?.unref();
   void calendarSweep();
+
+  // Periodic 2-way sales rep mailbox delta sync + removed-member orphan cleanup (#13111, Wave J4).
+  let repMailboxSweeping = false;
+  const repMailboxSweep = async () => {
+    if (repMailboxSweeping || !deps.runtime.installed('crm')) return;
+    repMailboxSweeping = true;
+    try {
+      const done = await syncDueRepMailboxes({
+        runtime: deps.runtime,
+        broker: wakeBroker ?? null,
+        workerDb: deps.workerDb,
+      });
+      if (done.synced + done.disconnected + done.orphansDropped + done.failed > 0) {
+        console.log(
+          `[rep-mailbox-sync] synced ${done.synced}, disconnected ${done.disconnected}, orphans dropped ${done.orphansDropped}, failed ${done.failed}`,
+        );
+      }
+    } catch (error) {
+      console.error('[rep-mailbox-sync] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      repMailboxSweeping = false;
+    }
+  };
+  const repMailboxTimer = deps.runtime.installed('crm') ? setInterval(() => void repMailboxSweep(), CALENDAR_SYNC_SWEEP_MS) : null;
+  repMailboxTimer?.unref();
 
   // A booking confirmed, moved or cancelled (#2124): the events of the org's write-back connections are made to match at once,
   // from a job the relay queues, instead of at the next sweep (which stays as the backstop and does the token renewals).
@@ -7367,6 +7499,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   await failUnaskable(deps.runtime, adsJob);
                 }
               }
+              // Creative Asset Studio (Wave K2, #13207): works both with AI and deterministically with AI off.
+              if (row.type === 'ads.creative.generate_queued') {
+                const creativeJob: AdsCreativeJob = { orgId: row.org_id, requestId: String(row.payload.requestId) };
+                await boss.send(QUEUES.adsCreative, creativeJob, { singletonKey: jobKey(row.org_id, QUEUES.adsCreative, creativeJob.requestId), retryLimit: 2, retryDelay: 30, retryBackoff: true });
+              }
               if (row.type === 'kernel.conversation.reply_queued' || row.type === 'kernel.conversation.hide_queued') {
                 const messageId = String(row.payload.messageId);
                 const action = row.type === 'kernel.conversation.reply_queued' ? 'reply' : 'hide';
@@ -7659,6 +7796,39 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   { orgId: row.org_id, ...genParsed.data } satisfies DyBundleGenerateJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleGenerate, genParsed.data.bundleKey),
+                    retryLimit: 2,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (
+                crm &&
+                (row.type === 'crm.rep_mailbox.sync_requested' ||
+                  row.type === 'crm.rep_mailbox.disconnect_requested' ||
+                  row.type === 'crm.rep_mailbox.reply_requested')
+              ) {
+                const connectionId = typeof row.payload.connectionId === 'string' ? row.payload.connectionId : '';
+                if (!connectionId) return null;
+                return boss.send(
+                  QUEUES.crmRepMailboxSync,
+                  { orgId: row.org_id, connectionId } satisfies RepMailboxSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmRepMailboxSync, connectionId),
+                    retryLimit: 3,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (crm && row.type === 'crm.rep_mailbox.message_ingested') {
+                const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
+                if (!messageId) return null;
+                return boss.send(
+                  QUEUES.crmRepMailboxExtract,
+                  { orgId: row.org_id, messageId } satisfies RepMailboxExtractJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmRepMailboxExtract, messageId),
                     retryLimit: 2,
                     retryDelay: 15,
                     retryBackoff: true,
@@ -8550,6 +8720,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await purgeInboundFirstSeen({ workerDb: deps.workerDb });
       // The campaign draft requests the job never answered (ads W1b): in every deployment, so a member can ask again after 15 minutes.
       await sweepAdsCampaignRequests({ workerDb: deps.workerDb });
+      // Creative Asset Studio requests the job never answered (Wave K2, #13207): swept after 15 minutes.
+      await sweepAdsCreativeRequests({ workerDb: deps.workerDb });
       // The new conversations Vy drafts a reply for (CV8): only where a model is configured.
       if (deps.conversationWriter) await requestDueConversationDrafts({ runtime: deps.runtime, workerDb: deps.workerDb });
       // The blobs whose images are gone (an erased customer, a purged thread, a removed message): deleted from the store, in every deployment.
@@ -8722,10 +8894,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (refreshTimer) clearInterval(refreshTimer);
     if (hubRevokeTimer) clearInterval(hubRevokeTimer);
     if (calendarTimer) clearInterval(calendarTimer);
+    if (repMailboxTimer) clearInterval(repMailboxTimer);
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);
     if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);
     if (hrNotificationRemindersTimer) clearInterval(hrNotificationRemindersTimer);
+    if (hrCertRenewalTimer) clearInterval(hrCertRenewalTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);

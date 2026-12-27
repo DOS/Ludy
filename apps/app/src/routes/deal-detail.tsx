@@ -39,6 +39,7 @@ import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
+import { RepMailboxTimeline } from '../components/rep-mailbox-timeline.tsx';
 import { RetainerCard } from '../components/retainer-drawer.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, ScreenTitle } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
@@ -611,6 +612,17 @@ export function DealDetailPage() {
               </Card>
 
               <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-deal-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  contactId={deal.partyId}
+                  contactEmail={partyContact?.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
+
+              <Card className="p-4">
                 <h2 className="mb-2 text-sm font-semibold text-foreground">{t('conversations.title')}</h2>
                 <div className="[&>div]:border-t-0 [&>div]:pt-0 [&>div>p:first-child]:hidden">
                   <DealConversations dealId={deal.id} />
@@ -619,6 +631,16 @@ export function DealDetailPage() {
             </TabsContent>
 
             <TabsContent value="activity" className="space-y-4 pt-4">
+              <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-deal-activity-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  contactId={deal.partyId}
+                  contactEmail={partyContact?.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
               <Card className="p-4">
                 <h2 className="sr-only">{t('detail.tabActivity')}</h2>
                 <DealActivityTimeline

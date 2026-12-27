@@ -77,17 +77,17 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The campaign drafter of packages/agent (ads W1b, #2295): the model reads a Social post and the account's caps and writes
   // a campaign plan, which the system context stores as a draft for a person to read, edit and submit.
   adsCampaignWriter: ['provider:ai'],
-  // The AI Creative Asset Studio generator of packages/agent (Wave K2, #13207, Step 0): metered image + copy generation with deterministic AI-off fallback.
+  // The AI Creative Asset Studio generator of packages/agent (Wave K2, #13207, graduated from Step 0 #13214): metered image + copy generation with deterministic AI-off fallback.
   adsCreativeWriter: ['provider:ai'],
-  // Uy Autopilot metered Vietnamese commentary writer of packages/agent (Wave K4, #13209, Step 0): optional numeric-only action explanation through the AI budget meter with deterministic AI-off fallback.
+  // Uy Autopilot metered Vietnamese commentary writer of packages/agent (Wave K4, #13209, graduated from Step 0 #13223): optional numeric-only action explanation through the AI budget meter with deterministic AI-off fallback.
   adsAutopilotNoteWriter: ['provider:ai'],
   // The provisioning port of packages/agent (#7278, #5673): the sweep that creates an org's default Vy and ends a disabled one calls the agent gateway the operator names in AGENT_GATEWAY_URL
   // (an endpoint outside the deployment, through the adapter's own client, which keeps to that one host); unset, the port is the no-op one and reaches nothing. Classified before the field exists
   // (step 0, the PENDING_DEPS rule below), so the base copy of this suite already knows it when the field lands.
   agentProvisioning: ['provider:agent_gateway'],
   extract: [],
-  // Boolean feature flag (AGENT_GATEWAY_VISION_ENABLED, #13114 Slice 3a) passed to internal ludy-extract preparation
-  // (no network egress of its own; pre-registered via PENDING_DEPS Step 0 before PR #13178 lands).
+  // Boolean feature flag (AGENT_GATEWAY_VISION_ENABLED, #13114 Slice 3a, graduated from PENDING_DEPS in Slice 3b):
+  // passed to internal ludy-extract preparation (no network egress of its own).
   coworkerVision: [],
   inboundDomain: [],
   // Supabase Auth.
@@ -209,9 +209,6 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
-  coworkerVision: '#13114',
-  adsCreativeWriter: '#13207',
-  adsAutopilotNoteWriter: '#13209',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

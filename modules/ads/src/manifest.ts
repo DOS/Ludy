@@ -29,16 +29,35 @@ export const adsManifest = defineModule({
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'enabled', 'currency', 'monthly_cap', 'daily_budget', 'days', 'objective', 'audience', 'page_connection_id', 'threshold', 'within_days',
         'rule_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at', 'switched_off_by', 'switched_off_at', 'created_at', 'updated_at',
       ]),
+      // Uy Autopilot autonomous non-increasing action and escalation log (Wave K4, #13209): ids, decimal spend delta, closed reason code, aggregate metrics snapshot, and optional Uy note (no customer PII).
+      ad_autopilot_action: columns([
+        'org_id', 'id', 'policy_id', 'ad_account_id', 'legal_entity_id', 'idempotency_key', 'action_kind', 'target_object_ids', 'spend_delta', 'reason_code', 'metrics_snapshot',
+        'manage_change_ids', 'proposal_id', 'policy_hash', 'policy_proposal_id', 'ai_note', 'state', 'created_at', 'updated_at',
+      ]),
+      // Uy Autopilot standing guardrail policy per ad account (Wave K4, #13209): R3-approved caps, CPA/ROAS stop-loss thresholds, rebalance shift ceiling, and canonical policy hash.
+      ad_autopilot_policy: columns([
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'weekly_cap', 'monthly_cap', 'currency', 'result_kind', 'target_cpa', 'target_roas', 'max_zero_result_spend',
+        'auto_pause_enabled', 'auto_rebalance_enabled', 'max_shift_pct', 'status', 'paused_reason', 'policy_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at',
+        'created_at', 'updated_at',
+      ]),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
       ad_campaign_draft: columns([
-        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'name', 'objective', 'status', 'revision', 'daily_budget', 'start_on', 'end_on', 'targeting', 'link_url',
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'bundle_id', 'name', 'objective', 'status', 'revision', 'daily_budget', 'start_on', 'end_on', 'targeting', 'link_url',
         'page_connection_id', 'source_post_id', 'media_file_id', 'variants', 'origin', 'ai_fields', 'max_spend', 'proposal_id', 'approved_at', 'created_by', 'updated_by',
         'created_at', 'updated_at',
       ]),
       // A member's request to the AI coworker for a campaign draft (W1b, #2295): the member's brief (their own words about what to promote, never a
       // customer's, so internal), the state and, when there is no draft, the code that says why.
       ad_campaign_request: columns(['org_id', 'id', 'ad_account_id', 'legal_entity_id', 'objective', 'brief', 'source_post_id', 'state', 'code', 'draft_id', 'requested_by', 'requested_at', 'settled_at']),
+      // AI Creative Asset Studio visual + multi-variant copy assets (Wave K2, #13207): business marketing copy and file references, never customer personal data.
+      ad_creative_asset: columns([
+        'org_id', 'id', 'file_id', 'aspect_ratio', 'headline', 'primary_text', 'cta', 'copy_variants', 'prompt_summary', 'origin', 'status', 'style_profile_id', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      // Async member request for AI or deterministic template creative generation (Wave K2, #13207): member's marketing brief and settlement state.
+      ad_creative_request: columns([
+        'org_id', 'id', 'objective', 'aspect_ratio', 'mode', 'brief', 'source_post_id', 'style_profile_id', 'state', 'code', 'asset_id', 'requested_by', 'requested_at', 'settled_at',
+      ]),
       // The org's thresholds of the spend flags (#2378): org-wide, no legal entity; a NULL threshold is the default.
       ad_flag_setting: columns(['org_id', 'id', 'pace_min_days', 'day_factor', 'cpr_factor', 'cpr_min_results', 'cpr_min_history_days', 'set_by', 'updated_at']),
       // Platform-issued monthly billing invoices per ad account (Ads slice D, #6735): ids, billing month, dates, amount, currency, optional PDF URL and stored file link.
@@ -61,7 +80,7 @@ export const adsManifest = defineModule({
       // campaign, ad set or ad, and where it stands. Ids, amounts, dates and codes only, never text; in the account's legal entity.
       ad_manage_change: columns([
         'org_id', 'id', 'seq', 'ad_account_id', 'legal_entity_id', 'launch_id', 'kind', 'slot', 'level', 'object_id', 'family', 'state', 'from_budget', 'to_budget',
-        'from_end_on', 'to_end_on', 'proposal_id', 'code', 'settled_on', 'requested_by', 'created_at', 'updated_at', 'settled_at',
+        'from_end_on', 'to_end_on', 'proposal_id', 'code', 'settled_on', 'requested_by', 'created_at', 'updated_at', 'settled_at', 'autopilot_action_id',
       ]),
       // What a launch created at the platform (W2-3, #2296): the platform's ids of the campaign, ad set, creatives and ads, and the names sent (business text
       // that carries the launch's tag), in the account's legal entity. What the platform last reported about each (W2-4's sync) is a status and a reason.
@@ -133,7 +152,13 @@ export const adsManifest = defineModule({
     { type: 'ads.ad_account', table: 'ad_account', legalEntityScoped: true, audit: 'command' },
     // The automatic Boost rule, which its run names as its audit target (W6).
     { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
+    // Uy Autopilot action and policy rows (Wave K4, #13209).
+    { type: 'ads.ad_autopilot_action', table: 'ad_autopilot_action', legalEntityScoped: true, audit: 'command' },
+    { type: 'ads.ad_autopilot_policy', table: 'ad_autopilot_policy', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
+    // AI Creative Asset Studio assets and async generation requests (Wave K2, #13207).
+    { type: 'ads.ad_creative_asset', table: 'ad_creative_asset', legalEntityScoped: false, audit: 'command' },
+    { type: 'ads.ad_creative_request', table: 'ad_creative_request', legalEntityScoped: false, audit: 'command' },
     // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },
     // The change of a running ad, which the manage job's two commands name as their audit target (W4).

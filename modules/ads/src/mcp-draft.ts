@@ -7,9 +7,15 @@
 import { z } from 'zod';
 import { zAdsCampaignPlanDraft, zId, type AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { defineCommand } from '@ludy/kernel-runtime';
+import { resolveCreativeAssetToMediaFileId } from './campaign-bundle.ts';
 import { saveCampaignDraft } from './campaign-draft.ts';
 
-export const zMcpAdsDraftSave = z.strictObject({ adAccountId: zId, plan: zAdsCampaignPlanDraft });
+export const zMcpAdsDraftSave = z.strictObject({
+  adAccountId: zId,
+  plan: zAdsCampaignPlanDraft,
+  creativeAssetId: zId.nullable().optional(),
+  bundleId: zId.nullable().optional(),
+});
 
 export const mcpAdsCampaignDraftSave = defineCommand({
   name: 'ads.mcp.campaign_draft_save',
@@ -19,7 +25,20 @@ export const mcpAdsCampaignDraftSave = defineCommand({
   access: ['owner', 'admin'],
   mcp: { scope: 'ludy.ads.draft' },
   target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
-  handler: (ctx, input): Promise<AdsCampaignDraftView> => saveCampaignDraft(ctx, input, null, 'ai'),
+  handler: async (ctx, input): Promise<AdsCampaignDraftView> => {
+    const mediaFileId = await resolveCreativeAssetToMediaFileId(ctx, input.plan.mediaFileId, input.creativeAssetId);
+    const plan = mediaFileId !== undefined ? { ...input.plan, mediaFileId } : input.plan;
+    return saveCampaignDraft(
+      ctx,
+      {
+        adAccountId: input.adAccountId,
+        ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
+        plan,
+      },
+      null,
+      'ai',
+    );
+  },
 });
 
 export const mcpAdsDraftCommands = [mcpAdsCampaignDraftSave];

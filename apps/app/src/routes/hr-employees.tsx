@@ -80,6 +80,7 @@ import {
   QueueCardsSkeleton,
 } from '../components/hr/hr-skeletons.tsx';
 import { HrJobPayChangeQueue } from '../components/hr/hr-job-pay-change-actions.tsx';
+import { scrollAndHighlightTarget } from '../components/hr/hr-scroll-arrival.ts';
 import {
   ContractAlertBadges,
   Detail,
@@ -1955,6 +1956,16 @@ export function readsCommissionsSection(search: string): boolean {
   return params.get('tab') === 'commissions' || params.get('section') === 'commissions';
 }
 
+export function readsCertificatesSection(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get('tab') === 'records' && params.get('section') === 'certificates';
+}
+
+export function readsAppraisalsSection(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get('tab') === 'records' && params.get('section') === 'appraisals';
+}
+
 /** Derives the signed-in user's linked employeeId from the unfiltered active employee roster. */
 export function deriveCurrentEmployeeId(
   employees: readonly Pick<HrEmployeeSummary, 'id' | 'linkedUserId'>[],
@@ -1988,6 +1999,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const [scrollToJobPayChanges, setScrollToJobPayChanges] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.location?.search === 'string'
       ? readsJobPayChangesSection(window.location.search)
+      : false,
+  );
+  const [scrollToCertificates, setScrollToCertificates] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsCertificatesSection(window.location.search)
+      : false,
+  );
+  const [scrollToAppraisals, setScrollToAppraisals] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsAppraisalsSection(window.location.search)
       : false,
   );
   // Changes already approved and waiting for their date, shown above the directory (the watch's deep link opens it).
@@ -2237,6 +2258,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setScrollToStaffExpenses(false);
     setScrollToCommissions(false);
     setScrollToJobPayChanges(false);
+    setScrollToCertificates(false);
     setScheduledChangesOpen(false);
     setMissingFilter('');
     setOnboardingFilter('');
@@ -2310,6 +2332,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         if (readsJobPayChangesSection(currentSearch)) {
           setScrollToJobPayChanges(true);
         }
+        if (readsCertificatesSection(currentSearch)) {
+          setScrollToCertificates(true);
+        }
+        if (readsAppraisalsSection(currentSearch)) {
+          setScrollToAppraisals(true);
+        }
         setScheduledChangesOpen(readsScheduledChangesFilter(currentSearch));
       }
     };
@@ -2374,6 +2402,24 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     el.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' });
     el.focus?.({ preventScroll: true });
   }, [scrollToJobPayChanges, manager, effectiveTab]);
+
+  useEffect(() => {
+    if (!scrollToCertificates || !manager || effectiveTab !== 'records') return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-certificates-workspace');
+    if (!el) return;
+    setScrollToCertificates(false);
+    scrollAndHighlightTarget(el, { focus: true });
+  }, [scrollToCertificates, manager, effectiveTab]);
+
+  useEffect(() => {
+    if (!scrollToAppraisals || !manager || effectiveTab !== 'records') return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-appraisal-cycles-panel');
+    if (!el) return;
+    setScrollToAppraisals(false);
+    scrollAndHighlightTarget(el, { focus: true });
+  }, [scrollToAppraisals, manager, effectiveTab]);
   const currentEmployeeId = deriveCurrentEmployeeId(commissionEmployees, currentUserId);
   const isSoleOwnerOpc =
     owner &&
@@ -3031,7 +3077,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         {manager && (
           <TabsContent value="records" className="space-y-6">
             <HrEmployeeDocumentsWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
-            <HrCertificatesWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
+            <HrCertificatesWorkspace
+              key={`certs-${(org.data?.slug ?? observedSlug) || 'default'}`}
+              employees={commissionEmployeesQuery.data ?? allRows}
+              entities={entities}
+              departments={activeDepartments}
+              orgSlug={observedSlug}
+            />
             <HrAssetsLedgerPanel
               onOpenEmployee={(id) => {
                 openEmployeeDetail(id, { bumpFocus: true });
@@ -3039,7 +3091,14 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               }}
             />
             <HrRecognitionDisciplineWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
-            <HrAppraisalCyclesPanel entities={entities} />
+            <HrAppraisalCyclesPanel
+              entities={entities}
+              orgSlug={org.data?.slug ?? observedSlug}
+              orgName={org.data?.name ?? null}
+              orgTaxCode={org.data?.taxCode ?? null}
+              orgAddress={org.data?.address ?? null}
+              signEnabled={signEnabled}
+            />
             <HrOkrPanel mode="manager" slug={org.data?.slug ?? observedSlug} />
             <HrOneOnOnePanel mode="manager" />
           </TabsContent>

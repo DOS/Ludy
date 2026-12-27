@@ -1458,7 +1458,7 @@ export function MeetingsPage() {
   ]);
 
   return (
-    <div className="meetings-page-root space-y-6">
+    <div className="meetings-page-root space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="meetings-workspace">
       <div className="meetings-page-header">
         <PageHeader
           title={t('title')}

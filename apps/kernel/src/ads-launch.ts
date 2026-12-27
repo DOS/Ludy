@@ -352,6 +352,7 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
         return writer.createCreative(secret, work.account, {
           name: request.name,
           pageId: request.pageId ?? '',
+          ...(request.objective ? { objective: request.objective } : {}),
           linkUrl: request.linkUrl,
           headline: request.headline,
           primaryText: request.primaryText,

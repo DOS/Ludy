@@ -862,6 +862,57 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(standaloneCancel.container.querySelector('[data-testid="oauth-result-close"]')).not.toBeNull();
   });
 
+  it('renders structured VI and EN callback diagnostics with direct vs hub hints and never leaks raw descriptions (#13206)', async () => {
+    const rawLeak = 'sentinel_val=DO_NOT_LEAK_999&host=internal.private.local';
+    // Vietnamese over /hoa-mai/ads dialog for redirect_uri_mismatch
+    testState.qc.clear();
+    testState.provider = 'meta_ads';
+    testState.finishError = null;
+    testState.finishCalls = [];
+    const stVi = 'U'.repeat(43);
+    const viView = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?error=redirect_uri_mismatch&error_code=191&error_description=${encodeURIComponent(`URL Blocked ${rawLeak}`)}&state=${stVi}`,
+      stVi,
+      'vi',
+    );
+    expect(testState.finishCalls).toEqual([]);
+    expect(testState.navigations.map((n) => n.to)).toEqual(['/$slug/ads']);
+    const viCard = viView.container.querySelector('[data-testid="oauth-callback-error"]')!;
+    expect(viCard).not.toBeNull();
+    expect(viCard.getAttribute('role')).toBe('alert');
+    expect(viCard.getAttribute('data-error-category')).toBe('redirect_uri_mismatch');
+    expect(viCard.textContent).toContain(viMessages.social.oauthError.category.redirect_uri_mismatch.title);
+    expect(viCard.querySelector('[data-testid="oauth-callback-error-code"]')?.textContent).toBe('redirect_uri_mismatch (191)');
+    expect(viCard.textContent).toContain('/channels/oauth/meta_ads/callback');
+    expect(viCard.textContent).toContain('/oauth/meta-ads/callback');
+    expect(viCard.textContent).not.toContain('DO_NOT_LEAK_999');
+    expect(viCard.textContent).not.toContain('internal.private.local');
+    expect(viView.container.textContent).not.toContain(viMessages.social.oauthCancelled);
+    await domHarness.teardownScopedDom();
+
+    // English inline fallback on OAuthCallbackPage when org state is unknown
+    testState.qc.clear();
+    testState.provider = 'metawrite_ads';
+    testState.finishError = null;
+    testState.finishCalls = [];
+    const enView = await mountCallback(
+      `https://app.ludy.test/channels/oauth/metawrite_ads/callback?error=invalid_request&error_code=1349174&error_description=${encodeURIComponent(`App not active ${rawLeak}`)}&state=${'V'.repeat(43)}`,
+      'W'.repeat(43),
+      'en',
+    );
+    expect(testState.navigations).toEqual([]);
+    const enCard = enView.container.querySelector('[data-testid="oauth-callback-error"]')!;
+    expect(enCard).not.toBeNull();
+    expect(enCard.getAttribute('role')).toBe('alert');
+    expect(enCard.getAttribute('data-error-category')).toBe('app_configuration');
+    expect(enCard.textContent).toContain(enMessages.social.oauthError.category.app_configuration.title);
+    expect(enCard.querySelector('[data-testid="oauth-callback-error-code"]')?.textContent).toBe('invalid_request (1349174)');
+    expect(enCard.textContent).toContain('/channels/oauth/metawrite_ads/callback');
+    expect(enCard.textContent).toContain('/oauth/metawrite-ads/callback');
+    expect(enCard.textContent).not.toContain('DO_NOT_LEAK_999');
+    expect(enView.container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/']);
+  });
+
   it('reads the step after a connected Facebook Page as step 2 of 2 in both languages (#12694)', () => {
     expect(viMessages.social.guidedMetaAdsStep).toBe('Bước 2/2');
     expect(enMessages.social.guidedMetaAdsStep).toBe('Step 2 of 2');

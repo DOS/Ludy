@@ -116,6 +116,8 @@ const REACHABLE = [
   // (`ruleId`, `adAccountId`, `postId`, closed actionable refusal reason `link_needed` | `missing_field`, and `refusedAt` instant only; zero post text, links, account names, or PII),
   // owner/admin company grants alone. Pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts.
   'ads.wake.autoboost_refusals:ludy.read',
+  // #13209 (Wave K4, graduated from Step 0 #13223): ids-only company-grant wake read for applied Uy Autopilot stop-loss pauses and cap/fatigue escalations (policyId, adAccountId, actionId, closed reason/kind enum, timestamp only; zero campaign names, notes, or PII), owner/admin company grants alone.
+  'ads.wake.autopilot:ludy.read',
   // The kernel read of the org chart's active seats (#4369, follow-up of #4148; step 3 of the three-step landing, #4412 and #4413 before it): the ids a proposed follow-up task names as `assigneePositionId`, for a
   // company grant's owner or admin only. Its projection pins (an id and a plain-line title per seat; no holder, role, module, job description or reporting line; paused and archived seats and other orgs' never) are
   // in the DB test engage-mcp-results.db.test.ts. Named `kernel.mcp.*` like the conversation reads, so the check below that keeps the screens' own `kernel.*` queries out of a grant's reach still holds.
@@ -327,11 +329,8 @@ const SOCIAL_READS: readonly string[] = [
 // Graduated into REACHABLE in #6824, #8187 step 1 (`email.wake.facts:ludy.read`), and #10369 Slice 2 (`email.mcp.sequences:ludy.read`, `email.mcp.api_messages:ludy.read`, Step 0 #10459).
 const EMAIL_READS: readonly string[] = [];
 
-// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), and #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts).
-// #13209 (Wave K4 Step 0): `ads.wake.autopilot:ludy.read` ids-only company-grant wake read for applied Uy Autopilot stop-loss pauses and cap/fatigue escalation candidates (policyId, adAccountId, actionId, closed reason/kind enum, timestamp only; zero campaign names, notes, or PII), owner/admin company grants alone. Step 1 graduates into REACHABLE.
-const ADS_READS: readonly string[] = [
-  'ads.wake.autopilot:ludy.read',
-];
+// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts), and #13209 step 1 (`ads.wake.autopilot:ludy.read`, step 0 was #13223).
+const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -570,19 +569,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     }
   });
 
-  // Step 0 two-step allowance (#13208, Wave K3): server-prepared R3 MCP proposal command (`ads.campaign.launch`) under `ludy.ads.draft`.
-  // Optional before Step 1 registers it; graduates into an exact required list after Step 1 lands. Unlike raw `mode: 'proposal'` twins,
-  // a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose` runs its server-side
-  // preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches, and spend caps
-  // exclusively server-side on a pending tainted R3 human-approval proposal.
-  const PREPARED_PROPOSALS_PENDING: Record<string, string> = {
+  // Server-prepared R3 MCP proposal commands (Wave K3, #13208, graduated from Step 0 #13218): `ads.campaign.launch` under `ludy.ads.draft`.
+  // Unlike raw `mode: 'proposal'` twins, a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose`
+  // runs its server-side preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches,
+  // and spend caps exclusively server-side on a pending tainted R3 human-approval proposal.
+  const PREPARED_PROPOSALS: Record<string, string> = {
     'ads.campaign.launch': 'ludy.ads.draft',
   };
-  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
+  it('pins the exact commands that declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
     const prepared = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
-    expect(prepared.filter((c) => !Object.hasOwn(PREPARED_PROPOSALS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    expect(prepared.map((c) => c.name).sort()).toStrictEqual(Object.keys(PREPARED_PROPOSALS).sort());
     for (const c of prepared) {
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS_PENDING[c.name], mode: 'prepared_proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS[c.name], mode: 'prepared_proposal' });
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R3', 'financial', 'proposal']);
       expect(typeof c.proposalKind === 'string' && c.proposalKind.length > 0, c.name).toBe(true);
       expect(c.permission, c.name).toBeUndefined();

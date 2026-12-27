@@ -17,6 +17,15 @@ import {
   zAdsConversionRetryInput,
   zAdsConversionSendTestInput,
 } from './ads-conversions.ts';
+import {
+  zAdsCreativeArchiveCall,
+  zAdsCreativeAssetView,
+  zAdsCreativeGenerateAsked,
+  zAdsCreativeGenerateRequestCall,
+  zAdsCreativeMediaItem,
+  zAdsCreativeRequestView,
+  zAdsCreativeSaveCall,
+} from './ads-creative.ts';
 import { zId } from './schemas.ts';
 import {
   zProjectProofArchiveInput,
@@ -1116,6 +1125,14 @@ import {
   zGithubTaskLinksQueryResult,
 } from './projects-github.ts';
 import {
+  ADS_AUTOPILOT_POLICY_STATUSES,
+  zAdsAutopilotActionView,
+  zAdsAutopilotActionsInput,
+  zAdsAutopilotPolicyPauseInput,
+  zAdsAutopilotPolicyRevokeInput,
+  zAdsAutopilotStateView,
+} from './ads-autopilot.ts';
+import {
   ADS_SANDBOX_CURRENCIES,
   zAdAccountLiveView,
   zAdAccountView,
@@ -1158,6 +1175,8 @@ import {
   zAdsScheduleShortenCall,
 } from './ads-manage.ts';
 import {
+  zAdsCampaignBundleSaveCall,
+  zAdsCampaignBundleSaved,
   zAdsCampaignDraftDiscardCall,
   zAdsCampaignDraftSaveCall,
   zAdsCampaignDraftView,
@@ -1506,6 +1525,7 @@ export const adsContract = {
   // The ad flights (drafts, requests waiting for approval, launches going or running) that overlap a range of days, for the Social calendar (W5, #6491). Read only; members read it as they read the drafts.
   flights: oc.input(zAdsFlightsInput).output(z.array(zAdsFlightView)),
   saveCampaignDraft: oc.input(zAdsCampaignDraftSaveCall).output(zAdsCampaignDraftView),
+  saveCampaignBundle: oc.input(zAdsCampaignBundleSaveCall).output(zAdsCampaignBundleSaved),
   discardCampaignDraft: oc.input(zAdsCampaignDraftDiscardCall).output(z.object({ draftId: zId })),
   // Boost a published Social post (W3, #3834): the options (is it possible, with which accounts), the newest boost of each of some posts, and drafting one from a
   // post. Drafting makes the same draft W1 builds; asking for approval is requestChange (campaign_launch), the same approval and launch as any plan.
@@ -1534,6 +1554,13 @@ export const adsContract = {
   // is rationed by the member's draft budget (RATE_LIMITED over it) and the org's AI budget (the job records AI_BUDGET), and the core works with AI off.
   campaignRequests: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignRequestView)),
   requestCampaignDraft: oc.input(zAdsCampaignRequestCall).output(zAdsCampaignRequestAsked),
+  // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
+  creativeAssets: oc.input(z.strictObject({ includeArchived: z.boolean().optional(), limit: z.number().int().min(1).max(100).optional() })).output(z.array(zAdsCreativeAssetView)),
+  creativeRequests: oc.input(z.strictObject({ limit: z.number().int().min(1).max(50).optional() })).output(z.array(zAdsCreativeRequestView)),
+  creativeMediaLibrary: oc.input(z.strictObject({ limit: z.number().int().min(1).max(100).optional() })).output(z.array(zAdsCreativeMediaItem)),
+  requestCreative: oc.input(zAdsCreativeGenerateRequestCall).output(zAdsCreativeGenerateAsked),
+  saveCreativeAsset: oc.input(zAdsCreativeSaveCall).output(zAdsCreativeAssetView),
+  archiveCreativeAsset: oc.input(zAdsCreativeArchiveCall).output(z.strictObject({ assetId: zId, status: z.literal('archived') })),
   // What an Inbox item of an ads kind changes (owners and admins), for the approval card.
   proposal: oc.input(z.object({ id: zId })).output(zAdsProposalView),
   lowerCap: oc.input(zAdsCapLowerCall).output(z.object({ capId: zId, previous: z.string() })),
@@ -1578,6 +1605,15 @@ export const adsContract = {
   conversionsPartyConsentSet: oc
     .input(zAdsConversionConsentSetInput.extend({ idempotencyKey: zId }))
     .output(zAdsConversionConsentView),
+  // Wave K4 (#13209): Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Uy Autopilot).
+  autopilotState: oc.input(z.strictObject({ adAccountId: zId.optional() }).optional()).output(zAdsAutopilotStateView),
+  autopilotActions: oc.input(zAdsAutopilotActionsInput).output(z.array(zAdsAutopilotActionView)),
+  autopilotPausePolicy: oc
+    .input(zAdsAutopilotPolicyPauseInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ policyId: zId, status: z.enum(ADS_AUTOPILOT_POLICY_STATUSES) })),
+  autopilotRevokePolicy: oc
+    .input(zAdsAutopilotPolicyRevokeInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ policyId: zId, status: z.literal('revoked') })),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.

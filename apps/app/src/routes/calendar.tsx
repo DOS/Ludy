@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unified Calendar Slice 1 (/$slug/calendar, #13243):
+// Full-bleed Teamwork calendar aggregating personal schedule, tasks/todos, meetings, CRM bookings,
+// HR leave/interviews, Finance tax deadlines, and Social scheduled posts.
+// Unpinned by default (UC-2A) with a prominent 1-click "Ghim lên thanh trái" header toggle;
+// works 100% with AI off and contains zero coworker chatbot triggers.
+import { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  DEFAULT_WORKING_HOURS,
+  type CalendarGridItem,
+  type CalendarLayerId,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Button } from '@ludy/ui/components/button';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CalendarEventPopover } from '../components/calendar/calendar-event-popover.tsx';
+import { CalendarGrid } from '../components/calendar/calendar-grid.tsx';
+import {
+  addDaysYmd,
+  indexItemsByDay,
+  localMidnightUtcMs,
+  parseYmd,
+  readCalendarLayerPrefs,
+  shiftAnchorDate,
+  todayLocalYmd,
+  visibleRangeForView,
+  writeCalendarLayerPrefs,
+  type CalendarViewMode,
+} from '../components/calendar/calendar-layout.ts';
+import { CalendarSidebar } from '../components/calendar/calendar-sidebar.tsx';
+import { ScreenTitle } from '../components/ui.tsx';
+import { client, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
+import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
+import { browserTimeZone } from '../lib/my-work.ts';
+import { keepOf } from '../lib/calendar-oauth.ts';
+import { rememberOAuthAttempt } from '../lib/oauth.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
+import { toast } from '../lib/toast.ts';
+
+const CALENDAR_NAV_PATH = '/$slug/calendar' as const;
+
+function formatRangeHeading(
+  view: CalendarViewMode,
+  startYmd: string,
+  endYmd: string,
+  anchorYmd: string,
+  locale: string,
+): string {
+  const anchor = parseYmd(anchorYmd);
+  const start = parseYmd(startYmd);
+  const end = parseYmd(endYmd);
+  if (!anchor || !start || !end) return anchorYmd;
+  try {
+    if (view === 'month') {
+      return new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
+        new Date(Date.UTC(anchor.year, anchor.month - 1, 15)),
+      );
+    }
+    if (view === 'day') {
+      return new Intl.DateTimeFormat(locale, {
+        weekday: 'long',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(new Date(Date.UTC(anchor.year, anchor.month - 1, anchor.day)));
+    }
+    const fmt = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+    const startStr = fmt.format(new Date(Date.UTC(start.year, start.month - 1, start.day)));
+    const endStr = new Intl.DateTimeFormat(locale, {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(end.year, end.month - 1, end.day)));
+    return `${startStr} - ${endStr}`;
+  } catch {
+    return `${startYmd} - ${endYmd}`;
+  }
+}
+
+export function CalendarPage() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const rawSearch = useSearch({ strict: false }) as { view?: CalendarViewMode; date?: string };
+  const navigate = useNavigate();
+  const t = useTranslations('calendarScreen');
+  const locale = useLocale();
+  const timeZone = useMemo(() => browserTimeZone(), []);
+  const [todayYmd, setTodayYmd] = useState(() => todayLocalYmd(timeZone));
+
+  // Keep "today" fresh if the tab stays open past local midnight or returns from sleep.
+  useEffect(() => {
+    const syncToday = () => {
+      const next = todayLocalYmd(timeZone);
+      setTodayYmd((prev) => (prev === next ? prev : next));
+    };
+    const nextMidnightMs = localMidnightUtcMs(addDaysYmd(todayYmd, 1), timeZone);
+    const delayMs = Math.max(1_000, Math.min(nextMidnightMs - Date.now() + 1_000, 86_400_000));
+    const timer = window.setTimeout(syncToday, delayMs);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [timeZone, todayYmd]);
+
+  const view: CalendarViewMode =
+    rawSearch.view === 'day' || rawSearch.view === 'week' || rawSearch.view === 'month'
+      ? rawSearch.view
+      : 'week';
+  const anchorYmd = rawSearch.date && parseYmd(rawSearch.date) ? rawSearch.date : todayYmd;
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [selectedItem, setSelectedItem] = useState<CalendarGridItem | null>(null);
+
+  const meQuery = useQuery(orpc.me.get.queryOptions());
+  const entity = useChosenEntity();
+  const { pinnedPaths, togglePin } = useAppRailPinControl();
+  const isPinned = pinnedPaths.has(CALENDAR_NAV_PATH);
+
+  const userId = meQuery.data?.userId;
+  const activeOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const orgId = activeOrg?.orgId;
+  const role = activeOrg?.role;
+  const canConnectCalendar = role !== 'viewer';
+
+  const prefsScope = useMemo(() => ({ orgId, userId, slug }), [orgId, userId, slug]);
+  const [enabledLayers, setEnabledLayers] = useState<CalendarLayerId[]>(() =>
+    readCalendarLayerPrefs(prefsScope),
+  );
+
+  // Reload per-user/org layer selections whenever org or user identity resolves.
+  useEffect(() => {
+    setEnabledLayers(readCalendarLayerPrefs(prefsScope));
+  }, [prefsScope]);
+
+  const range = useMemo(
+    () => visibleRangeForView(view, anchorYmd, timeZone),
+    [view, anchorYmd, timeZone],
+  );
+
+  const streamLive = useStreamLive();
+  const unifiedQuery = useQuery({
+    ...orpc.calendar.unifiedRange.queryOptions({
+      input: {
+        from: range.fromIso,
+        to: range.toIso,
+        timeZone,
+        layers: enabledLayers.length > 0 ? enabledLayers : ['my_calendar'],
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: enabledLayers.length > 0,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
+  });
+
+  const connectionsQuery = useQuery({
+    ...orpc.calendar.connections.queryOptions(),
+    staleTime: 60_000,
+  });
+  const providersQuery = useQuery({
+    ...orpc.calendar.providers.queryOptions(),
+    staleTime: 300_000,
+  });
+
+  const connectGoogleMutation = useMutation({
+    mutationFn: () => {
+      // Preserve existing Google capabilities (e.g. writeBack) when reconnecting an expired connection, while always requesting readEvents.
+      const keep = keepOf(connectionsQuery.data ?? [], 'google');
+      return client.calendar.connectStart({ provider: 'google_calendar', ...keep, readEvents: true });
+    },
+    onSuccess: (attempt) => {
+      const currentSlug = getCurrentOrg() ?? slug;
+      if (currentSlug) rememberOAuthAttempt(attempt.state, currentSlug, { origin: 'unified_calendar' });
+      window.location.assign(attempt.authorizeUrl);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
+  const setRouteSearch = (next: { view?: CalendarViewMode; date?: string }) => {
+    void navigate({
+      to: '/$slug/calendar',
+      params: { slug },
+      search: {
+        view: next.view ?? view,
+        date: next.date ?? anchorYmd,
+      },
+      replace: true,
+    });
+  };
+
+  const handleToggleLayer = (layerId: CalendarLayerId, checked: boolean) => {
+    setEnabledLayers((prev) => {
+      const next = checked
+        ? prev.includes(layerId)
+          ? prev
+          : [...prev, layerId]
+        : prev.filter((id) => id !== layerId);
+      writeCalendarLayerPrefs(prefsScope, next);
+      return next;
+    });
+  };
+
+  const handleTogglePin = () => {
+    if (!togglePin) return;
+    const willPin = !isPinned;
+    togglePin(CALENDAR_NAV_PATH);
+    toast(willPin ? t('pinnedToast') : t('unpinnedToast'));
+  };
+
+  const items = enabledLayers.length > 0 ? (unifiedQuery.data?.items ?? []) : [];
+  const holidays = unifiedQuery.data?.holidays ?? [];
+  const layerMeta = unifiedQuery.data?.layerMeta ?? {};
+  const workingHours = unifiedQuery.data?.workingHours ?? DEFAULT_WORKING_HOURS;
+
+  const eventDays = useMemo(() => {
+    const byDay = indexItemsByDay(range.days, items, timeZone);
+    const set = new Set<string>();
+    for (const [day, list] of byDay) {
+      if (list.length > 0) set.add(day);
+    }
+    return set;
+  }, [range.days, items, timeZone]);
+
+  const headingLabel = useMemo(
+    () => formatRangeHeading(view, range.startYmd, range.endYmd, anchorYmd, locale),
+    [view, range.startYmd, range.endYmd, anchorYmd, locale],
+  );
+
+  const sidebarNode = (
+    <CalendarSidebar
+      slug={slug}
+      anchorYmd={anchorYmd}
+      todayYmd={todayYmd}
+      eventDays={eventDays}
+      enabledLayers={enabledLayers}
+      layerMeta={layerMeta}
+      providers={providersQuery.data ?? []}
+      connections={connectionsQuery.data ?? []}
+      connectionsReady={connectionsQuery.isSuccess}
+      connectingGoogle={connectGoogleMutation.isPending}
+      canConnectCalendar={canConnectCalendar}
+      onSelectDate={(ymd) => {
+        setRouteSearch({ date: ymd });
+        setMobileFiltersOpen(false);
+      }}
+      onToggleLayer={handleToggleLayer}
+      onConnectGoogle={() => connectGoogleMutation.mutate()}
+    />
+  );
+
+  return (
+    <div
+      className="flex min-h-[calc(100dvh-3.75rem)] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-3rem)]"
+      data-testid="calendar-page"
+    >
+      <ScreenTitle name={t('title')} />
+
+      {/* Screen-reader polite announcement on range/view/data changes */}
+      <div role="status" aria-live="polite" className="sr-only" data-testid="calendar-live-announcer">
+        {t('rangeAnnounce', { label: headingLabel, count: String(items.length) })}
+      </div>
+
+      {/* Header bar */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2 md:px-4">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="hidden md:inline-flex"
+            aria-label={t('toggleSidebar')}
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen((open) => !open)}
+            data-testid="calendar-sidebar-toggle"
+          >
+            <NavIcon name={sidebarOpen ? 'sidebarCollapse' : 'sidebarExpand'} />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 md:hidden"
+            onClick={() => setMobileFiltersOpen(true)}
+            data-testid="calendar-mobile-filters-trigger"
+          >
+            <ProjectIcon name="filters" className="size-4" />
+            <span>{t('filtersButton')}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={() => setRouteSearch({ date: todayYmd })}
+            data-testid="calendar-today-btn"
+          >
+            {t('today')}
+          </Button>
+
+          <div className="flex items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="max-md:min-h-11 max-md:min-w-11"
+              aria-label={t('prevRange')}
+              onClick={() => setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, -1) })}
+              data-testid="calendar-prev-btn"
+            >
+              <ProjectIcon name="chevronLeft" className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="max-md:min-h-11 max-md:min-w-11"
+              aria-label={t('nextRange')}
+              onClick={() => setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, 1) })}
+              data-testid="calendar-next-btn"
+            >
+              <ProjectIcon name="chevronRight" className="size-4" />
+            </Button>
+          </div>
+
+          <h1
+            className="truncate text-sm font-semibold capitalize text-foreground sm:text-base"
+            data-testid="calendar-range-heading"
+          >
+            {headingLabel}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<CalendarViewMode>
+            value={view}
+            onValueChange={(nextView) => setRouteSearch({ view: nextView })}
+            size="sm"
+            aria-label={t('title')}
+            data-testid="calendar-view-switcher"
+          >
+            <SegmentedControlItem value="day" className="max-md:min-h-11" data-testid="calendar-view-day">
+              {t('views.day')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="week" className="max-md:min-h-11" data-testid="calendar-view-week">
+              {t('views.week')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="month" className="max-md:min-h-11" data-testid="calendar-view-month">
+              {t('views.month')}
+            </SegmentedControlItem>
+          </SegmentedControl>
+
+          {togglePin && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant={isPinned ? 'secondary' : 'outline'}
+                    size="sm"
+                    aria-label={isPinned ? t('unpinFromRail') : t('pinToRail')}
+                    aria-pressed={isPinned}
+                    onClick={handleTogglePin}
+                    data-testid="calendar-pin-toggle"
+                    className="max-md:min-h-11"
+                  />
+                }
+              >
+                <ProjectIcon name={isPinned ? 'pinOff' : 'pin'} className="size-3.5" />
+                <span className="hidden sm:inline">
+                  {isPinned ? t('unpinFromRail') : t('pinToRail')}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{t('pinHint')}</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      </header>
+
+      {/* Optional truncation warning */}
+      {unifiedQuery.data?.truncated && (
+        <div className="shrink-0 border-b border-border px-3 py-2 md:px-4">
+          <Alert>
+            <AlertDescription className="text-xs">{t('truncatedBanner')}</AlertDescription>
+          </Alert>
+        </div>
+      )}
+
+      {/* Main split workspace: collapsible 240px desktop sidebar + responsive calendar grid */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {sidebarOpen && (
+          <aside
+            data-testid="calendar-desktop-sidebar"
+            className="hidden w-60 shrink-0 overflow-y-auto border-r border-border bg-background md:block"
+          >
+            {sidebarNode}
+          </aside>
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {enabledLayers.length > 0 && unifiedQuery.isError ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <p className="text-sm text-destructive">{t('loadError')}</p>
+              <p className="text-xs text-muted-foreground">{errorMessage(unifiedQuery.error)}</p>
+              <Button variant="outline" size="sm" onClick={() => void unifiedQuery.refetch()}>
+                {t('retry')}
+              </Button>
+            </div>
+          ) : enabledLayers.length > 0 && unifiedQuery.isPending && !unifiedQuery.data ? (
+            <div className="space-y-3 p-4" data-testid="calendar-loading-skeleton">
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-64 w-full" />
+              <Skeleton className="h-48 w-full" />
+            </div>
+          ) : (
+            <CalendarGrid
+              view={view}
+              anchorYmd={anchorYmd}
+              todayYmd={todayYmd}
+              days={range.days}
+              timeZone={timeZone}
+              workingHours={workingHours}
+              holidays={holidays}
+              items={items}
+              onSelectItem={setSelectedItem}
+              onSelectDay={(ymd) => {
+                setRouteSearch({
+                  date: ymd,
+                  ...(view === 'month' ? { view: 'day' } : {}),
+                });
+              }}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Mobile Filter & Mini-Calendar Sheet (wide enough for 7 x 44px mini-month touch targets on 375px) */}
+      <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
+        <SheetContent side="left" closeLabel={t('filtersSheetClose')} className="w-[min(96vw,348px)] max-w-none">
+          <SheetHeader>
+            <SheetTitle>{t('filtersSheetTitle')}</SheetTitle>
+          </SheetHeader>
+          <SheetBody className="overflow-y-auto p-0">{sidebarNode}</SheetBody>
+        </SheetContent>
+      </Sheet>
+
+      {/* Event detail dialog */}
+      <CalendarEventPopover
+        slug={slug}
+        item={selectedItem}
+        timeZone={timeZone}
+        onClose={() => setSelectedItem(null)}
+      />
+    </div>
+  );
+}

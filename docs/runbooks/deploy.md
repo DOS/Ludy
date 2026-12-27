@@ -138,6 +138,20 @@ Opt-in. The deploy workflow can also update the meetings AI settings (`MEETINGS_
 
 If `DEPLOY_MEETINGS_AI_ENVIRONMENT` does not equal the target environment, any `DEPLOY_MEETINGS_*` / `DEPLOY_TRANSCRIBE_*` / `DEPLOY_AI_PRICE_AUDIO_PER_MIN` values are ignored with a notice and the host env file is left alone. When opted in, the workflow writes a mode-600 file, validates it with `bash tools/deploy/deploy.sh check-meetings-ai <file>` before touching the host, uploads it in the private incoming directory, and passes `--meetings-ai-settings` to `deploy.sh deploy` (which re-validates, deletes the incoming file immediately, composes into the same single pre-deploy dated backup as `--auth-settings` and `--modules`, and restores on failure or rollback).
 
+## Legal URL settings in the deploy (#13185)
+
+Opt-in. The deploy workflow can also update `TERMS_URL` and `PRIVACY_URL` in the host's env file so `/api/config` returns `termsUrl` and `privacyUrl` and `<LegalConsent />` renders Terms of Service and Privacy Notice links on the sign-up and invite-acceptance screens. Without the opt-in those lines are never edited, and self-hosted `docker compose up` keeps both empty (`null` in `/api/config`).
+
+**Define all of these in the environment itself (`pilot` or `beta`), never at repository or organization level**, so one environment's URLs cannot reach another environment:
+
+| Name | Kind | Value |
+|---|---|---|
+| `DEPLOY_LEGAL_ENVIRONMENT` | variable | the opt-in: must equal the target environment (`pilot` or `beta`) |
+| `DEPLOY_TERMS_URL` | variable | optional public `https://` Terms of Service URL (for example `https://example.com/terms`); at least one of `DEPLOY_TERMS_URL` or `DEPLOY_PRIVACY_URL` must be set when opted in |
+| `DEPLOY_PRIVACY_URL` | variable | optional public `https://` Privacy Notice URL (for example `https://example.com/privacy`); removing one while opted in clears that stale key from the host env file |
+
+If `DEPLOY_LEGAL_ENVIRONMENT` does not equal the target environment, `DEPLOY_TERMS_URL` and `DEPLOY_PRIVACY_URL` are ignored with a notice and the host env file is left alone. When opted in, the workflow writes a mode-600 file, validates it with `bash tools/deploy/deploy.sh check-legal-settings <file>` before touching the host (requiring valid public non-localhost `https://` URLs with plain paths and no user, query, fragment, or `..`), uploads it in the private incoming directory, passes `--legal-settings` to `deploy.sh deploy`, and verifies `/api/config` reports the configured `termsUrl` and `privacyUrl` in both the loopback and public smoke checks (`SMOKE_EXPECT_TERMS_URL`, `SMOKE_EXPECT_PRIVACY_URL`). A mismatch triggers automatic rollback and restores the pre-deploy dated backup.
+
 ## What the smoke test checks
 
 `deploy.sh smoke <base url> [build id]` (it needs only bash and curl, so you can run it from any machine):
@@ -147,7 +161,7 @@ If `DEPLOY_MEETINGS_AI_ENVIRONMENT` does not equal the target environment, any `
 | `/healthz` answers `{"ok":true}` | the process serves |
 | `/readyz` answers `{"ready":true}` | the schema is complete and Supabase Auth's grants are in place |
 | with a build id: `/version` answers that `build` and `"migrationsMissing":[]` | the new image answers, not an old container that is still running, and its migrations are all in the ledger |
-| `/api/config` answers with `authUrl` (and `modules` when `SMOKE_EXPECT_MODULES` is set) | the API and its configuration load, and the running containers match the configured modules |
+| `/api/config` answers with `authUrl` (and `modules` when `SMOKE_EXPECT_MODULES` is set, and `termsUrl` / `privacyUrl` when `SMOKE_EXPECT_TERMS_URL` / `SMOKE_EXPECT_PRIVACY_URL` are set) | the API and its configuration load, and the running containers match the configured modules and legal URLs |
 | `/auth/v1/health` answers | Supabase Auth is reachable through the kernel's proxy, the path every sign-in takes |
 | `/login` serves the app shell and its first script bundle loads | the sign-in page loads in a browser |
 
@@ -257,6 +271,7 @@ Create the environment (`pilot`, later `beta`) under Settings, Environments. A r
 | `DEPLOY_IDP_ENVIRONMENT`, `DEPLOY_IDP_AUTH_*` (the OAuth App ones included) and `DEPLOY_IDP_PUBLIC_AUTH_*` (variables), `DEPLOY_IDP_AUTH_ALLOWED_EMAILS` (secret) | variable and one secret | no | the pilot's remote identity provider (section "Identity provider settings in the deploy"); in the environment only, never at repository or organization level |
 | `DEPLOY_MODULES_ENVIRONMENT`, `DEPLOY_LUDY_MODULES` | variable | no | opt-in module list `LUDY_MODULES` for the host env file (section "Module settings in the deploy"); in the environment only, never at repository or organization level |
 | `DEPLOY_MEETINGS_AI_ENVIRONMENT`, `DEPLOY_MEETINGS_SUMMARY`, `DEPLOY_MEETINGS_TRANSCRIBE`, `DEPLOY_TRANSCRIBE_BASE_URL`, `DEPLOY_TRANSCRIBE_MODEL`, `DEPLOY_TRANSCRIBE_API_MODE`, `DEPLOY_AI_PRICE_AUDIO_PER_MIN`, `DEPLOY_TRANSCRIBE_API_KEY` | variables and optional secret | no | opt-in meetings AI settings for the host env file (section "Meetings AI settings in the deploy"); in the environment only, never at repository or organization level |
+| `DEPLOY_LEGAL_ENVIRONMENT`, `DEPLOY_TERMS_URL`, `DEPLOY_PRIVACY_URL` | variable | no | opt-in `TERMS_URL` and `PRIVACY_URL` for the host env file and `/api/config` smoke check (section "Legal URL settings in the deploy"); in the environment only, never at repository or organization level |
 | `SMOKE_EMAIL`, `SMOKE_PASSWORD` | secret | no | the smoke account (section "Smoke account"); without them the public smoke test does not sign in |
 | `SMOKE_ORG` | variable | with the two above | the smoke org's slug |
 

@@ -146,6 +146,9 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/media-seal.ts',
       'apps/extract/src/sandbox.ts',
       'apps/extract/src/seal.ts',
+      'apps/extract/src/image-vision.ts',
+      'packages/agent/src/external-agent-http.ts',
+      'packages/agent/src/external-agent-port.ts',
       'apps/media/src/ffmpeg.ts',
       'apps/extension/src/manifest-policy.ts',
       'apps/extension/src/auth.ts',
@@ -252,6 +255,13 @@ describe('protected-path detection (G6)', () => {
     ]);
     expect(classify(['apps/app/src/lib/extension-connect.ts'])).toEqual([
       { path: 'apps/app/src/lib/extension-connect.ts', reason: 'extension and desktop connect redirect allow-list' },
+    ]);
+    expect(classify(['apps/extract/src/image-vision.ts'])).toEqual([
+      { path: 'apps/extract/src/image-vision.ts', reason: 'vision image metadata stripping and bounds' },
+    ]);
+    expect(classify(['packages/agent/src/external-agent-http.ts', 'packages/agent/src/external-agent-port.ts'])).toEqual([
+      { path: 'packages/agent/src/external-agent-http.ts', reason: 'external agent gateway client, auth, and vision trust boundary' },
+      { path: 'packages/agent/src/external-agent-port.ts', reason: 'external agent gateway client, auth, and vision trust boundary' },
     ]);
   });
 
