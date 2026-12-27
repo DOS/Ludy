@@ -37,7 +37,7 @@ import {
   type HrSkillsMatrixEmployeeRow,
   type HrSkillsMatrixResult,
 } from '@ludy/kernel-contract';
-import { Decimal, diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
+import { Decimal, diffCalendarDays, parseIsoCalendarDate, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   MANAGERS,
@@ -1219,7 +1219,7 @@ export const certificateSkillsMatrix = defineQuery({
     >();
 
     const bestCells = new Map<string, Map<string, HrSkillsMatrixCell>>();
-    const trainingHoursByEmp = new Map<string, Decimal>();
+    const trainingHoursByEmp = new Map<string, DecimalValue>();
     let totalTrainingHoursDec = new Decimal(0);
     let missingEvidenceCount = 0;
     let expiredMandatoryCount = 0;

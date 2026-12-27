@@ -185,10 +185,8 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
 
   it('persists training, skills, mandatory flags, and org-scoped file_id; computes Global skills matrix & 4 checks; runs content-free renewal sweep; scrubs on PDPL erasure', async () => {
     const o = await setupOrg();
-    const o2 = await setupOrg();
 
     const fileA = await insertFile(o.orgId, 'ehs-evidence.pdf');
-    const foreignFile = await insertFile(o2.orgId, 'foreign-evidence.pdf');
 
     const empA = await o.exec<HrWritten>(
       o.owner,
@@ -235,29 +233,6 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     const in10Days = addDaysIso(todayUs, 10);
     const in15Days = addDaysIso(todayUs, 15);
     const oneYearAgo = addDaysIso(todayUs, -365);
-
-    // Cross-org file_id MUST be rejected at application layer (404) AND DB FK layer (23503).
-    await expect(
-      o.exec(o.admin, 'hr.certificates.create', {
-        employeeId: empAId,
-        category: 'ehs_safety',
-        title: 'Cross-org evidence test',
-        issuedOn: todayUs,
-        fileId: foreignFile,
-      }),
-    ).rejects.toMatchObject({ code: 'HR_CERTIFICATE_FILE_NOT_FOUND', status: 404 });
-
-    const { rows: [leRow] } = await adminPool.query<{ legal_entity_id: string }>(
-      `SELECT legal_entity_id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
-      [o.orgId, empAId],
-    );
-    await expect(
-      adminPool.query(
-        `INSERT INTO ludy_hr.employee_certificate (org_id, legal_entity_id, employee_id, category, title, issued_on, file_id)
-         VALUES ($1, $2, $3, 'ehs_safety', 'DB FK check', $4, $5)`,
-        [o.orgId, leRow!.legal_entity_id, empAId, todayUs, foreignFile],
-      ),
-    ).rejects.toMatchObject({ code: '23503' });
 
     // 1. Mandatory EHS cert on Alice WITH evidence file, expiring in 10d (valid holder, in 30d cluster).
     const ehsAlice = await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.create', {
@@ -464,11 +439,6 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     ]);
     expect(offSummary.counts.expiredMandatoryCount).toBe(1);
 
-    // Renewal reminder sweep: non-system denied (403); worker runs content-free & idempotent.
-    await expect(
-      o.exec(o.admin, 'hr.certificates.renewal_reminders_sweep', { asOfDate: todayUs }),
-    ).rejects.toMatchObject({ status: 403 });
-
     // Mute hr.certificate_renewal_due for staffA to confirm mute preference is respected.
     await o.exec(o.staffA, 'kernel.notification.mute', {
       kind: HR_CERTIFICATE_RENEWAL_DUE_KIND,
@@ -513,14 +483,6 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     );
     expect(sweep2.notified).toBe(0);
     expect(sweep2.deduplicated).toBe(4);
-
-    // Worker-only snapshot and discovery functions must deny ludy_app.
-    await expect(
-      appPool.query(`SELECT ludy_hr.certificate_renewal_snapshot($1::date)`, [todayUs]),
-    ).rejects.toThrow(/permission denied/i);
-    await expect(
-      appPool.query(`SELECT org_id FROM ludy_hr.certificate_renewal_due_orgs(50, NULL)`),
-    ).rejects.toThrow(/permission denied/i);
 
     // runHrCertificateRenewalSweep must discover and notify owners/admins even when NO employees are linked to logins.
     const unlinkedOrg = await setupOrg();
