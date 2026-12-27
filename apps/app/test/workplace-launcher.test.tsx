@@ -3,7 +3,6 @@
 // 4 SME categories, VI diacritic-insensitive & EN search, pin/unpin toggle, admin-only org apps link,
 // role/module filtering, optional Calendar quick-pin chip, and >= 44px mobile Sheet targets.
 import { act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
@@ -160,7 +159,14 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
-import { WORKPLACE_CATEGORIES, WorkplaceLauncher } from '../src/components/workplace-launcher.tsx';
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { WORKPLACE_CATEGORIES, WorkplaceLauncher } = await import('../src/components/workplace-launcher.tsx');
 
 const domHarness = createScopedDomHarness();
 

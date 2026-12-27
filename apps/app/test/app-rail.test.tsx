@@ -1169,7 +1169,8 @@ describe('AppRail', () => {
     expect(transientLink.getAttribute('aria-current')).toBe('page');
     expect(body.querySelectorAll('[aria-current="page"]').length).toBe(1);
 
-    // Move teamwork up while finance is hidden -> saved order keeps finance at slot 1: ['teamwork', 'finance', 'crm'].
+    // Move teamwork up while finance is hidden -> merged order matches default ['teamwork', 'finance', 'crm'],
+    // cleaning up the redundant custom-order storage key while keeping finance at slot 1 on re-pin.
     await act(async () => {
       body
         .querySelector('[data-testid="rail-app-link-teamwork"]')!
@@ -1177,7 +1178,7 @@ describe('AppRail', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['teamwork', 'finance', 'crm']));
+    expect(store.has('ludy-app-rail-order:acme')).toBe(false);
 
     // Right-click the transient active slot -> "Ghim lên thanh trái" re-pins Finance in its preserved relative slot (index 1).
     await act(async () => {
