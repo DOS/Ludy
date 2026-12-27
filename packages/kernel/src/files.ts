@@ -132,11 +132,16 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'original_deleted_at', 'upload_entity_id', 'promoted_at'])
+      .select(['id', 'source', 'original_deleted_at', 'erased_at', 'upload_entity_id', 'promoted_at'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
       .executeTakeFirstOrThrow();
+    // Permanently tombstoned hr_evidence files (#13285) cannot be re-ingested as usable duplicates (409 without
+    // disclosing PDPL erasure details).
+    if (existing.source === 'hr_evidence' && existing.erased_at !== null) {
+      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
+    }
     // The original of a marketplace report deleted after 90 days (#2516, ADR-0045 point 8): the same bytes arriving again were stored under the same content-addressed key, so the original
     // is back. The marker is cleared so the file reads and downloads again, and the nightly run deletes this copy again; left set, the copy would be kept for ever.
     if (existing.original_deleted_at) await sql`SELECT ludy_kernel.file_original_restore(${existing.id}::uuid)`.execute(ctx.trx);

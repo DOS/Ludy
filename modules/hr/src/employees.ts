@@ -1674,7 +1674,7 @@ export const employeeErase = defineCommand({
           .map((r) => r.file_id)
           .filter((id): id is string => typeof id === 'string' && id.length > 0),
       ),
-    ];
+    ].sort();
     const erasedCertificates = await ctx.trx
       .updateTable('ludy_hr.employee_certificate')
       .set({
@@ -1728,6 +1728,18 @@ export const employeeErase = defineCommand({
       .returning('id')
       .execute();
     if (candidateEvidenceFileIds.length > 0) {
+      // Lock candidate hr_evidence file rows in deterministic ID order (FOR UPDATE) to serialize against
+      // concurrent employee.erase (shared file) and zz_hr_*_file_entity_guard (FOR SHARE on attach).
+      await sql`
+        SELECT f.id
+          FROM ludy_kernel.file f
+         WHERE f.org_id = ${ctx.orgId}::uuid
+           AND f.id = ANY (${candidateEvidenceFileIds}::uuid[])
+           AND f.source = 'hr_evidence'
+           AND f.erased_at IS NULL
+         ORDER BY f.id ASC
+         FOR UPDATE
+      `.execute(ctx.trx);
       await sql`SELECT pg_catalog.set_config('ludy.hr_evidence_erase', '1', true)`.execute(ctx.trx);
       await sql`
         UPDATE ludy_kernel.file f

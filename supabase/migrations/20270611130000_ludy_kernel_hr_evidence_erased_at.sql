@@ -34,7 +34,9 @@ BEGIN
       RAISE EXCEPTION 'FILE_ERASED_IMMUTABLE' USING ERRCODE = '42501',
         DETAIL = 'only hr_evidence files support PDPL erasure tombstones';
     END IF;
-    IF v_actor IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    IF v_actor IS DISTINCT FROM 'user'
+       OR v_user IS NULL
+       OR ludy_kernel.ctx_org_id() IS DISTINCT FROM OLD.org_id THEN
       RAISE EXCEPTION 'FILE_ERASED_IMMUTABLE' USING ERRCODE = '42501',
         DETAIL = 'only an authenticated org owner may tombstone erased hr_evidence files';
     END IF;

@@ -19,7 +19,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, readAccessibleOrgFile, upsertIdentity } from '@ludy/kernel';
+import { createOrg, EXPORT_TABLES, kernelCommands, kernelQueries, readAccessibleOrgFile, upsertIdentity } from '@ludy/kernel';
 import {
   localDateInTimeZone,
   type HrCertificateWriteResult,
@@ -442,6 +442,26 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         [o.orgId, hrStored.fileId],
       ),
     ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
+    // Re-uploading erased hr_evidence bytes refuses with 409 instead of returning a dead duplicate fileId.
+    await expect(ingest(o.orgId, o.owner, hrBytes, 'hr_evidence')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+    // Org export leaves out PDPL-erased hr_evidence rows permanently (no filename/sha256/key leak).
+    const { rows: exportedFileRows } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ${EXPORT_TABLES['kernel.file'].from} f WHERE f.org_id = $1 AND f.id = $2`,
+      [o.orgId, hrStored.fileId],
+    );
+    expect(exportedFileRows).toEqual([]);
+    // Linked member calling hr.self.employee_document.submit with an erased hr_evidence fileId gets uniform 404 (no oracle).
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empBId, userId: o.staffB }, asMfa(o.owner));
+    await expect(
+      o.exec(o.staffB, 'hr.self.employee_document.submit', {
+        documentKind: 'other',
+        title: 'Probe erased hr_evidence',
+        fileId: hrStored.fileId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_DOCUMENT_FILE_NOT_FOUND', status: 404 });
   });
 
   it('supports entity-scoped HR admin unattached preview/attach, blocks cross-entity leakage and agent reads, and guards tombstones (#13285)', async () => {
@@ -486,11 +506,13 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     const today = localDateInTimeZone(new Date(), 'UTC');
     const shaOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+    // Note: enter_context currently assigns le_scope = ['*'] to owner/admin roles, so narrowed-scope admin
+    // behavior is exercised directly through ctx_write + SET LOCAL ROLE ludy_tenant as defense-in-depth.
     const asScopedRead = (userId: string, role: string, leScope: string[], fileId: string) =>
       adminDb.transaction().execute(async (trx) => {
         await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
           'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${userId}::uuid,
-          'role', ${role}, 'le_scope', ${JSON.stringify(leScope)}::jsonb, 'flags', '[]'::jsonb
+          'role', ${role}::text, 'le_scope', ${JSON.stringify(leScope)}::jsonb, 'flags', '[]'::jsonb
         ))`.execute(trx);
         await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
         return readAccessibleOrgFile({ trx, orgId: o.orgId }, fileId);
@@ -585,8 +607,23 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         [o.orgId, defaultLe!.id, empDefaultId, branchBFile.fileId],
       ),
     ).rejects.toThrow(/HR_CERTIFICATE_FILE_ENTITY_MISMATCH/);
+    // Self-submit on employee_document with a cross-entity hr_evidence fileId returns uniform 404 (no oracle).
+    const probeMember = await extraPerson('probe', 'Probe Member');
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [o.orgId, probeMember],
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empDefaultId, userId: probeMember }, asMfa(o.owner));
+    await expect(
+      o.exec(probeMember, 'hr.self.employee_document.submit', {
+        documentKind: 'other',
+        title: 'Cross-entity probe',
+        fileId: branchBFile.fileId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_DOCUMENT_FILE_NOT_FOUND', status: 404 });
 
-    // 3. Attaching to an employee in branchB succeeds; adminB reads, adminC & agent & narrowed adminB get 404.
+    // 3. Attaching to an employee in branchB inside a genuinely narrowed le_scope=[branchB] context succeeds
+    //    for uploader adminB and is refused with 404 for same-entity non-uploader adminB2 before attachment.
     const empBranchB = await o.exec<HrWritten>(
       o.owner,
       'hr.payroll.employee.add',
@@ -605,16 +642,30 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     );
     const empBranchBId = empBranchB.employeeId as string;
     await expect(
-      o.exec<HrCertificateWriteResult>(adminB, 'hr.certificates.create', {
-        employeeId: empBranchBId,
-        category: 'ehs_safety',
-        recordKind: 'certificate',
-        isMandatory: true,
-        fileId: branchBFile.fileId,
-        title: 'Branch B Valid Evidence',
-        issuedOn: today,
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${adminB2}::uuid,
+          'role', 'admin', 'le_scope', ${JSON.stringify([branchB!.id])}::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, branchBFile.fileId);
       }),
-    ).resolves.toMatchObject({ certificateId: expect.any(String) });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${adminB}::uuid,
+          'role', 'admin', 'le_scope', ${JSON.stringify([branchB!.id])}::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        const accessible = await readAccessibleOrgFile({ trx, orgId: o.orgId }, branchBFile.fileId);
+        await sql`
+          INSERT INTO ludy_hr.employee_certificate (org_id, legal_entity_id, employee_id, category, title, issued_on, file_id, created_by)
+          VALUES (${o.orgId}::uuid, ${branchB!.id}::uuid, ${empBranchBId}::uuid, 'ehs_safety', 'Branch B Valid Evidence', ${today}::date, ${accessible.id}::uuid, ${adminB}::uuid)
+        `.execute(trx);
+        return accessible.id;
+      }),
+    ).resolves.toBe(branchBFile.fileId);
 
     await expect(asScopedRead(adminB, 'admin', [branchB!.id], branchBFile.fileId)).resolves.toMatchObject({
       id: branchBFile.fileId,
