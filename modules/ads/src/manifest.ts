@@ -32,11 +32,11 @@ export const adsManifest = defineModule({
       // Uy Autopilot autonomous non-increasing action and escalation log (Wave K4, #13209): ids, decimal spend delta, closed reason code, aggregate metrics snapshot, and optional Uy note (no customer PII).
       ad_autopilot_action: columns([
         'org_id', 'id', 'policy_id', 'ad_account_id', 'legal_entity_id', 'idempotency_key', 'action_kind', 'target_object_ids', 'spend_delta', 'reason_code', 'metrics_snapshot',
-        'manage_change_ids', 'proposal_id', 'ai_note', 'state', 'created_at', 'updated_at',
+        'manage_change_ids', 'proposal_id', 'policy_hash', 'policy_proposal_id', 'ai_note', 'state', 'created_at', 'updated_at',
       ]),
       // Uy Autopilot standing guardrail policy per ad account (Wave K4, #13209): R3-approved caps, CPA/ROAS stop-loss thresholds, rebalance shift ceiling, and canonical policy hash.
       ad_autopilot_policy: columns([
-        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'weekly_cap', 'monthly_cap', 'currency', 'target_cpa', 'target_roas', 'max_zero_result_spend',
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'weekly_cap', 'monthly_cap', 'currency', 'result_kind', 'target_cpa', 'target_roas', 'max_zero_result_spend',
         'auto_pause_enabled', 'auto_rebalance_enabled', 'max_shift_pct', 'status', 'paused_reason', 'policy_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at',
         'created_at', 'updated_at',
       ]),
@@ -144,9 +144,9 @@ export const adsManifest = defineModule({
     { type: 'ads.ad_account', table: 'ad_account', legalEntityScoped: true, audit: 'command' },
     // The automatic Boost rule, which its run names as its audit target (W6).
     { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
-    // Uy Autopilot policy and action rows (Wave K4, #13209).
-    { type: 'ads.ad_autopilot_policy', table: 'ad_autopilot_policy', legalEntityScoped: true, audit: 'command' },
+    // Uy Autopilot action and policy rows (Wave K4, #13209).
     { type: 'ads.ad_autopilot_action', table: 'ad_autopilot_action', legalEntityScoped: true, audit: 'command' },
+    { type: 'ads.ad_autopilot_policy', table: 'ad_autopilot_policy', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
     // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },

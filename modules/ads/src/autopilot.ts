@@ -522,26 +522,8 @@ export const adsAutopilotRun = defineCommand({
     const expiredRows = await expireQ.returning('id').execute();
     policiesExpired = expiredRows.length;
 
-    // Step 2: Reconcile open actions (including Phase 2 lower-first winner raise).
-    let openQ = ctx.trx
-      .selectFrom('ludy_ads.ad_autopilot_action')
-      .select([
-        'id',
-        'policy_id',
-        'ad_account_id',
-        'legal_entity_id',
-        'action_kind',
-        'policy_hash',
-        'policy_proposal_id',
-        'state',
-        'manage_change_ids',
-        'metrics_snapshot',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('state', 'in', ['queued', 'pending_lower', 'pending_raise']);
-    if (filterAccountId) openQ = openQ.where('ad_account_id', '=', filterAccountId);
-    const openActions = await openQ.orderBy('created_at', 'asc').orderBy('id', 'asc').limit(100).forUpdate().execute();
-
+    // Step 2: Reconcile all open actions (including Phase 2 lower-first winner raise) via keyset pagination so
+    // stuck `unclear` rows can never starve newer open actions.
     // Track launches participating in any still-open auto_rebalance so Step 3 never stacks a second decision on them.
     const openRebalanceLaunchIds = new Set<string>();
     const markOpenRebalanceLaunches = (snapshot: Record<string, unknown>) => {
@@ -549,7 +531,34 @@ export const adsAutopilotRun = defineCommand({
       if (typeof snapshot.winnerLaunchId === 'string') openRebalanceLaunchIds.add(snapshot.winnerLaunchId.toLowerCase());
     };
 
-    for (const action of openActions) {
+    const RECONCILE_PAGE_SIZE = 100;
+    let lastOpenActionId: string | null = null;
+    let hasMoreOpenActions = true;
+    while (hasMoreOpenActions) {
+      let openQ = ctx.trx
+        .selectFrom('ludy_ads.ad_autopilot_action')
+        .select([
+          'id',
+          'policy_id',
+          'ad_account_id',
+          'legal_entity_id',
+          'action_kind',
+          'policy_hash',
+          'policy_proposal_id',
+          'state',
+          'manage_change_ids',
+          'metrics_snapshot',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('state', 'in', ['queued', 'pending_lower', 'pending_raise']);
+      if (filterAccountId) openQ = openQ.where('ad_account_id', '=', filterAccountId);
+      if (lastOpenActionId) openQ = openQ.where('id', '>', lastOpenActionId);
+      const openActions = await openQ.orderBy('id', 'asc').limit(RECONCILE_PAGE_SIZE).forUpdate().execute();
+      if (openActions.length === 0) break;
+      lastOpenActionId = openActions[openActions.length - 1]!.id;
+      hasMoreOpenActions = openActions.length === RECONCILE_PAGE_SIZE;
+
+      for (const action of openActions) {
       const changeIds = action.manage_change_ids ?? [];
       if (action.state === 'queued') {
         const changeId = changeIds[0];
@@ -859,6 +868,7 @@ export const adsAutopilotRun = defineCommand({
             .execute();
           actionsReconciled++;
         }
+      }
       }
     }
 

@@ -10,7 +10,7 @@
 //     <= confirmedLowered only after loser is `applied`; if loser fails, winner raise is NEVER queued.
 //   - Emergency kill switch `ads.pause_all` immediately pauses active policies (`paused_reason = 'kill_switch'`).
 //   - Cross-tenant RLS isolates policies and actions across organizations.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -23,10 +23,11 @@ import type {
   AdsAutopilotStateView,
   EngageWakeAdsAutopilot,
 } from '@ludy/kernel-contract';
-import { mintContextToken, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, mintContextToken, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, autopilotPolicyHash, todayIn } from '@ludy/mod-ads';
 import { runAdsAutopilotForOrg } from '../src/ads-autopilot.ts';
 import { adsAutopilotItems } from '../src/mcp-wake-engage.ts';
+import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -307,12 +308,20 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await root.end();
   });
 
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+
   async function createMcpWakeActor(o: Org): Promise<UserActor> {
     const grantId = randomUUID();
     await rows(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-       VALUES ($1, $2, $3, $5, 'Uy', 'client.example.com', $6::text[], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
+       VALUES ($1, $2, $3, $5, 'Uy', 'client.example.com', $6::text[], $4, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
       [o.orgId, grantId, o.owner, `oauth-${grantId}`, `client-${grantId}`, ADS_WAKE_SCOPES],
+    );
+    const made = makeWakeSecret(vault, o.orgId, grantId);
+    await rt.execute(
+      'kernel.mcp.wake.set',
+      { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true },
+      { actor: asUser(o.owner), orgId: o.orgId },
     );
     return {
       type: 'user',
@@ -874,18 +883,26 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
 
   it('surfaces lost standing on approver demotion or result_kind change, allows identical re-propose, and validates budget_cap_reached wake payload', async () => {
     // 1. Wake event catalog accepts reason_code = 'budget_cap_reached' for 'ads.autopilot_paused'.
+    const wakeId = randomUUID();
+    const wakeOrg = randomUUID();
+    const wakeGrant = randomUUID();
+    const wakeBodyPayload = {
+      id: wakeId,
+      type: 'ads.autopilot_paused',
+      created_at: new Date().toISOString(),
+      org: wakeOrg,
+      grant: wakeGrant,
+      data: {
+        policy_id: randomUUID(),
+        ad_account_id: randomUUID(),
+        action_id: randomUUID(),
+        reason_code: 'budget_cap_reached',
+        paused_on: new Date().toISOString().slice(0, 10),
+      },
+    };
     const wakeCheck = await rows<{ ok: boolean }>(
-      `SELECT ludy_kernel.mcp_wake_body_ok(
-         'ads.autopilot_paused',
-         jsonb_build_object(
-           'policy_id', $1::text,
-           'ad_account_id', $2::text,
-           'action_id', $3::text,
-           'reason_code', 'budget_cap_reached',
-           'paused_on', $4::text
-         )
-       ) AS ok`,
-      [randomUUID(), randomUUID(), randomUUID(), new Date().toISOString().slice(0, 10)],
+      `SELECT ludy_kernel.mcp_wake_body_ok($1::jsonb, $2::uuid, $3::uuid, $4::uuid, 'ads.autopilot_paused') AS ok`,
+      [JSON.stringify(wakeBodyPayload), wakeId, wakeOrg, wakeGrant],
     );
     expect(wakeCheck[0]?.ok).toBe(true);
 

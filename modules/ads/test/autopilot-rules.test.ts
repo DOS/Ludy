@@ -18,6 +18,7 @@ const basePolicy = (over: Partial<AutopilotPolicyConfig> = {}): AutopilotPolicyC
   id: POL_ID,
   adAccountId: ACC_ID,
   currency: 'VND',
+  resultKind: 'purchase',
   weeklyCap: '5000000',
   monthlyCap: '15000000',
   targetCpa: '100000',

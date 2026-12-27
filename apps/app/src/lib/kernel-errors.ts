@@ -2656,6 +2656,18 @@ export const KERNEL_ERROR_CODES = [
   // Cross-app deep linking Wave 1A-1: ad invoice posting source (#9129).
   'ADS_INVOICE_NOT_FOUND',
   'ADS_INVOICE_AMOUNT_ZERO',
+  // Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Wave K4, #13209).
+  'ADS_AUTOPILOT_ACCOUNT_NOT_READY',
+  'ADS_AUTOPILOT_ACCOUNT_OFF',
+  'ADS_AUTOPILOT_BLOCKED',
+  'ADS_AUTOPILOT_CHANGED',
+  'ADS_AUTOPILOT_DECIMALS',
+  'ADS_AUTOPILOT_EXPIRED',
+  'ADS_AUTOPILOT_NOT_FOUND',
+  'ADS_AUTOPILOT_OFF',
+  'ADS_AUTOPILOT_RESULT_KIND_REQUIRED',
+  'ADS_AUTOPILOT_ROAS_UNSUPPORTED',
+  'ADS_AUTOPILOT_UNCHANGED',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
