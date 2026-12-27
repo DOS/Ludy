@@ -98,6 +98,13 @@ describe('factsHeldBack: the work is bounded (#9150)', () => {
     expect(factsHeldBack(sentences).some(Boolean)).toBe(false);
     expect(Date.now() - started).toBeLessThan(4000);
   });
+
+  it('does not exhaust sequence work budget on clean 100x280-char or numbered multi-word stretches joined by mayJoin', () => {
+    const longShortEdge = Array.from({ length: 100 }, (_, i) => `Cần kiểm tra kỹ ${'x'.repeat(250)} mục ${i % 10} làm`);
+    expect(factsHeldBack(longShortEdge).some(Boolean)).toBe(false);
+    const numbered = Array.from({ length: 1081 }, (_, i) => `Action item ${i + 1}`);
+    expect(factsHeldBack(numbered).some(Boolean)).toBe(false);
+  });
 });
 
 describe('sentInRounds, customerVoiceLines, and projectStatusLines: round-robin order, numbering, and non-cut keeps (#9150)', () => {

@@ -553,6 +553,7 @@ function factsOfHoldingRuns(count: number, holds: (first: number, last: number) 
 const FRAGMENT_EDGE = /[0-9@./:_=\\|()+[\]\u2010-\u2015\u2212\u3002-]/u;
 const SHORT_EDGE_TOKEN = 6;
 const NON_MONOTONE_WINDOW_MAX = 8;
+const DOT_LIKE = /[.\u3002\uff0e\uff61\u2024\ufe52]/u;
 const SCHEME_TAIL_PREFIXES = ['https', 'http', 'htt', 'ht', 'ftp', 'ft', 'www', 'ww', 'mailto', 'mailt'] as const;
 const PHONE_CONTEXT_EDGE_WORDS: ReadonlySet<string> = new Set([
   'whatsapp',
@@ -625,6 +626,29 @@ function hasNonAsciiNumeral(token: string): boolean {
     i += code > 0xffff ? 2 : 1;
   }
   return false;
+}
+
+function hasSevenNumerals(text: string): boolean {
+  let count = 0;
+  for (let i = 0; i < text.length; ) {
+    const code = text.codePointAt(i) as number;
+    if ((code >= 0x30 && code <= 0x39) || isNonAsciiNumeral(code)) {
+      count += 1;
+      if (count >= 7) return true;
+    }
+    i += code > 0xffff ? 2 : 1;
+  }
+  return false;
+}
+
+function lastTokenOf(text: string): string {
+  const space = text.lastIndexOf(' ');
+  return space < 0 ? text : text.slice(space + 1);
+}
+
+function firstTokenOf(text: string): string {
+  const space = text.indexOf(' ');
+  return space < 0 ? text : text.slice(0, space);
 }
 
 function endsWithCutEdgeChar(flatNfkc: string): boolean {
@@ -712,23 +736,53 @@ function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: 
     try {
       for (const [from, to] of stretches) {
         const found = factsOfHoldingRuns(to - from + 1, (first, last) => holds(from + first, from + last));
-        // `factsOfHoldingRuns` assumes `holds` is monotone as a run widens, which fails when a glued trailing fragment mutates a bare domain ending
-        // (e.g. ["Xem 360", ".", "v", "n", "2 đơn hàng"] -> "360.vn2"). Scan bounded sub-windows (width 2..NON_MONOTONE_WINDOW_MAX) only inside maximal
-        // glued runs where consecutive facts concatenate without a sentence space (zero extra work on ordinary sentence stretches like #9170).
-        for (let runStart = from; runStart <= to; ) {
-          let runEnd = runStart;
-          let accJoined = trimmed[runStart] as string;
-          while (runEnd + 1 <= to) {
-            const nextPart = trimmed[runEnd + 1] as string;
-            if (keepsSentenceSpace(accJoined, trimmed[runEnd] as string, opens[runEnd + 1] === true)) break;
-            accJoined = `${accJoined}${nextPart}`;
-            runEnd += 1;
+        // `factsOfHoldingRuns` assumes `holds` is monotone as a run widens, which fails only when a glued fragment mutates an adjacent token (e.g. ["Xem 360", ".", "v", "n", "2 đơn hàng"] -> "360.vn2").
+        // That mutation can only happen across a spaceless interior fact (`!part.includes(' ')`); ordinary multi-word items with spaces ("Việc số 0", "Action item 1", or 100x280-char clean items) have zero spaceless
+        // interior facts and incur zero extra work. Scan bounded token sub-windows (width 2..NON_MONOTONE_WINDOW_MAX) only inside maximal spaceless-interior glued spans of length >= 3, charging work on the token text alone.
+        for (let cursor = from; cursor <= to; ) {
+          if ((trimmed[cursor] as string).includes(' ')) {
+            cursor += 1;
+            continue;
           }
-          const runLen = runEnd - runStart + 1;
-          if (runLen >= 2) {
-            const maxWidth = Math.min(NON_MONOTONE_WINDOW_MAX, runLen);
+          const midStart = cursor;
+          let spanStart = midStart;
+          const parts: string[] = [];
+          let accJoined = '';
+          if (midStart > from) {
+            const leftFull = trimmed[midStart - 1] as string;
+            if (!keepsSentenceSpace(leftFull, leftFull, opens[midStart] === true)) {
+              spanStart = midStart - 1;
+              const leftTok = lastTokenOf(leftFull);
+              parts.push(leftTok);
+              accJoined = leftTok;
+            }
+          }
+          let midEnd = midStart;
+          parts.push(trimmed[midStart] as string);
+          accJoined = `${accJoined}${trimmed[midStart] as string}`;
+          while (midEnd + 1 <= to) {
+            const nextPart = trimmed[midEnd + 1] as string;
+            if (nextPart.includes(' ') || keepsSentenceSpace(accJoined, trimmed[midEnd] as string, opens[midEnd + 1] === true)) break;
+            midEnd += 1;
+            parts.push(nextPart);
+            accJoined = `${accJoined}${nextPart}`;
+          }
+          let spanEnd = midEnd;
+          if (midEnd + 1 <= to) {
+            const rightFull = trimmed[midEnd + 1] as string;
+            if (!keepsSentenceSpace(accJoined, trimmed[midEnd] as string, opens[midEnd + 1] === true)) {
+              spanEnd = midEnd + 1;
+              const rightTok = firstTokenOf(rightFull);
+              parts.push(rightTok);
+              accJoined = `${accJoined}${rightTok}`;
+            }
+          }
+          const spanLen = spanEnd - spanStart + 1;
+          if (spanLen >= 3 && (DOT_LIKE.test(accJoined) || /[0-9]/.test(accJoined) || hasNonAsciiNumeral(accJoined))) {
+            const maxWidth = Math.min(NON_MONOTONE_WINDOW_MAX, spanLen);
             for (let width = 2; width <= maxWidth; width += 1) {
-              for (let start = runStart; start + width - 1 <= runEnd; start += 1) {
+              for (let offset = 0; offset + width <= spanLen; offset += 1) {
+                const start = spanStart + offset;
                 let anyFlagged = false;
                 for (let k = start; k < start + width; k += 1) {
                   if (found[k - from] === true) {
@@ -737,13 +791,31 @@ function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: 
                   }
                 }
                 if (anyFlagged) continue;
-                if (holds(start, start + width - 1)) {
+                const tok = parts.slice(offset, offset + width).join('');
+                if (!DOT_LIKE.test(tok) && !hasSevenNumerals(tok)) continue;
+                work -= tok.length;
+                if (work < 0) throw new SequenceWorkExhausted();
+                let hit = holdsContactDetail(tok);
+                if (!hit) {
+                  const tokNfkc = tok.normalize('NFKC');
+                  if (tokNfkc !== tok) {
+                    work -= tokNfkc.length;
+                    if (work < 0) throw new SequenceWorkExhausted();
+                    hit = holdsContactDetail(tokNfkc);
+                  }
+                  if (!hit && holdsLink !== undefined) {
+                    work -= tok.length;
+                    if (work < 0) throw new SequenceWorkExhausted();
+                    hit = holdsLink(tok) || (tokNfkc !== tok && holdsLink(tokNfkc));
+                  }
+                }
+                if (hit) {
                   for (let k = start; k < start + width; k += 1) found[k - from] = true;
                 }
               }
             }
           }
-          runStart = runEnd + 1;
+          cursor = midEnd + 1;
         }
         // Still holding after the last round: hold what is left of the stretch.
         if (found.includes(true) && round === SEQUENCE_ROUNDS_MAX) {

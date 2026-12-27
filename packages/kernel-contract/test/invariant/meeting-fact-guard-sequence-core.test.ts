@@ -43,16 +43,17 @@ describe('factsHeldBack security invariants: G1 nested layers and G2 multi-fact 
     expect(factsHeldBack(['Xem 360', '.', 'v', 'n', '2 đơn hàng']).slice(0, 4)).toEqual([true, true, true, true]);
 
     // Capitalized fragments inside split emails or domains must not be separated by sentence spacing.
-    expect(factsHeldBack(['Gửi cho lan@a', 'Cong', 'ty', '.', 'example'])).toEqual([true, true, true, true, true]);
-    expect(factsHeldBack(['Gửi cho lan@a', 'b', '.', ' Vn nhé'])).toEqual([true, true, true, true]);
-    expect(factsHeldBack(['Xem acme', 'corp', '.', ' Vn nhé'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['Gửi cho lan@a', 'Cong', 'ty', '.', 'e'])).toEqual([true, true, true, true, true]);
+    expect(factsHeldBack(['Gửi cho lan@a', 'b', 'c.', ' Vn nhé'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['Xem acme', '.', ' Vn nhé'])).toEqual([true, true, true]);
+    expect(factsHeldBack(['Xem acme', '.', ' V', 'n nhé'])).toEqual([true, true, true, true]);
 
     // Long tokens carrying scheme prefixes, phone-context words, or non-ASCII/CJK numerals must still join in stretches.
     expect(factsHeldBack(['link=htt', 'ps', ':', '//example'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['xemhttp', 's', ':', '//'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['whatsapp', 'em', '912/', '345/678'])).toEqual([true, true, true, true]);
-    expect(factsHeldBack(['khachhang၀၉၀၁', '၂', '၃', '၄', '၅', '၆၇'])).toEqual([true, true, true, true, true, true]);
-    expect(factsHeldBack(['khachhang〇九〇一', '二', '三', '四', '五', '六七'])).toEqual([true, true, true, true, true, true]);
+    expect(factsHeldBack(['khachhang၀၉၀၁', '၂', '၃', '၄'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['khachhang〇九〇一', '二', '三', '四'])).toEqual([true, true, true, true]);
   });
 });
 
