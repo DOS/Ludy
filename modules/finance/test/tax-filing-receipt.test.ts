@@ -58,6 +58,7 @@ describe('tax-filing-receipt domain rules', () => {
     expect(isAllowedReceiptFileSource('social')).toBe(false);
     expect(isAllowedReceiptFileSource('import')).toBe(false);
     expect(isAllowedReceiptFileSource('agreement')).toBe(false);
+    expect(isAllowedReceiptFileSource('expense_receipt')).toBe(false);
 
     expect(isCompatibleReceiptContentType('application/pdf', 'application/pdf')).toBe(true);
     expect(isCompatibleReceiptContentType('application/xml', 'application/xml')).toBe(true);

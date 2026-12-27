@@ -328,7 +328,10 @@ const SOCIAL_READS: readonly string[] = [
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), and #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts).
-const ADS_READS: readonly string[] = [];
+// #13209 (Wave K4 Step 0): `ads.wake.autopilot:ludy.read` ids-only company-grant wake read for applied Uy Autopilot stop-loss pauses and cap/fatigue escalation candidates (policyId, adAccountId, actionId, closed reason/kind enum, timestamp only; zero campaign names, notes, or PII), owner/admin company grants alone. Step 1 graduates into REACHABLE.
+const ADS_READS: readonly string[] = [
+  'ads.wake.autopilot:ludy.read',
+];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -443,8 +446,11 @@ const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueri
 
 describe('which definitions an MCP grant can reach (#2975)', () => {
   it('has exactly the commands that run for a grant that WRITES and ENGAGE_WRITES name, with their scope, and each is R1, internal and for owners and admins', () => {
-    // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
-    const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
+    // A command of mode 'proposal' (Engage E4, #3863) or 'prepared_proposal' (Wave K3, #13208) never runs for a grant: both are pinned in the tests below and in mcp-proposals.db.test.ts.
+    const carrying = commands.filter((c) => {
+      const mcp = (c as { mcp?: { mode?: string } }).mcp;
+      return mcp !== undefined && mcp.mode !== 'proposal' && mcp.mode !== 'prepared_proposal';
+    });
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
     const required = [...WRITES, ...ENGAGE_WRITES].sort();
     const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING, ...SOCIAL_WRITES_PENDING];
@@ -564,6 +570,31 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     }
   });
 
+  // Step 0 two-step allowance (#13208, Wave K3): server-prepared R3 MCP proposal command (`ads.campaign.launch`) under `ludy.ads.draft`.
+  // Optional before Step 1 registers it; graduates into an exact required list after Step 1 lands. Unlike raw `mode: 'proposal'` twins,
+  // a `prepared_proposal` command never accepts client/AI-supplied spend or plan fields: `kernel.mcp.propose` runs its server-side
+  // preparer (`ads.campaign.prepare_launch`) to compute and lock `maxSpend`, `planHash`, `legalEntityId`, write switches, and spend caps
+  // exclusively server-side on a pending tainted R3 human-approval proposal.
+  const PREPARED_PROPOSALS_PENDING: Record<string, string> = {
+    'ads.campaign.launch': 'ludy.ads.draft',
+  };
+  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208), each R3 financial, access proposal, with a proposalKind, under its scope', () => {
+    const prepared = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
+    expect(prepared.filter((c) => !Object.hasOwn(PREPARED_PROPOSALS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of prepared) {
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PREPARED_PROPOSALS_PENDING[c.name], mode: 'prepared_proposal' });
+      expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R3', 'financial', 'proposal']);
+      expect(typeof c.proposalKind === 'string' && c.proposalKind.length > 0, c.name).toBe(true);
+      expect(c.permission, c.name).toBeUndefined();
+      expect(c.extension, c.name).toBeUndefined();
+      expect(c.agent, c.name).toBeUndefined();
+      expect(c.memberVy, c.name).toBeUndefined();
+      expect(c.bootstrap, c.name).toBeUndefined();
+      expect(c.sealedInput, c.name).toBeUndefined();
+      expect((c as { sensitive?: unknown }).sensitive, c.name).toBeUndefined();
+    }
+  });
+
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
@@ -578,7 +609,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.mcp.conversions_health' || q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.affiliates' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.lifecycle_due' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.restock_waitlist' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.affiliates' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.lifecycle_due' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.restock_waitlist' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.comment_automation' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.comment_leads' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.mcp.campaigns' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.mcp.conversions_health' || q.name === 'ads.wake.autoboost_refusals' || q.name === 'ads.wake.autopilot' || q.name === 'crm.mcp.affiliates' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.lifecycle_due' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.restock_waitlist' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.affiliates' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.lifecycle_due' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.restock_waitlist' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.comment_automation' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.comment_leads' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.mcp.campaigns' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
