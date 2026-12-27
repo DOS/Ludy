@@ -10400,6 +10400,7 @@ export function createRpcHandler(
     // The member's own calendar (#1313).
     calendar: {
       get: os.calendar.get.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.get', input, { actor, orgId }))),
+      unifiedRange: os.calendar.unifiedRange.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.unified_range', input, { actor, orgId }))),
       slots: os.calendar.slots.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.slots', input, { actor, orgId }))),
       saveHours: os.calendar.saveHours.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.hours.save', input, { actor, orgId }))),
       addEvent: os.calendar.addEvent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.event.add', input, { actor, orgId }))),

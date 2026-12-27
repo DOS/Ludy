@@ -21,9 +21,10 @@ const KERNEL_SCREENS = {
   { path: 'intake', app: 'finance' },
     // In-app notifications of the kernel and finance (#671), with the unread count: the bell of the shell, not an app (#3225).
     { path: 'notifications' },
-    // The team's tasks (ADR-0029) are in Cộng tác; the AI agents are in Ludy AI, with the AI use and the connections of other AI tools (#3225).
+    // The team's tasks (ADR-0029) and unified calendar (#13243) are in Cộng tác; the AI agents are in Ludy AI, with the AI use and the connections of other AI tools (#3225).
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
+    { path: 'calendar' },
     { path: 'agents' },
     // Ludy AI direct sidebar items (#7771): coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
     { path: 'ai-usage' },
@@ -55,6 +56,7 @@ const KERNEL_SCREENS = {
     { app: null, rail: 'top', path: 'overview', label: 'overview' },
     { app: null, rail: 'bell', path: 'notifications', label: 'alerts' },
     { app: 'teamwork', group: 'work', path: 'tasks', label: 'tasks' },
+    { app: 'teamwork', group: 'work', path: 'calendar', label: 'calendar' },
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },

@@ -10,6 +10,7 @@ import type { HashAnchorProvider } from '@ludy/sign';
 import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
+import { calendarHolidayOverridesFor, calendarLayerProviders } from './calendar-layers.ts';
 import {
   AdsCampaignWriter,
   ConversationWriter,
@@ -584,6 +585,8 @@ export function moduleDefinitions(
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
           overview: overviewContributions(config),
+          calendarLayers: calendarLayerProviders(config.LUDY_MODULES),
+          calendarHolidayOverrides: calendarHolidayOverridesFor(config.LUDY_MODULES),
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,

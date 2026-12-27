@@ -9330,6 +9330,8 @@ export interface MeetingsCalendarAgendaTable {
   updated_at: ColumnType<Date, NotGranted, NotGranted>;
   series_id: ColumnType<string | null, NotGranted, NotGranted>;
   attendee_email_hashes: ColumnType<string[], NotGranted, NotGranted>;
+  all_day: ColumnType<boolean, NotGranted, NotGranted>;
+  rsvp_status: ColumnType<string, NotGranted, NotGranted>;
 }
 
 /** ludy_meetings.capture_session */

@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Frontend tests for Unified Calendar Slice 1 (#13243):
+// - Pure layout helpers: Mon-Sun week bounds, 42-day month bounds, deterministic overlap column packing,
+//   per-user/org layer persistence with UC-1 defaults
+// - Mounted screen tests: view switching, layer toggles, 1-click "Ghim lên thanh trái" pin toggle (unpinned by default),
+//   dashed border + explicit status label for tentative/needs_action, mobile 375px agenda view,
+//   sole 1-click Google Calendar connect CTA + passive Outlook badge, and zero "Hỏi <name>" chatbot triggers.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_ON_CALENDAR_LAYERS,
+  DEFAULT_WORKING_HOURS,
+  type CalendarConnectionView,
+  type CalendarGridItem,
+  type CalendarLayerId,
+  type CalendarUnifiedRangeResult,
+} from '@ludy/kernel-contract';
+import { TooltipProvider } from '@ludy/ui/components/tooltip';
+import {
+  CALENDAR_LAYER_PREFS_PREFIX,
+  packDayOverlaps,
+  readCalendarLayerPrefs,
+  visibleRangeForView,
+  writeCalendarLayerPrefs,
+} from '../src/components/calendar/calendar-layout.ts';
+import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const state = vi.hoisted(() => ({
+  qc: null as unknown as import('@tanstack/react-query').QueryClient,
+  search: { view: 'week' as 'day' | 'week' | 'month', date: '2026-06-10' },
+  navigateCalls: [] as Array<{ to: string; search?: { view?: string; date?: string } }>,
+  connectStartCalls: [] as Array<Record<string, unknown>>,
+  unifiedRangeCalls: [] as Array<Record<string, unknown>>,
+  items: [] as CalendarGridItem[],
+  connections: [] as CalendarConnectionView[],
+  providers: ['google_calendar'] as Array<'google_calendar' | 'microsoft_calendar'>,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...props }: { children?: unknown; to?: string; [k: string]: unknown }) => (
+    <a href={String(to ?? '#')} {...props}>
+      {children as never}
+    </a>
+  ),
+  useParams: () => ({ slug: 'acme' }),
+  useSearch: () => state.search,
+  useNavigate: () => (opts: { to: string; search?: { view?: string; date?: string } }) => {
+    state.navigateCalls.push(opts);
+    if (opts.search) {
+      state.search = {
+        view: (opts.search.view as 'day' | 'week' | 'month') ?? state.search.view,
+        date: opts.search.date ?? state.search.date,
+      };
+    }
+  },
+}));
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({ legalEntityId: undefined, ready: true, entities: [] }),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.qc = new QC({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
+  });
+  const queryResult = (path: string[], input: unknown): unknown => {
+    const key = path.join('.');
+    if (key === 'me.get') {
+      return {
+        userId: '00000000-0000-4000-8000-0000000000u1',
+        email: 'lan@acme.test',
+        orgs: [{ orgId: '00000000-0000-4000-8000-0000000000a1', slug: 'acme', name: 'Acme', role: 'owner' }],
+      };
+    }
+    if (key === 'calendar.unifiedRange') {
+      state.unifiedRangeCalls.push((input ?? {}) as Record<string, unknown>);
+      const result: CalendarUnifiedRangeResult = {
+        from: '2026-06-08T00:00:00.000Z',
+        to: '2026-06-15T00:00:00.000Z',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        workingHours: DEFAULT_WORKING_HOURS,
+        holidays: [],
+        items: [...state.items],
+        truncated: false,
+        layerMeta: {
+          my_calendar: { available: true, truncated: false, count: 1 },
+          my_tasks: { available: true, truncated: false, count: 0 },
+          meetings: { available: true, truncated: false, count: 2 },
+          crm_bookings: { available: true, truncated: false, count: 0 },
+          hr_events: { available: true, truncated: false, count: 0 },
+          finance_tax: { available: true, truncated: false, count: 0 },
+          social_posts: { available: false, truncated: false, count: 0 },
+        },
+      };
+      return result;
+    }
+    if (key === 'calendar.connections') return [...state.connections];
+    if (key === 'calendar.providers') return [...state.providers];
+    return {};
+  };
+
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts: { input?: unknown } = {}) => ({
+            queryKey: [...path, opts.input ?? null],
+            queryFn: async () => queryResult(path, opts.input),
+          });
+        }
+        return node([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: node([]),
+    client: {
+      calendar: {
+        connectStart: async (input: Record<string, unknown>) => {
+          state.connectStartCalls.push(input);
+          return {
+            authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=test-state',
+            state: 'test-state',
+            expiresAt: '2026-06-10T12:00:00.000Z',
+          };
+        },
+      },
+    },
+    getCurrentOrg: () => 'acme',
+    queryClient: state.qc,
+    errorMessage: (e: unknown) => String(e),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { CalendarPage } = await import('../src/routes/calendar.tsx');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function makeItem(over: Partial<CalendarGridItem>): CalendarGridItem {
+  return {
+    id: 'ag:1',
+    layer: 'meetings',
+    source: 'external_agenda',
+    title: 'Weekly Standup',
+    startsAt: '2026-06-10T02:00:00.000Z',
+    endsAt: '2026-06-10T03:00:00.000Z',
+    allDay: false,
+    timeZone: 'Asia/Ho_Chi_Minh',
+    status: 'confirmed',
+    rsvpStatus: 'accepted',
+    joinUrl: 'https://meet.google.com/abc-defg-hij',
+    href: '/meetings',
+    ...over,
+  };
+}
+
+describe('calendar-layout pure helpers (#13243)', () => {
+  it('computes Mon-Sun 7-day week range and 42-day month range within the 42-day API bound', () => {
+    const week = visibleRangeForView('week', '2026-06-10', 'Asia/Ho_Chi_Minh');
+    expect(week.days).toHaveLength(7);
+    expect(week.startYmd).toBe('2026-06-08');
+    expect(week.endYmd).toBe('2026-06-14');
+
+    const month = visibleRangeForView('month', '2026-06-10', 'Asia/Ho_Chi_Minh');
+    expect(month.days).toHaveLength(42);
+    expect(Date.parse(month.toIso) - Date.parse(month.fromIso)).toBeLessThanOrEqual(42 * 86_400_000);
+  });
+
+  it('packs overlapping timed events deterministically into side-by-side columns', () => {
+    const a = makeItem({
+      id: 'ev:a',
+      startsAt: '2026-06-10T02:00:00.000Z', // 09:00 VN
+      endsAt: '2026-06-10T03:00:00.000Z', // 10:00 VN
+    });
+    const b = makeItem({
+      id: 'ev:b',
+      startsAt: '2026-06-10T02:30:00.000Z', // 09:30 VN
+      endsAt: '2026-06-10T03:30:00.000Z', // 10:30 VN
+    });
+    const c = makeItem({
+      id: 'ev:c',
+      startsAt: '2026-06-10T07:00:00.000Z', // 14:00 VN (non-overlapping cluster)
+      endsAt: '2026-06-10T08:00:00.000Z',
+    });
+
+    const packed = packDayOverlaps([b, c, a], '2026-06-10', 'Asia/Ho_Chi_Minh');
+    expect(packed).toHaveLength(3);
+    const byId = new Map(packed.map((p) => [p.item.id, p]));
+    expect(byId.get('ev:a')).toMatchObject({ column: 0, columns: 2 });
+    expect(byId.get('ev:b')).toMatchObject({ column: 1, columns: 2 });
+    expect(byId.get('ev:c')).toMatchObject({ column: 0, columns: 1 });
+  });
+
+  it('persists per-user/org layer selections with UC-1 defaults', () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+    };
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    expect(readCalendarLayerPrefs(scope, storage)).toEqual([...DEFAULT_ON_CALENDAR_LAYERS]);
+
+    const next: CalendarLayerId[] = ['my_calendar', 'hr_events', 'finance_tax'];
+    writeCalendarLayerPrefs(scope, next, storage);
+    expect([...backing.keys()][0]?.startsWith(CALENDAR_LAYER_PREFS_PREFIX)).toBe(true);
+    expect(readCalendarLayerPrefs(scope, storage)).toEqual(next);
+    // Different user keeps defaults
+    expect(readCalendarLayerPrefs({ orgId: 'org-1', userId: 'user-2' }, storage)).toEqual([
+      ...DEFAULT_ON_CALENDAR_LAYERS,
+    ]);
+  });
+});
+
+describe('CalendarPage mounted DOM (#13243)', () => {
+  let dom: ReturnType<typeof createScopedDomHarness>;
+  let root: ReturnType<typeof createRoot> | null = null;
+  let container: FakeDomNode;
+
+  beforeEach(() => {
+    dom = createScopedDomHarness();
+    dom.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    state.qc.clear();
+    state.search = { view: 'week', date: '2026-06-10' };
+    state.navigateCalls = [];
+    state.connectStartCalls = [];
+    state.unifiedRangeCalls = [];
+    state.providers = ['google_calendar'];
+    state.connections = [
+      {
+        id: '00000000-0000-4000-8000-0000000000c2',
+        provider: 'microsoft',
+        displayName: 'lan@outlook.test',
+        status: 'active',
+        statusReason: null,
+        lastSyncedAt: '2026-06-10T01:00:00.000Z',
+        writeBack: false,
+        canWriteBack: false,
+        writeBackTodos: false,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-06-01T00:00:00.000Z',
+      },
+    ];
+    state.items = [
+      makeItem({
+        id: 'ag:confirmed',
+        title: 'Design Review',
+        startsAt: '2026-06-10T02:00:00.000Z',
+        endsAt: '2026-06-10T03:00:00.000Z',
+        rsvpStatus: 'accepted',
+        status: 'confirmed',
+      }),
+      makeItem({
+        id: 'ag:tentative',
+        title: 'Client Tentative Sync',
+        startsAt: '2026-06-10T02:30:00.000Z',
+        endsAt: '2026-06-10T03:30:00.000Z',
+        rsvpStatus: 'tentative',
+        status: 'tentative',
+      }),
+      makeItem({
+        id: 'td:allday',
+        layer: 'my_tasks',
+        source: 'todo',
+        title: 'Submit VAT Report',
+        startsAt: '2026-06-10T00:00:00.000Z',
+        endsAt: '2026-06-11T00:00:00.000Z',
+        allDay: true,
+        rsvpStatus: undefined,
+        status: 'scheduled',
+        joinUrl: null,
+        href: '/my-work',
+      }),
+    ];
+    setActiveLocale('vi');
+    container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    root = createRoot(container as unknown as Element);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    await dom.teardownScopedDom();
+  });
+
+  it('renders overlap columns, dashed tentative state with explicit text, mobile agenda, 1-click pin toggle, view switcher, Google CTA + passive Outlook, and zero coworker chat triggers', async () => {
+    const pinnedSet = new Set<string>();
+    const toggled: string[] = [];
+    const renderTree = () => (
+      <QueryClientProvider client={state.qc}>
+        <I18nProvider>
+          <TooltipProvider>
+            <AppRailPinProvider
+              value={{
+                pinnedPaths: new Set(pinnedSet),
+                togglePin: (to) => {
+                  toggled.push(to);
+                  if (pinnedSet.has(to)) pinnedSet.delete(to);
+                  else pinnedSet.add(to);
+                },
+              }}
+            >
+              <CalendarPage />
+            </AppRailPinProvider>
+          </TooltipProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root!.render(renderTree());
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Week grid + all-day strip + mobile agenda rendered
+    expect(container.querySelector('[data-testid="calendar-week-grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-all-day-strip"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-mobile-agenda"]')).not.toBeNull();
+
+    // Overlap packing attributes on desktop grid cards
+    const confirmedCard = container.querySelector('[data-testid="calendar-event-card-ag:confirmed"]');
+    const tentativeCard = container.querySelector('[data-testid="calendar-event-card-ag:tentative"]');
+    expect(confirmedCard).not.toBeNull();
+    expect(tentativeCard).not.toBeNull();
+    expect(confirmedCard?.getAttribute('data-cols')).toBe('2');
+    expect(tentativeCard?.getAttribute('data-cols')).toBe('2');
+
+    // Tentative event uses dashed border AND explicit visible status label
+    expect(tentativeCard?.getAttribute('class') ?? '').toContain('border-dashed');
+    expect(tentativeCard?.textContent ?? '').toContain('Chưa chắc chắn');
+
+    // Unpinned by default -> 1-click pin button flips state
+    const pinBtn = container.querySelector('[data-testid="calendar-pin-toggle"]');
+    expect(pinBtn).not.toBeNull();
+    expect(pinBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(pinBtn?.textContent ?? '').toContain('Ghim lên thanh trái');
+
+    await act(async () => {
+      clickNode(pinBtn!);
+      root!.render(renderTree());
+    });
+    expect(toggled).toEqual(['/$slug/calendar']);
+    const pinBtnAfter = container.querySelector('[data-testid="calendar-pin-toggle"]');
+    expect(pinBtnAfter?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinBtnAfter?.textContent ?? '').toContain('Bỏ ghim thanh trái');
+
+    // View switching calls navigate with ?view=month
+    const monthBtn = container.querySelector('[data-testid="calendar-view-month"]');
+    expect(monthBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(monthBtn!);
+    });
+    expect(state.navigateCalls.some((c) => c.search?.view === 'month')).toBe(true);
+
+    // Sole Google Calendar 1-click connect CTA + passive Microsoft badge
+    const googleCta = container.querySelector('[data-testid="calendar-connect-google-cta"]');
+    expect(googleCta).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-passive-conn-microsoft"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(googleCta!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.connectStartCalls).toEqual([{ provider: 'google_calendar', readEvents: true }]);
+
+    // Zero "Hỏi <name>" coworker chatbot buttons anywhere on the calendar screen
+    const fullText = container.textContent ?? '';
+    expect(fullText).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+  });
+});

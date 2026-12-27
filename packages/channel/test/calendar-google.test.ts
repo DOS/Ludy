@@ -370,7 +370,7 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
   it('reads the primary calendar in time order with the events unfolded, asking for no address, description, attachment or location', async () => {
     const { fetchImpl, calls } = google({ [EVENTS]: [{ body: { items: [timed('a')] } }] });
     const answer = await new GoogleCalendarAdapter(APP, fetchImpl).events(SECRET, FROM, TO);
-    expect(answer).toEqual({ events: [{ id: 'a', title: 'Họp a', startsAt: '2026-11-14T02:00:00.000Z', endsAt: '2026-11-14T03:00:00.000Z', timeZone: 'Asia/Ho_Chi_Minh', joinUrl: null, invitees: 0, series: null, attendeeEmails: [] }] });
+    expect(answer).toEqual({ events: [{ id: 'a', title: 'Họp a', startsAt: '2026-11-14T02:00:00.000Z', endsAt: '2026-11-14T03:00:00.000Z', timeZone: 'Asia/Ho_Chi_Minh', joinUrl: null, invitees: 0, series: null, attendeeEmails: [], allDay: false, rsvpStatus: 'accepted' }] });
     expect(calls[0]?.auth).toBe('Bearer ya29.token-1');
   });
 
@@ -420,11 +420,21 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     ]);
   });
 
-  it('leaves out an all-day event, a cancelled one, one the member declined, and one with no usable time or id', () => {
-    expect(agendaEventOf({ id: 'd', summary: 'Nghỉ lễ', start: { date: '2026-11-14' }, end: { date: '2026-11-15' } })).toBeNull();
+  it('keeps all-day events and RSVP statuses while dropping cancelled or invalid events (#13243)', () => {
+    expect(agendaEventOf({ id: 'd', summary: 'Nghỉ lễ', start: { date: '2026-11-14' }, end: { date: '2026-11-15' } })).toMatchObject({
+      id: 'd',
+      title: 'Nghỉ lễ',
+      startsAt: '2026-11-14T00:00:00.000Z',
+      endsAt: '2026-11-15T00:00:00.000Z',
+      allDay: true,
+      rsvpStatus: 'accepted',
+    });
+    expect(agendaEventOf({ id: 'd-bad', summary: 'Bad date', start: { date: '2026-02-30' }, end: { date: '2026-03-01' } })).toBeNull();
     expect(agendaEventOf(timed('c', { status: 'cancelled' }))).toBeNull();
-    expect(agendaEventOf(timed('x', { attendees: [{ self: true, responseStatus: 'declined' }] }))).toBeNull();
-    expect(agendaEventOf(timed('y', { attendees: [{ self: false, responseStatus: 'declined' }] }))).not.toBeNull();
+    expect(agendaEventOf(timed('x', { attendees: [{ self: true, responseStatus: 'declined' }] }))).toMatchObject({ id: 'x', rsvpStatus: 'declined', allDay: false });
+    expect(agendaEventOf(timed('t', { attendees: [{ self: true, responseStatus: 'tentative' }] }))).toMatchObject({ id: 't', rsvpStatus: 'tentative' });
+    expect(agendaEventOf(timed('n', { attendees: [{ self: true, responseStatus: 'needsAction' }] }))).toMatchObject({ id: 'n', rsvpStatus: 'needs_action' });
+    expect(agendaEventOf(timed('y', { attendees: [{ self: false, responseStatus: 'declined' }] }))).toMatchObject({ id: 'y', rsvpStatus: 'accepted' });
     expect(agendaEventOf(timed('', {}))).toBeNull();
     expect(agendaEventOf({ ...timed('e'), end: { dateTime: '2026-11-14T08:00:00+07:00' } })).toBeNull();
     expect(agendaEventOf({ ...timed('f'), start: { dateTime: 'not a time' } })).toBeNull();
@@ -433,17 +443,17 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     expect(agendaEventOf(timed('i', { summary: undefined }))?.title).toBe('');
   });
 
-  it('reads two pages at most, drops a repeated id and cuts at 300', async () => {
+  it('reads three pages at most, drops a repeated id and cuts at 500 (#13243)', async () => {
     const page = (ids: string[], next?: string) => ({ body: { items: ids.map((id) => timed(id)), ...(next ? { nextPageToken: next } : {}) } });
     const ids = (from: number, n: number) => Array.from({ length: n }, (_, i) => `e${from + i}`);
-    const { fetchImpl, calls } = google({ [EVENTS]: [page(ids(0, 250), 'p2'), page([...ids(240, 60)], 'p3')] });
+    const { fetchImpl, calls } = google({ [EVENTS]: [page(ids(0, 250), 'p2'), page(ids(240, 250), 'p3'), page(ids(480, 50), 'p4')] });
     const answer = await new GoogleCalendarAdapter(APP, fetchImpl).events(SECRET, FROM, TO);
-    expect(calls).toHaveLength(2);
-    expect('events' in answer && answer.events.length).toBe(300);
-    expect('events' in answer && new Set(answer.events.map((e) => e.id)).size).toBe(300);
+    expect(calls).toHaveLength(3);
+    expect('events' in answer && answer.events.length).toBe(500);
+    expect('events' in answer && new Set(answer.events.map((e) => e.id)).size).toBe(500);
     expect('events' in answer && answer.truncated).toBe(true);
 
-    // Two complete pages with no trailing nextPageToken and fewer than 300 events are not truncated.
+    // Two complete pages with no trailing nextPageToken and fewer than 500 events are not truncated.
     const twoComplete = google({ [EVENTS]: [page(ids(0, 10), 'p2'), page(ids(10, 5))] });
     const completeAnswer = await new GoogleCalendarAdapter(APP, twoComplete.fetchImpl).events(SECRET, FROM, TO);
     expect('events' in completeAnswer && completeAnswer.events.length).toBe(15);

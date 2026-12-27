@@ -4537,6 +4537,15 @@ export type MeetingsMeetingChapterTable = Refine<
   }
 >;
 
+export const CALENDAR_AGENDA_RSVP_STATUSES = ['accepted', 'tentative', 'needs_action', 'declined'] as const;
+export type CalendarAgendaRsvpStatus = (typeof CALENDAR_AGENDA_RSVP_STATUSES)[number];
+export type MeetingsCalendarAgendaTable = Refine<
+  G.MeetingsCalendarAgendaTable,
+  {
+    rsvp_status: Generated<CalendarAgendaRsvpStatus>;
+  }
+>;
+
 // status, accepted_*, and dismissed_* are written only by ludy_meetings.action_item_accept / action_item_dismiss (the generated type keeps them NotGranted for update).
 export type MeetingsActionItemTable = Refine<
   G.MeetingsActionItemTable,
@@ -6442,6 +6451,7 @@ type Refined = Tables<{
   'ludy_hr.work_location': HrWorkLocationTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
+  'ludy_meetings.calendar_agenda': MeetingsCalendarAgendaTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
   'ludy_meetings.chat_channel': MeetingsChatChannelTable;
   'ludy_meetings.chat_post': MeetingsChatPostTable;

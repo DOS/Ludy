@@ -400,9 +400,9 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
   return { outcome: 'synced', added: done.added, removed: done.removed };
 }
 
-// How far back and ahead the member's meetings and inbound to-do sync window reach: from 1 day ago to 7 days ahead.
-const AGENDA_BACK_MS = DAY_MS;
-const AGENDA_AHEAD_MS = 7 * DAY_MS;
+// How far back and ahead the member's meetings and inbound to-do sync window reach (#13243): from 7 days ago to 45 days ahead.
+const AGENDA_BACK_MS = 7 * DAY_MS;
+const AGENDA_AHEAD_MS = 45 * DAY_MS;
 const MINUTE_MS = 60_000;
 const TODO_DURATION_MIN = 15;
 const TODO_DURATION_MAX = 480;
@@ -496,6 +496,7 @@ async function reconcileInboundTodoEvents(
   for (const link of links) {
     const ext = byExternalId.get(link.externalId);
     if (ext) {
+      if (ext.allDay === true || ext.rsvpStatus === 'declined') continue;
       const extStartMs = Date.parse(ext.startsAt);
       const extEndMs = Date.parse(ext.endsAt);
       if (!Number.isFinite(extStartMs) || !Number.isFinite(extEndMs) || extEndMs <= extStartMs) continue;

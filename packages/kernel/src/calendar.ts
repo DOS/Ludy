@@ -5,17 +5,38 @@
 //
 // Holidays and the slot rules are pure functions in @ludy/kernel-contract (calendar.ts).
 import {
+  CALENDAR_AGENDA_AHEAD_DAYS,
+  CALENDAR_AGENDA_BACK_DAYS,
+  CALENDAR_LAYER_IDS,
   CALENDAR_RANGE_MAX_DAYS,
+  CALENDAR_UNIFIED_MAX_ITEMS,
+  CALENDAR_UNIFIED_MAX_PER_LAYER,
+  DEFAULT_ON_CALENDAR_LAYERS,
+  DEFAULT_TIME_ZONE,
   DEFAULT_WORKING_HOURS,
   freeSlots,
+  isTimeZone,
+  isVietnamPack,
+  listEffectiveHolidaysForYear,
   zCalendarEventAdd,
   zCalendarEventCancel,
   zCalendarRange,
   zCalendarSlotsQuery,
+  zCalendarUnifiedRangeInput,
+  zCalendarUnifiedRangeResult,
   zWorkingHours,
+  zonedDate,
+  zonedInstant,
   type CalendarEventView,
+  type CalendarGridItem,
+  type CalendarHolidayItem,
+  type CalendarLayerId,
+  type CalendarLayerMeta,
+  type CalendarUnifiedRangeResult,
   type Interval,
+  type ModuleId,
   type MyCalendar,
+  type OrgHolidayOverrideEntry,
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
@@ -28,8 +49,52 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // Events are at most this long (the table's calendar_event_length), so a range query looks this far back.
 const EVENT_MAX_MS = 31 * 86_400_000;
+const DAY_MS = 86_400_000;
 // The most events one calendar read returns.
 const MAX_EVENTS = 1000;
+
+export interface CalendarLayerReadInput {
+  from: Date;
+  to: Date;
+  fromDate: string;
+  toDate: string;
+  timeZone: string;
+  userId: string;
+  legalEntityId?: string;
+  limit: number;
+  now: Date;
+}
+
+export interface CalendarLayerReadResult {
+  items: CalendarGridItem[];
+  truncated?: boolean;
+  /** Kernel calendar_event IDs superseded by richer records from this layer (bookings, todos, interviews). */
+  supersededEventIds?: string[];
+  /** Synced external agenda keys (`connectionId:externalId`) covered by calendar_agenda (including declined). */
+  coveredAgendaKeys?: string[];
+  /** Active read_events connection IDs whose [-7d, +45d] cache window supersedes raw external busy blocks. */
+  agendaCoveredConnectionIds?: string[];
+  /** Explicit availability override when a mounted module is gated by pack or role. */
+  available?: boolean;
+}
+
+export interface CalendarLayerProvider {
+  readonly layer: CalendarLayerId;
+  /** Module required to be installed and enabled (not in tenant.apps_off). Omit for kernel-native providers. */
+  readonly module?: ModuleId;
+  readRange(ctx: QueryContext, input: CalendarLayerReadInput): Promise<CalendarLayerReadResult>;
+}
+
+export interface CalendarHolidayOverridesProvider {
+  readonly module: ModuleId;
+  readOverrides(ctx: QueryContext, input: CalendarLayerReadInput): Promise<OrgHolidayOverrideEntry[]>;
+}
+
+export interface CalendarUnifiedOptions {
+  providers?: readonly CalendarLayerProvider[];
+  holidayOverrides?: CalendarHolidayOverridesProvider;
+  now?: () => Date;
+}
 
 type Reader = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -216,5 +281,351 @@ export const calendarEventCancel = defineCommand({
   },
 });
 
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+function safeZone(value: string | null | undefined, fallback: string): string {
+  return typeof value === 'string' && isTimeZone(value) ? value : fallback;
+}
+
+interface RawKernelCalendarEvent {
+  id: string;
+  starts_at: Date;
+  ends_at: Date;
+  time_zone: string;
+  title: string | null;
+  kind: CalendarEventView['kind'];
+  source_id: string | null;
+  external_id: string | null;
+}
+
+async function readKernelCalendarEvents(
+  ctx: QueryContext,
+  input: CalendarLayerReadInput,
+): Promise<{ rows: RawKernelCalendarEvent[]; truncated: boolean }> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.calendar_event')
+    .select(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'source_id', 'external_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', input.userId)
+    .where('status', '=', 'active')
+    .where('starts_at', '<', input.to)
+    .where('starts_at', '>', new Date(input.from.getTime() - EVENT_MAX_MS))
+    .where('ends_at', '>', input.from)
+    .orderBy('starts_at')
+    .orderBy('id')
+    .limit(input.limit)
+    .execute();
+  const truncated = rows.length >= input.limit;
+  const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
+  return {
+    rows: trimmed.map((r) => ({
+      id: r.id,
+      starts_at: new Date(r.starts_at),
+      ends_at: new Date(r.ends_at),
+      time_zone: r.time_zone,
+      title: r.title,
+      kind: r.kind,
+      source_id: r.source_id,
+      external_id: r.external_id,
+    })),
+    truncated,
+  };
+}
+
+async function readKernelMyTasks(
+  ctx: QueryContext,
+  input: CalendarLayerReadInput,
+): Promise<CalendarLayerReadResult> {
+  const isOwner = ctx.role === 'owner';
+  const holdsSeat = sql<boolean>`EXISTS (
+    SELECT 1 FROM ludy_kernel.position pos
+    WHERE pos.org_id = t.org_id
+      AND pos.id = t.assignee_position_id
+      AND pos.holder_user_id = ${input.userId}::uuid
+  )`;
+  const mineCond = isOwner
+    ? sql<boolean>`(t.assignee_position_id IS NULL OR ${holdsSeat})`
+    : sql<boolean>`(${holdsSeat} OR (t.assignee_position_id IS NULL AND t.created_by_id = ${input.userId}::uuid))`;
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.task as t')
+    .select(['t.id', 't.title', 't.status', 't.due'])
+    .where('t.org_id', '=', ctx.orgId)
+    .where('t.status', 'not in', ['done', 'cancelled'])
+    .where('t.due', 'is not', null)
+    .where('t.due', '>=', input.from)
+    .where('t.due', '<', input.to)
+    .where(mineCond)
+    .orderBy('t.due', 'asc')
+    .orderBy('t.id', 'asc')
+    .limit(input.limit)
+    .execute();
+  const truncated = rows.length >= input.limit;
+  const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
+  const items: CalendarGridItem[] = trimmed.map((r) => {
+    const dueMs = new Date(r.due as Date).getTime();
+    const ymd = zonedDate(input.timeZone, dueMs);
+    const startMs = zonedInstant(input.timeZone, ymd, 0);
+    const endMs = zonedInstant(input.timeZone, addDaysYmd(ymd, 1), 0);
+    return {
+      id: `tk:${r.id}`,
+      layer: 'my_tasks',
+      source: 'task',
+      title: r.title.slice(0, 240),
+      startsAt: new Date(startMs).toISOString(),
+      endsAt: new Date(endMs).toISOString(),
+      allDay: true,
+      timeZone: input.timeZone,
+      status: dueMs < input.now.getTime() ? 'overdue' : 'scheduled',
+      joinUrl: null,
+      href: `/tasks/${r.id}`,
+      meta: { taskStatus: r.status },
+    };
+  });
+  return { items, truncated };
+}
+
+function collectUnifiedHolidays(
+  fromDate: string,
+  toDate: string,
+  overrides: readonly OrgHolidayOverrideEntry[],
+  includeVietnamDefaults: boolean,
+): CalendarHolidayItem[] {
+  const startYear = Number(fromDate.slice(0, 4));
+  const endYear = Number(toDate.slice(0, 4));
+  const out: CalendarHolidayItem[] = [];
+  for (let year = startYear; year <= endYear; year += 1) {
+    for (const h of listEffectiveHolidaysForYear(year, overrides, { includeVietnamDefaults })) {
+      if (h.date >= fromDate && h.date <= toDate) {
+        out.push({
+          date: h.date,
+          name: h.name.slice(0, 120),
+          kind: h.kind,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function defaultEventTitle(kind: CalendarEventView['kind']): string {
+  switch (kind) {
+    case 'time_off':
+      return 'Nghỉ / Bận cá nhân';
+    case 'booking':
+      return 'Lịch hẹn';
+    case 'todo':
+      return 'Khối thời gian việc cá nhân';
+    case 'google':
+    case 'microsoft':
+    case 'caldav':
+      return 'Bận';
+    default:
+      return 'Sự kiện cá nhân';
+  }
+}
+
+function mapKernelEventToGridItem(row: RawKernelCalendarEvent, fallbackZone: string): CalendarGridItem {
+  const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
+  return {
+    id: `ev:${row.id}`,
+    layer: 'my_calendar',
+    source: isExternal ? 'external_busy' : 'calendar_event',
+    title: (row.title?.trim() || defaultEventTitle(row.kind)).slice(0, 240),
+    startsAt: row.starts_at.toISOString(),
+    endsAt: row.ends_at.toISOString(),
+    allDay: false,
+    timeZone: safeZone(row.time_zone, fallbackZone),
+    status: 'confirmed',
+    ...(isExternal ? { provider: row.kind as 'google' | 'microsoft' | 'caldav' } : {}),
+    joinUrl: null,
+    href: null,
+    meta: { kind: row.kind },
+  };
+}
+
+export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions = {}) {
+  const providers = options.providers ?? [];
+  const providersByLayer = new Map<CalendarLayerId, CalendarLayerProvider[]>();
+  for (const p of providers) {
+    const list = providersByLayer.get(p.layer) ?? [];
+    list.push(p);
+    providersByLayer.set(p.layer, list);
+  }
+
+  return defineQuery({
+    name: 'kernel.calendar.unified_range',
+    input: zCalendarUnifiedRangeInput,
+    access: ALL,
+    handler: async (ctx, input): Promise<CalendarUnifiedRangeResult> => {
+      const userId = userOf(ctx.actor);
+      const from = new Date(input.from);
+      const to = new Date(input.to);
+      const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+      const now = options.now ? options.now() : new Date();
+      const requestedLayers = new Set<CalendarLayerId>(input.layers ?? DEFAULT_ON_CALENDAR_LAYERS);
+      const fromDate = zonedDate(timeZone, from.getTime());
+      const toDate = zonedDate(timeZone, Math.max(from.getTime(), to.getTime() - 1));
+
+      const [workingHoursResult, tenant] = await Promise.all([
+        workingHoursOf(ctx, userId),
+        ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select(['apps_off', 'localization_pack'])
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst(),
+      ]);
+      const appsOff = new Set<string>(tenant?.apps_off ?? []);
+      const isModuleActive = (mod: ModuleId | undefined): boolean =>
+        mod === undefined ? true : ctx.installed(mod) && !appsOff.has(mod);
+
+      const readInput: CalendarLayerReadInput = {
+        from,
+        to,
+        fromDate,
+        toDate,
+        timeZone,
+        userId,
+        ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+        limit: CALENDAR_UNIFIED_MAX_PER_LAYER + 1,
+        now,
+      };
+
+      const layerMeta = {} as Record<CalendarLayerId, CalendarLayerMeta>;
+      for (const id of CALENDAR_LAYER_IDS) {
+        const layerProviders = providersByLayer.get(id) ?? [];
+        const hasKernelNative = id === 'my_calendar' || id === 'my_tasks';
+        const available = hasKernelNative || layerProviders.some((p) => isModuleActive(p.module));
+        layerMeta[id] = { available, truncated: false, count: 0 };
+      }
+
+      // Read optional HR holiday overrides when HR is mounted and enabled, regardless of whether hr_events layer is toggled on.
+      const holidayOverridesPromise =
+        options.holidayOverrides && isModuleActive(options.holidayOverrides.module)
+          ? options.holidayOverrides.readOverrides(ctx, readInput).catch(() => [] as OrgHolidayOverrideEntry[])
+          : Promise.resolve([] as OrgHolidayOverrideEntry[]);
+
+      // Read kernel-native calendar_event when my_calendar is requested.
+      const kernelEventsPromise = requestedLayers.has('my_calendar')
+        ? readKernelCalendarEvents(ctx, readInput)
+        : Promise.resolve({ rows: [] as RawKernelCalendarEvent[], truncated: false });
+
+      // Read kernel-native tasks when my_tasks is requested.
+      const kernelTasksPromise = requestedLayers.has('my_tasks')
+        ? readKernelMyTasks(ctx, readInput)
+        : Promise.resolve({ items: [] as CalendarGridItem[], truncated: false } as CalendarLayerReadResult);
+
+      // Run all active mounted module providers for requested layers concurrently.
+      const activeProviderRuns: Array<Promise<{ layer: CalendarLayerId; result: CalendarLayerReadResult }>> = [];
+      for (const layer of requestedLayers) {
+        for (const provider of providersByLayer.get(layer) ?? []) {
+          if (!isModuleActive(provider.module)) continue;
+          activeProviderRuns.push(
+            provider.readRange(ctx, readInput).then((result) => ({ layer, result })),
+          );
+        }
+      }
+
+      const [holidayOverrides, kernelEvents, kernelTasks, providerResults] = await Promise.all([
+        holidayOverridesPromise,
+        kernelEventsPromise,
+        kernelTasksPromise,
+        Promise.all(activeProviderRuns),
+      ]);
+
+      const holidays = collectUnifiedHolidays(fromDate, toDate, holidayOverrides, isVietnamPack(tenant));
+
+      // Aggregate O(N) deduplication sets across all returned provider results.
+      const supersededEventIds = new Set<string>();
+      const coveredAgendaKeys = new Set<string>();
+      const agendaCoveredConnectionIds = new Set<string>();
+      const itemsByLayer = new Map<CalendarLayerId, CalendarGridItem[]>();
+      for (const id of CALENDAR_LAYER_IDS) itemsByLayer.set(id, []);
+
+      if (requestedLayers.has('my_tasks')) {
+        itemsByLayer.get('my_tasks')!.push(...kernelTasks.items);
+        if (kernelTasks.truncated) layerMeta.my_tasks.truncated = true;
+      }
+
+      for (const { layer, result } of providerResults) {
+        if (result.available === false && layer !== 'my_calendar' && layer !== 'my_tasks') {
+          layerMeta[layer].available = false;
+        }
+        if (result.truncated) layerMeta[layer].truncated = true;
+        for (const id of result.supersededEventIds ?? []) supersededEventIds.add(id);
+        for (const key of result.coveredAgendaKeys ?? []) coveredAgendaKeys.add(key);
+        for (const connId of result.agendaCoveredConnectionIds ?? []) agendaCoveredConnectionIds.add(connId);
+        itemsByLayer.get(layer)!.push(...result.items);
+      }
+
+      // Deduplicate kernel calendar_event rows in O(N) against richer module layers (bookings, todos, interviews, external agenda).
+      if (requestedLayers.has('my_calendar')) {
+        if (kernelEvents.truncated) layerMeta.my_calendar.truncated = true;
+        const agendaWindowStartMs = now.getTime() - CALENDAR_AGENDA_BACK_DAYS * DAY_MS;
+        const agendaWindowEndMs = now.getTime() + CALENDAR_AGENDA_AHEAD_DAYS * DAY_MS;
+        const myCalendarItems = itemsByLayer.get('my_calendar')!;
+        for (const row of kernelEvents.rows) {
+          if (supersededEventIds.has(row.id)) continue;
+          const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
+          if (isExternal && row.source_id !== null) {
+            if (row.external_id !== null && coveredAgendaKeys.has(`${row.source_id}:${row.external_id}`)) {
+              continue;
+            }
+            if (
+              agendaCoveredConnectionIds.has(row.source_id) &&
+              row.starts_at.getTime() >= agendaWindowStartMs &&
+              row.ends_at.getTime() <= agendaWindowEndMs
+            ) {
+              // Inside the synced [-7d, +45d] agenda cache window, calendar_agenda supersedes raw external busy blocks;
+              // beyond +45d (or before -7d), busy blocks remain visible as fallback.
+              continue;
+            }
+          }
+          myCalendarItems.push(mapKernelEventToGridItem(row, timeZone));
+        }
+      }
+
+      // Enforce per-layer cap (150) and global cap (500) with deterministic chronological ordering.
+      const combined: CalendarGridItem[] = [];
+      let anyTruncated = false;
+      for (const layer of CALENDAR_LAYER_IDS) {
+        const list = itemsByLayer.get(layer) ?? [];
+        list.sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.endsAt.localeCompare(b.endsAt) || a.id.localeCompare(b.id));
+        if (list.length > CALENDAR_UNIFIED_MAX_PER_LAYER) {
+          layerMeta[layer].truncated = true;
+          list.length = CALENDAR_UNIFIED_MAX_PER_LAYER;
+        }
+        layerMeta[layer].count = list.length;
+        if (layerMeta[layer].truncated) anyTruncated = true;
+        combined.push(...list);
+      }
+
+      combined.sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.endsAt.localeCompare(b.endsAt) || a.id.localeCompare(b.id));
+      let truncated = anyTruncated;
+      if (combined.length > CALENDAR_UNIFIED_MAX_ITEMS) {
+        combined.length = CALENDAR_UNIFIED_MAX_ITEMS;
+        truncated = true;
+      }
+
+      return zCalendarUnifiedRangeResult.parse({
+        from: from.toISOString(),
+        to: to.toISOString(),
+        timeZone,
+        workingHours: workingHoursResult.hours,
+        holidays,
+        items: combined,
+        truncated,
+        layerMeta,
+      });
+    },
+  });
+}
+
+export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
+  return [calendarGet, buildCalendarUnifiedRangeQuery(options), calendarSlots, ...calendarConnectionQueries];
+}
+
 export const calendarCommands = [calendarHoursSave, calendarEventAdd, calendarEventCancel, ...calendarConnectionCommands];
-export const calendarQueries = [calendarGet, calendarSlots, ...calendarConnectionQueries];
+export const calendarQueries = buildCalendarQueries();

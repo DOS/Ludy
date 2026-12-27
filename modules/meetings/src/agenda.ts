@@ -126,6 +126,8 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
     .select(['a.id', 'a.external_id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
     .where('a.org_id', '=', orgId)
     .where('a.user_id', '=', userId)
+    .where('a.all_day', '=', false)
+    .where('a.rsvp_status', '<>', 'declined')
     .where('c.status', '=', 'active')
     .where('c.read_events', '=', true);
 }

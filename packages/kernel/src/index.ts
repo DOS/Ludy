@@ -59,7 +59,17 @@ export { PARTY_KIND_HOLDERS, PARTY_NAME_MAX_LENGTH, checkPartyFields, duplicateH
 export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
-export { busyOf, workingHoursOf } from './calendar.ts';
+export {
+  buildCalendarQueries,
+  buildCalendarUnifiedRangeQuery,
+  busyOf,
+  workingHoursOf,
+  type CalendarHolidayOverridesProvider,
+  type CalendarLayerProvider,
+  type CalendarLayerReadInput,
+  type CalendarLayerReadResult,
+  type CalendarUnifiedOptions,
+} from './calendar.ts';
 export { acquireAdvisoryXactLock, acquireAdvisoryXactLockShared, acquireNoteVyLock, advisoryLockKey, hostCalendarLockKey, hubGrantLockKey, noteVyLockKey } from './advisory-lock.ts';
 export { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, TODO_WRITEBACK_GENERIC_SUMMARY, busyPieces, caldavUrlHashes, cutOut, writeBackBackoffMs, writeBackEventId, writeBackHash, type InboundTodoLink, type SealedCalendarCredential, type WriteBackAction } from './calendar-connections.ts';
 export { captureCallKey, setMeetingPlatformVideoImport, zMeetingPlatformConnect, type MeetingPlatformImportOpen, type MeetingPlatformSyncDue, type SealedMeetingPlatformCredential } from './meeting-platform.ts';

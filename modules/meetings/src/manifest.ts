@@ -35,6 +35,8 @@ export const meetingsManifest = defineModule({
           'external_id',
           'starts_at',
           'ends_at',
+          'all_day',
+          'rsvp_status',
           'time_zone',
           'invitee_count',
           'meeting_id',

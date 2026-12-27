@@ -244,7 +244,7 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
     // The title is the member's own text as the calendar wrote it: no address is read from anywhere else.
     expect(rows.find((r) => r.external_id === 'mail')?.title).toBe('khach@congty.example gọi 0912345678');
     await expect(sweep(c, [{ ...event('bad', 10), startsAt: 'not a time' }])).rejects.toBeTruthy();
-    expect(await refuses(sweep(c, Array.from({ length: 301 }, (_, i) => event(`n${i}`, 30))))).toBe('VALIDATION');
+    expect(await refuses(sweep(c, Array.from({ length: 501 }, (_, i) => event(`n${i}`, 30))))).toBe('VALIDATION');
   });
 
   it('is read by its member alone: another member, an owner, an admin and the system context see none, and a non-member is refused', async () => {
