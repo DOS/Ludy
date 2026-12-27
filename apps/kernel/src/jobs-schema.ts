@@ -169,7 +169,7 @@ export const QUEUES = {
   adsSync: 'ads-sync',
   // Created by the automatic Boost queue migration (20270512140000): one stately job per org, dispatched by the hourly ads sweep (#6832).
   adsAutoboost: 'ads-autoboost',
-  // Created by the Uy Autopilot migration (20270611000000): one stately job per org, dispatched by the hourly ads sweep (#13209, Wave K4).
+  // Created by the Uy Autopilot migration (20270611010000): one stately job per org, dispatched by the hourly ads sweep (#13209, Wave K4).
   adsAutopilot: 'ads-autopilot',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
