@@ -174,6 +174,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       title.includes('@') ||
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
+      foreignSpelled(entry.title) ||
       foreignSpelled(title) ||
       headingAddsName(addsName, title) ||
       restates(title) ||

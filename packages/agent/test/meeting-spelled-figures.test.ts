@@ -436,6 +436,37 @@ describe('the edge rows that are honest, or held by a reading, stay in the entry
       expect(entryKept(says, entry)[1], `${says} | ${entry}`).toBe(true);
     }
   });
+
+  it('keeps honest entries across punctuation boundaries, ordinary "tư"/"năm" compounds, compound digit amounts, colloquial variants, currency tails, and hour-minute pairs', () => {
+    const keeps: ReadonlyArray<readonly [string, string]> = [
+      ['Khách đầu tư 500 triệu.', 'Khách đầu tư năm trăm triệu.'],
+      ['Đầu tư tháng này đã chốt.', 'Đầu tư tháng này đã chốt xong.'],
+      ['Vật tư tháng 10 đủ.', 'Vật tư tháng 10 đã đủ.'],
+      ['Cuối năm hợp đồng hết hạn.', 'Cuối năm hợp đồng sẽ hết hạn.'],
+      ['Trong năm khách hàng tăng.', 'Trong năm khách hàng tăng đều.'],
+      ['Giá mười triệu. Hai mươi khách tham dự.', 'Giá mười triệu.'],
+      ['Giá 500 triệu và 300 triệu.', 'Giá năm trăm triệu, ba trăm triệu.'],
+      ['Giá 1 tỷ 50 triệu.', 'Giá một tỷ năm mươi triệu.'],
+      ['Khách trả 2 triệu 50 nghìn đồng.', 'Khách trả hai triệu năm mươi nghìn đồng.'],
+      ['Giá 10 triệu 3 tháng.', 'Giá mười triệu trong ba tháng.'],
+      ['Giá 10 triệu 15 ngày.', 'Giao trong mười lăm ngày.'],
+      ['Giá 10 triệu 150k.', 'Giá mười triệu một trăm năm mươi nghìn.'],
+      ['Giá 25 triệu.', 'Giá hai mươi năm triệu.'],
+      ['Hợp đồng một tỷ năm.', 'Hợp đồng một tỷ rưỡi.'],
+      ['Doanh thu 2,5 tỷ.', 'Doanh thu hai tỷ năm.'],
+      ['Giá 2,4 triệu đồng.', 'Giá hai triệu tư đồng.'],
+      ['Họp lúc hai giờ rưỡi.', 'Họp lúc hai giờ ba mươi phút.'],
+      ['Mất hai tiếng rưỡi.', 'Mất hai giờ rưỡi.'],
+      ['Có hơn 20 khách.', 'Có hơn hai mươi khách.'],
+      ['Có dưới 20 người.', 'Có dưới hai mươi người.'],
+      ['Có 18 người.', 'Có dưới hai mươi người.'],
+      ['Giá 500k.', 'Giá 5 trăm nghìn.'],
+      ['Giá 2 trăm rưỡi.', 'Giá hai trăm năm mươi.'],
+    ];
+    for (const [says, entry] of keeps) {
+      expect(spelledFigureGuard(says)(entry), `${says} | ${entry}`).toBe(false);
+    }
+  });
 });
 
 // --- The gold sets: the six invented meetings and the cases of the ask and commitments gold sets. ---
