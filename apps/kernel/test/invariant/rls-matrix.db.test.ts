@@ -302,6 +302,8 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
+  // #13257 (Unified Calendar Slice 2, Step 0): internal event attendee and RSVP rows (apply_tenant_rls). Lands before its migration.
+  'ludy_kernel.calendar_event_attendee',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
@@ -9659,6 +9661,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
       return {
         row: { org_id: o.id, id: randomUUID(), user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', title: 'RLS matrix event', created_by: o.owner },
+      };
+    },
+  },
+  // #13257 (Unified Calendar Slice 2, Step 0): internal attendee and RSVP row for a calendar event (PRIMARY KEY (org_id, id), UNIQUE (org_id, event_id, user_id), composite FKs to calendar_event and tenant_member, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.calendar_event_attendee': {
+    make: (o) => {
+      const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
+      const event = {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        starts_at: start.toISOString(),
+        ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+        time_zone: 'Asia/Ho_Chi_Minh',
+        title: 'RLS matrix event',
+        created_by: o.owner,
+      };
+      return {
+        setup: [{ table: 'ludy_kernel.calendar_event', values: event }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          event_id: event.id,
+          user_id: o.owner,
+          rsvp_status: 'pending',
+          invited_by: o.owner,
+        },
       };
     },
   },
