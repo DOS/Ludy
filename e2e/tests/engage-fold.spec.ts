@@ -17,11 +17,47 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
 
   await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
     await openApp(page, 'CRM');
-    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162).
+    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162)
+    // and elevates CRM section navigation (Hộp thư, Liên hệ, Deals, Lịch hẹn) to the top header bar (#13245).
     await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox(\\?.*)?$`));
-    await expect(page.getByTestId('inbox-facets')).toBeVisible();
-    // Navigate to Contacts to verify the full CRM secondary sidebar tree.
-    await page.getByTestId('inbox-facets').getByRole('link', { name: 'Liên hệ', exact: true }).click();
+    const facets = page.getByTestId('inbox-facets');
+    await expect(facets).toBeVisible();
+    const topNav = page.getByTestId('crm-inbox-top-nav');
+    await expect(topNav).toBeVisible();
+    for (const name of ['Hộp thư', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
+      await expect(topNav.getByRole('link', { name, exact: true }), name).toBeVisible();
+    }
+    await expect(topNav.getByRole('link', { name: 'Hộp thư', exact: true })).toHaveAttribute('aria-current', 'page');
+    // Buried bottom CRM footer links are removed from InboxFacetRail (#13245).
+    for (const name of ['Liên hệ', 'Deals', 'Lịch hẹn']) {
+      await expect(facets.getByRole('link', { name, exact: true }), `no buried ${name}`).toHaveCount(0);
+    }
+
+    // Responsive hygiene on desktop 1440px and mobile 375px (#13245): zero horizontal overflow and >= 44px mobile touch targets.
+    const originalViewport = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect(topNav).toBeVisible();
+      const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      expect(desktopOverflow).toBe(false);
+
+      await page.setViewportSize({ width: 375, height: 812 });
+      await expect(topNav).toBeVisible();
+      const mobileMetrics = await page.evaluate(() => {
+        const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+        const links = [...document.querySelectorAll('[data-testid="crm-inbox-top-nav"] a')];
+        const minHeight = links.reduce((min, el) => Math.min(min, el.getBoundingClientRect().height), Infinity);
+        return { overflow, count: links.length, minHeight };
+      });
+      expect(mobileMetrics.overflow).toBe(false);
+      expect(mobileMetrics.count).toBe(4);
+      expect(mobileMetrics.minHeight).toBeGreaterThanOrEqual(44);
+    } finally {
+      if (originalViewport) await page.setViewportSize(originalViewport);
+    }
+
+    // Navigate to Contacts via the promoted top header CRM nav bar to verify the full CRM secondary sidebar tree.
+    await topNav.getByRole('link', { name: 'Liên hệ', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/contacts$`));
     for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
