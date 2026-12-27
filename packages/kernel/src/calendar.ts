@@ -1344,9 +1344,11 @@ async function detectCallerConflicts(
     mergedCoveredByConn.set(connId, mergeCoveredIntervals(list));
   }
 
-  const byId = new Map<
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const byKey = new Map<
     string,
     {
+      key: string;
       id: string;
       user_id: string;
       startMs: number;
@@ -1358,7 +1360,7 @@ async function detectCallerConflicts(
     }
   >();
   for (const r of [...ownRows, ...invitedRows]) {
-    if (byId.has(r.id)) continue;
+    if (byKey.has(r.id)) continue;
     const startMs = new Date(r.starts_at).getTime();
     const endMs = new Date(r.ends_at).getTime();
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
@@ -1372,10 +1374,11 @@ async function detectCallerConflicts(
         const remaining = subtractCoveredIntervals(startMs, endMs, covered);
         if (remaining.length === 0) continue;
         remaining.forEach((slice, idx) => {
-          const sliceId = remaining.length === 1 ? r.id : `${r.id}#${idx}`;
-          if (byId.has(sliceId)) return;
-          byId.set(sliceId, {
-            id: sliceId,
+          const sliceKey = remaining.length === 1 ? r.id : `${r.id}#${idx}`;
+          if (byKey.has(sliceKey)) return;
+          byKey.set(sliceKey, {
+            key: sliceKey,
+            id: r.id,
             user_id: r.user_id,
             startMs: slice.startsAt,
             endMs: slice.endsAt,
@@ -1388,7 +1391,8 @@ async function detectCallerConflicts(
         continue;
       }
     }
-    byId.set(r.id, {
+    byKey.set(r.id, {
+      key: r.id,
       id: r.id,
       user_id: r.user_id,
       startMs,
@@ -1400,13 +1404,16 @@ async function detectCallerConflicts(
     });
   }
   for (const item of meetingsResult?.items ?? []) {
-    if (item.source !== 'calendar_agenda' || item.allDay) continue;
-    if (byId.has(item.id)) continue;
+    if (item.source !== 'external_agenda' || item.allDay) continue;
+    if (byKey.has(item.id)) continue;
+    const rawId = item.id.startsWith('ag:') ? item.id.slice(3) : item.id;
+    if (!UUID_RE.test(rawId)) continue;
     const startMs = Date.parse(item.startsAt);
     const endMs = Date.parse(item.endsAt);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
-    byId.set(item.id, {
-      id: item.id,
+    byKey.set(item.id, {
+      key: item.id,
+      id: rawId,
       user_id: userId,
       startMs,
       endMs,
@@ -1416,7 +1423,9 @@ async function detectCallerConflicts(
       external_id: null,
     });
   }
-  const events = [...byId.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+  const events = [...byKey.values()].sort(
+    (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.key.localeCompare(b.key),
+  );
   if (events.length < 2) return [];
 
   // Map write-back links so genuine independent same-time conflicts are NOT suppressed as echoes.
@@ -1484,8 +1493,8 @@ async function detectCallerConflicts(
       const bEdit = isEditable(b);
       const primary = !aEdit && bEdit ? b : a;
       const other = primary === a ? b : a;
-      if (seenEvents.has(primary.id)) continue;
-      seenEvents.add(primary.id);
+      if (seenEvents.has(primary.key)) continue;
+      seenEvents.add(primary.key);
       pairs.push({
         eventId: primary.id,
         title: primary.title,

@@ -195,6 +195,7 @@ export async function proposeCalendarSchedule(
       .filter(
         (item) =>
           !item.allDay &&
+          item.rsvpStatus !== 'declined' &&
           (isMeetingSource(item.source) || item.source === 'crm_booking' || item.source === 'calendar_event') &&
           Date.parse(item.endsAt) > nowMs &&
           Date.parse(item.startsAt) <= horizonMs,
