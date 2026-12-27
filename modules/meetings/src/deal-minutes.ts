@@ -12,6 +12,7 @@ import {
   DEAL_MINUTES_LINE_CHARS,
   DEAL_MINUTES_MEETINGS_MAX,
   DEAL_MINUTES_SUMMARY_CHARS,
+  heldInSentSequence,
   holdsContactDetail,
   zDealMinutes,
   zDealMinutesInput,
@@ -19,6 +20,7 @@ import {
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, clockNow, stripUnsafeUnicode } from './transcript.ts';
 
@@ -74,7 +76,93 @@ export interface DealMinutesActionItemRow {
   title: string;
 }
 
-/** Builds outward-safe published deal-minutes excerpt lines with Unicode hygiene, contact-detail re-checking, and filter-before-slice caps. */
+/**
+ * Guards the exact sequence of deal-minutes lines sent to the model across caps and across meetings (#9110).
+ * Pure.
+ */
+export function guardSentDealLines(lines: DealMinutes['lines']): DealMinutes['lines'] {
+  if (lines.length === 0) return [];
+  const held = heldInSentSequence(lines.map((line) => line.text));
+  return lines.filter((_, index) => held[index] !== true);
+}
+
+/**
+ * One meeting's outward-safe lines (`summary`, `decision`, `item`), judged alone and across neighbours through
+ * `minuteFactsHeldBack` BEFORE applying `DEAL_MINUTES_DECISIONS_MAX` and `DEAL_MINUTES_ITEMS_MAX`, then guarded
+ * in their final sent sequence (#9110). Pure.
+ */
+export function dealMinutesLines(meeting: {
+  summary: string;
+  decisions: readonly unknown[];
+  items: readonly string[];
+}): DealMinutes['lines'] {
+  const facts: Array<MinuteFact & { kind: 'summary' | 'decision' | 'item' }> = [];
+
+  if (typeof meeting.summary === 'string') {
+    const cleaned = sanitizeDealMinutesText(meeting.summary);
+    const shown = cutDealMinutesText(cleaned, DEAL_MINUTES_SUMMARY_CHARS);
+    if (shown !== '') {
+      facts.push({
+        kind: 'summary',
+        raw: meeting.summary,
+        shown,
+        alsoHeld: holdsContactDetail(cleaned) || holdsContactDetail(cleaned.normalize('NFKC')),
+      });
+    }
+  }
+
+  const rawDecisions = Array.isArray(meeting.decisions) ? meeting.decisions : [];
+  const scanLimit = Math.min(rawDecisions.length, DEAL_MINUTES_DECISIONS_SCAN_MAX);
+  for (let i = 0; i < scanLimit; i += 1) {
+    const entry = rawDecisions[i];
+    if (typeof entry !== 'string') continue;
+    const cleaned = sanitizeDealMinutesText(entry);
+    const shown = cutDealMinutesText(cleaned, DEAL_MINUTES_LINE_CHARS);
+    if (shown === '') continue;
+    facts.push({
+      kind: 'decision',
+      raw: entry,
+      shown,
+      alsoHeld: holdsContactDetail(cleaned) || holdsContactDetail(cleaned.normalize('NFKC')),
+    });
+  }
+
+  const rawItems = Array.isArray(meeting.items) ? meeting.items : [];
+  for (const title of rawItems) {
+    if (typeof title !== 'string') continue;
+    const cleaned = sanitizeDealMinutesText(title);
+    const shown = cutDealMinutesText(cleaned, DEAL_MINUTES_LINE_CHARS);
+    if (shown === '') continue;
+    facts.push({
+      kind: 'item',
+      raw: title,
+      shown,
+      alsoHeld: holdsContactDetail(cleaned) || holdsContactDetail(cleaned.normalize('NFKC')),
+    });
+  }
+
+  if (facts.length === 0) return [];
+  const held = minuteFactsHeldBack(facts);
+
+  const lines: DealMinutes['lines'] = [];
+  let keptDecisions = 0;
+  let keptItems = 0;
+  for (let i = 0; i < facts.length; i += 1) {
+    if (held[i] === true) continue;
+    const fact = facts[i] as (typeof facts)[number];
+    if (fact.kind === 'decision') {
+      if (keptDecisions >= DEAL_MINUTES_DECISIONS_MAX) continue;
+      keptDecisions += 1;
+    } else if (fact.kind === 'item') {
+      if (keptItems >= DEAL_MINUTES_ITEMS_MAX) continue;
+      keptItems += 1;
+    }
+    lines.push({ kind: fact.kind, text: fact.shown });
+  }
+  return guardSentDealLines(lines);
+}
+
+/** Builds outward-safe published deal-minutes excerpt lines with Unicode hygiene, neighbour contact-detail guarding, and filter-before-slice caps. */
 export function buildDealMinutesLines(
   meetingIds: readonly string[],
   results: readonly DealMinutesResultRow[],
@@ -102,40 +190,15 @@ export function buildDealMinutesLines(
     seenMeetings.add(key);
 
     const result = resultsByMeeting.get(key);
-    const summary = result ? cutDealMinutesText(result.summary, DEAL_MINUTES_SUMMARY_CHARS) : '';
-    if (summary !== '') lines.push({ kind: 'summary', text: summary });
-
-    const rawDecisions = result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [];
-    const scanLimit = Math.min(rawDecisions.length, DEAL_MINUTES_DECISIONS_SCAN_MAX);
-    let keptDecisions = 0;
-    for (let i = 0; i < scanLimit && keptDecisions < DEAL_MINUTES_DECISIONS_MAX; i += 1) {
-      const entry = rawDecisions[i];
-      if (typeof entry !== 'string') continue;
-      const text = cutDealMinutesText(entry, DEAL_MINUTES_LINE_CHARS);
-      if (text === '') continue;
-      lines.push({ kind: 'decision', text });
-      keptDecisions += 1;
-    }
-
-    // The stored flag keeps an item out in SQL; the rule of today judges both raw and sanitized titles again (#8989),
-    // and blank/invisible strings are filtered before the cap so left-out items never consume a slot.
     const meetingItems = itemsByMeeting.get(key) ?? [];
-    let keptItems = 0;
-    for (const item of meetingItems) {
-      if (keptItems >= DEAL_MINUTES_ITEMS_MAX) break;
-      if (typeof item.title !== 'string') continue;
-      const cleaned = sanitizeDealMinutesText(item.title);
-      if (cleaned === '') continue;
-      const text = cutDealMinutesText(cleaned, DEAL_MINUTES_LINE_CHARS);
-      if (text === '') continue;
-      if (holdsContactDetail(item.title) || holdsContactDetail(cleaned) || (text !== cleaned && holdsContactDetail(text))) {
-        continue;
-      }
-      lines.push({ kind: 'item', text });
-      keptItems += 1;
-    }
+    const meetingLines = dealMinutesLines({
+      summary: result?.summary ?? '',
+      decisions: result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [],
+      items: meetingItems.map((item) => item.title),
+    });
+    for (const line of meetingLines) lines.push(line);
   }
-  return lines;
+  return guardSentDealLines(lines);
 }
 
 export const dealMinutesExcerpt = defineQuery({

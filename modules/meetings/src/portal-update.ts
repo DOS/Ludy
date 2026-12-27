@@ -12,7 +12,9 @@ import {
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   MEETING_PORTAL_UPDATE_TITLE_MAX,
   buildDeterministicPortalUpdateDraft,
-  holdsContactDetail,
+  factFlat,
+  heldInSentSequence,
+  plainLine,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
   type MeetingPortalUpdateAiReason,
@@ -21,6 +23,7 @@ import {
   type ProjectPortalLinkListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
@@ -32,9 +35,20 @@ export const DECISIONS_SCAN_MAX = 200;
 const SUMMARY_MAX_UTF16 = 8000;
 const DECISION_MAX_UTF16 = 500;
 const ITEM_TITLE_MAX_UTF16 = 300;
+const SUMMARY_PROMPT_CHARS = 2400;
+const DECISION_PROMPT_CHARS = 300;
+const ITEM_PROMPT_CHARS = 260;
 const MEETING_TITLE_MAX_UTF16 = 300;
 const PROJECT_NAME_MAX_UTF16 = 200;
 const PORTAL_LINK_LABEL_MAX_UTF16 = 120;
+
+const sentSummary = (summary: string): string =>
+  summary
+    .replace(/\r\n?/g, '\n')
+    .trim()
+    .slice(0, SUMMARY_PROMPT_CHARS);
+const sentDecision = (decision: string): string => plainLine(decision, DECISION_PROMPT_CHARS);
+const sentItem = (item: { title: string }): string => plainLine(item.title, ITEM_PROMPT_CHARS);
 
 // Validates a real Gregorian YYYY-MM-DD calendar date (rejecting impossible dates like 2026-02-31).
 export function parseGregorianDay(raw: string | null | undefined): string | null {
@@ -109,6 +123,123 @@ export function extractPortalDecisions(raw: unknown): string[] {
   return out;
 }
 
+/**
+ * The summary, decisions and accepted action items of one meeting for a portal update, read together through
+ * `minuteFactsHeldBack` before capping decisions (and before the caller caps items at `MEETING_PORTAL_UPDATE_ITEMS_MAX`),
+ * so contact details split across lines or across a cap boundary are held back (#9110). Pure.
+ */
+export function portalUpdateFacts(source: {
+  summary: string;
+  decisions: readonly unknown[];
+  items: ReadonlyArray<{ id: string; title: string; whenDate: string | null }>;
+}): {
+  summary: string;
+  decisions: string[];
+  items: Array<{ id: string; title: string; whenDate: string | null }>;
+  decisionsHeld: number;
+  itemsHeld: number;
+} {
+  const rawSummary = typeof source.summary === 'string' ? source.summary.trim() : '';
+  // Use SUMMARY_PROMPT_CHARS (not 1 UTF-16 unit) so a summary starting with an astral emoji (2 UTF-16 units, e.g. "📌 ...") is never treated as blank.
+  const shownSummary = rawSummary !== '' && factFlat(rawSummary, SUMMARY_PROMPT_CHARS) !== '' ? sentSummary(rawSummary) : '';
+
+  const rawDecisions = Array.isArray(source.decisions) ? source.decisions : [];
+  const decisionScanLimit = Math.min(rawDecisions.length, DECISIONS_SCAN_MAX);
+  const decisions: Array<{ raw: string; shown: string }> = [];
+  for (let i = 0; i < decisionScanLimit; i += 1) {
+    const entry = rawDecisions[i];
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (trimmed === '') continue;
+    const shown = sentDecision(trimmed);
+    if (shown === '') continue;
+    decisions.push({ raw: trimmed, shown });
+  }
+
+  const items: Array<{ id: string; rawTitle: string; shown: string; whenDate: string | null }> = [];
+  for (const item of source.items) {
+    const trimmed = item.title.trim();
+    if (trimmed === '') continue;
+    const shown = sentItem({ title: trimmed });
+    if (shown === '') continue;
+    items.push({ id: item.id, rawTitle: trimmed, shown, whenDate: item.whenDate });
+  }
+
+  const facts: MinuteFact[] = [];
+  if (shownSummary !== '') facts.push({ raw: rawSummary, shown: shownSummary });
+  for (const d of decisions) facts.push({ raw: d.raw, shown: d.shown });
+  for (const item of items) facts.push({ raw: item.rawTitle, shown: item.shown });
+  const held = minuteFactsHeldBack(facts);
+
+  let at = 0;
+  const heldSummary = shownSummary !== '' && held[at++] === true;
+  const keptDecisions: string[] = [];
+  let decisionsHeld = 0;
+  for (const d of decisions) {
+    if (held[at++] === true) {
+      // Only count lines held before the display cap is already full (never count lines purely past MEETING_PORTAL_UPDATE_DECISIONS_MAX).
+      if (keptDecisions.length < MEETING_PORTAL_UPDATE_DECISIONS_MAX && decisionsHeld < MEETING_PORTAL_UPDATE_DECISIONS_MAX) {
+        decisionsHeld += 1;
+      }
+      continue;
+    }
+    const clamped = truncateUtf16(d.raw, DECISION_MAX_UTF16).trimEnd();
+    if (clamped !== '') keptDecisions.push(clamped);
+  }
+  const keptItems: Array<{ id: string; title: string; whenDate: string | null }> = [];
+  let itemsHeld = 0;
+  for (const item of items) {
+    if (held[at++] === true) {
+      if (keptItems.length < MEETING_PORTAL_UPDATE_ITEMS_MAX && itemsHeld < MEETING_PORTAL_UPDATE_ITEMS_MAX) {
+        itemsHeld += 1;
+      }
+      continue;
+    }
+    const clamped = truncateUtf16(item.rawTitle, ITEM_TITLE_MAX_UTF16).trimEnd();
+    if (clamped !== '') keptItems.push({ id: item.id, title: clamped, whenDate: item.whenDate });
+  }
+
+  return {
+    summary: shownSummary === '' || heldSummary ? '' : truncateUtf16(rawSummary, SUMMARY_MAX_UTF16).trimEnd(),
+    decisions: keptDecisions.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX),
+    // Not capped here: the caller slices `MEETING_PORTAL_UPDATE_ITEMS_MAX` after `portalUpdateFacts` has judged all fetched items (ITEMS_FETCH_LIMIT = 100 > cap).
+    items: keptItems,
+    decisionsHeld,
+    itemsHeld,
+  };
+}
+
+/**
+ * Guards the summary, decisions and items of a portal update as the prompt reads them (after the caps, in prompt order:
+ * summary, decisions, items, each in its sent form) against contact details alone or across neighbours (#9110). Pure.
+ */
+export function guardSentPortal(facts: {
+  summary: string;
+  decisions: readonly string[];
+  items: ReadonlyArray<{ id: string; title: string; whenDate: string | null }>;
+}): {
+  summary: string;
+  decisions: string[];
+  items: Array<{ id: string; title: string; whenDate: string | null }>;
+  decisionsHeld: number;
+  itemsHeld: number;
+} {
+  const held = heldInSentSequence([
+    sentSummary(facts.summary),
+    ...facts.decisions.map(sentDecision),
+    ...facts.items.map(sentItem),
+  ]);
+  const decisions = facts.decisions.filter((_d, index) => held[1 + index] !== true);
+  const items = facts.items.filter((_item, index) => held[1 + facts.decisions.length + index] !== true);
+  return {
+    summary: held[0] === true ? '' : facts.summary,
+    decisions,
+    items,
+    decisionsHeld: facts.decisions.length - decisions.length,
+    itemsHeld: facts.items.length - items.length,
+  };
+}
+
 export const portalUpdateSource = defineQuery({
   name: 'meetings.portal_update.source',
   input: zMeetingPortalUpdateSourceInput,
@@ -166,26 +297,31 @@ export const portalUpdateSource = defineQuery({
         ludy_kernel.ctx_vy_use() AS vy_allowed,
         ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx);
 
-    const summary = truncateUtf16((publishedResult?.summary ?? '').trim(), SUMMARY_MAX_UTF16).trimEnd();
-    const decisions = extractPortalDecisions(publishedResult?.decisions);
-    const items = acceptedItemRows
-      .map((row) => ({
+    const read = portalUpdateFacts({
+      summary: publishedResult?.summary ?? '',
+      decisions: Array.isArray(publishedResult?.decisions) ? (publishedResult.decisions as unknown[]) : [],
+      items: acceptedItemRows.map((row) => ({
         id: row.id,
-        rawTitle: row.title.trim(),
+        title: row.title,
         whenDate: parseGregorianDay(row.when_parsed),
-      }))
-      // The stored flag keeps an item out in SQL; the rule of today judges the full untruncated title before UTF-16 clamping so truncation can never clip a trailing contact detail (#8989, #10258).
-      .filter((item) => item.rawTitle !== '' && !holdsContactDetail(item.rawTitle))
-      .slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX)
-      .map((item) => ({
-        id: item.id,
-        title: truncateUtf16(item.rawTitle, ITEM_TITLE_MAX_UTF16).trimEnd(),
-        whenDate: item.whenDate,
-      }))
-      .filter((item) => item.title !== '');
+      })),
+    });
+    // The caps are applied to the ones that are kept, then what the prompt will read is judged once more as one sequence (the caps can make new neighbours).
+    const sent = guardSentPortal({
+      summary: read.summary,
+      decisions: read.decisions,
+      items: read.items.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX),
+    });
+    const { summary, decisions, items } = sent;
+    const decisionsHeld = Math.min(MEETING_PORTAL_UPDATE_DECISIONS_MAX, read.decisionsHeld + sent.decisionsHeld);
+    const itemsHeld = Math.min(MEETING_PORTAL_UPDATE_ITEMS_MAX, read.itemsHeld + sent.itemsHeld);
+    const linesHeld = decisionsHeld + itemsHeld;
 
+    const rawPublishedSummary = truncateUtf16((publishedResult?.summary ?? '').trim(), SUMMARY_MAX_UTF16).trimEnd();
     const hasPublishedMinutes =
-      (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
+      (publishedResult !== undefined && (rawPublishedSummary !== '' || summary !== '' || decisions.length > 0 || decisionsHeld > 0)) ||
+      items.length > 0 ||
+      itemsHeld > 0;
 
     const aiMeta = aiMetaRows.rows[0];
     const aiReason: MeetingPortalUpdateAiReason | null =
@@ -278,9 +414,11 @@ export const portalUpdateSource = defineQuery({
       language,
       meetingTitle: rawMeetingTitle,
       meetingDate: minutes.date,
-      summary: minutes.summary,
+      // The summary is never copied into the deterministic draft, only reported as left out: a held summary is still reported.
+      summary: rawPublishedSummary,
       decisions: minutes.decisions,
       items: minutes.items,
+      decisionsKeptOut: linesHeld,
     });
     const defaultDraft = {
       ...rawDraft,
