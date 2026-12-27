@@ -290,7 +290,7 @@ export function CalendarEventModal({
                 {draft.mode === 'edit' ? t('modal.editTitle') : t('modal.createTitle')}
               </DialogTitle>
               <DialogDescription>
-                {t('modal.timeZoneHint', { zone: timeZone })}
+                {t('modal.timeZoneHint', { zone: allDay ? effectiveAllDayZone : timeZone })}
               </DialogDescription>
             </DialogHeader>
 

@@ -81,7 +81,7 @@ CREATE INDEX IF NOT EXISTS calendar_event_attendee_user_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.calendar_event_attendee');
 
--- migration-lint: cross-module #13257 org_purge restates the full cross-module table list from 20270611040000_ludy_ads_autopilot.sql verbatim, deleting ludy_kernel.calendar_event_attendee ahead of ludy_kernel.calendar_event
+-- migration-lint: cross-module #13257 org_purge restates the full cross-module table list from 20270611090000_ludy_kernel_vy_activity_step.sql verbatim, deleting ludy_kernel.calendar_event_attendee ahead of ludy_kernel.calendar_event
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -128,6 +128,7 @@ DECLARE
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_kernel.api_key',
+    'ludy_kernel.vy_activity_step',
     'ludy_kernel.external_mcp_action_proposal', 'ludy_kernel.external_mcp_tool', 'ludy_kernel.external_mcp_server_secret', 'ludy_kernel.external_mcp_server',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',

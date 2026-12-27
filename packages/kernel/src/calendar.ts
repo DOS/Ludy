@@ -352,7 +352,7 @@ export const calendarHoursSave = defineCommand({
 // Internal non-writeback helper for sibling modules (for example meetings.next.confirm) that add a purely
 // local manual block on the caller's own Ludy calendar without emitting external write-back events.
 export async function insertInternalCalendarEvent(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'role' | 'now'>,
   input: {
     readonly startsAt: string;
     readonly endsAt: string;
@@ -361,18 +361,31 @@ export async function insertInternalCalendarEvent(
     readonly kind: 'manual' | 'time_off';
   },
 ): Promise<{ id: string; startsAt: string; endsAt: string }> {
+  if (!ctx.role || !EDITORS.includes(ctx.role)) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới có thể thêm sự kiện lịch');
+  }
+  const parsed = zCalendarEventAdd.safeParse({
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    timeZone: input.timeZone,
+    title: input.title,
+    kind: input.kind,
+  });
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, parsed.error.issues[0]?.message ?? 'Invalid calendar event input');
+  }
   const userId = userOf(ctx.actor);
-  const title = input.title?.trim() || null;
+  const title = parsed.data.title?.trim() || null;
   const row = await ctx.trx
     .insertInto('ludy_kernel.calendar_event')
     .values({
       org_id: ctx.orgId,
       user_id: userId,
-      starts_at: input.startsAt,
-      ends_at: input.endsAt,
-      time_zone: input.timeZone,
+      starts_at: parsed.data.startsAt,
+      ends_at: parsed.data.endsAt,
+      time_zone: parsed.data.timeZone,
       title,
-      kind: input.kind,
+      kind: parsed.data.kind,
       all_day: false,
       join_url: null,
       sync_external: false,
