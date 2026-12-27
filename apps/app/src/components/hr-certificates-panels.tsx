@@ -1067,10 +1067,12 @@ export function HrCertificatesWorkspace({
     initialSummaryResult,
   );
   const matrixLookupSeqRef = useRef(0);
+  const summarySeqRef = useRef(0);
 
   if (prevOrgSlug !== orgSlug) {
     setPrevOrgSlug(orgSlug);
     matrixLookupSeqRef.current += 1;
+    summarySeqRef.current += 1;
     setView(initialView);
     setLegalEntityId('');
     setCategory('');
@@ -1105,6 +1107,24 @@ export function HrCertificatesWorkspace({
     gcTime: 0,
   });
 
+  const summaryMut = useMutation({
+    mutationFn: (vars: { seq: number; legalEntityId: string; language: 'vi' | 'en' }) =>
+      client.hr.certificates.complianceSummary({
+        ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
+        language: vars.language,
+      }),
+    onSuccess: (res, vars) => {
+      if (vars.seq !== summarySeqRef.current) return;
+      setSummaryResult(res);
+    },
+  });
+
+  const clearSummary = () => {
+    summarySeqRef.current += 1;
+    setSummaryResult(null);
+    summaryMut.reset();
+  };
+
   const revokeMut = useMutation({
     mutationFn: ({ certificateId, reason }: { certificateId: string; reason: string }) =>
       client.hr.certificates.revoke({
@@ -1114,19 +1134,10 @@ export function HrCertificatesWorkspace({
     onSuccess: async () => {
       setRevokingId(null);
       setRevokeReason('');
-      setSummaryResult(null);
+      clearSummary();
       await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
       await listQ.refetch();
     },
-  });
-
-  const summaryMut = useMutation({
-    mutationFn: () =>
-      client.hr.certificates.complianceSummary({
-        ...(legalEntityId ? { legalEntityId } : {}),
-        language: locale === 'en' ? 'en' : 'vi',
-      }),
-    onSuccess: (res) => setSummaryResult(res),
   });
 
   const data: HrCertificateListResult | undefined = listQ.data;
@@ -1142,16 +1153,26 @@ export function HrCertificatesWorkspace({
   };
   const activeEmployees = employees.filter((e) => e.status === 'active');
 
+  const routeSelectedRecord = (found: HrCertificateView) => {
+    if (found.status === 'valid' && found.employeeStatus === 'active') {
+      if (found.completionStatus === 'completed') {
+        setRenewItem(found);
+      } else {
+        setActiveItem(found);
+        setComposerMode('edit');
+        setView('ledger');
+      }
+      return;
+    }
+    setView('ledger');
+  };
+
   const handleMatrixSelectRecord = async (recordId: string, _cell: unknown, employeeId: string) => {
     const seq = ++matrixLookupSeqRef.current;
     setMatrixLookupErr(null);
     const loaded = items.find((it) => it.id === recordId);
     if (loaded) {
-      if (loaded.status === 'valid' && loaded.employeeStatus === 'active') {
-        setRenewItem(loaded);
-      } else {
-        setView('ledger');
-      }
+      routeSelectedRecord(loaded);
       return;
     }
     try {
@@ -1162,10 +1183,8 @@ export function HrCertificatesWorkspace({
       });
       if (seq !== matrixLookupSeqRef.current) return;
       const found = full.items.find((it) => it.id === recordId);
-      if (found && found.status === 'valid' && found.employeeStatus === 'active') {
-        setRenewItem(found);
-      } else if (found) {
-        setView('ledger');
+      if (found) {
+        routeSelectedRecord(found);
       } else {
         setMatrixLookupErr(t('matrixLookupNotFound'));
       }
@@ -1194,7 +1213,10 @@ export function HrCertificatesWorkspace({
             size="sm"
             className={PHONE_TARGET}
             loading={summaryMut.isPending}
-            onClick={() => summaryMut.mutate()}
+            onClick={() => {
+              const seq = ++summarySeqRef.current;
+              summaryMut.mutate({ seq, legalEntityId, language: locale === 'en' ? 'en' : 'vi' });
+            }}
             data-testid="hr-cert-ly-summary-btn"
           >
             {t('lySummaryBtn')}
@@ -1247,7 +1269,9 @@ export function HrCertificatesWorkspace({
         </Button>
       </div>
 
-      {summaryMut.error && <ErrorText>{errorMessage(summaryMut.error)}</ErrorText>}
+      {summaryMut.error && summaryMut.variables?.seq === summarySeqRef.current && (
+        <ErrorText>{errorMessage(summaryMut.error)}</ErrorText>
+      )}
 
       {summaryResult && (
         <div className="space-y-3 rounded-md border bg-muted/20 p-3 text-sm" data-testid="hr-cert-ly-summary">
@@ -1294,7 +1318,7 @@ export function HrCertificatesWorkspace({
             legalEntityId={legalEntityId}
             onLegalEntityChange={(next) => {
               setLegalEntityId(next);
-              setSummaryResult(null);
+              clearSummary();
             }}
             orgSlug={orgSlug}
             initialMatrix={initialMatrixResult}
@@ -1392,7 +1416,7 @@ export function HrCertificatesWorkspace({
                 value={legalEntityId}
                 onChange={(ev) => {
                   setLegalEntityId(ev.target.value);
-                  setSummaryResult(null);
+                  clearSummary();
                 }}
                 data-testid="hr-cert-entity-filter"
               >
@@ -1456,7 +1480,7 @@ export function HrCertificatesWorkspace({
               onDone={async () => {
                 setComposerMode('none');
                 setActiveItem(null);
-                setSummaryResult(null);
+                clearSummary();
                 await listQ.refetch();
               }}
               onCancel={() => {
@@ -1572,16 +1596,18 @@ export function HrCertificatesWorkspace({
                             >
                               {t('editBtn')}
                             </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              className={PHONE_TARGET}
-                              onClick={() => setRenewItem(item)}
-                              data-testid="hr-cert-renew-btn"
-                            >
-                              {t('renewBtn')}
-                            </Button>
+                            {item.completionStatus === 'completed' && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                className={PHONE_TARGET}
+                                onClick={() => setRenewItem(item)}
+                                data-testid="hr-cert-renew-btn"
+                              >
+                                {t('renewBtn')}
+                              </Button>
+                            )}
                             {revokingId === item.id ? (
                               <div className="flex flex-wrap items-center gap-1">
                                 <Input
@@ -1654,7 +1680,7 @@ export function HrCertificatesWorkspace({
         onClose={() => setRenewItem(null)}
         onDone={async (renewedId) => {
           setRenewItem((cur) => (cur?.id === renewedId ? null : cur));
-          setSummaryResult(null);
+          clearSummary();
           await listQ.refetch();
         }}
       />
@@ -1828,15 +1854,17 @@ export function HrEmployeeCertificatesPanel({
                   >
                     {t('editBtn')}
                   </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className={PHONE_TARGET}
-                    onClick={() => setRenewItem(item)}
-                  >
-                    {t('renewBtn')}
-                  </Button>
+                  {item.completionStatus === 'completed' && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => setRenewItem(item)}
+                    >
+                      {t('renewBtn')}
+                    </Button>
+                  )}
                   {confirmRevokeId === item.id ? (
                     <>
                       <Button

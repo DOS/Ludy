@@ -36,6 +36,11 @@ vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr'] }),
 }));
 
+const apiMocks = vi.hoisted(() => ({
+  fetchFile: vi.fn(),
+  uploadFiles: vi.fn(),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();
@@ -68,8 +73,8 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: cache.current,
     errorMessage: (e: unknown) => String(e),
-    uploadFiles: vi.fn(),
-    fetchFile: vi.fn(),
+    uploadFiles: apiMocks.uploadFiles,
+    fetchFile: apiMocks.fetchFile,
   };
 });
 
@@ -79,6 +84,7 @@ const {
   buildSkillsMatrixCsv,
   escapeSkillsMatrixCsvCell,
   neutralizeSkillsMatrixFormula,
+  previewCertificateFile,
   safeCertificateFileHref,
   skillsMatrixCsvFilename,
 } = await import('../src/components/hr/hr-skills-matrix-panel.tsx');
@@ -407,6 +413,66 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     expect(csv).toContain('\r\n');
   });
 
+  it('forces attachment download for non-allowlisted MIME types and previews allowlisted PDF inline', async () => {
+    const clicked: Array<{ href: string; download: string }> = [];
+    const openedWin = { opener: {} as unknown, closed: false, location: { href: '' }, close: vi.fn() };
+    const createObjectURL = vi.fn(() => 'blob:https://ludy.test/evidence-1');
+    const revokeObjectURL = vi.fn();
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        open: vi.fn(() => openedWin),
+        setTimeout: () => 0,
+      },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        createElement: () => {
+          const el = {
+            href: '',
+            download: '',
+            style: { display: '' },
+            parentNode: { removeChild: vi.fn() },
+            click: () => clicked.push({ href: el.href, download: el.download }),
+          };
+          return el;
+        },
+        body: { appendChild: vi.fn() },
+      },
+    });
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    try {
+      // Malicious HTML/SVG must close the blank tab and download as attachment instead of rendering inline.
+      apiMocks.fetchFile.mockResolvedValueOnce(new Blob(['<svg onload=alert(1)>'], { type: 'image/svg+xml; charset=utf-8' }));
+      await previewCertificateFile(FILE_1, 'evidence.svg');
+      expect(openedWin.close).toHaveBeenCalledTimes(1);
+      expect(clicked).toEqual([{ href: 'blob:https://ludy.test/evidence-1', download: 'evidence.svg' }]);
+
+      // Allowlisted PDF with MIME parameter previews inline inside the opener-nulled tab.
+      openedWin.close.mockClear();
+      clicked.length = 0;
+      apiMocks.fetchFile.mockResolvedValueOnce(new Blob(['%PDF-1.4'], { type: 'application/pdf; charset=binary' }));
+      await previewCertificateFile(FILE_1, 'evidence.pdf');
+      expect(openedWin.opener).toBeNull();
+      expect(openedWin.close).not.toHaveBeenCalled();
+      expect(openedWin.location.href).toBe('blob:https://ludy.test/evidence-1');
+      expect(clicked).toHaveLength(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDocument });
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+    }
+  });
+
   it('uses isolated purpose agreement (never document) for certificate evidence uploads and camelCase skillsMatrix oRPC route', () => {
     const src = readFileSync(
       resolve(import.meta.dirname, '../src/components/hr-certificates-panels.tsx'),
@@ -418,6 +484,8 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     );
     expect(src).toContain("const CERTIFICATE_UPLOAD_PURPOSE = 'agreement' as const");
     expect(src).toContain('uploadSeqRef');
+    expect(src).toContain('summarySeqRef');
+    expect(src).toContain("completionStatus === 'completed'");
     expect(src).toContain('key={item.id}');
     expect(src).toContain('cur?.id === renewedId ? null : cur');
     expect(src).toContain('employeeId,');
