@@ -6212,6 +6212,8 @@ export interface HrEmployeeLifecycleChangeTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  review_participant_id: ColumnType<string | null, string | null, NotGranted>;
+  allowance_changes: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_hr.employee_profile_change_request */
@@ -6481,6 +6483,7 @@ export interface HrKpiCommissionEntryTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  review_participant_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_hr.leave_carryover_entry */

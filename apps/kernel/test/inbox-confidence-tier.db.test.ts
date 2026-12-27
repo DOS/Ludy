@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { VOUCHER_KIND, zCashVoucherProposal, zPurchaseProposal } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_KIND, VOUCHER_KIND, zCashVoucherProposal, zJournalVoucherProposal, zPurchaseProposal } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -604,5 +604,88 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     expect(vndConvertedDetail.confidenceTier).toBe('high');
     expect(vndConvertedDetail.confidenceScore).toBe(vndById.get(vndConvertedSmallUsdId)?.confidenceScore);
     expect(vndConvertedDetail.confidenceReasons).toEqual(vndById.get(vndConvertedSmallUsdId)?.confidenceReasons);
+  });
+
+  // #13204: the list names the tags an approval would post, so nobody approves a tagged voucher in bulk without seeing them.
+  it('lists the distinct effective cost tags of vouchers and invoices, by kind and code only', async () => {
+    const voucher = async (title: string, payload: Record<string, unknown>) =>
+      insertProposal({
+        orgId: orgB,
+        legalEntityId: entityB1,
+        kind: VOUCHER_KIND,
+        command: 'finance.voucher.record',
+        status: 'pending',
+        title,
+        payload: zCashVoucherProposal.parse({
+          type: 'cash_payment',
+          date: '2026-11-20',
+          cashAccount: '1111',
+          party: null,
+          personName: null,
+          description: title,
+          total: '300',
+          legalEntityId: entityB1,
+          ...payload,
+        }),
+      });
+    const project = { kind: 'project', code: 'prj-1', id: randomUUID() };
+    const contract = { kind: 'contract', code: 'HD-9' };
+    // Line 1 takes the voucher's tag, line 2 names its own, line 3 opts out.
+    const mixed = await voucher('Mixed tags', {
+      costObject: project,
+      lines: [
+        { account: '6422', amount: '100' },
+        { account: '6422', amount: '100', costObject: contract },
+        { account: '6422', amount: '100', costObject: null },
+      ],
+    });
+    const optedOut = await voucher('Every line opted out', { costObject: project, lines: [{ account: '6422', amount: '300', costObject: null }] });
+    const untagged = await voucher('No tag', { lines: [{ account: '6422', amount: '300' }] });
+    const journal = await insertProposal({
+      orgId: orgB,
+      legalEntityId: entityB1,
+      kind: JOURNAL_VOUCHER_KIND,
+      command: 'finance.journal_voucher.record',
+      status: 'pending',
+      title: 'Journal voucher',
+      payload: zJournalVoucherProposal.parse({
+        date: '2026-11-20',
+        description: 'Journal voucher',
+        lines: [
+          { account: '6422', party: null, debit: '100', credit: '0', costObject: contract },
+          { account: '6421', party: null, debit: '200', credit: '0', costObject: contract },
+          { account: '3388', party: null, debit: '0', credit: '300' },
+        ],
+        total: '300',
+        legalEntityId: entityB1,
+      }),
+    });
+    const base = makePurchasePayload({ legalEntityId: entityB1, extractionMethod: 'einvoice_xml', signatureStatus: 'verified', total: '300', invoiceNumber: 'CO-1' });
+    const line = base.lines[0]!;
+    const invoice = await insertProposal({
+      orgId: orgB,
+      legalEntityId: entityB1,
+      status: 'pending',
+      title: 'Tagged invoice',
+      payload: zPurchaseProposal.parse({
+        ...base,
+        lines: [
+          { ...line, lineNo: 1, amount: '100', unitPrice: '100', costObject: project },
+          { ...line, lineNo: 2, amount: '100', unitPrice: '100', costObject: contract },
+          { ...line, lineNo: 3, amount: '100', unitPrice: '100' },
+        ],
+      }),
+    });
+    const items = await rt.query<Array<{ id: string; costObjects?: unknown }>>('kernel.inbox.list', { status: 'pending' }, { actor: asOwner(), orgId: orgB });
+    const tagsOf = (id: string) => {
+      const item = items.find((i) => i.id === id);
+      expect(item).toBeDefined();
+      return item?.costObjects;
+    };
+    expect(tagsOf(mixed)).toEqual([contract, { kind: 'project', code: 'PRJ-1' }]);
+    expect(tagsOf(optedOut)).toBeUndefined();
+    expect(tagsOf(untagged)).toBeUndefined();
+    expect(tagsOf(journal)).toEqual([contract]);
+    expect(tagsOf(invoice)).toEqual([contract, { kind: 'project', code: 'PRJ-1' }]);
   });
 });

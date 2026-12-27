@@ -202,9 +202,12 @@ export function CostingProjectPnlTab({
             <Badge variant={variant === 'project' ? 'outline' : 'secondary'} className="accounting-status-badge">
               {kindText}
             </Badge>
-            <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
-              {row.costObjectCode}
-            </span>
+            {/* The summary rows' codes are reserved words of the report (UNASSIGNED, OTHER_ASSIGNED), not tags (#13204). */}
+            {variant === 'project' && (
+              <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {row.costObjectCode}
+              </span>
+            )}
           </div>
           <div className="mt-0.5 min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
             {canLinkProject && slug && row.costObjectId ? (
@@ -215,9 +218,9 @@ export function CostingProjectPnlTab({
               >
                 {row.label}
               </Link>
-            ) : (
+            ) : variant === 'project' ? (
               row.label
-            )}
+            ) : null}
           </div>
         </TableCell>
         <TableCell className="text-right">

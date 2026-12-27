@@ -211,6 +211,12 @@ export const zCostObjectTag = z.strictObject({
 });
 export type CostObjectTag = z.infer<typeof zCostObjectTag>;
 
+// What a list row says of a cost tag (#13204): its kind and code, never the id it points at.
+export const zCostObjectSummary = zCostObjectTag.omit({ id: true });
+export type CostObjectSummary = z.infer<typeof zCostObjectSummary>;
+// The most distinct cost tags one Inbox row carries: every line of the longest journal voucher with a tag of its own.
+export const INBOX_COST_OBJECTS_MAX = 50;
+
 const zProposedLineFields = z.object({
   lineNo: z.number().int().positive(),
   description: z.string().max(2000),
@@ -814,6 +820,9 @@ export const zInboxItem = z.object({
   // learned rule set (#2379): what the Inbox groups clean proposals by. Empty and 0 for any other kind.
   learnedRuleIds: z.array(zId).max(LEARNED_RULE_IDS_MAX),
   otherRuleLines: z.number().int().nonnegative(),
+  // The distinct cost tags (project, contract, department) an approval would post on the lines of an invoice, a cash or bank voucher
+  // or a journal voucher (#13204), so the approver sees them before a bulk approval. Absent when no line is tagged.
+  costObjects: z.array(zCostObjectSummary).max(INBOX_COST_OBJECTS_MAX).optional(),
   // The invoice's signature verification (#674); null for other kinds and for invoices read before it.
   signatureStatus: zSignatureStatus.nullable(),
   duplicateOf: zId.nullable(),
@@ -1705,7 +1714,15 @@ export const zJournalEntry = z.object({
   sourceType: z.string(),
   sourceId: zId,
   lines: z.array(
-    z.object({ lineNo: z.number().int(), accountCode: z.string(), accountName: z.string(), debit: zMoney, credit: zMoney }),
+    z.object({
+      lineNo: z.number().int(),
+      accountCode: z.string(),
+      accountName: z.string(),
+      debit: zMoney,
+      credit: zMoney,
+      // The line's cost tag (#13187), so a copy of the voucher keeps it (#13204). Absent on an untagged line.
+      costObject: zCostObjectTag.optional(),
+    }),
   ),
   // The reversal link, both ways (#138): the entry this one reverses, and the entry that reversed this one.
   reverses: zEntryRef.nullable(),

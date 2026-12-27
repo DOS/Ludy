@@ -40,6 +40,7 @@ describe('which proposals are clean', () => {
       { direction: 'sale' as const },
       { requestedByAgent: { id: 'x' } },
       { unclassifiedLines: 1 },
+      { costObjects: [{ kind: 'project', code: 'PRJ-1' }] },
       { status: 'executed' },
     ]) {
       expect(isCleanPurchase(item('a', change), REVERSAL), JSON.stringify(change)).toBe(false);

@@ -75,6 +75,23 @@ describe('the badges of an Inbox row', () => {
     }
   });
 
+  // #13204: a tagged voucher says its project, contract or department on the row, where it can be ticked for a bulk approval.
+  it('shows up to three cost tags and how many more there are, in vi and en', () => {
+    const tag = (code: string) => ({ kind: 'project' as const, code });
+    const voucher = { ...posted, kind: 'finance.cash_voucher', direction: null, signatureStatus: null };
+    const one = { ...voucher, costObjects: [{ kind: 'contract' as const, code: 'HD-9' }] };
+    for (const locale of ['vi', 'en'] as const) {
+      const html = render(one, locale);
+      expect(html, locale).toContain(`${catalog(locale).costObject.kinds.contract}: HD-9`);
+      expect(html, locale).not.toContain('proposal-badge-cost-object-more');
+      expect(render(voucher, locale), locale).not.toContain('proposal-badge-cost-object');
+    }
+    const five = { ...voucher, costObjects: ['A', 'B', 'C', 'D', 'E'].map(tag) };
+    expect(render(five, 'en').split('data-testid="proposal-badge-cost-object"')).toHaveLength(4);
+    expect(render(five, 'en')).toContain('>+2 more cost tags<');
+    expect(render(five, 'vi')).toContain('>+2 mã chi phí khác<');
+  });
+
   // #2294: a request to open the way to spend on an ad platform has a kind chip of its own and no "matched" badge, since no
   // check ran on it.
   it('gives a request about running ads its own kind chip, in vi and en, and no success badge', () => {

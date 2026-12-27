@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { VENDOR_PAGE_SIZE, voucherCode, zId, zLocalDate, zVendorCursor, type DocumentDirection, type VendorCursor, type VendorPage, type VoucherType } from '@ludy/kernel-contract';
+import { VENDOR_PAGE_SIZE, voucherCode, zId, zLocalDate, zVendorCursor, type CostObjectTag, type DocumentDirection, type VendorCursor, type VendorPage, type VoucherType } from '@ludy/kernel-contract';
 import type { CorrectionKind, MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RECEIVABLE_ACCOUNT, VAT_OUTPUT, money } from '@ludy/l10n-vn';
@@ -315,7 +315,7 @@ export interface JournalEntryView {
   description: string;
   sourceType: string;
   sourceId: string;
-  lines: Array<{ lineNo: number; accountCode: string; accountName: string; debit: string; credit: string }>;
+  lines: Array<{ lineNo: number; accountCode: string; accountName: string; debit: string; credit: string; costObject?: CostObjectTag }>;
   // The reversal link, both ways (#138): the entry this one reverses, and the entry that reversed this one.
   reverses: EntryRef | null;
   reversedBy: EntryRef | null;
@@ -415,7 +415,7 @@ async function loadEntries(
     // A line names a TT133 account or one of the org's sub-accounts (#319), by code; the name shown is the current one.
     .leftJoin('ludy_finance.account as a', 'a.code', 'l.account_code')
     .leftJoin('ludy_finance.org_account as o', (join) => join.onRef('o.org_id', '=', 'l.org_id').onRef('o.code', '=', 'l.account_code'))
-    .select(['l.entry_id', 'l.line_no', 'l.account_code', 'a.name as tt133_name', 'o.name as own_name', 'l.debit', 'l.credit'])
+    .select(['l.entry_id', 'l.line_no', 'l.account_code', 'a.name as tt133_name', 'o.name as own_name', 'l.debit', 'l.credit', 'l.cost_object_kind', 'l.cost_object_code', 'l.cost_object_id'])
     .where('l.org_id', '=', ctx.orgId)
     .where(
       'l.entry_id',
@@ -447,7 +447,15 @@ async function loadEntries(
   const byEntry = new Map<string, JournalEntryView['lines']>();
   for (const l of lines) {
     const list = byEntry.get(l.entry_id) ?? [];
-    list.push({ lineNo: l.line_no, accountCode: l.account_code, accountName: l.tt133_name ?? l.own_name ?? '', debit: l.debit, credit: l.credit });
+    list.push({
+      lineNo: l.line_no,
+      accountCode: l.account_code,
+      accountName: l.tt133_name ?? l.own_name ?? '',
+      debit: l.debit,
+      credit: l.credit,
+      // The line's cost tag (#13204), only when it has one.
+      ...(l.cost_object_kind && l.cost_object_code ? { costObject: { kind: l.cost_object_kind, code: l.cost_object_code, ...(l.cost_object_id ? { id: l.cost_object_id } : {}) } } : {}),
+    });
     byEntry.set(l.entry_id, list);
   }
   return rows.map((r) => ({

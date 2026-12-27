@@ -83,6 +83,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.guidedPayrollPayslipsUnpublished', params: { count: 4, month: '2026-10' } },
   { key: 'hr.jobPayChangePendingApproval', params: { count: 2 } },
   { key: 'hr.jobPayChangeScheduledDue', params: { count: 3 } },
+  { key: 'hr.perfCompPendingProposal', params: { count: 2 } },
+  { key: 'hr.perfCompUnsignedAddendum', params: { count: 1 } },
   { key: 'hr.leaveOverlapRisk', params: { count: 2 } },
   { key: 'hr.leavePendingOverdue', params: { count: 3 } },
   { key: 'hr.attendanceExceptionsPending', params: { count: 4 } },

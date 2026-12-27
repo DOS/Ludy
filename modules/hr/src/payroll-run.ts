@@ -502,7 +502,9 @@ function scheduledRowHasPayChange(row: {
   new_hourly_rate: string | null;
   previous_piece_rate: string | null;
   new_piece_rate: string | null;
+  allowance_changes: unknown | null;
 }): boolean {
+  if (Array.isArray(row.allowance_changes) && row.allowance_changes.length > 0) return true;
   if (row.new_pay_basis !== null && row.new_pay_basis !== row.previous_pay_basis) return true;
   if (row.new_base_wage !== null && !moneyEqualNullable(row.previous_base_wage, row.new_base_wage)) return true;
   if (row.new_hourly_rate !== null && !moneyEqualNullable(row.previous_hourly_rate, row.new_hourly_rate)) return true;
@@ -511,7 +513,7 @@ function scheduledRowHasPayChange(row: {
 }
 
 /**
- * Counts approved-but-unapplied scheduled pay changes whose effective date affects `month`
+ * Counts approved-but-unapplied scheduled pay or allowance changes whose effective date affects `month`
  * (`effective_on <= YYYY-MM-01`, matching `termsInForceForMonth` and `resolvePayrollEffectiveMonth`),
  * scoped to active, non-erased employees eligible for the month so ended employees cannot permanently block runs.
  */
@@ -539,13 +541,21 @@ export async function loadDueScheduledPayChangesForMonth(
       'c.new_hourly_rate',
       'c.previous_piece_rate',
       'c.new_piece_rate',
+      'c.allowance_changes',
     ])
     .where('c.org_id', '=', ctx.orgId)
     .where('c.legal_entity_id', '=', legalEntityId)
     .where('c.status', '=', 'scheduled')
     .where('c.effective_on', '<=', start)
-    .where('c.applied_employment_id', 'is', null)
-    .where('a.synced_employment_id', 'is', null)
+    .where((eb) =>
+      eb.or([
+        eb('c.allowance_changes', 'is not', null),
+        eb.and([
+          eb('c.applied_employment_id', 'is', null),
+          eb('a.synced_employment_id', 'is', null),
+        ]),
+      ]),
+    )
     .where('e.erased_at', 'is', null)
     .where((eb) =>
       eb.or([

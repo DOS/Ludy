@@ -1982,6 +1982,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                             )}
                             {l.accountRule?.source === 'user' || l.accountRule?.source === 'unclassified' ? null : l.reason}
                           </p>
+                          {/* The line's cost tag (#13204): a row of the Inbox with more tags than it can show sends the approver here. */}
+                          {l.costObject && (
+                            <div className="mt-1">
+                              <CostObjectTagBadge tag={l.costObject} testId={`invoice-line-cost-object-${l.lineNo}`} />
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="pt-2 px-0 pb-1 text-right text-foreground tabular-nums">{money(l.amount)}</TableCell>
                       </TableRow>
