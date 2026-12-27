@@ -54,8 +54,8 @@ Run the full create, verify, and stop cycle for **Traffic** first, then repeat s
 1. Open **Chiến dịch (Campaigns)** (`/o/<slug>/ads/campaigns`).
 2. Create a draft with:
    - **Traffic** (`Lượt truy cập`): link URL set to an `https://` page owned by the business, call to action `Learn more`.
-   - **Engagement** (`Tương tác`): connected Facebook Page selected, link URL optional (omit to send an inline `message` payload or provide an `https://` page), call to action `No button` or `Learn more`.
-   - **Messenger** (`Tin nhắn`): connected Facebook Page selected, call to action **must** be `Send message` (`MESSAGE_PAGE`), link URL optional.
+   - **Engagement** (`Tương tác`): connected Facebook Page selected, link URL set to an `https://` page owned by the business (required for non-Messenger objectives), call to action `No button` or `Learn more`.
+   - **Messenger** (`Tin nhắn`): connected Facebook Page selected, call to action **must** be `Send message` (`MESSAGE_PAGE`); no link URL is entered in the builder (the creative falls back to the connected Page URL `https://www.facebook.com/<page_id>`).
    - Daily budget: a small amount within the daily cap (above Meta's minimum daily budget).
    - Start date: **today** in the ad account's time zone (so activation runs right after creation) or **tomorrow** (if you want to inspect the paused objects in Ads Manager before activation).
    - End date: 2 days after start date.
@@ -78,7 +78,7 @@ Run the full create, verify, and stop cycle for **Traffic** first, then repeat s
      - Traffic: `OUTCOME_TRAFFIC`, `optimization_goal = LINK_CLICKS`, `destination_type = WEBSITE`.
      - Engagement: `OUTCOME_ENGAGEMENT`, `optimization_goal = POST_ENGAGEMENT`, `destination_type = ON_POST`.
      - Messenger: `OUTCOME_ENGAGEMENT`, `optimization_goal = CONVERSATIONS`, `destination_type = MESSENGER`, `promoted_object.page_id` matching the connected Page, and `MESSAGE_PAGE` CTA.
-   - `DAILY_BUDGET` equals the plan's daily budget (in Meta's minor unit for USD or whole unit for VND), and `spend_cap` equals the plan's maximum spend (`dailyBudget × days`).
+   - The ad set has `daily_budget` equal to the plan's daily budget (in Meta's minor unit for USD or whole unit for VND) and `end_time` matching the plan's end date.
    - No duplicate objects were created.
 
 ### 5. Stop the launch and verify wind-down at Meta **[PERSON]**
@@ -103,7 +103,7 @@ Record without any real account id, token, or secret:
 | Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Traffic (`OUTCOME_TRAFFIC` / `LINK_CLICKS` / `WEBSITE`) | |
 | Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Engagement (`OUTCOME_ENGAGEMENT` / `POST_ENGAGEMENT` / `ON_POST`) | |
 | Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Messenger (`OUTCOME_ENGAGEMENT` / `CONVERSATIONS` / `MESSENGER` + `MESSAGE_PAGE`) | |
-| Campaign `daily_budget` and `spend_cap` in Ads Manager match the approved plan | |
+| Ad set `daily_budget` and `end_time` in Ads Manager match the approved plan | |
 | Activation order (`ad` -> `ad_set` -> `campaign`) reached `live` (or stayed `paused` for a future start date) | |
 | `Stop this launch` paused all objects in Ads Manager and kept today's commitment | |
 | Switching writing off revoked the token permission at Meta (`DELETE /me/permissions`) | |
