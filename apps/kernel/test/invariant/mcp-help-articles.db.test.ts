@@ -273,7 +273,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
       { actor: asUser(a.owner), orgId: a.orgId },
     );
 
-    // Search accent-insensitively as admin company grant.
+    // Search accent-insensitively as admin company grant, including tokens split across collection title and article content.
     const found = await rt.query<McpHelpArticles>(
       'crm.mcp.help_articles',
       { query: 'chinh sach doi tra', limit: 10 },
@@ -286,6 +286,30 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     expect(found.articles.some((art) => art.slug === 'draft-secret')).toBe(false);
     expect(found.articles.some((art) => art.slug === 'archived-secret')).toBe(false);
     expect(found.articles.some((art) => art.slug === 'hidden-in-archived-col')).toBe(false);
+
+    const shippingCol = await rt.execute<HelpCollectionItem>(
+      'crm.help_center.collection_create',
+      { title: 'Giao hàng', slug: 'giao-hang-topic' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await rt.execute<HelpArticleItem>(
+      'crm.help_center.article_create',
+      {
+        collectionId: shippingCol.id,
+        slug: 'thoi-gian-van-chuyen',
+        title: 'Thời gian vận chuyển',
+        bodyMd: 'Trong vòng 3 ngày làm việc.',
+        status: 'published',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+
+    const splitFound = await rt.query<McpHelpArticles>(
+      'crm.mcp.help_articles',
+      { query: 'giao hang thoi gian', limit: 10 },
+      { actor: adminMcp, orgId: a.orgId },
+    );
+    expect(splitFound.articles.some((art) => art.slug === 'thoi-gian-van-chuyen')).toBe(true);
 
     // Punctuation-only query returns empty (not unfiltered list).
     const punct = await rt.query<McpHelpArticles>('crm.mcp.help_articles', { query: '!!!', limit: 10 }, { actor: adminMcp, orgId: a.orgId });
@@ -373,7 +397,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
       `INSERT INTO ludy_kernel.conversation (org_id, id, kind, channel_connection_id, external_thread_id, identity_id, party_id, status, last_seq, resolved_at, resolved_by, last_message_at, last_inbound_at)
        VALUES
          ($1, $2, 'direct', $3, 'ext-thread-1', $4, $5, 'resolved', 4, now(), $6, now(), now()),
-         ($1, $7, 'direct', $3, 'ext-thread-2', $4, $5, 'open', 1, NULL, NULL, now(), now())`,
+         ($1, $7, 'direct', $3, 'ext-thread-2', $4, $5, 'new', 1, NULL, NULL, now(), now())`,
       [a.orgId, conversationId, connectionId, identityId, partyId, a.owner, openConvId],
     );
     await queryAdmin(

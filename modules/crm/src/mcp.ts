@@ -1523,7 +1523,7 @@ export const mcpHelpArticles = defineQuery({
     }
 
     const rawQuery = input.query === undefined ? '' : input.query.trim();
-    const wanted = input.query === undefined ? [] : helpArticleWords(input.query);
+    const wanted = input.query === undefined ? [] : Array.from(new Set(helpArticleWords(input.query)));
     if (input.query !== undefined && wanted.length === 0) {
       return { enabled: true, articles: [], truncated: false, tainted: true };
     }
@@ -1536,8 +1536,9 @@ export const mcpHelpArticles = defineQuery({
 
     const limit = input.limit ?? MCP_HELP_ARTICLES_DEFAULT;
     const collectionSlug = input.collectionSlug ?? null;
-    // Filter inside Postgres using the GIN search index and accent-folded fallback BEFORE bounding rows,
-    // so large Help Centers (>200 articles) never miss matching articles.
+    // Filter inside Postgres using the GIN search index and per-token accent-folded match across
+    // collection title + article fields BEFORE bounding rows, so large Help Centers (>200 articles)
+    // and queries split across collection title and article content never miss matching articles.
     const { rows } = await sql<McpHelpArticleRow>`
       WITH q_norm AS (
         SELECT
@@ -1565,11 +1566,25 @@ export const mcpHelpArticles = defineQuery({
         AND (
           q.fold = ''
           OR (q.tsq IS NOT NULL AND a.search @@ q.tsq)
-          OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || pg_catalog.coalesce(c.title, '') || ' ' || a.body_md), q.fold) > 0
+          OR NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.unnest(${wanted}::text[]) AS t(w)
+            WHERE pg_catalog.strpos(
+              ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || COALESCE(c.title, '') || ' ' || a.body_md),
+              t.w
+            ) = 0
+          )
         )
       ORDER BY
         CASE
-          WHEN q.fold <> '' AND pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || pg_catalog.coalesce(c.title, '')), q.fold) > 0 THEN 0
+          WHEN q.fold <> '' AND NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.unnest(${wanted}::text[]) AS t(w)
+            WHERE pg_catalog.strpos(
+              ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || COALESCE(c.title, '')),
+              t.w
+            ) = 0
+          ) THEN 0
           ELSE 1
         END ASC,
         a.position ASC,
