@@ -75,6 +75,9 @@ export async function summarizeEmployeeCertificates(
       expiredCount: source.expiredCount,
       expiring30dCount: source.expiring30dCount,
       expiring60dCount: source.expiring60dCount,
+      expiredMandatoryCount: source.expiredMandatoryCount,
+      missingEvidenceCount: source.missingEvidenceCount,
+      singlePointOfFailureCount: source.singlePointOfFailureCount,
       categoryBreakdown: source.categoryBreakdown,
     },
     lang,
@@ -85,6 +88,9 @@ export async function summarizeEmployeeCertificates(
     expiredCount: source.expiredCount,
     expiring30dCount: source.expiring30dCount,
     expiring60dCount: source.expiring60dCount,
+    expiredMandatoryCount: source.expiredMandatoryCount,
+    missingEvidenceCount: source.missingEvidenceCount,
+    singlePointOfFailureCount: source.singlePointOfFailureCount,
   };
 
   const finish = async (
@@ -111,6 +117,9 @@ export async function summarizeEmployeeCertificates(
       checklist: checklist && checklist.length > 0 ? checklist : deterministic.checklist,
       deterministicSummary: deterministic.summary,
       deterministicChecklist: deterministic.checklist,
+      checks: deterministic.checks,
+      asOfDate: source.asOfDate,
+      orgTimezone: source.orgTimezone,
       counts,
     };
   };
@@ -148,11 +157,15 @@ export async function summarizeEmployeeCertificates(
         {
           language: lang,
           todayVn: source.todayVn,
+          orgTimezone: source.orgTimezone,
           activeEmployees: source.activeEmployees,
           totalValid: source.totalValid,
           expiredCount: source.expiredCount,
           expiring30dCount: source.expiring30dCount,
           expiring60dCount: source.expiring60dCount,
+          expiredMandatoryCount: source.expiredMandatoryCount,
+          missingEvidenceCount: source.missingEvidenceCount,
+          singlePointOfFailureCount: source.singlePointOfFailureCount,
           categoryBreakdown: source.categoryBreakdown,
           dueItems: source.dueItems,
         },

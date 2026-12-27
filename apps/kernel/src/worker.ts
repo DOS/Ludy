@@ -24,7 +24,12 @@ import {
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
-import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
+import {
+  HR_CERTIFICATE_RENEWAL_SWEEP_MS,
+  HR_NOTIFICATION_REMINDERS_SWEEP_MS,
+  runHrCertificateRenewalSweep,
+  runHrNotificationRemindersSweep,
+} from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -6210,6 +6215,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     hrNotificationRemindersTimer.unref();
   }
 
+  let hrCertRenewalSweeping = false;
+  let hrCertRenewalCursorOrgId: string | null = null;
+  const hrCertRenewalSweep = async () => {
+    if (hrCertRenewalSweeping || stopped) return;
+    hrCertRenewalSweeping = true;
+    try {
+      const totals = await runHrCertificateRenewalSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        cursorOrgId: hrCertRenewalCursorOrgId,
+      });
+      hrCertRenewalCursorOrgId = totals.nextCursorOrgId;
+    } catch (error) {
+      console.error('[hr-certificate-renewal] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrCertRenewalSweeping = false;
+    }
+  };
+  const hrCertRenewalTimer = deps.runtime.installed('hr')
+    ? setInterval(() => void hrCertRenewalSweep(), HR_CERTIFICATE_RENEWAL_SWEEP_MS)
+    : null;
+  if (hrCertRenewalTimer) {
+    hrCertRenewalTimer.unref();
+  }
+
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
   // deleted or expired meeting are removed, every minute; after a restore, the references delete again what the restore brought back (ADR-0017 section 8).
   // Each pass catches its own errors: a store that is down is tried again on the next one.
@@ -8818,6 +8848,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (hrChatTimer) clearInterval(hrChatTimer);
     if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);
     if (hrNotificationRemindersTimer) clearInterval(hrNotificationRemindersTimer);
+    if (hrCertRenewalTimer) clearInterval(hrCertRenewalTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);

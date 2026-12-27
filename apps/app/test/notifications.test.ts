@@ -75,13 +75,14 @@ describe('notificationKinds', () => {
       'sign.approval_changes_requested',
       'sign.scheduled_send_failed',
     ]);
-    // Stage 37 S37-1 (#9727): 5 content-free HR notification kinds belong to the HR module.
-    expect(notificationKinds(['hr']).slice(-5)).toEqual([
+    // Stage 37 S37-1 (#9727) + Stage 47 S47-1 (#13210): 6 content-free HR notification kinds belong to the HR module.
+    expect(notificationKinds(['hr']).slice(-6)).toEqual([
       'hr.approval_waiting',
       'hr.attendance_reminder',
       'hr.timesheet_published',
       'hr.shift_published',
       'hr.payslip_published',
+      'hr.certificate_renewal_due',
     ]);
   });
 
@@ -96,6 +97,7 @@ describe('notificationKinds', () => {
       ['hr.timesheet_published', 'hr_timesheet_published'],
       ['hr.shift_published', 'hr_shift_published'],
       ['hr.payslip_published', 'hr_payslip_published'],
+      ['hr.certificate_renewal_due', 'hr_certificate_renewal_due'],
     ] as const) {
       expect(isKnownKind(hrKind)).toBe(true);
       expect(notificationApp(hrKind)).toBe('hr');
@@ -105,7 +107,7 @@ describe('notificationKinds', () => {
       expect(vi.notifications.text[key]).toBeTruthy();
       expect(en.notifications.text[key]).toBeTruthy();
     }
-    for (const action of ['hrApprovals', 'hrCheckin', 'hrTimesheet', 'hrShifts', 'hrPayslips'] as const) {
+    for (const action of ['hrApprovals', 'hrCheckin', 'hrTimesheet', 'hrShifts', 'hrPayslips', 'hrCertificates'] as const) {
       expect(vi.notifications.detail.actions[action]).toBeTruthy();
       expect(en.notifications.detail.actions[action]).toBeTruthy();
     }
