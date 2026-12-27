@@ -253,9 +253,13 @@ export function resolveReplyRecipientEmail(
   }
   if (normContact) {
     const matchedTo = message.toEmails.find((addr) => addr.trim().toLowerCase() === normContact);
-    return matchedTo?.trim() || trimmedContact;
+    if (matchedTo) return matchedTo.trim();
   }
-  return message.toEmails[0]?.trim() ?? '';
+  if (message.toEmails.length === 1) {
+    const onlyTo = message.toEmails[0]?.trim() ?? '';
+    if (onlyTo.includes('@')) return onlyTo;
+  }
+  return trimmedContact || message.toEmails[0]?.trim() || '';
 }
 
 export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
@@ -294,6 +298,8 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
   const [subject, setSubject] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [visibility, setVisibility] = useState<RepMailboxVisibility>('shared_with_crm');
+  const [visibilityTouched, setVisibilityTouched] = useState(false);
+  const [lockedPrivateReply, setLockedPrivateReply] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = () => {
@@ -337,6 +343,8 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
     setSubject('');
     setBodyText('');
     setVisibility(firstConn?.defaultVisibility ?? 'shared_with_crm');
+    setVisibilityTouched(false);
+    setLockedPrivateReply(false);
     setNotice(null);
     setComposerOpen(true);
   };
@@ -352,6 +360,8 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
     );
     setBodyText('');
     setVisibility(message.visibility);
+    setVisibilityTouched(false);
+    setLockedPrivateReply(message.visibility === 'private_to_rep');
     setNotice(null);
     setComposerOpen(true);
   };
@@ -421,9 +431,13 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setSelectedConnectionId(nextId);
-                  const nextConn = activeConnections.find((c) => c.id === nextId);
-                  if (nextConn) {
-                    setVisibility(nextConn.defaultVisibility);
+                  // Preserve explicit user choice or private_to_rep reply visibility so switching mailboxes
+                  // can never silently downgrade a private reply to shared_with_crm.
+                  if (!visibilityTouched && !lockedPrivateReply) {
+                    const nextConn = activeConnections.find((c) => c.id === nextId);
+                    if (nextConn) {
+                      setVisibility(nextConn.defaultVisibility);
+                    }
                   }
                 }}
                 className="w-full"
@@ -460,7 +474,10 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
               <NativeSelect
                 id={visId}
                 value={visibility}
-                onChange={(e) => setVisibility(e.target.value as RepMailboxVisibility)}
+                onChange={(e) => {
+                  setVisibilityTouched(true);
+                  setVisibility(e.target.value as RepMailboxVisibility);
+                }}
                 className="w-full"
                 data-testid="rep-mailbox-reply-visibility"
               >

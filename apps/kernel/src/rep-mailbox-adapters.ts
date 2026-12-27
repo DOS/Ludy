@@ -67,6 +67,7 @@ export interface RepMailboxNormalizedMessage {
   direction: 'inbound' | 'outbound';
   fromEmail: string;
   toEmails: string[];
+  bccEmails?: string[];
   recipientsTruncated?: boolean;
   subject: string;
   bodyHtml: string | null;
@@ -242,7 +243,7 @@ export function sanitizeHeaderValue(value: string): string {
  * parenthesized comments (`(...)`) with spaces so spoofed angle-addresses inside display names
  * (e.g. `"Client <ceo@customer.example>" <attacker@evil.example>`) are never mistaken for real mailboxes.
  */
-function stripRfc5322QuotesAndComments(header: string): string {
+function stripRfc5322QuotesAndComments(header: string): { stripped: string; unbalanced: boolean } {
   let out = '';
   let inQuote = false;
   let commentDepth = 0;
@@ -281,7 +282,7 @@ function stripRfc5322QuotesAndComments(header: string): string {
       out += ch;
     }
   }
-  return out;
+  return { stripped: out, unbalanced: inQuote || commentDepth > 0 };
 }
 
 const MAX_HEADER_PARSE_CHARS = 32_768;
@@ -380,33 +381,82 @@ function extractSingleMailbox(cleanedSegment: string): string | null {
   return null;
 }
 
+function countDistinctAddrSpecsInSegment(cleanedSegment: string): number {
+  const found = new Set<string>();
+  for (let at = cleanedSegment.indexOf('@'); at !== -1; at = cleanedSegment.indexOf('@', at + 1)) {
+    let left = at - 1;
+    while (left >= 0 && isLocalPartCharCode(cleanedSegment.charCodeAt(left))) {
+      left -= 1;
+    }
+    let right = at + 1;
+    while (right < cleanedSegment.length && isDomainCharCode(cleanedSegment.charCodeAt(right))) {
+      right += 1;
+    }
+    while (right > at + 1 && cleanedSegment.charCodeAt(right - 1) === 46) {
+      right -= 1;
+    }
+    const candidateLen = right - (left + 1);
+    if (candidateLen >= 3 && candidateLen <= MAX_ADDR_SPEC_LEN) {
+      const valid = validateAddrSpec(cleanedSegment.slice(left + 1, right));
+      if (valid) {
+        found.add(valid);
+        if (found.size > 1) return found.size;
+      }
+    }
+  }
+  return found.size;
+}
+
 export function extractBareEmail(headerValue: string | null | undefined): string | null {
   if (!headerValue) return null;
   const bounded = headerValue.length > MAX_HEADER_PARSE_CHARS ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
-  const stripped = stripRfc5322QuotesAndComments(bounded);
-  const firstSegment = stripped.split(',')[0] ?? stripped;
+  const { stripped } = stripRfc5322QuotesAndComments(bounded);
+  const firstSegment = stripped.split(/[,;]/)[0] ?? stripped;
   return extractSingleMailbox(firstSegment);
 }
 
 export function extractEmailListWithTruncation(
-  headerValue: string | null | undefined,
+  headerValue: string | ReadonlyArray<string> | null | undefined,
   maxRecipients = 200,
 ): { emails: string[]; truncated: boolean } {
   if (!headerValue) return { emails: [], truncated: false };
-  let truncated = headerValue.length > MAX_HEADER_PARSE_CHARS;
-  const bounded = truncated ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
-  const stripped = stripRfc5322QuotesAndComments(bounded);
+  const values = typeof headerValue === 'string' ? [headerValue] : headerValue;
+  let truncated = false;
+  let remainingBudget = MAX_HEADER_PARSE_CHARS;
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const segment of stripped.split(',')) {
-    const email = extractSingleMailbox(segment);
-    if (!email || seen.has(email)) continue;
-    if (out.length >= maxRecipients) {
+
+  for (const raw of values) {
+    if (!raw) continue;
+    let bounded: string;
+    if (raw.length > remainingBudget) {
       truncated = true;
-      break;
+      bounded = remainingBudget > 0 ? raw.slice(0, remainingBudget) : '';
+      remainingBudget = 0;
+      if (!bounded) continue;
+    } else {
+      bounded = raw;
+      remainingBudget -= raw.length;
     }
-    seen.add(email);
-    out.push(email);
+    const { stripped, unbalanced } = stripRfc5322QuotesAndComments(bounded);
+    if (unbalanced) {
+      truncated = true;
+    }
+    for (const segment of stripped.split(/[,;]/)) {
+      const email = extractSingleMailbox(segment);
+      if (countDistinctAddrSpecsInSegment(segment) > 1) {
+        // Malformed segment containing multiple unquoted addr-specs without a comma/semicolon delimiter;
+        // fail closed so a hidden excluded address can never slip past the privacy fence.
+        truncated = true;
+      }
+      if (!email || seen.has(email)) continue;
+      if (out.length >= maxRecipients) {
+        truncated = true;
+        break;
+      }
+      seen.add(email);
+      out.push(email);
+    }
   }
   return { emails: out, truncated };
 }
@@ -885,12 +935,16 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         (d.payload?.headers ?? [])
           .filter((h) => h.name?.toLowerCase() === name && typeof h.value === 'string' && h.value.trim() !== '')
           .map((h) => h.value!);
-      const rawFrom = headerValues('from').join(', ');
-      const fromEmail = extractBareEmail(rawFrom);
-      const rawRecipients = [...headerValues('to'), ...headerValues('cc'), ...headerValues('bcc')].join(', ');
-      const recipientList = extractEmailListWithTruncation(rawRecipients);
-      const toEmails = recipientList.emails;
-      const recipientsTruncated = rawFrom.length > MAX_HEADER_PARSE_CHARS || recipientList.truncated;
+      const fromList = extractEmailListWithTruncation(headerValues('from'), 1);
+      const fromEmail = fromList.emails[0] ?? null;
+      // Parse each To/Cc header independently (never raw-joining across headers before quote/comment stripping),
+      // and keep Bcc separate from toEmails so Bcc addresses are checked against the privacy fence without ever
+      // being persisted into to_emails or matched as CRM counterparties.
+      const toCcList = extractEmailListWithTruncation([...headerValues('to'), ...headerValues('cc')]);
+      const bccList = extractEmailListWithTruncation(headerValues('bcc'));
+      const toEmails = toCcList.emails;
+      const bccEmails = bccList.emails;
+      const recipientsTruncated = fromList.truncated || toCcList.truncated || bccList.truncated;
       if (!fromEmail || toEmails.length === 0) continue;
 
       // Classify Gmail "Send mail as" aliases as outbound via the SENT label, falling back to fromEmail === ownEmail.
@@ -906,6 +960,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
+        ...(bccEmails.length > 0 ? { bccEmails } : {}),
         ...(recipientsTruncated ? { recipientsTruncated: true } : {}),
         subject: boundText(header('subject'), MAX_ADAPTER_SUBJECT_CHARS),
         bodyHtml: boundNullableText(bodies.html, MAX_ADAPTER_BODY_CHARS),
@@ -1445,30 +1500,40 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       if (!m.id || m.isDraft === true) continue;
       if (m.parentFolderId && excludedFolderIds.has(m.parentFolderId)) continue;
       const rawFromAddress = m.from?.emailAddress?.address;
-      const fromEmail = extractBareEmail(rawFromAddress);
-      const rawRecipients = [
-        ...(m.toRecipients ?? []),
-        ...(m.ccRecipients ?? []),
-        ...(m.bccRecipients ?? []),
-      ];
-      let recipientsTruncated = Boolean(rawFromAddress && rawFromAddress.length > MAX_HEADER_PARSE_CHARS);
-      const toEmails: string[] = [];
-      const seenRecipients = new Set<string>();
-      for (const r of rawRecipients) {
-        const rawAddr = r.emailAddress?.address;
-        if (rawAddr && rawAddr.length > MAX_HEADER_PARSE_CHARS) {
-          recipientsTruncated = true;
-          continue;
+      const fromParsed = extractEmailListWithTruncation(rawFromAddress, 1);
+      const fromEmail = fromParsed.emails[0] ?? null;
+
+      const parseOutlookRecipientList = (
+        list: ReadonlyArray<{ emailAddress?: { address?: string } }> | undefined,
+        maxRecipients = 200,
+      ): { emails: string[]; truncated: boolean } => {
+        const emails: string[] = [];
+        const seen = new Set<string>();
+        let truncated = false;
+        for (const r of list ?? []) {
+          const rawAddr = r.emailAddress?.address;
+          if (!rawAddr) continue;
+          const parsed = extractEmailListWithTruncation(rawAddr, maxRecipients);
+          if (parsed.truncated) truncated = true;
+          for (const email of parsed.emails) {
+            if (seen.has(email)) continue;
+            if (emails.length >= maxRecipients) {
+              truncated = true;
+              break;
+            }
+            seen.add(email);
+            emails.push(email);
+          }
+          if (emails.length >= maxRecipients && truncated) break;
         }
-        const email = extractBareEmail(rawAddr);
-        if (!email || seenRecipients.has(email)) continue;
-        if (toEmails.length >= 200) {
-          recipientsTruncated = true;
-          break;
-        }
-        seenRecipients.add(email);
-        toEmails.push(email);
-      }
+        return { emails, truncated };
+      };
+
+      const toCcParsed = parseOutlookRecipientList([...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])]);
+      const bccParsed = parseOutlookRecipientList(m.bccRecipients);
+      const toEmails = toCcParsed.emails;
+      const bccEmails = bccParsed.emails;
+      const recipientsTruncated = fromParsed.truncated || toCcParsed.truncated || bccParsed.truncated;
       if (!fromEmail || toEmails.length === 0) continue;
 
       const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';
@@ -1483,6 +1548,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
+        ...(bccEmails.length > 0 ? { bccEmails } : {}),
         ...(recipientsTruncated ? { recipientsTruncated: true } : {}),
         subject: boundText(m.subject, MAX_ADAPTER_SUBJECT_CHARS),
         bodyHtml: isHtml ? boundNullableText(rawContent, MAX_ADAPTER_BODY_CHARS) : null,

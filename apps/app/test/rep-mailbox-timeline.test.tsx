@@ -17,6 +17,7 @@ const CONN_2 = '22222222-2222-4222-8222-222222222222';
 const CONTACT_ID = '33333333-3333-4333-8333-333333333333';
 const MSG_2 = '44444444-4444-4444-8444-444444444444';
 const MSG_OUT_MULTI = '66666666-6666-4666-8666-666666666666';
+const MSG_PRIVATE = '77777777-7777-4777-8777-777777777777';
 
 const timelineFixture: RepMailboxTimelineResult = {
   activeConnections: [
@@ -77,6 +78,27 @@ const timelineFixture: RepMailboxTimelineResult = {
       deliveryStatus: 'synced',
       sendError: null,
       createdAt: '2026-12-26T09:15:00.000Z',
+    },
+    {
+      id: MSG_PRIVATE,
+      connectionId: CONN_2,
+      memberId: '55555555-5555-4555-8555-555555555555',
+      isOwn: true,
+      providerMessageId: 'outlook-priv-1',
+      threadId: 'outlook-thread-priv-1',
+      contactId: CONTACT_ID,
+      dealId: null,
+      direction: 'inbound',
+      fromEmail: 'buyer@client.example',
+      toEmails: ['rep-secondary@example.com'],
+      subject: 'Private pricing discussion',
+      snippet: 'Keep strictly private',
+      bodyText: 'Strictly private negotiation terms.',
+      sentAt: '2026-12-26T09:20:00.000Z',
+      visibility: 'private_to_rep',
+      deliveryStatus: 'synced',
+      sendError: null,
+      createdAt: '2026-12-26T09:20:00.000Z',
     },
   ],
   proposals: [],
@@ -243,6 +265,16 @@ describe('RepMailboxTimeline multi-connection reply selection (#13111)', () => {
     expect(
       resolveReplyRecipientEmail(
         {
+          direction: 'outbound',
+          fromEmail: 'rep@company.example',
+          toEmails: ['buyer.secondary@client.example'],
+        },
+        'buyer@client.example',
+      ),
+    ).toBe('buyer.secondary@client.example');
+    expect(
+      resolveReplyRecipientEmail(
+        {
           direction: 'inbound',
           fromEmail: 'buyer.alt@client.example',
           toEmails: ['rep@company.example'],
@@ -312,6 +344,39 @@ describe('RepMailboxTimeline multi-connection reply selection (#13111)', () => {
     });
     expect(connSelect!.value).toBe(CONN_1);
     expect(visSelect!.value).toBe('shared_with_crm');
+
+    // 3. Manually choosing visibility preserves user intent across mailbox switches.
+    await act(async () => {
+      visSelect!.value = 'private_to_rep';
+      visSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    await act(async () => {
+      connSelect!.value = CONN_2;
+      connSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    await act(async () => {
+      connSelect!.value = CONN_1;
+      connSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    expect(visSelect!.value).toBe('private_to_rep');
+
+    // 4. Replying to a private_to_rep message locks private visibility so switching to a shared_with_crm
+    //    mailbox never silently downgrades the private reply to shared_with_crm.
+    const privateReplyBtn = findByTestId(container, `rep-mailbox-reply-btn-${MSG_PRIVATE}`);
+    expect(privateReplyBtn).not.toBeNull();
+    await act(async () => {
+      privateReplyBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const privConnSelect = findByTestId(container, 'rep-mailbox-reply-connection');
+    const privVisSelect = findByTestId(container, 'rep-mailbox-reply-visibility');
+    expect(privConnSelect!.value).toBe(CONN_2);
+    expect(privVisSelect!.value).toBe('private_to_rep');
+    await act(async () => {
+      privConnSelect!.value = CONN_1;
+      privConnSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    expect(privConnSelect!.value).toBe(CONN_1);
+    expect(privVisSelect!.value).toBe('private_to_rep');
 
     await act(async () => {
       root.unmount();

@@ -2302,7 +2302,22 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     const resOver32k = extractEmailListWithTruncation(over32kHeader);
     expect(resOver32k.truncated).toBe(true);
 
-    // 2. Gmail adapter sets recipientsTruncated=true for both >200 recipients and >32KB headers.
+    // 1b. Header parsing fail-closed edge cases: unbalanced quotes/comments across headers, semicolons, multi-addr segments.
+    const crossHeaderUnclosedQuote = extractEmailListWithTruncation([
+      '"Unclosed Display <buyer@client.example>',
+      'secret@blocked.example',
+    ]);
+    expect(crossHeaderUnclosedQuote.truncated).toBe(true);
+    expect(crossHeaderUnclosedQuote.emails).toContain('secret@blocked.example');
+
+    const semicolonSeparated = extractEmailListWithTruncation('buyer@client.example; secret@blocked.example');
+    expect(semicolonSeparated.truncated).toBe(false);
+    expect(semicolonSeparated.emails).toEqual(['buyer@client.example', 'secret@blocked.example']);
+
+    const unseparatedMultiAddr = extractEmailListWithTruncation('<buyer@client.example> <secret@blocked.example>');
+    expect(unseparatedMultiAddr.truncated).toBe(true);
+
+    // 2. Gmail adapter sets recipientsTruncated=true for >200 recipients, >32KB headers, multi-From, and keeps Bcc separate from toEmails.
     const gmailTruncAdapter = new GmailMailboxAdapter({
       clientId: 'gmail-cid',
       clientSecret: 'gmail-secret',
@@ -2328,6 +2343,8 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
                 messages: [
                   { id: 'gm-201', threadId: 'th-201' },
                   { id: 'gm-32k', threadId: 'th-32k' },
+                  { id: 'gm-multi-from', threadId: 'th-mf' },
+                  { id: 'gm-bcc-sep', threadId: 'th-bcc' },
                 ],
               }),
             ),
@@ -2387,6 +2404,59 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
             truncated: false,
           };
         }
+        if (url.includes('/messages/gm-multi-from')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                id: 'gm-multi-from',
+                threadId: 'th-mf',
+                labelIds: ['INBOX'],
+                internalDate: String(Date.parse('2026-12-26T10:02:00.000Z')),
+                payload: {
+                  mimeType: 'text/plain',
+                  headers: [
+                    { name: 'From', value: 'buyer@client.example, secret@blocked.example' },
+                    { name: 'To', value: 'rep@sales.example' },
+                    { name: 'Subject', value: 'Multi-From header' },
+                  ],
+                  body: { data: Buffer.from('Body multi from', 'utf8').toString('base64url') },
+                },
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages/gm-bcc-sep')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                id: 'gm-bcc-sep',
+                threadId: 'th-bcc',
+                labelIds: ['SENT'],
+                internalDate: String(Date.parse('2026-12-26T10:03:00.000Z')),
+                payload: {
+                  mimeType: 'text/plain',
+                  headers: [
+                    { name: 'From', value: 'rep@sales.example' },
+                    { name: 'To', value: 'buyer@client.example' },
+                    { name: 'Bcc', value: 'hidden.boss@external.example' },
+                    { name: 'Subject', value: 'Separate Bcc' },
+                  ],
+                  body: { data: Buffer.from('Body bcc', 'utf8').toString('base64url') },
+                },
+              }),
+            ),
+            truncated: false,
+          };
+        }
         return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
       },
     });
@@ -2395,11 +2465,15 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       mailboxEmail: 'rep@sales.example',
       cursor: null,
     });
-    expect(gmailTruncSync.messages).toHaveLength(2);
+    expect(gmailTruncSync.messages).toHaveLength(4);
     expect(gmailTruncSync.messages[0]?.recipientsTruncated).toBe(true);
     expect(gmailTruncSync.messages[1]?.recipientsTruncated).toBe(true);
+    expect(gmailTruncSync.messages[2]?.recipientsTruncated).toBe(true);
+    expect(gmailTruncSync.messages[3]?.toEmails).toEqual(['buyer@client.example']);
+    expect(gmailTruncSync.messages[3]?.bccEmails).toEqual(['hidden.boss@external.example']);
+    expect(gmailTruncSync.messages[3]?.recipientsTruncated).toBeUndefined();
 
-    // 3. Outlook adapter sets recipientsTruncated=true for >200 recipients and oversized recipient strings.
+    // 3. Outlook adapter sets recipientsTruncated=true for >200 recipients / oversized strings and keeps bccRecipients separate.
     const outlook201Recipients = Array.from({ length: 200 }, (_, i) => ({
       emailAddress: { address: `o${i}@client.example` },
     }));
@@ -2443,6 +2517,17 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
                   ],
                   body: { contentType: 'text', content: 'Must flag recipientsTruncated on >32KB address' },
                 },
+                {
+                  id: 'ms-bcc-sep',
+                  conversationId: 'ms-conv-bcc',
+                  isDraft: false,
+                  subject: 'Outlook separate Bcc',
+                  lastModifiedDateTime: '2026-12-26T10:02:00Z',
+                  from: { emailAddress: { address: 'rep@company.example' } },
+                  toRecipients: [{ emailAddress: { address: 'buyer@client.example' } }],
+                  bccRecipients: [{ emailAddress: { address: 'hidden.boss@external.example' } }],
+                  body: { contentType: 'text', content: 'Keep Bcc out of toEmails' },
+                },
               ],
             }),
           ),
@@ -2455,10 +2540,13 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       mailboxEmail: 'rep@company.example',
       cursor: null,
     });
-    expect(outlookTruncSync.messages).toHaveLength(2);
+    expect(outlookTruncSync.messages).toHaveLength(3);
     expect(outlookTruncSync.messages[0]?.toEmails).toHaveLength(200);
     expect(outlookTruncSync.messages[0]?.recipientsTruncated).toBe(true);
     expect(outlookTruncSync.messages[1]?.recipientsTruncated).toBe(true);
+    expect(outlookTruncSync.messages[2]?.toEmails).toEqual(['buyer@client.example']);
+    expect(outlookTruncSync.messages[2]?.bccEmails).toEqual(['hidden.boss@external.example']);
+    expect(outlookTruncSync.messages[2]?.recipientsTruncated).toBeUndefined();
   });
 
   it('refuses to transmit pending:sandbox:* replies through a live adapter in runRepMailboxSyncJob (#13251)', async () => {

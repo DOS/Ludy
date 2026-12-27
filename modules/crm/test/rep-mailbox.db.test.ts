@@ -1548,13 +1548,23 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     const reverseOutboxEvents = await adminPool.query<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event
         WHERE org_id = $1
-          AND event_type = 'crm.rep_mailbox.message_ingested'
+          AND type = 'crm.rep_mailbox.message_ingested'
           AND payload ->> 'messageId' = $2`,
       [orgId, reverseInboundRow!.id],
     );
     expect(reverseOutboxEvents.rows).toHaveLength(0);
 
-    // (j) #13251 P1-3: Truncated recipient headers fail closed in ingest_batch (zero storage, zero LLM event).
+    // (j) #13251 P1-3: Truncated recipient headers fail closed in ingest_batch (zero storage, zero LLM event),
+    //     and Bcc addresses are enforced against excludedDomains without leaking into to_emails or contact matching.
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.update_settings',
+      {
+        connectionId: upgradedLiveConn.id,
+        excludedDomains: ['blocked.example'],
+        defaultVisibility: 'shared_with_crm',
+      },
+      { actor: asUser(repA), orgId },
+    );
     const truncIngest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
       'crm.rep_mailbox.ingest_batch',
       {
@@ -1585,17 +1595,61 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             bodyText: 'Must also be dropped because recipientsTruncated is true',
             sentAt: '2026-12-26T11:01:00.000Z',
           },
+          {
+            providerMessageId: 'msg-bcc-excluded-outbound',
+            threadId: 'th-bcc-excl',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            bccEmails: ['secret@blocked.example'],
+            subject: 'Outbound with excluded Bcc',
+            bodyHtml: null,
+            bodyText: 'Must be dropped because Bcc matches excluded domain',
+            sentAt: '2026-12-26T11:02:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-bcc-only-contact-outbound',
+            threadId: 'th-bcc-only',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [sbToLiveEmail],
+            bccEmails: [consumerEmail('minh.keeper')],
+            subject: 'Outbound with CRM contact only in Bcc',
+            bodyHtml: null,
+            bodyText: 'Must be dropped because Bcc must never match CRM contacts',
+            sentAt: '2026-12-26T11:03:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-bcc-non-excluded-outbound',
+            threadId: 'th-bcc-ok',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            bccEmails: ['hidden.auditor@external.example'],
+            subject: 'Outbound with non-excluded Bcc',
+            bodyHtml: null,
+            bodyText: 'Must sync without persisting Bcc into to_emails',
+            sentAt: '2026-12-26T11:04:00.000Z',
+          },
         ],
       },
       { actor: systemActor, orgId },
     );
-    expect(truncIngest).toEqual({ ingested: 0, dropped: 2, queuedExtract: 0 });
-    const truncStored = await adminPool.query<{ id: string }>(
-      `SELECT id FROM ludy_crm.rep_mailbox_message
-        WHERE org_id = $1 AND provider_message_id IN ('msg-truncated-inbound', 'msg-truncated-outbound')`,
+    expect(truncIngest).toEqual({ ingested: 1, dropped: 4, queuedExtract: 0 });
+    const truncStored = await adminPool.query<{ provider_message_id: string; to_emails: string[] }>(
+      `SELECT provider_message_id, to_emails FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id IN (
+          'msg-truncated-inbound',
+          'msg-truncated-outbound',
+          'msg-bcc-excluded-outbound',
+          'msg-bcc-only-contact-outbound',
+          'msg-bcc-non-excluded-outbound'
+        )`,
       [orgId],
     );
-    expect(truncStored.rows).toHaveLength(0);
+    expect(truncStored.rows).toHaveLength(1);
+    expect(truncStored.rows[0]?.provider_message_id).toBe('msg-bcc-non-excluded-outbound');
+    expect(truncStored.rows[0]?.to_emails).toEqual([consumerEmail('minh.keeper')]);
 
     // (k) #13251 P1-4: Server-side reply_send rejects third-party or other-contact toEmail with 422,
     //     while allowing any non-erased email on the contact (party.email or contact_point email).
@@ -1629,9 +1683,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
 
     const keeperSecondaryEmail = 'minh.secondary@external.example';
     await adminPool.query(
-      `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value, value_norm)
-       VALUES ($1, $2, 'email', $3, $4)`,
-      [orgId, keeperContactId, keeperSecondaryEmail, keeperSecondaryEmail],
+      `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm)
+       VALUES ($1, $2, 'email', $3)`,
+      [orgId, keeperContactId, keeperSecondaryEmail],
     );
     const secondaryReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',
