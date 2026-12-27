@@ -58,12 +58,12 @@ async function start() {
       queryClient,
       getActiveOrgSlug: getCurrentOrg,
       onRemoteWipe: (message) => {
-        if (
-          message.reason === 'logout' ||
-          message.reason === 'session_expired' ||
-          message.reason === 'user_switch'
-        ) {
-          clearLocalUserSessionState();
+        if (message.reason === 'user_switch') {
+          handleCrossTabSessionSwitch();
+          return;
+        }
+        if (message.reason === 'logout' || message.reason === 'session_expired') {
+          void clearLocalUserSessionState();
         }
       },
       onSessionSwitch: handleCrossTabSessionSwitch,

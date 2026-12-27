@@ -244,6 +244,8 @@ const inFlight = new Set<string>();
 let stoppedOnRecordScreen = true;
 // Set while the member is leaving (sign-out): the finished upload says nothing and goes nowhere, the member is on the way out.
 let quiet = false;
+// Set on silent cross-tab account switch: flush final chunks to local IndexedDB and stop without uploading under the new tab's token (#13315).
+let localOnly = false;
 // Set to give up a start that is still waiting for the microphone or the meeting.
 let abortStart = false;
 let ticker: ReturnType<typeof setInterval> | null = null;
@@ -773,6 +775,7 @@ async function onStopped(l: Live): Promise<void> {
     const [stillBusy = null] = inFlight;
     patch({ phase: 'idle', liveNotes: false, busyId: stillBusy, slug: null, meetingId: null, context: null, stream: null, error: `${translate('record.uploadFailed')} ${errorMessage(err)}` });
     quiet = false;
+    localOnly = false;
     return;
   } finally {
     releaseDevices(l, false);
@@ -792,6 +795,13 @@ async function onStopped(l: Live): Promise<void> {
     if (!quiet) toast(message, 'error');
     stoppedOnRecordScreen = false;
   }
+  if (localOnly) {
+    const [stillBusy = null] = inFlight;
+    patch({ phase: 'idle', liveNotes: false, busyId: stillBusy, slug: null, meetingId: null, context: null });
+    quiet = false;
+    localOnly = false;
+    return;
+  }
   // The live pieces are refused once the final recording is stored: they finish (or give up) first, then the upload.
   try {
     const uploaded = await uploadAfterLive(l.liveCapture, () => uploadRecording(l.ctx.store, l.ctx.slug, meta, l.failed || drainTimedOut, true));
@@ -802,6 +812,7 @@ async function onStopped(l: Live): Promise<void> {
       const [stillBusy = null] = inFlight;
       patch({ phase: 'idle', liveNotes: false, busyId: stillBusy, slug: null, meetingId: null, context: null });
       quiet = false;
+      localOnly = false;
     }
   }
 }
@@ -897,9 +908,10 @@ export const recordingLeftItsOrg = (openSlug: string | undefined, snapshot: Pick
 // Stops what runs and saves it, like the Stop button, and answers once the upload has finished (or failed: the copy stays on the
 // device and the recorder screen offers it again). A sign-out or a switch to another org calls this first, so the microphone never
 // runs on past the person's leaving. A start still waiting for the microphone is given up. Waits at most SAVE_WAIT_MS.
-export async function stopAndSave(options: { quiet?: boolean } = {}): Promise<void> {
+export async function stopAndSave(options: { quiet?: boolean; localOnly?: boolean } = {}): Promise<void> {
   if (state.phase === 'idle') return;
   if (options.quiet) quiet = true;
+  if (options.localOnly) localOnly = true;
   if (state.phase === 'starting') abortStart = true;
   else if (state.phase === 'recording' || state.phase === 'paused') stop();
   await new Promise<void>((resolve) => {
@@ -907,7 +919,10 @@ export async function stopAndSave(options: { quiet?: boolean } = {}): Promise<vo
       clearTimeout(timer);
       off();
       // Saved (or given up): the next recording speaks again. A save still running past the wait resets it when it ends.
-      if (state.phase === 'idle') quiet = false;
+      if (state.phase === 'idle') {
+        quiet = false;
+        localOnly = false;
+      }
       resolve();
     };
     const timer = setTimeout(done, SAVE_WAIT_MS);
@@ -931,6 +946,7 @@ export function resetRecorderForTests(): void {
   createdFor = '';
   stoppedOnRecordScreen = true;
   quiet = false;
+  localOnly = false;
   abortStart = false;
   ownIds.clear();
   inFlight.clear();

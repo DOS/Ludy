@@ -11,7 +11,7 @@ import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
 import { reconcileQueryCacheSession, wipeQueryCache } from './query-cache-idb.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
-import { stopAndSave } from './recording-controller.ts';
+import { getRecorderSnapshot, stopAndSave } from './recording-controller.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
 import { clearAllSignerContactBooks } from '../features/sign/signer-contact-import.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.ts';
@@ -40,12 +40,13 @@ function notifyCeremonySignedOut(): void {
 }
 
 let sessionSwitchReloading = false;
+const CROSS_TAB_RECORDING_SAVE_TIMEOUT_MS = 1_500;
 
 /**
  * Clears all per-user local browser storage and active local recordings without touching server sessions,
  * shared by both explicit sign-out and silent cross-tab account switch teardown (#13315).
  */
-export function clearLocalUserSessionState(): void {
+export function clearLocalUserSessionState(options?: { localOnlyRecording?: boolean }): Promise<void> {
   forgetShare();
   clearCustomerPortalLinks();
   clearRecentItems();
@@ -56,21 +57,68 @@ export function clearLocalUserSessionState(): void {
   clearAllCreatedDocxWarnings();
   clearAllSignerContactBooks();
   // The session is gone or switched: stop any active local recording so uploads cannot go out under the wrong account (#3197).
-  void stopAndSave({ quiet: true });
+  return stopAndSave({ quiet: true, ...(options?.localOnlyRecording ? { localOnly: true } : {}) }).catch(
+    () => undefined,
+  );
 }
 
 /**
  * Handles a silent cross-tab account switch (e.g. Account B signed in on another tab without SIGNED_OUT):
- * clears all per-user local browser storage and reloads the tab once so mounted React component state
- * (such as CoworkerChatDrawer local state and active SSE streams) is torn down completely (#13315).
+ * immediately clears all per-user local browser storage and hides mounted UI, waits briefly (bounded) for any
+ * active local recording to flush its final chunk to IndexedDB without uploading under the new account's token,
+ * and reloads the tab once so mounted React component state (such as CoworkerChatDrawer local state and active
+ * SSE streams) is torn down completely (#13315).
  */
-export function handleCrossTabSessionSwitch(): void {
-  clearLocalUserSessionState();
-  if (sessionSwitchReloading) return;
-  sessionSwitchReloading = true;
-  if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
-    window.location.reload();
+export function handleCrossTabSessionSwitch(deps?: {
+  clearState?: () => Promise<void>;
+  getPhase?: () => string;
+  reload?: () => void;
+  hideUi?: () => void;
+  timeoutMs?: number;
+}): void {
+  const clearState = deps?.clearState ?? (() => clearLocalUserSessionState({ localOnlyRecording: true }));
+  const getPhase = deps?.getPhase ?? (() => getRecorderSnapshot().phase);
+  const reload =
+    deps?.reload ??
+    (() => {
+      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+        window.location.reload();
+      }
+    });
+  const hideUi =
+    deps?.hideUi ??
+    (() => {
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.style.visibility = 'hidden';
+      }
+    });
+
+  const recordingActive = getPhase() !== 'idle';
+  const savePromise = clearState();
+
+  if (deps === undefined) {
+    if (sessionSwitchReloading) return;
+    sessionSwitchReloading = true;
   }
+
+  if (!recordingActive) {
+    reload();
+    return;
+  }
+
+  // Immediately obscure the previous account's mounted UI while the final recording chunk flushes to IndexedDB (#13315).
+  hideUi();
+  const timeoutMs = deps?.timeoutMs ?? CROSS_TAB_RECORDING_SAVE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void Promise.race([
+    savePromise.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+    reload();
+  });
 }
 
 function defaultSignedOutCleanup(): void {

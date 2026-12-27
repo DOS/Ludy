@@ -122,8 +122,10 @@ export function OrgLayout() {
     refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
   });
   useEffect(() => {
-    if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
-  }, [orgApps.data]);
+    if (orgApps.data && !orgApps.isError) {
+      setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
+    }
+  }, [orgApps.data, orgApps.isError]);
   const modulesVersion = useModulesVersion();
   const allNav = useMemo(() => installedItems(installedModules(), ALL_NAV), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
   const allApps = useMemo(() => installedApps(installedModules()), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps

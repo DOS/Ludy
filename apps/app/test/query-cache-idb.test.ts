@@ -21,6 +21,7 @@ import {
   confirmOrgAccess,
   consumeBootHydratedOrg,
   estimateCloneableBytes,
+  evictOrgScopedQueriesFromMemory,
   fingerprintCacheUserId,
   getHydratedQueryUpdatedAt,
   getSessionValidationToken,
@@ -1735,6 +1736,21 @@ describe('query-cache-idb security hardening (#13315)', () => {
     expect(await hydrateOrgContentQueryCache({ queryClient: qc, orgSlug: 'acme', deps })).toBe(0);
     expect(qc.getQueryData(['coworker-chat', 'events', 'org-revoked', 'gm', 'th-1'])).toBeUndefined();
 
+    // Even after live me.get drops the revoked org, resolveKnownOrgId still resolves org-revoked for targeted purging.
+    qc.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      { userId: 'user-revoked', orgs: [{ orgId: 'org-healthy', slug: 'healthy', name: 'Healthy' }] },
+      { updatedAt: now },
+    );
+    expect(resolveKnownOrgId(qc, 'acme')).toBe('org-revoked');
+
+    // Evicting org-scoped queries from RAM removes cached org.apps & navPrefs while keeping me.get intact,
+    // preventing 403 NOT_A_MEMBER from re-applying stale cached org.apps in a router.invalidate() loop (#13315).
+    evictOrgScopedQueriesFromMemory(qc);
+    expect(qc.getQueryData([['org', 'apps'], { type: 'query' }])).toBeUndefined();
+    expect(qc.getQueryData([['navPrefs', 'get'], { type: 'query' }])).toBeUndefined();
+    expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeDefined();
+
     // Slug-rename protection: confirming ('acme', 'org-new') must NOT confirm ('acme', 'org-revoked') or hydrate org-revoked.
     expect(confirmOrgAccess(qc, { orgSlug: 'acme', orgId: 'org-new', deps })).toBe(true);
     expect(isOrgAccessConfirmed(qc, { orgSlug: 'acme', orgId: 'org-new', deps })).toBe(true);
@@ -1744,14 +1760,6 @@ describe('query-cache-idb security hardening (#13315)', () => {
     revokeOrgAccessConfirmation(qc, 'org-new');
     expect(isOrgAccessConfirmed(qc, { orgSlug: 'acme', deps })).toBe(false);
     expect(isOrgAccessConfirmed(qc, { orgId: 'org-new', deps })).toBe(false);
-
-    // Even after live me.get drops the revoked org, resolveKnownOrgId still resolves org-revoked for targeted purging.
-    qc.setQueryData(
-      [['me', 'get'], { type: 'query' }],
-      { userId: 'user-revoked', orgs: [{ orgId: 'org-healthy', slug: 'healthy', name: 'Healthy' }] },
-      { updatedAt: now },
-    );
-    expect(resolveKnownOrgId(qc, 'acme')).toBe('org-revoked');
 
     // Session validation tokens become invalid immediately upon wipe or session change.
     const tokenBeforeWipe = getSessionValidationToken(qc, deps);
@@ -1931,12 +1939,23 @@ describe('query-cache-idb security hardening (#13315)', () => {
       [['calendar', 'unifiedRange'], { type: 'query', input: { from: '2026-11-01', to: '2026-11-30' } }],
       { items: [], layerMeta: { hr_events: { count: 2 } } },
     );
-    // Safe calendar.unifiedRange without hr_events IS persisted.
+    // Safe calendar.unifiedRange without hr_events IS persisted, including non-HR labels starting with "hr" letters
+    // (such as "hours", "hourly", "href") that must not trigger false-positive HR scrubbing.
     await fetchIntoCache(
       qc,
       [['calendar', 'unifiedRange'], { type: 'query', input: { layers: ['my_calendar', 'my_tasks'] } }],
-      { items: [{ id: 'cal-1', layer: 'my_calendar', title: 'Team standup' }] },
+      {
+        items: [
+          { id: 'cal-1', layer: 'my_calendar', source: 'hours', title: 'Team standup' },
+          { id: 'cal-2', layer: 'hourly', source: 'href', title: 'Billable review' },
+        ],
+        layerMeta: { hours: { count: 1 } },
+      },
     );
+    // Conversations list with `before` cursor pagination must NEVER persist (#13315).
+    expect(
+      classifyPersistableQuery([['conversations', 'list'], { type: 'query', input: { before: 'cursor-123' } }]),
+    ).toBeNull();
     await flushAsync();
 
     const persistedPaths = Array.from(fakeIdb.records.values())
@@ -1946,7 +1965,13 @@ describe('query-cache-idb security hardening (#13315)', () => {
     const persistedCal = Array.from(fakeIdb.records.values()).find(
       (r) => classifyPersistableQuery(r.queryKey)?.path === 'calendar.unifiedRange',
     );
-    expect(persistedCal?.data).toEqual({ items: [{ id: 'cal-1', layer: 'my_calendar', title: 'Team standup' }] });
+    expect(persistedCal?.data).toEqual({
+      items: [
+        { id: 'cal-1', layer: 'my_calendar', source: 'hours', title: 'Team standup' },
+        { id: 'cal-2', layer: 'hourly', source: 'href', title: 'Billable review' },
+      ],
+      layerMeta: { hours: { count: 1 } },
+    });
 
     // Seed a tampered calendar entry with hr_events items in IDB: hydration must reject & delete it.
     fakeIdb.records.set('tampered-hr-cal', {

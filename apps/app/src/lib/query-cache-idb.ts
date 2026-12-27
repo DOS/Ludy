@@ -6,6 +6,7 @@
 // and per-scope LRU + byte budgets, hydrates before first render within a tight timeout, and wipes
 // across all open tabs via BroadcastChannel ('ludy-cache-sync') on logout, 401, or user switch.
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { AUTH_STORAGE_KEY } from './auth.ts';
 import { bumpCacheEpoch } from './cache-epoch.ts';
 import { jwtClaims } from './oauth-login.ts';
 import { parseOrgPathname } from './org-path.ts';
@@ -47,7 +48,6 @@ export const QUERY_CACHE_STORAGE_SYNC_KEY = 'ludy-cache-sync-v1';
 export const QUERY_CACHE_PENDING_WIPE_KEY = 'ludy-query-cache-wipe-pending-v1';
 
 export const USER_CACHE_SCOPE = '__user__';
-const AUTH_LOCAL_STORAGE_KEY = 'ludy-auth';
 
 export type QueryCacheWipeReason =
   | 'logout'
@@ -394,9 +394,15 @@ function isSafeConversationsListInput(input: unknown): boolean {
   const record = input as Record<string, unknown>;
   // Never persist cursor pagination pages or ad-hoc search result lists.
   if (record['olderPage'] !== undefined && record['olderPage'] !== null) return false;
+  if (record['before'] !== undefined && record['before'] !== null) return false;
   const q = record['q'];
   if (typeof q === 'string' && q.trim() !== '') return false;
   return true;
+}
+
+function isHrCalendarIdentifier(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'hr' || normalized.startsWith('hr_') || normalized.startsWith('hr-');
 }
 
 function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
@@ -409,8 +415,7 @@ function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
     if (!Array.isArray(layers)) return false;
     for (const layer of layers) {
       if (typeof layer !== 'string') return false;
-      const normalized = layer.trim().toLowerCase();
-      if (normalized === 'hr_events' || normalized === 'hr' || normalized.startsWith('hr_')) {
+      if (isHrCalendarIdentifier(layer)) {
         return false;
       }
     }
@@ -420,8 +425,7 @@ function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
     if (!Array.isArray(sources)) return false;
     for (const source of sources) {
       if (typeof source !== 'string') return false;
-      const normalized = source.trim().toLowerCase();
-      if (normalized === 'hr_events' || normalized === 'hr' || normalized.startsWith('hr_')) {
+      if (isHrCalendarIdentifier(source)) {
         return false;
       }
     }
@@ -435,7 +439,7 @@ function containsHrCalendarItems(data: unknown): boolean {
   const layerMeta = record.layerMeta;
   if (typeof layerMeta === 'object' && layerMeta !== null && !Array.isArray(layerMeta)) {
     for (const [key, value] of Object.entries(layerMeta as Record<string, unknown>)) {
-      if (!key.toLowerCase().startsWith('hr')) continue;
+      if (!isHrCalendarIdentifier(key)) continue;
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
         const count = (value as { count?: unknown }).count;
         if (typeof count === 'number' && count > 0) return true;
@@ -447,8 +451,8 @@ function containsHrCalendarItems(data: unknown): boolean {
   for (const item of items) {
     if (typeof item !== 'object' || item === null) continue;
     const rec = item as { layer?: unknown; source?: unknown };
-    if (typeof rec.layer === 'string' && rec.layer.toLowerCase().startsWith('hr')) return true;
-    if (typeof rec.source === 'string' && rec.source.toLowerCase().startsWith('hr')) return true;
+    if (typeof rec.layer === 'string' && isHrCalendarIdentifier(rec.layer)) return true;
+    if (typeof rec.source === 'string' && isHrCalendarIdentifier(rec.source)) return true;
   }
   return false;
 }
@@ -635,7 +639,7 @@ export function readAuthSessionFingerprint(deps?: QueryCacheRuntimeDeps): string
   if (!storage) return null;
   let raw: string | null = null;
   try {
-    raw = storage.getItem(AUTH_LOCAL_STORAGE_KEY);
+    raw = storage.getItem(AUTH_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -1574,6 +1578,24 @@ export function confirmOrgAccess(
 }
 
 /**
+ * Evicts all persisted org-scoped queries (including `org.apps`) from in-memory `queryClient` while
+ * keeping user-level queries (such as `me.get`) intact, preventing stale cached `org.apps` from being
+ * re-applied after a 403/NOT_A_MEMBER refusal (#13315).
+ */
+export function evictOrgScopedQueriesFromMemory(queryClient: QueryClient): void {
+  const hydratedMap = hydratedTimestampsByClient.get(queryClient);
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const classification = classifyPersistableQuery(query.queryKey);
+    if (classification?.scope !== 'org') continue;
+    hydratedMap?.delete(hashKey(query.queryKey));
+    if (typeof queryClient.cancelQueries === 'function') {
+      void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+    }
+    queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+  }
+}
+
+/**
  * Revokes live server org-access confirmation for one org (by either `orgSlug` or `orgId`) or all orgs on `queryClient` (#13315).
  */
 export function revokeOrgAccessConfirmation(queryClient: QueryClient, orgSlugOrId?: string | null): void {
@@ -2223,7 +2245,7 @@ export function attachQueryCachePersister(options: {
   let removeAuthStorageListener: (() => void) | null = null;
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onAuthStorage = (event: StorageEvent) => {
-      if (event.key !== AUTH_LOCAL_STORAGE_KEY && event.key !== null) return;
+      if (event.key !== AUTH_STORAGE_KEY && event.key !== null) return;
       if (reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps })) {
         clearPendingState();
         options.onSessionSwitch?.();
@@ -2586,11 +2608,11 @@ export function startQueryCacheSync(options: {
   let removeStorageListener: (() => void) | null = null;
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === AUTH_LOCAL_STORAGE_KEY || event.key === null) {
+      if (event.key === AUTH_STORAGE_KEY || event.key === null) {
         if (reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps })) {
           options.onSessionSwitch?.();
         }
-        if (event.key === AUTH_LOCAL_STORAGE_KEY) return;
+        if (event.key === AUTH_STORAGE_KEY) return;
       }
       if (event.key !== QUERY_CACHE_STORAGE_SYNC_KEY || !event.newValue) return;
       handleMessage(event.newValue);
