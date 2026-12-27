@@ -10,10 +10,11 @@ import type {
   CostingProjectPnlReportOut,
 } from '@ludy/kernel-contract';
 
+import { neutralizeHandoverCsvCell } from './tb-supporting-csv.ts';
+
 export const COST_OBJECT_CODE_MAX = 64;
 const RESERVED_COST_OBJECT_CODES: readonly string[] = ['UNASSIGNED', 'OTHER_ASSIGNED'];
 const PROJECT_PNL_CSV_UTF8_BOM = '\uFEFF';
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
 export interface CostObjectDraft {
   kind: CostObjectKind | '';
@@ -141,9 +142,17 @@ const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?$/;
 export function escapeCostingCsvCell(value: string | null | undefined): string {
   const raw = value ?? '';
   // Preserve plain numeric decimals (including negative profit/loss) so spreadsheet SUM works,
-  // while neutralizing all formula injection prefixes (=, +, -, @, tab, CR) on text cells.
-  const safe = !PLAIN_NUMBER.test(raw) && FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
-  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+  // while neutralizing formula injection prefixes (=, +, -, @, tab, CR) even after leading
+  // whitespace, ASCII control chars, or invisible Unicode characters.
+  const safe = PLAIN_NUMBER.test(raw) ? raw : neutralizeHandoverCsvCell(raw);
+  if (
+    safe.includes(',') ||
+    safe.includes(';') ||
+    safe.includes('"') ||
+    safe.includes('\n') ||
+    safe.includes('\r') ||
+    safe.includes('\t')
+  ) {
     return `"${safe.replaceAll('"', '""')}"`;
   }
   return safe;
