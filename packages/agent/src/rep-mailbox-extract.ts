@@ -12,6 +12,7 @@
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { draftLinksOutside } from './conversation.ts';
+import { classifyAiError } from './errors.ts';
 import {
   escapePromptFences,
   hasAutonomousActionDirective,
@@ -277,6 +278,9 @@ export async function extractRepMailboxNextStep(
     if (err instanceof AiBudgetExhaustedError) {
       return { kind: 'none', reason: 'FAILED' };
     }
-    return { kind: 'none', reason: 'TRANSIENT_ERROR' };
+    if (classifyAiError(err).retryable) {
+      return { kind: 'none', reason: 'TRANSIENT_ERROR' };
+    }
+    return { kind: 'none', reason: 'FAILED' };
   }
 }

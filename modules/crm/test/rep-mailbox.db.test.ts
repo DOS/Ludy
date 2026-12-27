@@ -2788,6 +2788,101 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       priorInboundMessages: Array<{ id: string }>;
     } | null>('crm.rep_mailbox.extract_context', { messageId: mcB2Row.rows[0]!.id }, { actor: systemActor, orgId });
     expect(mcB2Ctx?.priorInboundMessages).toEqual([]);
+
+    // Burst decision watermark regression (A1 + A2 -> card on A2 decided -> A3 arrives):
+    // A1 MUST also be excluded from A3's priorInboundMessages because A2's decided proposal already covered A1..A2.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c7',
+        messages: [
+          {
+            providerMessageId: 'cost-wm-1',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A1: gui giup chi hop dong gia han truoc thu Sau.',
+            sentAt: isoAgo(35 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-wm-2',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A2: cam on em!',
+            sentAt: isoAgo(30 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const wmRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-watermark'`,
+      [orgId],
+    );
+    const wmByProv = new Map(wmRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const wmA1Id = wmByProv.get('cost-wm-1')!;
+    const wmA2Id = wmByProv.get('cost-wm-2')!;
+    const wmProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: wmA2Id,
+        sourceMessageIds: [wmA1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui hop dong gia han truoc thu Sau',
+        proposedTaskTitle: 'Gui hop dong gia han',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: wmProp.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c8',
+        messages: [
+          {
+            providerMessageId: 'cost-wm-3',
+            threadId: 'th-watermark',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: De xuat gia han',
+            bodyHtml: null,
+            bodyText: 'A3: nhan duoc roi nhe.',
+            sentAt: isoAgo(5 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const wmA3Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-wm-3'`,
+      [orgId],
+    );
+    const wmA3Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: wmA3Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(wmA3Ctx?.priorInboundMessages).toEqual([]);
     expect(contactBId).toBeTruthy();
   });
 });

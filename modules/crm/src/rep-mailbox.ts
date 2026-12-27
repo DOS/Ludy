@@ -1689,6 +1689,19 @@ export const repMailboxIngestBatch = defineCommand({
     // to the same contact lands in the same thread (or references the inbound provider message).
     // Updates ONLY status and updated_at so private outbound content never leaks.
     if (outboundMessageIds.length > 0) {
+      const { rows: splitReplyThreads } = await sql<{ thread_id: string }>`
+        SELECT DISTINCT in_m.thread_id
+          FROM ludy_crm.rep_mailbox_message out_m
+          JOIN ludy_crm.rep_mailbox_message in_m
+            ON in_m.org_id = out_m.org_id
+           AND in_m.member_id = out_m.member_id
+           AND in_m.provider_message_id = out_m.reply_to_provider_message_id
+         WHERE out_m.org_id = ${ctx.orgId}::uuid
+           AND out_m.id = ANY(${outboundMessageIds}::uuid[])
+           AND out_m.reply_to_provider_message_id IS NOT NULL`.execute(ctx.trx);
+      for (const r of splitReplyThreads) {
+        if (r.thread_id) outboundThreadIdSet.add(r.thread_id);
+      }
       const sortedOutThreads = [...outboundThreadIdSet].sort();
       if (sortedOutThreads.length > 0) {
         await sql`
@@ -1780,6 +1793,7 @@ export const repMailboxIngestBatch = defineCommand({
                   )
                   OR (
                     newer.direction = 'inbound'
+                    AND newer.visibility = 'shared_with_crm'
                     AND newer.contact_id = m.contact_id
                     AND (newer.sent_at > m.sent_at OR newer.id > m.id)
                   )
@@ -2217,10 +2231,11 @@ export const repMailboxReplyMark = defineCommand({
       member_id: string;
       direction: RepMailboxDirection;
       thread_id: string;
+      reply_to_provider_message_id: string | null;
       sent_at: Date | string;
       delivery_status: RepMailboxDeliveryStatus;
     }>`
-      SELECT id, member_id, direction, thread_id, sent_at, delivery_status
+      SELECT id, member_id, direction, thread_id, reply_to_provider_message_id, sent_at, delivery_status
         FROM ludy_crm.rep_mailbox_message
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.messageId}::uuid
@@ -2265,11 +2280,19 @@ export const repMailboxReplyMark = defineCommand({
     // Auto-dismiss pending follow_up_task proposals on older inbound messages in the same thread once an
     // outbound CRM reply is confirmed sent. Updates ONLY status and updated_at to preserve private_to_rep isolation.
     if (input.deliveryStatus === 'sent' && target.direction === 'outbound') {
-      const targetThreads = (
-        input.threadId && input.threadId !== target.thread_id
-          ? [input.threadId, target.thread_id]
-          : [target.thread_id]
-      ).sort();
+      const targetThreadSet = new Set<string>([target.thread_id]);
+      if (input.threadId) targetThreadSet.add(input.threadId);
+      if (target.reply_to_provider_message_id) {
+        const { rows: parentRows } = await sql<{ thread_id: string }>`
+          SELECT thread_id
+            FROM ludy_crm.rep_mailbox_message
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND member_id = ${target.member_id}::uuid
+             AND provider_message_id = ${target.reply_to_provider_message_id}
+           LIMIT 1`.execute(ctx.trx);
+        if (parentRows[0]?.thread_id) targetThreadSet.add(parentRows[0].thread_id);
+      }
+      const targetThreads = [...targetThreadSet].sort();
       await sql`
         SELECT pg_catalog.pg_advisory_xact_lock(
                  pg_catalog.hashtextextended(
@@ -3123,6 +3146,7 @@ export const repMailboxExtractContext = defineQuery({
                 )
                 OR (
                   newer.direction = 'inbound'
+                  AND newer.visibility = 'shared_with_crm'
                   AND newer.contact_id = m.contact_id
                   AND (newer.sent_at > m.sent_at OR newer.id > m.id)
                 )
@@ -3188,9 +3212,18 @@ export const repMailboxExtractContext = defineQuery({
            AND NOT EXISTS (
              SELECT 1
                FROM ludy_crm.rep_mailbox_proposal dp
+               JOIN ludy_crm.rep_mailbox_message handled_m
+                 ON handled_m.org_id = dp.org_id
+                AND handled_m.id = dp.message_id
               WHERE dp.org_id = prev.org_id
-                AND dp.message_id = prev.id
-                AND dp.decided_at IS NOT NULL
+                AND dp.member_id = prev.member_id
+                AND handled_m.member_id = prev.member_id
+                AND handled_m.thread_id = prev.thread_id
+                AND handled_m.contact_id = prev.contact_id
+                AND handled_m.direction = 'inbound'
+                AND (dp.decided_at IS NOT NULL OR (dp.kind = 'commitment' AND dp.status = 'pending'))
+                AND (handled_m.sent_at > prev.sent_at OR (handled_m.sent_at = prev.sent_at AND handled_m.id >= prev.id))
+                AND (handled_m.sent_at < cur.sent_at OR (handled_m.sent_at = cur.sent_at AND handled_m.id < cur.id))
            )
          ORDER BY prev.sent_at DESC, prev.id DESC
          LIMIT 4

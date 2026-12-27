@@ -203,8 +203,15 @@ describe('CRM Wave J4 Dy rep mailbox extraction (#13111)', () => {
     expect(meteredFail).toEqual({ kind: 'none', reason: 'FAILED' });
 
     const transientFail = await extractRepMailboxNextStep(BASE_CONFIG, BASE_FACTS, undefined, async () => {
-      throw new Error('Upstream 503 timeout');
+      const err = new Error('Upstream 503 timeout');
+      err.name = 'TimeoutError';
+      throw err;
     });
     expect(transientFail).toEqual({ kind: 'none', reason: 'TRANSIENT_ERROR' });
+
+    const permanentFail = await extractRepMailboxNextStep(BASE_CONFIG, BASE_FACTS, undefined, async () => {
+      throw new Error('Malformed JSON output');
+    });
+    expect(permanentFail).toEqual({ kind: 'none', reason: 'FAILED' });
   });
 });
