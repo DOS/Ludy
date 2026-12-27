@@ -36,6 +36,7 @@ import { proposalOfApp } from './org-apps.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const PURCHASE_KIND = 'finance.purchase';
+const DISBURSEMENT_BATCH_KIND = 'finance.disbursement_batch';
 const CURRENCY_RE = /^[A-Z]{3}$/;
 
 export type McpProposalRequestedByKind = 'human' | 'agent' | 'mcp' | 'system';
@@ -130,6 +131,7 @@ export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpPro
             CASE
               WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total'
               WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount'
+              WHEN kind = ${DISBURSEMENT_BATCH_KIND} THEN payload ->> 'totalAmount'
               ELSE payload #>> '{invoice,total}'
             END,
             payload ->> 'maxSpend',
@@ -142,6 +144,7 @@ export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpPro
       sql<string | null>`left(
         btrim(
           CASE
+            WHEN kind = ${DISBURSEMENT_BATCH_KIND} THEN 'VND'
             WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload #> '{invoice,foreign}') = 'object' THEN NULL
             WHEN kind = ${PURCHASE_KIND} THEN payload #>> '{invoice,currency}'
             ELSE COALESCE(payload ->> 'currency', payload #>> '{invoice,currency}')

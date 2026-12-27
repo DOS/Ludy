@@ -119,6 +119,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
   let pendingFinanceProposalA = '';
   let pendingMcpProposalA = '';
   let pendingSystemProposalA = '';
+  let pendingDisbursementBatchProposalA = '';
   let approvedProposalA = '';
   let disabledAppProposalA = '';
   let waitingConvA = '';
@@ -341,6 +342,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     pendingFinanceProposalA = randomUUID();
     pendingMcpProposalA = randomUUID();
     pendingSystemProposalA = randomUUID();
+    pendingDisbursementBatchProposalA = randomUUID();
     approvedProposalA = randomUUID();
     disabledAppProposalA = randomUUID();
     orgBProposal = randomUUID();
@@ -357,11 +359,13 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
           NULL, NULL, NULL, NULL, NULL, $13, 'Vy Test Client', 'vy.example.com', 'sales', true, now() - interval '2 hours'),
          ($1, $14, 'crm.retainer', 'crm.retainer.renewal_approve', 'Gia hạn gói dịch vụ định kỳ', '{}'::jsonb, ARRAY[$5]::uuid[], $15::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '2 hours 30 minutes'),
-         ($1, $16, 'finance.supplier_payment', 'finance.payment.post', 'Thanh toán NCC', $17::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'executed',
+         ($1, $16, 'finance.disbursement_batch', 'finance.disbursement.approve_batch', 'Đợt chi NCC tháng 12', $17::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '2 hours 45 minutes'),
+         ($1, $18, 'finance.supplier_payment', 'finance.payment.post', 'Thanh toán NCC', $19::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'executed',
           $5, now() - interval '30 minutes', $8, $9::jsonb, NULL, NULL, NULL, NULL, NULL, true, now() - interval '3 hours'),
-         ($1, $18, 'ads.budget', 'ads.campaign.pause', $19, $20::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
+         ($1, $20, 'ads.budget', 'ads.campaign.pause', $21, $22::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '10 minutes'),
-         ($21, $22, 'finance.voucher', 'finance.voucher.post', $23, $4::jsonb, ARRAY[$24]::uuid[], '[]'::jsonb, 'pending',
+         ($23, $24, 'finance.voucher', 'finance.voucher.post', $25, $4::jsonb, ARRAY[$26]::uuid[], '[]'::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '5 minutes')`,
       [
         orgA,
@@ -384,6 +388,8 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
         standingGrantId,
         pendingSystemProposalA,
         JSON.stringify([{ type: 'system', component: 'scheduler' }]),
+        pendingDisbursementBatchProposalA,
+        JSON.stringify({ totalAmount: '8750000', secret: CANARIES.proposalPayload }),
         approvedProposalA,
         JSON.stringify({ amount: '3500000', currency: 'VND', secret: CANARIES.proposalPayload }),
         disabledAppProposalA,
@@ -505,9 +511,14 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
 
     expect(Object.keys(pending).sort()).toEqual(PROPOSAL_RESPONSE_KEYS);
     expect(pending.tainted).toBe(true);
-    expect(pending.total).toBe(3);
+    expect(pending.total).toBe(4);
     expect(pending.truncated).toBe(false);
-    expect(pending.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA, pendingSystemProposalA]);
+    expect(pending.proposals.map((p) => p.id)).toEqual([
+      pendingFinanceProposalA,
+      pendingMcpProposalA,
+      pendingSystemProposalA,
+      pendingDisbursementBatchProposalA,
+    ]);
 
     for (const row of pending.proposals) {
       expect(Object.keys(row).sort()).toEqual(PROPOSAL_ROW_KEYS);
@@ -549,6 +560,15 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       coworker: null,
     });
 
+    const batchProp = pending.proposals.find((p) => p.id === pendingDisbursementBatchProposalA);
+    expect(batchProp).toMatchObject({
+      id: pendingDisbursementBatchProposalA,
+      kind: 'finance.disbursement_batch',
+      state: 'pending',
+      amount: '8750000',
+      currency: 'VND',
+    });
+
     const approved = await runtime.query<McpProposals>('kernel.mcp.proposals', { status: 'approved' }, ctx);
     expect(approved.total).toBe(1);
     expect(approved.proposals[0]).toMatchObject({
@@ -564,7 +584,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     expect(filteredByKind.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA]);
 
     const limited = await runtime.query<McpProposals>('kernel.mcp.proposals', { status: 'pending', limit: 1 }, ctx);
-    expect(limited.total).toBe(3);
+    expect(limited.total).toBe(4);
     expect(limited.truncated).toBe(true);
     expect(limited.proposals).toHaveLength(1);
 
@@ -713,14 +733,19 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     expect(Object.keys(today.counts).sort()).toEqual(TODAY_COUNTS_KEYS);
     expect(today.tainted).toBe(true);
     expect(today.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(today.counts.pendingProposals).toBe(3);
+    expect(today.counts.pendingProposals).toBe(4);
     expect(today.counts.openTasks).toBe(5);
     expect(today.counts.overdueTasks).toBe(1);
     expect(today.counts.dueTodayTasks).toBeGreaterThanOrEqual(1);
     expect(today.counts.waitingConversations).toBe(1);
     expect(today.counts.signals).toBe(today.signals.items.length);
 
-    expect(today.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA, pendingSystemProposalA]);
+    expect(today.proposals.map((p) => p.id)).toEqual([
+      pendingFinanceProposalA,
+      pendingMcpProposalA,
+      pendingSystemProposalA,
+      pendingDisbursementBatchProposalA,
+    ]);
     expect(today.tasks.map((t) => t.id)).toEqual([
       standaloneOverdueTaskA,
       orgProjectTodayTaskA,
@@ -742,7 +767,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
 
     // Respects limit across all highlight slices while keeping exact org-scoped counts.
     const compact = await runtime.query<McpToday>('kernel.mcp.today', { limit: 1 }, ctx);
-    expect(compact.counts.pendingProposals).toBe(3);
+    expect(compact.counts.pendingProposals).toBe(4);
     expect(compact.counts.openTasks).toBe(5);
     expect(compact.proposals).toHaveLength(1);
     expect(compact.tasks).toHaveLength(1);
