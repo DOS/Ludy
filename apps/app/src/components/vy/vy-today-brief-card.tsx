@@ -135,7 +135,7 @@ export function VyTodayBriefCard({
           <button
             type="button"
             aria-expanded={!collapsed}
-            aria-controls={contentId}
+            {...(!hasLoadError ? { 'aria-controls': contentId } : {})}
             aria-label={collapsed ? t('expand') : t('collapse')}
             data-testid="vy-brief-toggle"
             onClick={handleToggle}
@@ -155,18 +155,21 @@ export function VyTodayBriefCard({
         </div>
       </div>
 
-      <div id={contentId} hidden={collapsed} className="mt-2 min-h-10 space-y-2">
-        {todayPending ? (
-          <div aria-busy="true" className="space-y-2">
-            <span className="sr-only">{t('loading')}</span>
-            <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
-            <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
-          </div>
-        ) : hasLoadError ? (
-          <p role="alert" data-testid="vy-brief-error" className="text-sm text-destructive">
-            {t('loadError')}
-          </p>
-        ) : isDay1Empty ? (
+      {hasLoadError && (
+        <p role="alert" data-testid="vy-brief-error" className="mt-1.5 text-sm text-destructive">
+          {t('loadError')}
+        </p>
+      )}
+
+      {!hasLoadError && (
+        <div id={contentId} hidden={collapsed} className="mt-2 min-h-10 space-y-2">
+          {todayPending ? (
+            <div aria-busy="true" className="space-y-2">
+              <span className="sr-only">{t('loading')}</span>
+              <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
+            </div>
+          ) : isDay1Empty ? (
           <div
             data-testid="vy-brief-day1"
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
@@ -249,7 +252,8 @@ export function VyTodayBriefCard({
             </ul>
           </>
         )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -288,6 +288,9 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     );
     expect(html).toContain('data-testid="vy-brief-error"');
     expect(html).not.toContain('data-testid="vy-brief-day1"');
+    // Error alert must stay visible outside any hidden container even when brief starts collapsed (#13266).
+    expect(html).toContain('data-collapsed="true"');
+    expect(html).not.toMatch(/<div[^>]*\bhidden\b[^>]*>[\s\S]*data-testid="vy-brief-error"/);
   });
 
   it('defaults to a compact collapsed bar and caps expanded desktop height without lg:max-h-none (#13266)', () => {

@@ -426,8 +426,7 @@ describe('VyWorkspacePage', () => {
     expect(briefCard.getAttribute('data-collapsed')).toBe('true');
   });
 
-  it('renders a single-row scrollable thread bar with New conversation on the same row and auto-collapses unpinned brief when threads exist (#13266)', async () => {
-    setVyBriefCollapsed(false);
+  it('renders a single-row scrollable thread bar with New conversation on the same row and preserves persisted expanded brief across remounts (#13266)', async () => {
     state.threads = [
       {
         id: 'thread-1',
@@ -458,7 +457,7 @@ describe('VyWorkspacePage', () => {
       });
     }
 
-    // Unpinned brief auto-collapsed because active threads exist.
+    // Default state with active threads is collapsed.
     const briefCard = container.querySelector('[data-testid="vy-today-brief-card"]')!;
     expect(briefCard.getAttribute('data-collapsed')).toBe('true');
 
@@ -477,6 +476,21 @@ describe('VyWorkspacePage', () => {
     const pill1 = strip.querySelector('[data-testid="coworker-thread-thread-1"]')!;
     expect(pill1.getAttribute('class')).toContain('shrink-0');
     expect(pill1.getAttribute('class')).toContain('max-md:min-h-11');
+
+    // User's persisted expanded choice survives remount even when active threads exist.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-brief-toggle"]')!);
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('false');
+    await domHarness.teardownScopedDom();
+    const remounted = await mountPage('vi');
+    for (let i = 0; i < 30; i += 1) {
+      if (remounted.querySelector('[data-testid="coworker-chat-threads"]') !== null) break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(remounted.querySelector('[data-testid="vy-today-brief-card"]')?.getAttribute('data-collapsed')).toBe('false');
   });
 
   it('starts workspace composer at 1 compact row, auto-grows with multiline input up to cap, and resets on send (#13266)', async () => {

@@ -83,7 +83,8 @@ export function VyWorkspacePage() {
   const [filter, setFilter] = useState<VyRailFilter>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
   const [briefCollapsed, setBriefCollapsed] = useVyBriefCollapsed();
-  const [briefPinnedOpen, setBriefPinnedOpen] = useState(false);
+  // Respect an already-persisted expanded preference across reloads/remounts (default is collapsed=true).
+  const [briefPinnedOpen, setBriefPinnedOpen] = useState(() => !briefCollapsed);
 
   // Strict cross-org state isolation when slug changes.
   const [prevSlug, setPrevSlug] = useState(slug);
@@ -91,7 +92,7 @@ export function VyWorkspacePage() {
     setPrevSlug(slug);
     setFilter('all');
     setSelectedTask(null);
-    setBriefPinnedOpen(false);
+    setBriefPinnedOpen(!briefCollapsed);
   }
 
   const handleToggleBrief = useCallback(
