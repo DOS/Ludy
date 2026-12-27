@@ -458,7 +458,7 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       label: 'Daily meal',
       amount: '100000',
       taxExemptAmount: '0',
-      namedInContract: true,
+      namedInContract: false,
       calcBasis: 'per_worked_day',
       prorateCapDays: '26',
       effectiveFrom: '2026-01-01',

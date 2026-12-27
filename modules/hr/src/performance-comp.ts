@@ -573,77 +573,66 @@ async function computeBudgetImpactForScope(
         allowancesByEmp.set(a.employee_id, list);
       }
 
-      if (plan.employer_burden_included) {
-        const globalRules =
+      const globalRules =
+        spec.localizationPack === 'global'
+          ? await loadActiveGlobalDeductionRules(trx, orgId, spec.legalEntityId, scopedIds)
+          : [];
+      for (const t of termsRows) {
+        const built = buildPayrollAllowances(
+          allowancesByEmp.get(t.employee_id) ?? [],
+          spec.targetMonth,
+          minorUnits,
+          spec.localizationPack,
+        );
+        const workedHours = money(HR_DEFAULT_WORKING_DAYS)
+          .times(t.scheduled_hours_per_day ?? '8')
+          .toFixed();
+        const payBasis = t.pay_basis as HrJobPayChangePayBasis;
+        const calc =
           spec.localizationPack === 'global'
-            ? await loadActiveGlobalDeductionRules(trx, orgId, spec.legalEntityId, scopedIds)
-            : [];
-        for (const t of termsRows) {
-          const built = buildPayrollAllowances(
-            allowancesByEmp.get(t.employee_id) ?? [],
-            spec.targetMonth,
-            minorUnits,
-            spec.localizationPack,
-          );
-          const workedHours = money(HR_DEFAULT_WORKING_DAYS)
-            .times(t.scheduled_hours_per_day ?? '8')
-            .toFixed();
-          const payBasis = t.pay_basis as HrJobPayChangePayBasis;
-          if (spec.localizationPack === 'global') {
-            const rules = globalRules.filter((r) => r.appliesToAll || r.employeeId === t.employee_id);
-            const calc = calculateGlobalPayroll(
-              {
-                payBasis,
-                baseWage: t.base_wage,
-                allowances: built.list,
-                ...(t.hourly_rate !== null ? { hourlyRate: t.hourly_rate } : {}),
-                ...(t.piece_rate !== null ? { pieceRate: t.piece_rate } : {}),
-              },
-              {
-                month: spec.targetMonth,
-                currency: spec.currency,
-                standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
-                ...(payBasis === 'hourly' ? { workedHours } : {}),
-                ...(payBasis === 'piece_rate' ? { pieceCount: '1', workedHours } : {}),
-              },
-              rules,
-            );
-            committed = committed.plus(money(calc.employerCost));
-          } else {
-            const calc = calculatePayroll(
-              {
-                region: t.region as 'I' | 'II' | 'III' | 'IV',
-                contract: t.contract_type as 'indefinite' | 'fixed_term' | 'none',
-                contractTermMonths: t.term_months,
-                resident: t.tax_resident,
-                isForeign: foreignByEmp.get(t.employee_id) ?? false,
-                insured: t.contract_type !== 'none',
-                payBasis,
-                baseWage: t.base_wage,
-                allowances: built.list,
-                ...(t.hourly_rate !== null ? { hourlyRate: t.hourly_rate } : {}),
-                ...(t.piece_rate !== null ? { pieceRate: t.piece_rate } : {}),
-              },
-              {
-                month: spec.targetMonth,
-                standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
-                dependents: [],
-                ...(payBasis === 'hourly' ? { workedHours } : {}),
-                ...(payBasis === 'piece_rate' ? { pieceCount: '1' } : {}),
-              },
-              PAYROLL_RULES,
-            );
-            committed = committed.plus(money(calc.employerCost));
-          }
-        }
-      } else {
-        for (const r of termsRows) {
-          committed = committed.plus(money(r.base_wage));
-        }
-        for (const list of allowancesByEmp.values()) {
-          const built = buildPayrollAllowances(list, spec.targetMonth, minorUnits, spec.localizationPack);
-          committed = committed.plus(built.monthlyTotal);
-        }
+            ? calculateGlobalPayroll(
+                {
+                  payBasis,
+                  baseWage: t.base_wage,
+                  allowances: built.list,
+                  ...(t.hourly_rate !== null ? { hourlyRate: t.hourly_rate } : {}),
+                  ...(t.piece_rate !== null ? { pieceRate: t.piece_rate } : {}),
+                },
+                {
+                  month: spec.targetMonth,
+                  currency: spec.currency,
+                  standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
+                  ...(payBasis === 'hourly' ? { workedHours } : {}),
+                  ...(payBasis === 'piece_rate' ? { pieceCount: '1', workedHours } : {}),
+                },
+                globalRules.filter((r) => r.appliesToAll || r.employeeId === t.employee_id),
+              )
+            : calculatePayroll(
+                {
+                  region: t.region as 'I' | 'II' | 'III' | 'IV',
+                  contract: t.contract_type as 'indefinite' | 'fixed_term' | 'none',
+                  contractTermMonths: t.term_months,
+                  resident: t.tax_resident,
+                  isForeign: foreignByEmp.get(t.employee_id) ?? false,
+                  insured: t.contract_type !== 'none',
+                  payBasis,
+                  baseWage: t.base_wage,
+                  allowances: built.list,
+                  ...(t.hourly_rate !== null ? { hourlyRate: t.hourly_rate } : {}),
+                  ...(t.piece_rate !== null ? { pieceRate: t.piece_rate } : {}),
+                },
+                {
+                  month: spec.targetMonth,
+                  standardWorkingDays: String(HR_DEFAULT_WORKING_DAYS),
+                  dependents: [],
+                  ...(payBasis === 'hourly' ? { workedHours } : {}),
+                  ...(payBasis === 'piece_rate' ? { pieceCount: '1' } : {}),
+                },
+                PAYROLL_RULES,
+              );
+        committed = committed.plus(
+          money(plan.employer_burden_included ? calc.employerCost : calc.gross),
+        );
       }
     }
   }
@@ -975,7 +964,12 @@ async function runSimulationInternal(
     ? grossDeltaDec.div(beforeGrossDec).times(100).toDecimalPlaces(2).toFixed(2)
     : null;
 
-  const [activeProposalRow, activeBonusRow, budgetImpact] = await Promise.all([
+  const bonusOnly = !payChanged && validatedAllowanceChanges.length === 0 && oneTimeBonusDec.gt(0);
+  const budgetTargetMonth = bonusOnly ? bonusPeriodMonth : payrollEffectiveMonth;
+  const checkSeparateBonusMonth =
+    !bonusOnly && oneTimeBonusDec.gt(0) && bonusPeriodMonth !== budgetTargetMonth;
+
+  const [activeProposalRow, activeBonusRow, primaryBudgetImpact, bonusMonthImpact] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.employee_lifecycle_change')
       .select('id')
@@ -994,15 +988,31 @@ async function runSimulationInternal(
       legalEntityId: rp.legal_entity_id,
       departmentId: rp.emp_department_id,
       homeLocationId: rp.emp_home_location_id,
-      targetMonth: payrollEffectiveMonth,
+      targetMonth: budgetTargetMonth,
       currency,
       localizationPack: locale.localizationPack,
-      proposedMonthlyGrossDelta: grossDeltaDec,
-      proposedMonthlyEmployerCostDelta: employerCostDeltaDec,
-      // Only include the 1-time bonus in this month's budget check when paid in the same month.
-      oneTimeBonusAmount: bonusPeriodMonth === payrollEffectiveMonth ? oneTimeBonusDec : ZERO,
+      proposedMonthlyGrossDelta: bonusOnly ? ZERO : grossDeltaDec,
+      proposedMonthlyEmployerCostDelta: bonusOnly ? ZERO : employerCostDeltaDec,
+      oneTimeBonusAmount: bonusPeriodMonth === budgetTargetMonth ? oneTimeBonusDec : ZERO,
     }),
+    checkSeparateBonusMonth
+      ? computeBudgetImpactForScope(ctx.trx, ctx.orgId, {
+          legalEntityId: rp.legal_entity_id,
+          departmentId: rp.emp_department_id,
+          homeLocationId: rp.emp_home_location_id,
+          targetMonth: bonusPeriodMonth,
+          currency,
+          localizationPack: locale.localizationPack,
+          proposedMonthlyGrossDelta: ZERO,
+          proposedMonthlyEmployerCostDelta: ZERO,
+          oneTimeBonusAmount: oneTimeBonusDec,
+        })
+      : Promise.resolve(null),
   ]);
+  const budgetImpact =
+    bonusMonthImpact?.exceedsCap && !primaryBudgetImpact?.exceedsCap
+      ? bonusMonthImpact
+      : primaryBudgetImpact;
 
   const lockedPayrollMonths: string[] = [];
   const monthsToCheck = new Set<string>();

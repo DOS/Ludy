@@ -404,13 +404,21 @@ export function HrJobPayChangeDetails({ change, showPay = true }: { change: HrJo
         const label = typeof raw.label === 'string' ? raw.label : code;
         const amount = typeof raw.amount === 'string' ? raw.amount : '-';
         const exempt = typeof raw.taxExemptAmount === 'string' ? raw.taxExemptAmount : null;
+        const calcBasis = raw.calcBasis === 'per_worked_day' ? 'per_worked_day' : 'flat_monthly';
+        const capDays = typeof raw.prorateCapDays === 'string' ? raw.prorateCapDays : null;
+        const unitText =
+          calcBasis === 'per_worked_day'
+            ? capDays
+              ? t('allowancePerWorkedDayCap', { days: capDays })
+              : t('allowancePerWorkedDay')
+            : t('allowancePerMonth');
         const from = typeof raw.effectiveFrom === 'string' ? raw.effectiveFrom : change.effectiveOn;
         const to = typeof raw.effectiveTo === 'string' ? ` - ${raw.effectiveTo}` : '';
         const exemptText = exempt ? t('allowanceTaxExempt', { amount: exempt }) : '';
         lines.push({
           key: `allowance-${idx}`,
           label,
-          text: `${amount} ${change.currency}${exemptText} · ${from}${to}`,
+          text: `${amount} ${change.currency}${unitText}${exemptText} · ${from}${to}`,
         });
       }
     }

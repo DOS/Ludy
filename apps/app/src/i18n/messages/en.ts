@@ -10851,6 +10851,9 @@ export const en = {
       fromTo: '{before} -> {after}',
       allowanceDeactivate: 'End allowance ({date})',
       allowanceTaxExempt: ' (tax-exempt {amount})',
+      allowancePerMonth: '/month',
+      allowancePerWorkedDay: '/working day',
+      allowancePerWorkedDayCap: '/working day (cap {days}d)',
       queue: {
         pending: {
           title: 'Job and pay changes to approve',

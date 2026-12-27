@@ -10880,6 +10880,9 @@ export const vi = {
       fromTo: '{before} -> {after}',
       allowanceDeactivate: 'Ngưng hiệu lực ({date})',
       allowanceTaxExempt: ' (miễn thuế {amount})',
+      allowancePerMonth: '/tháng',
+      allowancePerWorkedDay: '/ngày công',
+      allowancePerWorkedDayCap: '/ngày công (tối đa {days} ngày)',
       queue: {
         pending: {
           title: 'Thay đổi công việc và lương chờ duyệt',
