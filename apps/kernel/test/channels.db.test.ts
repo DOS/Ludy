@@ -177,6 +177,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       APP_URL_ALIASES: 'https://app.ludy.so',
       CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn,https://app.ludy.so',
       AUTH_UPSTREAM_URL: 'http://auth:9999',
+      AUTH_SESSION_CHECK: 'jwt',
       EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,

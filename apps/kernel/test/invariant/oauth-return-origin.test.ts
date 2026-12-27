@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for dual-domain OAuth returnOrigin validation and open-redirect rejection (#13286).
+// Invariant security tests for dual-domain OAuth returnOrigin validation and open-redirect rejection (#13286).
+// Keep this directory self-contained: no imports from outside test/invariant/ besides the app's own source.
 import { describe, expect, it } from 'vitest';
-import { resolveAllowedReturnOrigin, zOAuthReturnOriginInput } from '../src/oauth-attempt-meta.ts';
+import { resolveAllowedReturnOrigin, zOAuthReturnOriginInput } from '../../src/auth-oauth-attempt.ts';
 
 describe('resolveAllowedReturnOrigin (#13286)', () => {
   const CANONICAL = 'https://app.ludy.vn';

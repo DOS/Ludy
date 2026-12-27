@@ -815,7 +815,7 @@ import {
   OAUTH_RETURN_ORIGIN_PER_MINUTE,
   resolveAllowedReturnOrigin,
   zOAuthReturnOriginInput,
-} from './oauth-attempt-meta.ts';
+} from './auth-oauth-attempt.ts';
 import { opsAlert } from './ops-alert.ts';
 import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';

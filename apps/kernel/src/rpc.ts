@@ -130,7 +130,7 @@ import {
   findChannelOAuthAttemptMeta,
   resolveAllowedReturnOrigin,
   saveChannelOAuthAttemptMeta,
-} from './oauth-attempt-meta.ts';
+} from './auth-oauth-attempt.ts';
 import {
   parseGitItemUrl,
   type GithubBindingGetResult,
