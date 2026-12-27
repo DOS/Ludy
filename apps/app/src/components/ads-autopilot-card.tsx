@@ -119,10 +119,23 @@ export function AdsAutopilotCard({
   const stateQuery = useQuery({
     ...orpc.ads.autopilotState.queryOptions({ input: accountId ? { adAccountId: accountId } : {} }),
     enabled: canManage && accounts.length > 0,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) return false;
+      if (data.pending.length > 0) return 15_000;
+      return data.policies.some((p) => p.status === 'active') ? 60_000 : false;
+    },
   });
   const actionsQuery = useQuery({
     ...orpc.ads.autopilotActions.queryOptions({ input: { ...(accountId ? { adAccountId: accountId } : {}), limit: 20 } }),
     enabled: canManage && accounts.length > 0,
+    refetchInterval: (query) => {
+      const items = query.state.data?.items;
+      if (items?.some((a) => a.state === 'queued' || a.state === 'pending_lower' || a.state === 'pending_raise')) {
+        return 15_000;
+      }
+      return stateQuery.data?.policies.some((p) => p.status === 'active') ? 60_000 : false;
+    },
   });
 
   const currentAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];

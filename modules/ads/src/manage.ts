@@ -640,7 +640,7 @@ function workOf(
 }
 
 async function autopilotPolicyAllowsChange(
-  ctx: Db,
+  ctx: Db & { now: Date },
   autopilotActionId: string,
   change: { kind: AdsManageKind; adAccountId: string; fromBudget: string | null; toBudget: string | null },
   timeZone: string | null,

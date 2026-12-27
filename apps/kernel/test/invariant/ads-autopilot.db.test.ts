@@ -300,7 +300,7 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       ),
     ).rejects.toThrow(/ADS_AUTOPILOT_FORBIDDEN/);
 
-    // 3. Autonomous action CHECK refuses positive spend_delta (> 0) for auto_pause, auto_budget_lower, and auto_rebalance.
+    // 3. Autonomous action guard + DB CHECK refuse positive spend_delta (> 0) for auto_pause, auto_budget_lower, and auto_rebalance.
     for (const kind of ['auto_pause', 'auto_budget_lower', 'auto_rebalance'] as const) {
       await expect(
         withTenantContext(o, { type: 'system', component: 'ads' }, (c) =>
@@ -311,8 +311,12 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
             [o.orgId, policyId, o.accountId, o.entityId, `pos-${kind}-${randomUUID()}`, kind, polRow!.policy_hash, polRow!.proposal_id],
           ),
         ),
-      ).rejects.toThrow(/ad_autopilot_action_non_increasing_ck/);
+      ).rejects.toThrow(/ADS_AUTOPILOT_FORBIDDEN|ad_autopilot_action_non_increasing_ck/);
     }
+    const ckRows = await rows<{ conname: string }>(
+      `SELECT conname FROM pg_constraint WHERE conrelid = 'ludy_ads.ad_autopilot_action'::regclass AND conname = 'ad_autopilot_action_non_increasing_ck'`,
+    );
+    expect(ckRows).toHaveLength(1);
 
     // 4. Lower-first DB guard on ad_manage_change refuses winner budget_raise while loser budget_lower is still queued,
     //    and refuses winner budget_raise exceeding confirmedLowered even after loser budget_lower is applied.
@@ -329,8 +333,8 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_manage_change
-           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, family, state, from_budget, to_budget, autopilot_action_id)
-         VALUES ($1, $2, $3, $4, $5, 'budget_lower', 'ad_set', 'ad_set', $6, 'budget', 'queued', '200000', '160000', $7)`,
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_budget, to_budget, autopilot_action_id)
+         VALUES ($1, $2, $3, $4, $5, 'budget_lower', 'ad_set', 'ad_set', $6, 'queued', '200000', '160000', $7)`,
         [o.orgId, loserChangeId, o.accountId, o.entityId, loser.launchId, loser.adSetExtId, actionId],
       );
     });
@@ -340,8 +344,8 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       withTenantContext(o, { type: 'system', component: 'ads' }, (c) =>
         c.query(
           `INSERT INTO ludy_ads.ad_manage_change
-             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, family, state, from_budget, to_budget, autopilot_action_id)
-           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'budget', 'queued', '200000', '240000', $7)`,
+             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_budget, to_budget, autopilot_action_id)
+           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'queued', '200000', '240000', $7)`,
           [o.orgId, randomUUID(), o.accountId, o.entityId, winner.launchId, winner.adSetExtId, actionId],
         ),
       ),
@@ -357,8 +361,8 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       withTenantContext(o, { type: 'system', component: 'ads' }, (c) =>
         c.query(
           `INSERT INTO ludy_ads.ad_manage_change
-             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, family, state, from_budget, to_budget, autopilot_action_id)
-           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'budget', 'queued', '200000', '250000', $7)`,
+             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_budget, to_budget, autopilot_action_id)
+           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'queued', '200000', '250000', $7)`,
           [o.orgId, randomUUID(), o.accountId, o.entityId, winner.launchId, winner.adSetExtId, actionId],
         ),
       ),
@@ -369,8 +373,8 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       withTenantContext(o, { type: 'system', component: 'ads' }, (c) =>
         c.query(
           `INSERT INTO ludy_ads.ad_manage_change
-             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, family, state, from_budget, to_budget, autopilot_action_id)
-           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'budget', 'queued', '200000', '240000', $7)`,
+             (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_budget, to_budget, autopilot_action_id)
+           VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 'queued', '200000', '240000', $7)`,
           [o.orgId, randomUUID(), o.accountId, o.entityId, winner.launchId, winner.adSetExtId, actionId],
         ),
       ),
