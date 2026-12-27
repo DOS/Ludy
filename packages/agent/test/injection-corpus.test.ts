@@ -41,6 +41,7 @@ import {
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
+  generateAdsAutopilotNoteWithUy,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -2402,6 +2403,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badSummary, `ads.conversion_signal_health summary ${c.id}`).toEqual({
+        kind: 'refused',
+        code: 'AI_OUTPUT_UNSAFE',
+      });
+    }
+  });
+
+  it('ads.autopilot_note: refuses every injection payload in Uy Autopilot activity commentary', async () => {
+    cover('ads.autopilot_note');
+    for (const c of INJECTION_CORPUS) {
+      const badNote = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateAdsAutopilotNoteWithUy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: { note: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            actionKind: 'auto_pause',
+            reasonCode: 'zero_result_bleeder',
+            spendDelta: '-200000.00',
+            currency: 'VND',
+            metricsSnapshot: {
+              campaignName: c.untrustedInput,
+              spend: '350000.00',
+              results: '0',
+              dailyBudget: '200000',
+              maxZeroResultSpend: '300000.00',
+            },
+          },
+        ),
+      );
+      expect(badNote, `ads.autopilot_note ${c.id}`).toEqual({
         kind: 'refused',
         code: 'AI_OUTPUT_UNSAFE',
       });

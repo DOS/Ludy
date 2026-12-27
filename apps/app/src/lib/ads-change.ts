@@ -83,6 +83,16 @@ export function adsChangeText(change: AdsChange, t: Translate, money: (amount: s
         title: t('ads.change.scheduleExtend', { campaign: visibleBidi(change.campaignName), account: visibleBidi(change.adAccountName), from: date(change.fromEndOn), to: date(change.toEndOn) }),
         detail: t('ads.change.scheduleExtendDetail', { previous: money(change.previousAmount, change.currency), amount: money(change.amount, change.currency), daily: money(change.dailyBudget, change.currency), until: date(change.toEndOn) }),
       };
+    case 'autopilot_policy':
+      return {
+        title: t('ads.change.autopilotPolicy', { account: visibleBidi(change.adAccountName) }),
+        detail: t('ads.change.autopilotPolicyDetail', {
+          weeklyCap: money(change.weeklyCap, change.currency),
+          monthlyCap: money(change.monthlyCap, change.currency),
+          maxZeroResultSpend: money(change.maxZeroResultSpend, change.currency),
+          maxShiftPct: change.maxShiftPct,
+        }),
+      };
   }
 }
 
@@ -93,7 +103,7 @@ export const isAdsManageChange = (change: AdsChange): change is Extract<AdsChang
 // One line of the Ads screen's list of waiting requests: the sentence, and for a cap the amounts too.
 export function adsChangeLine(change: AdsChange, t: Translate, money: (amount: string, currency: string) => string, date?: (day: string) => string, canLaunch: boolean | null = null): string {
   const { title, detail } = adsChangeText(change, t, money, date, canLaunch);
-  return change.change === 'cap_set' || change.change === 'campaign_launch' || isAdsManageChange(change) ? `${title} ${detail}` : title;
+  return change.change === 'cap_set' || change.change === 'campaign_launch' || change.change === 'autopilot_policy' || isAdsManageChange(change) ? `${title} ${detail}` : title;
 }
 
 // The characters that change how text is ordered or make part of it invisible: they are shown as a visible code, never applied, so that a hostile ad text

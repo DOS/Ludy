@@ -116,6 +116,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'ads.cap.set': ADS,
   // An automatic Boost rule turned on or changed (ads W6, #6511): approved like a cap, since approving it freezes the monthly cap the rule may spend.
   'ads.autoboost.enable': ADS,
+  // Uy Autopilot standing guardrail policy activated or changed (Wave K4, #13209): approved like a cap (owner/admin, four-eyes, fresh step-up).
+  'ads.autopilot.policy_activate': ADS,
   'ads.launches.unblock': ADS,
   // The launch of a drafted campaign (ADR-0043, #2295, W1): the plan and its largest amount are what the approver signs; the same rule.
   'ads.campaign.launch': ADS,

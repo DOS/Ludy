@@ -631,6 +631,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Boolean coverage flag indicating whether a hashed phone signal was attached for Event Match Quality metrics (#13108)',
   },
+  // Uy Autopilot autonomous action summary note (#13209, Wave K4): operational Vietnamese summary of ad spend/CPA/ROAS guardrail actions only; never stores customer PII.
+  'ludy_ads.ad_autopilot_action.ai_note': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Operational Uy summary of deterministic ad budget/stop-loss guardrail actions on aggregate campaign metrics; contains no customer PII (#13209)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',

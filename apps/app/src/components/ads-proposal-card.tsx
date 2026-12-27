@@ -46,6 +46,15 @@ export function AdsProposalCard({ id, title, slug }: { id: string; title: string
               <p className="text-sm text-muted-foreground">{t('adsManageWas', { amount: f.money(manage.previousAmount, manage.currency) })}</p>
             </div>
           )}
+          {change?.change === 'autopilot_policy' && (
+            <div data-testid="ads-autopilot-cap">
+              <p className="text-sm text-muted-foreground">{root('ads.autopilot.monthlyCapLabel')}</p>
+              <p className="text-2xl font-bold text-foreground">{f.money(change.monthlyCap, change.currency)}</p>
+              <p className="text-sm text-muted-foreground">
+                {root('ads.autopilot.weeklyCapInline', { amount: f.money(change.weeklyCap, change.currency) })}
+              </p>
+            </div>
+          )}
           <div className="space-y-1">
             <p className="break-words text-base font-semibold text-foreground">{text.title}</p>
             <p className="text-sm text-muted-foreground">{text.detail}</p>

@@ -30,6 +30,7 @@ import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
 import { AdsStyleProfileCard } from '../components/ads-style-profile.tsx';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { AdsCommittedStrip } from '../components/ads-committed.tsx';
+import { AdsAutopilotCard } from '../components/ads-autopilot-card.tsx';
 import { AdsConversionsPanel } from '../components/ads-conversions.tsx';
 import { AdsFlagsCard } from '../components/ads-flags.tsx';
 import { AdsManagedSpendCard } from '../components/ads-managed-spend.tsx';
@@ -1001,6 +1002,7 @@ export function AdsPage() {
           {/* A permission still being removed at the platform stays on screen when the last ad account is gone (disconnect, then erase). */}
           {canManage && <AdsRevokeNotice />}
           <AdsEmpty canManage={canManage} sandbox={sandbox} meta={metaOffered ? { slug } : undefined} google={googleOffered ? { slug } : undefined} tiktok={tiktokOffered ? { slug } : undefined} linkedin={linkedinOffered ? { slug } : undefined} x={xOffered ? { slug } : undefined} entities={entities.data ?? []} onConnected={connected} />
+          {canManage && <AdsAutopilotCard role={role} accounts={list} slug={slug} selectedAccountId={account.id} />}
           <AdsConversionsPanel canManage={canManage} accounts={list} />
         </div>
       ) : inSettings ? (
@@ -1069,6 +1071,7 @@ export function AdsPage() {
 
             <TabsContent value="running" className="space-y-6">
               <AdsWriteCard role={role} accounts={list} slug={slug} offer={writeOffer} />
+              <AdsAutopilotCard role={role} accounts={list} slug={slug} selectedAccountId={account.id} />
               <AdsStyleProfileCard role={role} />
             </TabsContent>
 
@@ -1112,6 +1115,7 @@ export function AdsPage() {
             section="figures"
             onOpenSettings={openSettings}
           />
+          {canManage && <AdsAutopilotCard role={role} accounts={list} slug={slug} selectedAccountId={account.id} />}
           <AdsConversionsPanel canManage={canManage} accounts={list} />
         </div>
       )}

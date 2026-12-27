@@ -16,6 +16,8 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_account': AdsAdAccountTable;
   'ludy_ads.ad_autoboost_post': AdsAdAutoboostPostTable;
   'ludy_ads.ad_autoboost_rule': AdsAdAutoboostRuleTable;
+  'ludy_ads.ad_autopilot_action': AdsAdAutopilotActionTable;
+  'ludy_ads.ad_autopilot_policy': AdsAdAutopilotPolicyTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
   'ludy_ads.ad_flag_setting': AdsAdFlagSettingTable;
@@ -802,6 +804,53 @@ export interface AdsAdAutoboostRuleTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_ads.ad_autopilot_action */
+export interface AdsAdAutopilotActionTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  policy_id: ColumnType<string, string, NotGranted>;
+  ad_account_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  idempotency_key: ColumnType<string, string, NotGranted>;
+  action_kind: ColumnType<string, string, NotGranted>;
+  target_object_ids: ColumnType<string[], string[] | undefined, NotGranted>;
+  spend_delta: Generated<string>;
+  reason_code: ColumnType<string, string, NotGranted>;
+  metrics_snapshot: ColumnType<unknown, string | undefined, string>;
+  manage_change_ids: Generated<string[]>;
+  proposal_id: string | null;
+  ai_note: string | null;
+  state: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_ads.ad_autopilot_policy */
+export interface AdsAdAutopilotPolicyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  ad_account_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  weekly_cap: string;
+  monthly_cap: string;
+  currency: string;
+  target_cpa: string | null;
+  target_roas: string | null;
+  max_zero_result_spend: string;
+  auto_pause_enabled: Generated<boolean>;
+  auto_rebalance_enabled: Generated<boolean>;
+  max_shift_pct: Generated<string>;
+  status: Generated<string>;
+  paused_reason: string | null;
+  policy_hash: string;
+  proposal_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_ads.ad_campaign_draft */
 export interface AdsAdCampaignDraftTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -940,6 +989,7 @@ export interface AdsAdManageChangeTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  autopilot_action_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_object */

@@ -19,6 +19,7 @@
 //
 // THE STOPS STILL WIN. Writing off refuses every command but a pause; launches blocked refuses what can start or raise spend; a queued change of a launch that is no longer live
 // is cancelled by begin, never made. The database's guard (ludy_ads.manage_change_guard) holds all of this whatever path writes.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { Decimal } from 'decimal.js';
 import type { MemberRole } from '@ludy/db';
@@ -652,7 +653,7 @@ export const adsManageBegin = defineCommand({
   handler: async (ctx, input): Promise<ManageBegin> => {
     requireSystem(ctx);
     const changeId = input.changeId.toLowerCase();
-    const seen = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'launch_id', 'state']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).executeTakeFirst();
+    const seen = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'launch_id', 'state', 'autopilot_action_id']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).executeTakeFirst();
     if (!seen) return none('not_found');
     if (seen.state !== (input.settle === true ? 'unclear' : 'queued')) return none('settled');
     // The org's lock first (the stops, the approvals and the other changes take it), then the account, the launch, the change.
@@ -715,6 +716,13 @@ export const adsManageBegin = defineCommand({
     // What can raise spend is judged against the caps once more, authoritatively, with the launch's own held values (which include this change) against every other launch: a cap
     // lowered since the approval cancels the change and releases what it held.
     if (OPENING_KINDS.includes(change.kind) && !begun) {
+      if (seen.autopilot_action_id !== null) {
+        const { rows: apRows } = await sql<{ standing: boolean }>`
+          SELECT ludy_ads.autopilot_standing_now(aa.policy_id) AS standing
+          FROM ludy_ads.ad_autopilot_action aa
+          WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${seen.autopilot_action_id}::uuid`.execute(ctx.trx);
+        if (apRows[0]?.standing !== true) return settle('cancelled', 'autopilot_stopped');
+      }
       const held = heldValues({ dailyBudget: lockedLaunchRow.daily_budget, endOn: lockedLaunchRow.end_text }, changes);
       if (held.endOn < todayIn(zone, ctx.now)) return settle('cancelled', 'flight_over');
       const currencyProblem = await capCurrencyProblem(ctx, { launch: lockedLaunchRow, account });
@@ -778,7 +786,7 @@ export const adsManageRecord = defineCommand({
     const seen = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'launch_id', 'ad_account_id', 'kind', 'slot', 'state']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).executeTakeFirst();
     if (!seen) return { recorded: false, reason: 'not_found' };
     const setting = await lockedSetting(ctx);
-    const change = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'state', 'kind', 'launch_id', 'ad_account_id', 'slot']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).forUpdate().executeTakeFirst();
+    const change = await ctx.trx.selectFrom('ludy_ads.ad_manage_change').select(['id', 'state', 'kind', 'launch_id', 'ad_account_id', 'slot', 'autopilot_action_id']).where('org_id', '=', ctx.orgId).where('id', '=', changeId).forUpdate().executeTakeFirst();
     const row = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls', 'updated_at']).where('org_id', '=', ctx.orgId).where('key', '=', input.callKey).forUpdate().executeTakeFirst();
     if (!change || !row) return { recorded: false, reason: 'stale' };
     if (input.phase === 'settle' ? change.state !== 'unclear' : change.state !== 'queued') return { recorded: false, reason: 'settled' };
@@ -828,10 +836,19 @@ export const adsManageRecord = defineCommand({
       if (!launch || !found || stopsChange(stopConditions(setting, found.account, found.connection), change.kind)) why = 'stopped';
       else if (launch.state !== 'live' && !(change.kind === 'pause' && launch.state === 'needs_attention')) why = 'stopped';
       else if (OPENING_KINDS.includes(change.kind)) {
+        if (change.autopilot_action_id !== null) {
+          const { rows: apRows } = await sql<{ standing: boolean }>`
+            SELECT ludy_ads.autopilot_standing_now(aa.policy_id) AS standing
+            FROM ludy_ads.ad_autopilot_action aa
+            WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${change.autopilot_action_id}::uuid`.execute(ctx.trx);
+          if (apRows[0]?.standing !== true) why = 'autopilot_stopped';
+        }
         // What can raise spend is judged again before the call is made once more (a cap lowered, or the flight over, since the first call): the read showed the platform unchanged, so
         // refusing it now changes nothing there.
         const held = heldValues({ dailyBudget: launch.daily_budget, endOn: launch.end_text }, await changesOf(ctx, launch.id));
-        if (!zoneKnown(found.account.time_zone) || held.endOn < todayIn(found.account.time_zone as string, ctx.now)) why = 'flight_over';
+        if (why !== null) {
+          // Already halted by autopilot stop check above.
+        } else if (!zoneKnown(found.account.time_zone) || held.endOn < todayIn(found.account.time_zone as string, ctx.now)) why = 'flight_over';
         else if ((await capCurrencyProblem(ctx, { launch, account: found.account })) !== null) why = 'cap_currency';
         else if ((await manageCapsProblems(ctx, { launch, account: found.account }, held.dailyBudget, held.endOn)).length > 0) why = 'cap_lowered';
       }

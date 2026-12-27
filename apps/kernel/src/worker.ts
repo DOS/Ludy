@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -309,6 +309,7 @@ import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
 import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } from './ads-autoboost.ts';
+import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
@@ -1656,6 +1657,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Uy's metered Vietnamese commentary for Uy Autopilot actions (#13209, Wave K4); null uses deterministic Vietnamese notes with zero model calls.
+  adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
   // Event-driven Dy pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null stages deterministic fallback templates.
   dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null runs deterministic keyword opt-out rules only.
@@ -4778,6 +4781,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
         // The automatic Boost rules (#6539, #6832): queue one stately job per eligible org so a slow org never delays the rest and one org's failure never stops the others.
         await enqueueAdsAutoboostOrgs(boss, boostOrgs);
+        // Uy Autopilot stop-loss and lower-first rebalance (#13209, Wave K4): queue one stately job per eligible org.
+        await enqueueAdsAutopilotOrgs(boss, boostOrgs);
         // The runs older than 90 days.
         const pruned = await pruneAdsRuns(deps.workerDb, new Date());
         if (pruned > 0) console.log(`[ads] pruned ${pruned} old sync run(s)`);
@@ -4813,6 +4818,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
       } catch (error) {
         console.warn(`[ads-autoboost] ${job.data.orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); pg-boss will retry`);
+        throw error;
+      }
+    });
+
+    // Uy Autopilot per-org sweep (#13209, Wave K4): deterministic stop-loss, lower-first rebalance, and optional metered Uy Vietnamese commentary.
+    await boss.work<AdsAutopilotJob>(QUEUES.adsAutopilot, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      try {
+        const res = await runAdsAutopilotForOrg(
+          {
+            runtime: deps.runtime,
+            noteWriter: deps.adsAutopilotNoteWriter ?? null,
+            meter: deps.adsAutopilotNoteWriter ? aiMeter : null,
+          },
+          job.data.orgId,
+        );
+        if (!res.skipped && (res.actionsCreated > 0 || res.actionsReconciled > 0 || res.policiesExpired > 0)) {
+          console.log(
+            `[ads-autopilot] ${job.data.orgId}: ${res.policiesEvaluated} policy(s) evaluated, ${res.policiesExpired} expired, ${res.actionsCreated} action(s) created, ${res.actionsReconciled} reconciled, ${res.queuedChanges} manage change(s) queued, ${res.notesAttached} note(s) attached`,
+          );
+        }
+      } catch (error) {
+        console.warn(`[ads-autopilot] ${job.data.orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); pg-boss will retry`);
         throw error;
       }
     });

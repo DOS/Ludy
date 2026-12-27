@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for pure deterministic Uy Autopilot rules (#13209, Wave K4):
+// 100% decimal.js, zero AI, zero network, strict netDelta <= 0 for all autonomous decisions.
+import { Decimal } from 'decimal.js';
+import { describe, expect, it } from 'vitest';
+import {
+  autopilotPolicyHash,
+  evaluateAutopilotAccount,
+  platformMinDailyBudget,
+  type AutopilotLaunchMetric,
+  type AutopilotPolicyConfig,
+} from '../src/autopilot-rules.ts';
+
+const ACC_ID = '00000000-0000-4000-8000-000000000101';
+const POL_ID = '00000000-0000-4000-8000-000000000201';
+
+const basePolicy = (over: Partial<AutopilotPolicyConfig> = {}): AutopilotPolicyConfig => ({
+  id: POL_ID,
+  adAccountId: ACC_ID,
+  currency: 'VND',
+  weeklyCap: '5000000',
+  monthlyCap: '15000000',
+  targetCpa: '100000',
+  targetRoas: null,
+  maxZeroResultSpend: '300000',
+  autoPauseEnabled: true,
+  autoRebalanceEnabled: true,
+  maxShiftPct: '20',
+  expiresAt: null,
+  ...over,
+});
+
+const baseLaunch = (over: Partial<AutopilotLaunchMetric> = {}): AutopilotLaunchMetric => ({
+  launchId: '00000000-0000-4000-8000-000000000301',
+  campaignObjectId: 'camp_1',
+  adSetObjectId: 'adset_1',
+  campaignName: 'Campaign Alpha',
+  dailyBudget: '200000',
+  spend: '200000',
+  results: '2',
+  revenue: null,
+  impressions: 2000,
+  clicks: 40,
+  reach: 1500,
+  campaignStatus: 'active',
+  hasOpenChange: false,
+  ...over,
+});
+
+describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
+  it('computes a canonical SHA-256 policy hash stable across decimal formatting and UUID case', () => {
+    const h1 = autopilotPolicyHash({
+      adAccountId: ACC_ID.toUpperCase(),
+      currency: 'VND',
+      weeklyCap: '5000000',
+      monthlyCap: '15000000',
+      targetCpa: '100000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+      maxShiftPct: '20',
+      expiresAt: null,
+    });
+    const h2 = autopilotPolicyHash({
+      adAccountId: ACC_ID.toLowerCase(),
+      currency: 'VND',
+      weeklyCap: '5000000.00',
+      monthlyCap: '15000000.00',
+      targetCpa: '100000.00',
+      targetRoas: null,
+      maxZeroResultSpend: '300000.00',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+      maxShiftPct: '20.00',
+      expiresAt: null,
+    });
+    const h3 = autopilotPolicyHash({
+      adAccountId: ACC_ID,
+      currency: 'VND',
+      weeklyCap: '5000001',
+      monthlyCap: '15000000',
+      targetCpa: '100000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+      maxShiftPct: '20',
+      expiresAt: null,
+    });
+    expect(h1).toMatch(/^[0-9a-f]{64}$/);
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
+  });
+
+  it('resolves conservative platform minimum daily budgets by currency', () => {
+    expect(platformMinDailyBudget('VND')).toBe('25000');
+    expect(platformMinDailyBudget('vnd')).toBe('25000');
+    expect(platformMinDailyBudget('USD')).toBe('1');
+    expect(platformMinDailyBudget('JPY')).toBe('150');
+  });
+
+  it('auto-pauses zero-conversion bleeders at or above maxZeroResultSpend', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy(),
+      windowDay: '2027-06-15',
+      weeklySpend: '1000000',
+      monthlySpend: '3000000',
+      launches: [
+        baseLaunch({ spend: '300000', results: '0', dailyBudget: '200000' }),
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_2',
+          adSetObjectId: 'adset_2',
+          spend: '299999',
+          results: '0',
+          dailyBudget: '200000',
+        }),
+      ],
+    });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      actionKind: 'auto_pause',
+      reasonCode: 'zero_result_bleeder',
+      launchId: '00000000-0000-4000-8000-000000000301',
+      spendDelta: '-200000.00',
+      targetObjectIds: ['camp_1'],
+    });
+  });
+
+  it('auto-pauses severe CPA/ROAS breaches and lowers budget on moderate breaches', () => {
+    const cpaDecisions = evaluateAutopilotAccount({
+      policy: basePolicy({ targetCpa: '100000', autoRebalanceEnabled: false }),
+      windowDay: '2027-06-15',
+      weeklySpend: '1000000',
+      monthlySpend: '3000000',
+      launches: [
+        // CPA = 160,000 (>= 1.5x target 100,000) -> auto_pause
+        baseLaunch({ launchId: '00000000-0000-4000-8000-000000000301', spend: '320000', results: '2', dailyBudget: '200000' }),
+        // CPA = 130,000 (>= 1.25x and < 1.5x) -> auto_budget_lower by 20% = 40,000
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_2',
+          adSetObjectId: 'adset_2',
+          spend: '260000',
+          results: '2',
+          dailyBudget: '200000',
+        }),
+      ],
+    });
+    expect(cpaDecisions).toHaveLength(2);
+    expect(cpaDecisions[0]).toMatchObject({ actionKind: 'auto_pause', reasonCode: 'cpa_stop_loss', spendDelta: '-200000.00' });
+    expect(cpaDecisions[1]).toMatchObject({
+      actionKind: 'auto_budget_lower',
+      reasonCode: 'cpa_stop_loss',
+      fromBudget: '200000',
+      toBudget: '160000',
+      spendDelta: '-40000.00',
+    });
+
+    const roasDecisions = evaluateAutopilotAccount({
+      policy: basePolicy({ targetCpa: null, targetRoas: '2.0000', autoRebalanceEnabled: false }),
+      windowDay: '2027-06-15',
+      weeklySpend: '1000000',
+      monthlySpend: '3000000',
+      launches: [
+        // ROAS = 0.8 (<= 0.5 * 2.0) -> auto_pause
+        baseLaunch({ launchId: '00000000-0000-4000-8000-000000000301', spend: '200000', results: '2', revenue: '160000' }),
+        // ROAS = 1.4 (<= 0.75 * 2.0) -> auto_budget_lower
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_2',
+          adSetObjectId: 'adset_2',
+          spend: '200000',
+          results: '2',
+          revenue: '280000',
+        }),
+      ],
+    });
+    expect(roasDecisions[0]).toMatchObject({ actionKind: 'auto_pause', reasonCode: 'roas_stop_loss' });
+    expect(roasDecisions[1]).toMatchObject({ actionKind: 'auto_budget_lower', reasonCode: 'roas_stop_loss', fromBudget: '200000', toBudget: '160000' });
+  });
+
+  it('pairs loser-to-winner rebalance capped by maxShiftPct and platform floor with strict netDelta <= 0', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy({ targetCpa: '100000', maxShiftPct: '25' }),
+      windowDay: '2027-06-15',
+      weeklySpend: '1000000',
+      monthlySpend: '3000000',
+      launches: [
+        // Loser: CPA = 140,000 (> target 100k, < 1.5x pause threshold), dailyBudget 100,000 -> 25% = 25,000 (floor 25,000 allows up to 75,000)
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000301',
+          campaignObjectId: 'camp_loser',
+          adSetObjectId: 'adset_loser',
+          dailyBudget: '100000',
+          spend: '280000',
+          results: '2',
+        }),
+        // Winner: CPA = 60,000 (<= target 100k)
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_winner',
+          adSetObjectId: 'adset_winner',
+          dailyBudget: '150000',
+          spend: '240000',
+          results: '4',
+        }),
+      ],
+    });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      actionKind: 'auto_rebalance',
+      reasonCode: 'loser_to_winner_rebalance',
+      loserLaunchId: '00000000-0000-4000-8000-000000000301',
+      winnerLaunchId: '00000000-0000-4000-8000-000000000302',
+      loserFromBudget: '100000',
+      loserToBudget: '75000',
+      winnerFromBudget: '150000',
+      winnerToBudget: '175000',
+      shiftAmount: '25000',
+      spendDelta: '0.00',
+    });
+    expect(new Decimal(decisions[0]!.spendDelta).lte(0)).toBe(true);
+  });
+
+  it('respects platform minimum daily budget floor and decimal precision in USD', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy({
+        currency: 'USD',
+        weeklyCap: '500.00',
+        monthlyCap: '1500.00',
+        targetCpa: '10.00',
+        maxZeroResultSpend: '30.00',
+        maxShiftPct: '50',
+      }),
+      windowDay: '2027-06-15',
+      weeklySpend: '100.00',
+      monthlySpend: '300.00',
+      platformMinDaily: '5.00',
+      launches: [
+        // Loser budget 6.10, floor 5.00 -> max shift above floor is 1.10 (less than 50% = 3.05)
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000301',
+          dailyBudget: '6.10',
+          spend: '24.00',
+          results: '2',
+        }),
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_2',
+          adSetObjectId: 'adset_2',
+          dailyBudget: '10.20',
+          spend: '20.00',
+          results: '4',
+        }),
+      ],
+    });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      actionKind: 'auto_rebalance',
+      loserFromBudget: '6.10',
+      loserToBudget: '5.00',
+      winnerFromBudget: '10.20',
+      winnerToBudget: '11.30',
+      shiftAmount: '1.10',
+      spendDelta: '0.00',
+    });
+  });
+
+  it('emits cap-constrained winner and creative-fatigue escalations with zero autonomous spend delta', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy({ weeklyCap: '1000000', monthlyCap: '4000000', targetCpa: '100000' }),
+      windowDay: '2027-06-15',
+      weeklySpend: '900000', // 90% >= 85% cap pressure threshold
+      monthlySpend: '1500000',
+      launches: [
+        baseLaunch({
+          spend: '200000',
+          results: '4', // CPA 50k <= 100k target -> strong winner
+          impressions: 8000,
+          reach: 2000, // frequency 4.0 >= 3.5 -> fatigue
+          clicks: 30, // CTR 0.375% < 0.6% -> fatigue
+        }),
+      ],
+    });
+    expect(decisions.map((d) => d.actionKind)).toEqual(['escalate_cap_raise', 'escalate_fatigue']);
+    for (const d of decisions) {
+      expect(d.spendDelta).toBe('0.00');
+    }
+  });
+
+  it('skips paused campaigns and launches with an open manage change', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy(),
+      windowDay: '2027-06-15',
+      weeklySpend: '500000',
+      monthlySpend: '1000000',
+      launches: [
+        baseLaunch({ spend: '500000', results: '0', campaignStatus: 'paused' }),
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          spend: '500000',
+          results: '0',
+          hasOpenChange: true,
+        }),
+      ],
+    });
+    expect(decisions).toEqual([]);
+  });
+});

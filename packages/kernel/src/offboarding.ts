@@ -505,6 +505,8 @@ export const EXPORT_TABLES = {
   // the queue that revokes them stay out.
   'ads.ad_autoboost_post': { from: 'ludy_ads.ad_autoboost_post', omit: [] },
   'ads.ad_autoboost_rule': { from: 'ludy_ads.ad_autoboost_rule', omit: [] },
+  'ads.ad_autopilot_policy': { from: 'ludy_ads.ad_autopilot_policy', omit: [] },
+  'ads.ad_autopilot_action': { from: 'ludy_ads.ad_autopilot_action', omit: [] },
   'ads.ad_campaign_draft': { from: 'ludy_ads.ad_campaign_draft', omit: [] },
   'ads.ad_campaign_request': { from: 'ludy_ads.ad_campaign_request', omit: [] },
   'ads.ad_flag_setting': { from: 'ludy_ads.ad_flag_setting', omit: [] },

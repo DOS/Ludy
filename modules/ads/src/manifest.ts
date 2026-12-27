@@ -29,6 +29,17 @@ export const adsManifest = defineModule({
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'enabled', 'currency', 'monthly_cap', 'daily_budget', 'days', 'objective', 'audience', 'page_connection_id', 'threshold', 'within_days',
         'rule_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at', 'switched_off_by', 'switched_off_at', 'created_at', 'updated_at',
       ]),
+      // Uy Autopilot autonomous non-increasing action and escalation log (Wave K4, #13209): ids, decimal spend delta, closed reason code, aggregate metrics snapshot, and optional Uy note (no customer PII).
+      ad_autopilot_action: columns([
+        'org_id', 'id', 'policy_id', 'ad_account_id', 'legal_entity_id', 'idempotency_key', 'action_kind', 'target_object_ids', 'spend_delta', 'reason_code', 'metrics_snapshot',
+        'manage_change_ids', 'proposal_id', 'ai_note', 'state', 'created_at', 'updated_at',
+      ]),
+      // Uy Autopilot standing guardrail policy per ad account (Wave K4, #13209): R3-approved caps, CPA/ROAS stop-loss thresholds, rebalance shift ceiling, and canonical policy hash.
+      ad_autopilot_policy: columns([
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'weekly_cap', 'monthly_cap', 'currency', 'target_cpa', 'target_roas', 'max_zero_result_spend',
+        'auto_pause_enabled', 'auto_rebalance_enabled', 'max_shift_pct', 'status', 'paused_reason', 'policy_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at',
+        'created_at', 'updated_at',
+      ]),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
       ad_campaign_draft: columns([
@@ -61,7 +72,7 @@ export const adsManifest = defineModule({
       // campaign, ad set or ad, and where it stands. Ids, amounts, dates and codes only, never text; in the account's legal entity.
       ad_manage_change: columns([
         'org_id', 'id', 'seq', 'ad_account_id', 'legal_entity_id', 'launch_id', 'kind', 'slot', 'level', 'object_id', 'family', 'state', 'from_budget', 'to_budget',
-        'from_end_on', 'to_end_on', 'proposal_id', 'code', 'settled_on', 'requested_by', 'created_at', 'updated_at', 'settled_at',
+        'from_end_on', 'to_end_on', 'proposal_id', 'code', 'settled_on', 'requested_by', 'created_at', 'updated_at', 'settled_at', 'autopilot_action_id',
       ]),
       // What a launch created at the platform (W2-3, #2296): the platform's ids of the campaign, ad set, creatives and ads, and the names sent (business text
       // that carries the launch's tag), in the account's legal entity. What the platform last reported about each (W2-4's sync) is a status and a reason.
@@ -133,6 +144,9 @@ export const adsManifest = defineModule({
     { type: 'ads.ad_account', table: 'ad_account', legalEntityScoped: true, audit: 'command' },
     // The automatic Boost rule, which its run names as its audit target (W6).
     { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
+    // Uy Autopilot policy and action rows (Wave K4, #13209).
+    { type: 'ads.ad_autopilot_policy', table: 'ad_autopilot_policy', legalEntityScoped: true, audit: 'command' },
+    { type: 'ads.ad_autopilot_action', table: 'ad_autopilot_action', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
     // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },

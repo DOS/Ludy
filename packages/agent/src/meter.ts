@@ -76,6 +76,8 @@ export const AI_FEATURES = {
   'ads.campaign_draft': 'ads',
   // Uy operational coworker outbound Conversions API signal-health & EMQ advisor (#13108, Wave J1): strictly zero-PII aggregates, deterministic AI-off fallback, zero DB writes.
   'ads.conversion_signal_health': 'ads',
+  // Uy operational coworker plain-Vietnamese commentary for Uy Autopilot stop-loss, rebalance, and escalation log entries (#13209, Wave K4): strictly grounded numeric telemetry, deterministic AI-off fallback, zero DB writes.
+  'ads.autopilot_note': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
   'conversation.intent': 'conversation',
   'conversation.contact_rank': 'conversation',
