@@ -1155,4 +1155,54 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     // Stale entry from old build is purged automatically.
     expect(fakeIdb.records.size).toBe(0);
   });
+
+  it('keeps other healthy tabs QueryClient and shell prefs intact on a local crash-recovery wipe (#13280)', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const hub = createFakeBroadcastHub();
+    const storage = makeAuthStorage('user-crash');
+    storage.setItem('ludy-shell-chrome-v1', JSON.stringify({ sidebarCollapsed: true }));
+    const fp = fingerprintCacheUserId('user-crash');
+    const now = 1_750_000_000_000;
+
+    fakeIdb.records.set(`${fp}:org-1:v${QUERY_CACHE_VERSION}:${QUERY_CACHE_BUILD_TAG}:today`, {
+      id: `${fp}:org-1:v${QUERY_CACHE_VERSION}:${QUERY_CACHE_BUILD_TAG}:today`,
+      scopeKey: `${fp}:org-1`,
+      userFingerprint: fp,
+      orgScope: 'org-1',
+      version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
+      queryHash: 'today',
+      queryKey: [['today', 'list'], { type: 'query' }],
+      data: { badPayload: true },
+      dataUpdatedAt: now,
+      persistedAt: now,
+      lastAccessedAt: now,
+      approxBytes: 60,
+    });
+
+    const qcTabHealthy = new QueryClient();
+    qcTabHealthy.setQueryData([['today', 'list'], { type: 'query' }], { items: ['healthy-tab-data'] });
+    const remoteWipes: CacheSyncWipeMessage[] = [];
+    const stopSync = startQueryCacheSync({
+      queryClient: qcTabHealthy,
+      getActiveOrgSlug: () => 'acme',
+      onRemoteWipe: (msg) => remoteWipes.push(msg),
+      deps: { indexedDB: fakeIdb.factory, createChannel: hub.createChannel, senderId: 'tab-healthy' },
+    });
+
+    // ErrorPage crash recovery wipes shared IndexedDB locally with broadcast: false.
+    await wipeQueryCache({
+      reason: 'manual',
+      broadcast: false,
+      deps: { indexedDB: fakeIdb.factory, createChannel: hub.createChannel, storage, senderId: 'tab-crashed', now: () => now },
+    });
+    await flushAsync();
+
+    // Shared IndexedDB is wiped so reload starts fresh, while the healthy tab keeps live memory & shell prefs.
+    expect(fakeIdb.records.size).toBe(0);
+    expect(remoteWipes).toHaveLength(0);
+    expect(qcTabHealthy.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: ['healthy-tab-data'] });
+    expect(storage.getItem('ludy-shell-chrome-v1')).toBe(JSON.stringify({ sidebarCollapsed: true }));
+    stopSync();
+  });
 });

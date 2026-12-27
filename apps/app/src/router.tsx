@@ -317,9 +317,9 @@ async function requireAuth() {
 function ErrorPage({ error }: ErrorComponentProps) {
   const t = useTranslations('common');
   useEffect(() => {
-    // Clear persisted IndexedDB cache on unhandled root errors so a stale cached payload shape
-    // cannot trap the user in a reload crash loop (#13280).
-    void wipeQueryCache({ reason: 'manual' });
+    // Clear persisted IndexedDB cache locally (broadcast: false) on unhandled root errors so a stale
+    // cached payload shape cannot trap the user in a reload crash loop without disrupting other healthy tabs (#13280).
+    void wipeQueryCache({ reason: 'manual', broadcast: false });
   }, []);
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
@@ -331,7 +331,11 @@ function ErrorPage({ error }: ErrorComponentProps) {
           <Button
             variant="outline"
             size="lg"
-            onClick={() => void wipeQueryCache({ reason: 'manual', queryClient }).finally(() => window.location.reload())}
+            onClick={() =>
+              void wipeQueryCache({ reason: 'manual', queryClient, broadcast: false }).finally(() =>
+                window.location.reload(),
+              )
+            }
           >
             {t('reload')}
           </Button>

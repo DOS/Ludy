@@ -18,7 +18,10 @@ export const QUERY_CACHE_VERSION = 1;
 function resolveDefaultBuildTag(): string {
   try {
     const metaEnv = (import.meta as { env?: Record<string, unknown> }).env;
-    const raw = typeof metaEnv?.['VITE_BUILD'] === 'string' ? metaEnv['VITE_BUILD'].trim() : '';
+    const rawCacheBuild =
+      typeof metaEnv?.['VITE_QUERY_CACHE_BUILD'] === 'string' ? metaEnv['VITE_QUERY_CACHE_BUILD'].trim() : '';
+    const rawViteBuild = typeof metaEnv?.['VITE_BUILD'] === 'string' ? metaEnv['VITE_BUILD'].trim() : '';
+    const raw = rawCacheBuild || rawViteBuild;
     if (raw) {
       const compact = raw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 16);
       if (compact) return compact;

@@ -55,7 +55,11 @@ async function start() {
       queryClient,
       getActiveOrgSlug: getCurrentOrg,
       onRemoteWipe: (message) => {
-        if (message.reason !== 'org_revoked') {
+        if (
+          message.reason === 'logout' ||
+          message.reason === 'session_expired' ||
+          message.reason === 'user_switch'
+        ) {
           clearShellChromeCache(undefined, { skipQueryCacheWipe: true });
         }
       },
