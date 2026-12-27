@@ -10878,6 +10878,8 @@ export const vi = {
       due: 'Đến hạn',
       openEmployee: 'Mở hồ sơ nhân viên',
       fromTo: '{before} -> {after}',
+      allowanceDeactivate: 'Ngưng hiệu lực ({date})',
+      allowanceTaxExempt: ' (miễn thuế {amount})',
       queue: {
         pending: {
           title: 'Thay đổi công việc và lương chờ duyệt',

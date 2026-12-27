@@ -49,7 +49,7 @@ import {
 } from './job-pay-changes.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS } from './payroll-run.ts';
+import { LINE_UPDATE_COLUMNS, lockOvertimeRun } from './payroll-run.ts';
 import { assertDraftOrNoPayrollRun, assertStage6bNotSelfApprover, requireStage6bRole } from './stage6b-shared.ts';
 import { syncOpenDraftRunsForEmployeeAllowances } from './stage8c-compensation.ts';
 
@@ -707,10 +707,22 @@ export const addendumEsignSync = defineCommand({
     if (candidates.length > 0) {
       const linkedRowsPre = await ctx.trx
         .selectFrom('ludy_hr.employee_lifecycle_change')
-        .select(['id', 'contract_addendum_id', 'legal_entity_id', 'new_manager_employee_id'])
+        .select(['id', 'contract_addendum_id', 'legal_entity_id', 'new_manager_employee_id', 'effective_on', 'allowance_changes'])
         .where('org_id', '=', ctx.orgId)
         .where('contract_addendum_id', 'in', candidates.map((c) => c.id))
         .execute();
+      // Canonical lock order matching kpiCommissionApprove: payroll run locks -> manager graph locks -> erasure locks.
+      const runLockKeys = Array.from(
+        new Set(
+          linkedRowsPre
+            .filter((r) => rowHasAllowanceChanges(r))
+            .map((r) => `${r.legal_entity_id}|${resolvePayrollEffectiveMonth(iso(r.effective_on)).payrollEffectiveMonth}`),
+        ),
+      ).sort();
+      for (const key of runLockKeys) {
+        const [entityId, month] = key.split('|');
+        await lockOvertimeRun(ctx.trx, ctx.orgId, entityId!, month!);
+      }
       const managerLockEntities = Array.from(
         new Set(
           linkedRowsPre

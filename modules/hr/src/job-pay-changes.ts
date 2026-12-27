@@ -75,7 +75,7 @@ import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
-import { LINE_UPDATE_COLUMNS } from './payroll-run.ts';
+import { LINE_UPDATE_COLUMNS, lockOvertimeRun } from './payroll-run.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
@@ -602,10 +602,13 @@ export async function validateAllowanceChangesForOrg(
 
   const seenUpsertCodes = new Set<string>();
   const deactivatingIds = new Set<string>();
+  const deactivatingIdCutoff = new Map<string, string>();
+  const deactivatingCodeCutoff = new Map<string, string>();
   const normalized: HrPerformanceCompAllowanceChange[] = [];
 
   for (const item of items) {
     if (item.op === 'deactivate') {
+      const effTo = item.effectiveTo ?? defaultDeactivateTo;
       if (item.allowanceId) {
         const existing = await trx
           .selectFrom('ludy_hr.recurring_allowance')
@@ -626,6 +629,15 @@ export async function validateAllowanceChangesForOrg(
           );
         }
         deactivatingIds.add(existing.id);
+        const prev = deactivatingIdCutoff.get(existing.id);
+        if (prev === undefined || effTo < prev) {
+          deactivatingIdCutoff.set(existing.id, effTo);
+        }
+      } else {
+        const prev = deactivatingCodeCutoff.get(item.code);
+        if (prev === undefined || effTo < prev) {
+          deactivatingCodeCutoff.set(item.code, effTo);
+        }
       }
       if (item.effectiveTo !== undefined && item.effectiveTo !== null && item.effectiveTo < defaultDeactivateTo) {
         throw new DomainError(
@@ -638,7 +650,7 @@ export async function validateAllowanceChangesForOrg(
         op: 'deactivate',
         allowanceId: item.allowanceId ?? null,
         code: item.code,
-        effectiveTo: item.effectiveTo ?? defaultDeactivateTo,
+        effectiveTo: effTo,
       });
     }
   }
@@ -712,6 +724,18 @@ export async function validateAllowanceChangesForOrg(
       exemptStr = exemptDec.toFixed(2);
     }
 
+    let existingById:
+      | {
+          id: string;
+          code: string;
+          legal_entity_id: string;
+          employee_id: string;
+          active: boolean;
+          effective_from: Date | string | null;
+          effective_to: Date | string | null;
+        }
+      | undefined;
+
     if (item.allowanceId) {
       if (deactivatingIds.has(item.allowanceId)) {
         throw new DomainError(
@@ -722,7 +746,7 @@ export async function validateAllowanceChangesForOrg(
       }
       const existing = await trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active'])
+        .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active', 'effective_from', 'effective_to'])
         .where('org_id', '=', orgId)
         .where('id', '=', item.allowanceId)
         .executeTakeFirst();
@@ -738,6 +762,99 @@ export async function validateAllowanceChangesForOrg(
           'Không tìm thấy khoản phụ cấp định kỳ cần cập nhật',
         );
       }
+      existingById = existing;
+    }
+
+    // Mirror Step 1 of applyAllowanceChangesLocked so simulate, propose, approve, and apply_due
+    // all reject future-row overlaps and temporary-overwrite conflicts identically.
+    const previewAfterDeactivate = (r: {
+      id: string;
+      active: boolean;
+      effective_from: Date | string | null;
+      effective_to: Date | string | null;
+    }): { active: boolean; effectiveFrom: string | null; effectiveTo: string | null } => {
+      const rf = r.effective_from !== null ? iso(r.effective_from) : null;
+      let rt = r.effective_to !== null ? iso(r.effective_to) : null;
+      const byIdCutoff = deactivatingIdCutoff.get(r.id);
+      const byCodeCutoff = deactivatingCodeCutoff.get(item.code);
+      const cutoffs = [byIdCutoff, byCodeCutoff].filter((c): c is string => c !== undefined).sort();
+      if (cutoffs.length > 0) {
+        const cutoff = cutoffs[0]!;
+        if (rt === null || rt > cutoff) {
+          if (rf !== null && rf > cutoff) {
+            return { active: false, effectiveFrom: rf, effectiveTo: rt };
+          }
+          rt = cutoff;
+        }
+      }
+      return { active: r.active, effectiveFrom: rf, effectiveTo: rt };
+    };
+
+    let coveringPreview:
+      | { active: boolean; effectiveFrom: string | null; effectiveTo: string | null }
+      | undefined;
+
+    if (item.code !== 'other') {
+      const activeRows = await trx
+        .selectFrom('ludy_hr.recurring_allowance')
+        .select(['id', 'active', 'effective_from', 'effective_to'])
+        .where('org_id', '=', orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('employee_id', '=', employeeId)
+        .where('code', '=', item.code)
+        .where('active', '=', true)
+        .orderBy('effective_from', 'asc')
+        .execute();
+
+      const remaining = activeRows.map(previewAfterDeactivate).filter((r) => r.active);
+      const futureOverlap = remaining.find(
+        (r) =>
+          r.effectiveFrom !== null &&
+          r.effectiveFrom > effFrom &&
+          dateRangesOverlap(r.effectiveFrom, r.effectiveTo, effFrom, effTo),
+      );
+      if (futureOverlap) {
+        throw new DomainError(
+          'HR_ALLOWANCE_DATE_OVERLAP',
+          409,
+          'Đã có khoản phụ cấp cùng loại được lên lịch cho ngày hiệu lực sau; hãy kết thúc khoản mới trước ngày đó hoặc hủy lịch tương lai',
+        );
+      }
+
+      coveringPreview = remaining.find(
+        (r) =>
+          (r.effectiveFrom === null || r.effectiveFrom <= effFrom) &&
+          (r.effectiveTo === null || r.effectiveTo >= effFrom),
+      );
+    }
+
+    if (!coveringPreview && existingById) {
+      const preview = previewAfterDeactivate(existingById);
+      if (preview.active) {
+        if (preview.effectiveFrom !== null && preview.effectiveFrom > effFrom) {
+          throw new DomainError(
+            'HR_ALLOWANCE_DATE_OVERLAP',
+            409,
+            'Không thể ghi đè khoản phụ cấp có ngày hiệu lực sau ngày áp dụng đề xuất',
+          );
+        }
+        if (dateRangesOverlap(preview.effectiveFrom, preview.effectiveTo, effFrom, effTo)) {
+          coveringPreview = preview;
+        }
+      }
+    }
+
+    if (
+      coveringPreview &&
+      coveringPreview.effectiveFrom !== effFrom &&
+      effTo !== null &&
+      (coveringPreview.effectiveTo === null || coveringPreview.effectiveTo > effTo)
+    ) {
+      throw new DomainError(
+        'HR_ALLOWANCE_TEMP_OVERWRITE_CONFLICT',
+        422,
+        'Phụ cấp tạm thời có ngày kết thúc sẽ làm ngưng khoản phụ cấp dài hạn hiện tại; hãy bỏ ngày kết thúc hoặc ngưng khoản cũ riêng',
+      );
     }
 
     normalized.push({
@@ -2167,12 +2284,24 @@ export const jobPayChangeApprove = defineCommand({
 
     const preRead = await ctx.trx
       .selectFrom('ludy_hr.employee_lifecycle_change')
-      .select(['id', 'employee_id', 'legal_entity_id', 'new_manager_employee_id'])
+      .select([
+        'id',
+        'employee_id',
+        'legal_entity_id',
+        'new_manager_employee_id',
+        'effective_on',
+        'allowance_changes',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.changeId)
       .executeTakeFirst();
     if (!preRead) throw changeNotFound();
     await assertLegalEntityAllowed(ctx, preRead.legal_entity_id);
+    // Canonical lock order matching kpiCommissionApprove: payroll run -> manager graph -> employee erasure.
+    if (rowHasAllowanceChanges(preRead)) {
+      const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(iso(preRead.effective_on));
+      await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, payrollEffectiveMonth);
+    }
     if (preRead.new_manager_employee_id !== null) {
       await lockManagerGraph(ctx.trx, ctx.orgId, preRead.legal_entity_id);
     }
@@ -2544,7 +2673,14 @@ export const jobPayChangeApplyDue = defineCommand({
       .innerJoin('ludy_hr.payroll_employee as e', (j) =>
         j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
       )
-      .select(['c.id', 'c.employee_id', 'c.legal_entity_id', 'c.new_manager_employee_id'])
+      .select([
+        'c.id',
+        'c.employee_id',
+        'c.legal_entity_id',
+        'c.new_manager_employee_id',
+        'c.effective_on',
+        'c.allowance_changes',
+      ])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.status', '=', 'scheduled')
       .where('c.effective_on', '<=', asOfDate)
@@ -2567,8 +2703,21 @@ export const jobPayChangeApplyDue = defineCommand({
     const items: HrJobPayChangeApplyDueItem[] = [];
     const singleTargeted = input.changeId !== undefined;
 
-    // Acquire ALL coarse manager-graph locks in deterministic sorted legal_entity_id order
-    // BEFORE acquiring any per-employee erasure lock in the batch loop (prevents lock-order deadlocks).
+    // Canonical lock order matching kpiCommissionApprove: payroll run locks -> manager graph locks -> erasure locks.
+    const runLockKeys = Array.from(
+      new Set(
+        candidates
+          .filter((c) => rowHasAllowanceChanges(c))
+          .map(
+            (c) =>
+              `${c.legal_entity_id}|${resolvePayrollEffectiveMonth(iso(c.effective_on)).payrollEffectiveMonth}`,
+          ),
+      ),
+    ).sort();
+    for (const key of runLockKeys) {
+      const [entityId, month] = key.split('|');
+      await lockOvertimeRun(ctx.trx, ctx.orgId, entityId!, month!);
+    }
     const managerLockEntities = Array.from(
       new Set(
         candidates

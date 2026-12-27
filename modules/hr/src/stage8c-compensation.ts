@@ -143,14 +143,19 @@ async function resolveScopedEntity(
   return { id: row.id, name: row.name };
 }
 
+// Compare at payroll-month granularity (`YYYY-MM`) to match payroll-run's full-month overlap load.
 export function dateRangesOverlap(
   aFrom: string | null,
   aTo: string | null,
   bFrom: string | null,
   bTo: string | null,
 ): boolean {
-  const aStartsBeforeBEnds = bTo === null || aFrom === null || aFrom <= bTo;
-  const aEndsAfterBStarts = aTo === null || bFrom === null || aTo >= bFrom;
+  const aStart = aFrom === null ? null : aFrom.slice(0, 7);
+  const aEnd = aTo === null ? null : aTo.slice(0, 7);
+  const bStart = bFrom === null ? null : bFrom.slice(0, 7);
+  const bEnd = bTo === null ? null : bTo.slice(0, 7);
+  const aStartsBeforeBEnds = bEnd === null || aStart === null || aStart <= bEnd;
+  const aEndsAfterBStarts = aEnd === null || bStart === null || aEnd >= bStart;
   return aStartsBeforeBEnds && aEndsAfterBStarts;
 }
 

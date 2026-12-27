@@ -10849,6 +10849,8 @@ export const en = {
       due: 'Due',
       openEmployee: 'Open employee',
       fromTo: '{before} -> {after}',
+      allowanceDeactivate: 'End allowance ({date})',
+      allowanceTaxExempt: ' (tax-exempt {amount})',
       queue: {
         pending: {
           title: 'Job and pay changes to approve',

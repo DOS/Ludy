@@ -142,9 +142,17 @@ BEGIN
     )
   );
 
+  -- Compare at payroll-month granularity because payroll-run loads any row overlapping a month
+  -- at its full flat_monthly amount (prevents two active rows for the same code in one month).
   v_new_range := pg_catalog.daterange(
-    COALESCE(NEW.effective_from, '-infinity'::date),
-    COALESCE(NEW.effective_to, 'infinity'::date),
+    CASE
+      WHEN NEW.effective_from IS NULL THEN '-infinity'::date
+      ELSE pg_catalog.date_trunc('month', NEW.effective_from)::date
+    END,
+    CASE
+      WHEN NEW.effective_to IS NULL THEN 'infinity'::date
+      ELSE (pg_catalog.date_trunc('month', NEW.effective_to) + interval '1 month - 1 day')::date
+    END,
     '[]'
   );
 
@@ -157,8 +165,14 @@ BEGIN
        AND r.active = true
        AND r.id IS DISTINCT FROM NEW.id
        AND pg_catalog.daterange(
-         COALESCE(r.effective_from, '-infinity'::date),
-         COALESCE(r.effective_to, 'infinity'::date),
+         CASE
+           WHEN r.effective_from IS NULL THEN '-infinity'::date
+           ELSE pg_catalog.date_trunc('month', r.effective_from)::date
+         END,
+         CASE
+           WHEN r.effective_to IS NULL THEN 'infinity'::date
+           ELSE (pg_catalog.date_trunc('month', r.effective_to) + interval '1 month - 1 day')::date
+         END,
          '[]'
        ) && v_new_range
   ) THEN
