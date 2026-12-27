@@ -13,6 +13,18 @@ const HONORIFICS_EXACT = new Set(ASSIGNEE_HONORIFICS);
 // made only after the first word, so a name that starts with one is kept.
 export const ASSIGNEE_CONNECTORS: readonly string[] = ['ben', 'cua', 'nhom', 'team', 'thuoc'];
 const CONNECTOR_SET = new Set(ASSIGNEE_CONNECTORS);
+// Two pronouns that mean "you all" or "the two of them" even when typed with no marks. Any other run of honorifics that ends in a word with no marks ends in a given name ("chị Chi", "anh Ba").
+const PLURAL_PRONOUNS = new Set(['anh chi', 'ong ba']);
+
+// Characters that take up room (line breaks, tabs, the braille blank and the Hangul fillers drawn as a blank) separate words.
+const BREAK_RE = /[\t\n\v\f\r\u0085\u2028\u2029\u2800\u3164\uffa0]+/gu;
+// Characters that draw nothing (controls, zero-width and bidi marks, the grapheme joiner, variation selectors, tag characters) are dropped, so one inside a name never splits it.
+const INVISIBLE_RE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{e0000}-\u{e007f}]+/gu;
+
+/** A name as a person sees it: invisible characters dropped, composed (NFC), single spaces. */
+export function visibleName(text: string): string {
+  return text.replace(BREAK_RE, ' ').replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
 
 /** One word of a name: as written (lower case, composed) and folded. It is compared exactly when it was written with marks, folded otherwise. */
 interface Word {
@@ -22,8 +34,7 @@ interface Word {
 }
 
 function wordsOf(text: string): Word[] {
-  return text
-    .normalize('NFC')
+  return visibleName(text)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}/ ]+/gu, ' ')
     .split(/\s+/)
@@ -42,24 +53,52 @@ export function saidNameWords(said: string): string[] {
 }
 function nameWords(said: string): Word[] {
   const words = wordsOf(said);
-  if (words.length === 1 && isHonorific(words[0] as Word)) return [];
-  let start = 0;
-  while (start < words.length - 1 && isHonorific(words[start] as Word)) start += 1;
-  const rest = words.slice(start);
+  let titles = 0;
+  while (titles < words.length && isHonorific(words[titles] as Word)) titles += 1;
+  // Nothing but honorifics, alone ("anh chị") or before a description ("chị bên kho").
+  if (titles === words.length || (titles > 0 && startsDescription(words, titles))) return nameAmongTitles(words.slice(0, titles));
+  const rest = words.slice(titles);
   let end = rest.length;
   for (let i = 1; i < rest.length; i += 1) {
-    const w = (rest[i] as Word).plain;
-    if (CONNECTOR_SET.has(w) || (w === 'bo' && (rest[i + 1] as Word | undefined)?.plain === 'phan')) {
+    if (isConnector(rest, i)) {
       end = i;
       break;
     }
   }
   return rest.slice(0, end);
 }
+// Connectors written with marks. A word with marks must be one of them: Bền, Bến and Thước are names, though they fold to "ben" and "thuoc".
+const CONNECTORS_MARKED = new Set(['bên', 'của', 'nhóm', 'thuộc']);
+// Connectors that may be a name when typed with no marks.
+const CONNECTORS_OR_NAMES = new Set(['ben', 'thuoc']);
+// Whether word `i` starts a description of the person. A "ben" or "thuoc" with no marks and nothing after it is the given name ("Nguyen Van Ben").
+function isConnector(words: readonly Word[], i: number): boolean {
+  const w = words[i];
+  const next = words[i + 1];
+  if (w === undefined) return false;
+  if (w.plain === 'bo') return (w.exact === 'bộ' || !w.marked) && next?.plain === 'phan';
+  if (w.marked) return CONNECTORS_MARKED.has(w.exact);
+  return CONNECTOR_SET.has(w.plain) && (next !== undefined || !CONNECTORS_OR_NAMES.has(w.plain));
+}
+// The same for the word right after the honorifics ("chị bên kho"), where a last word ("anh Team") and a "ben" or "thuoc" with no marks ("anh Ben Nguyen") are the name.
+function startsDescription(words: readonly Word[], i: number): boolean {
+  return i < words.length - 1 && isConnector(words, i) && !CONNECTORS_OR_NAMES.has(words[i]?.exact ?? '');
+}
+// The name in a run of nothing but honorifics: the last word when it is a given name that only looks like one ("chị Chi", "anh Ba", "anh Anh"), else none. A last word that is the honorific itself, marks and all
+// ("anh chị", "ông bà"), "em" ("anh em", "chị em") and the plural pronouns typed with no marks name no one.
+function nameAmongTitles(titles: readonly Word[]): Word[] {
+  const last = titles.at(-1);
+  if (titles.length < 2 || last === undefined || last.marked || last.plain === 'em' || last.plain.includes('/')) return [];
+  if (PLURAL_PRONOUNS.has(titles.map((w) => w.exact).join(' '))) return [];
+  return [last];
+}
 
-// The name a display name holds: what comes before a bracket, a dash or a comma ("Nguyễn Văn Nam - Kế toán" is Nam, not Toán), in the same words as a said text.
+// A department written before the name: "[Sales] Nguyễn Văn Nam", "(Kế toán) Lê Lan", "[HN] [Kho] - Trần Hà".
+const PREFIX_TAGS_RE = /^(?:\s*(?:\[[^[\]]*\]|\([^()]*\)))+[\s\-\u2013\u2014|:,]*/u;
+
+// The name a display name holds: a leading department tag dropped, then what comes before a bracket, a dash or a comma ("Nguyễn Văn Nam - Kế toán" is Nam, not Toán), in the same words as a said text.
 function personWords(name: string): Word[] {
-  return wordsOf(name.split(/[([|,]| [-\u2013\u2014] /)[0] as string);
+  return wordsOf(visibleName(name).replace(PREFIX_TAGS_RE, '').split(/[([|,]| [-\u2013\u2014] /)[0] as string);
 }
 
 // Whether the said words are this person: the whole name, a run of two or more words that ends with the given name (the last word), or the given name alone. A family name alone, a middle word alone and
@@ -75,6 +114,18 @@ export interface Person {
   userId: string;
   name: string;
 }
+/** One person is one id, whatever its case or the spaces around it. */
+export const personKey = (p: Pick<Person, 'userId'>): string => p.userId.trim().toLowerCase();
+// Each person once, the first entry kept.
+function distinct(people: readonly Person[]): Person[] {
+  const seen = new Set<string>();
+  return people.filter((p) => {
+    const key = personKey(p);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 export interface Suggested extends Person {
   source: 'attendee' | 'member';
 }
@@ -89,11 +140,11 @@ export type Match = { kind: 'one'; person: Suggested } | { kind: 'ambiguous' } |
 export function matchAssignee(said: string, attendees: readonly Person[], members: readonly Person[]): Match {
   const words = nameWords(said);
   if (words.length === 0) return { kind: 'no_name' };
-  const inRoom = attendees.filter((p) => answersTo(words, p.name));
+  const inRoom = distinct(attendees.filter((p) => answersTo(words, p.name)));
   if (inRoom.length > 1) return { kind: 'ambiguous' };
   if (inRoom.length === 1) return { kind: 'one', person: { ...(inRoom[0] as Person), source: 'attendee' } };
-  const seen = new Set(attendees.map((p) => p.userId));
-  const others = members.filter((p) => !seen.has(p.userId) && answersTo(words, p.name));
+  const seen = new Set(attendees.map(personKey));
+  const others = distinct(members.filter((p) => !seen.has(personKey(p)) && answersTo(words, p.name)));
   if (others.length > 1) return { kind: 'ambiguous' };
   return others.length === 1 ? { kind: 'one', person: { ...(others[0] as Person), source: 'member' } } : { kind: 'none' };
 }
