@@ -15,12 +15,16 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   EMAIL_JOURNEY_TEMPLATES,
+  vietnamDayBounds,
+  vietnamToday,
+  vietnamYesterday,
   type EmailJourneyDetail,
   type EmailJourneyDryRunResult,
+  type EmailMarketingStatus,
   type EmailTopic,
   type JourneyGraph,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, parseVaultKey, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
 import {
   EMAIL_DKIM_PROVIDER,
   configureEmail,
@@ -41,6 +45,8 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
   const dbName = `ludy_test_email_j3_13110_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   const pools: pg.Pool[] = [];
+  let appPool!: pg.Pool;
+  let workerPool!: pg.Pool;
   let db!: Db;
   let workerDb!: Db;
   let rt!: Runtime;
@@ -132,8 +138,8 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       u.password = pw;
       return u.toString();
     };
-    const appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
-    const workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
+    appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     db = createDb(appPool);
     workerDb = createDb(workerPool);
@@ -723,5 +729,594 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     expect(condRuntime.status).toBe('failed');
     expect(condRuntime.logs).toContainEqual({ node_id: 'c1', outcome: 'failed' });
     expect(condRuntime.logs.some((l) => l.node_id === 'c1' && (l.outcome === 'branch_yes' || l.outcome === 'branch_no'))).toBe(false);
+  });
+
+  it('defers cap-hit and guard-paused journey enrollments smartly, deduplicates deferred_cap logs, and counts distinct stat.reached (#13215)', async () => {
+    const { owner, orgId, exec, query, topic } = await makeOrg('cap-defer');
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const nextVnDayStart = vietnamDayBounds(todayVn).end;
+
+    // Fix daily cap to 1 and mark warm-up already checked today so cap stays at 1.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, max_daily_cap, warmup_last_scaled_on)
+         VALUES ($1, 1, 1, $2::date)
+         ON CONFLICT (org_id) DO UPDATE
+           SET warmup_daily_cap = 1, max_daily_cap = 1, warmup_last_scaled_on = $2::date`,
+        [orgId, todayVn],
+      ),
+    );
+
+    const graph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 'trig',
+      nodes: [
+        { id: 'trig', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'act_email',
+          type: 'action_email',
+          label: 'Send cap-tested mail',
+          locale: 'vi',
+          subject: 'Thư kiểm tra hạn mức cho {{recipient_name}}',
+          preheader: 'Kiểm tra hạn mức',
+          blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+        },
+        { id: 'done', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 'trig', to: 'act_email', branch: 'next' },
+        { from: 'act_email', to: 'done', branch: 'next' },
+      ],
+    };
+
+    const created = await exec<EmailJourneyDetail>('email.journey.create', {
+      name: 'Cap Defer Journey',
+      topicId: topic.id,
+      graph,
+      quietHoursEnabled: false,
+      quietStartHour: 21,
+      quietEndHour: 8,
+      maxStepsPerEnrollment: 25,
+      maxSendsPer24h: 3,
+      requiresExternalApproval: true,
+    });
+    const submitted = await exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+    await exec<EmailJourneyDetail>(
+      'email.journey.decide',
+      { id: created.id, decision: 'approve', expectedContentHash: submitted.contentHash },
+      owner,
+    );
+
+    const enrollmentIds: string[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      const contact = await exec<{ id: string }>('email.contact.create', {
+        email: `cap-contact-${i}@example.test`,
+        name: `Khách ${i}`,
+        topicIds: [topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      const enrolled = await exec<{ enrollment: { id: string } }>('email.journey.enroll', {
+        journeyId: created.id,
+        contactPointId: contact.id,
+      });
+      enrollmentIds.push(enrolled.enrollment.id);
+    }
+
+    // First sweep: 1 email queued & completed; 2 remaining enrollments deferred past the current Vietnam day with 1 deferred_cap row each.
+    await sweepEmailJourneys(workerDb, worker);
+    const afterFirstVnEnd = vietnamDayBounds(vietnamToday(new Date())).end;
+
+    const afterFirst = await admin(async (c) => {
+      const mails = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.journey'`,
+        [orgId],
+      );
+      const enrs = await c.query<{ id: string; status: string; current_node_id: string; next_run_at: Date | null }>(
+        `SELECT id, status, current_node_id, next_run_at
+           FROM ludy_email.journey_enrollment
+          WHERE org_id = $1 AND journey_id = $2
+          ORDER BY id ASC`,
+        [orgId, created.id],
+      );
+      const logs = await c.query<{ enrollment_id: string; cnt: string }>(
+        `SELECT enrollment_id, count(*)::text AS cnt
+           FROM ludy_email.journey_step_log
+          WHERE org_id = $1 AND journey_id = $2 AND node_id = 'act_email' AND outcome = 'deferred_cap'
+          GROUP BY enrollment_id`,
+        [orgId, created.id],
+      );
+      return { mails: Number(mails.rows[0]!.cnt), enrs: enrs.rows, logs: logs.rows };
+    });
+
+    expect(afterFirst.mails).toBe(1);
+    const completedFirst = afterFirst.enrs.filter((e) => e.status === 'completed');
+    const deferredFirst = afterFirst.enrs.filter((e) => e.status === 'active');
+    expect(completedFirst).toHaveLength(1);
+    expect(deferredFirst).toHaveLength(2);
+    expect(afterFirst.logs).toHaveLength(2);
+    for (const row of deferredFirst) {
+      expect(row.current_node_id).toBe('act_email');
+      expect(row.next_run_at).not.toBeNull();
+      const nextMs = row.next_run_at!.getTime();
+      expect(nextMs).toBeGreaterThanOrEqual(nextVnDayStart.getTime() + 60_000);
+      expect(nextMs).toBeLessThanOrEqual(afterFirstVnEnd.getTime() + 10 * 60_000);
+    }
+    for (const log of afterFirst.logs) {
+      expect(Number(log.cnt)).toBe(1);
+    }
+
+    // Re-trigger both deferred enrollments while still at cap -> bulk deferral updates both past Vietnam day end and inserts 0 duplicate deferred_cap rows.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET next_run_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND journey_id = $2 AND status = 'active'`,
+        [orgId, created.id],
+      ),
+    );
+    const secondSweepProcessed = await sweepEmailJourneys(workerDb, worker);
+    // Bulk-deferral skips dispatching the sibling enrollment in the same tick.
+    expect(secondSweepProcessed).toBe(1);
+
+    const afterSecond = await admin(async (c) => {
+      const enrs = await c.query<{ id: string; next_run_at: Date | null }>(
+        `SELECT id, next_run_at
+           FROM ludy_email.journey_enrollment
+          WHERE org_id = $1 AND journey_id = $2 AND status = 'active'`,
+        [orgId, created.id],
+      );
+      const logs = await c.query<{ enrollment_id: string; cnt: string }>(
+        `SELECT enrollment_id, count(*)::text AS cnt
+           FROM ludy_email.journey_step_log
+          WHERE org_id = $1 AND journey_id = $2 AND node_id = 'act_email' AND outcome = 'deferred_cap'
+          GROUP BY enrollment_id`,
+        [orgId, created.id],
+      );
+      return { enrs: enrs.rows, logs: logs.rows };
+    });
+    expect(afterSecond.enrs).toHaveLength(2);
+    for (const row of afterSecond.enrs) {
+      expect(row.next_run_at!.getTime()).toBeGreaterThanOrEqual(nextVnDayStart.getTime() + 60_000);
+    }
+    for (const log of afterSecond.logs) {
+      expect(Number(log.cnt)).toBe(1);
+    }
+
+    // Lift cap and release one deferred enrollment so it now executes act_email (having both deferred_cap and executed rows).
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.marketing_setting
+            SET warmup_daily_cap = 10, max_daily_cap = 10
+          WHERE org_id = $1`,
+        [orgId],
+      ),
+    );
+    const releaseId = deferredFirst[0]!.id;
+    const holdId = deferredFirst[1]!.id;
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET next_run_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, releaseId],
+      ),
+    );
+    await sweepEmailJourneys(workerDb, worker);
+
+    // stat.reached must count distinct enrollments (3), not raw log rows (4 = 2 deferred_cap + 2 executed).
+    const detail = await query<EmailJourneyDetail>('email.journey.get', { id: created.id });
+    const emailStat = detail.nodeStats.find((s) => s.nodeId === 'act_email');
+    expect(emailStat).toBeDefined();
+    expect(emailStat!.reached).toBe(3);
+    expect(emailStat!.executed).toBe(2);
+    expect(emailStat!.deferred).toBe(2);
+
+    // Guard pause defers by at least 6 hours and still avoids duplicate consecutive deferred_cap rows.
+    const beforePauseMs = Date.now();
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.marketing_setting
+            SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'
+          WHERE org_id = $1`,
+        [orgId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET next_run_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, holdId],
+      ),
+    );
+    await sweepEmailJourneys(workerDb, worker);
+
+    const afterPause = await admin(async (c) => {
+      const enr = await c.query<{ next_run_at: Date | null }>(
+        `SELECT next_run_at FROM ludy_email.journey_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgId, holdId],
+      );
+      const logs = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt
+           FROM ludy_email.journey_step_log
+          WHERE org_id = $1 AND enrollment_id = $2 AND node_id = 'act_email' AND outcome = 'deferred_cap'`,
+        [orgId, holdId],
+      );
+      return { nextRunAt: enr.rows[0]?.next_run_at ?? null, deferCount: Number(logs.rows[0]!.cnt) };
+    });
+    expect(afterPause.nextRunAt).not.toBeNull();
+    expect(afterPause.nextRunAt!.getTime()).toBeGreaterThanOrEqual(beforePauseMs + 6 * 60 * 60_000);
+    expect(afterPause.deferCount).toBe(1);
+    expect(enrollmentIds).toHaveLength(3);
+
+    // Quiet-hours journey covering midnight VN defers cap-hit contacts past the quiet window end on the next Vietnam day
+    // instead of waking at midnight inside quiet hours, and keeps deferred_cap deduplicated even after a quiet-hours log.
+    const quietOrg = await makeOrg('cap-quiet');
+    const quietNow = new Date();
+    const quietTodayVn = vietnamToday(quietNow);
+    const quietNextDayStart = vietnamDayBounds(quietTodayVn).end;
+    // Choose a window covering midnight VN (00:00) that excludes the current VN hour so cap deferral triggers deterministically.
+    const currentVnHour = new Date(quietNow.getTime() + 7 * 3_600_000).getUTCHours();
+    const qStart = currentVnHour >= 21 ? (currentVnHour + 1) % 24 : 21;
+    const qEnd = currentVnHour >= 1 && currentVnHour < 8 ? currentVnHour : 8;
+    const midnightCoveredAndNowActive = currentVnHour !== 0;
+    if (midnightCoveredAndNowActive) {
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, max_daily_cap, warmup_last_scaled_on)
+           VALUES ($1, 1, 1, $2::date)
+           ON CONFLICT (org_id) DO UPDATE
+             SET warmup_daily_cap = 1, max_daily_cap = 1, warmup_last_scaled_on = $2::date`,
+          [quietOrg.orgId, quietTodayVn],
+        ),
+      );
+      const qCreated = await quietOrg.exec<EmailJourneyDetail>('email.journey.create', {
+        name: 'Quiet Hours Cap Journey',
+        topicId: quietOrg.topic.id,
+        graph,
+        quietHoursEnabled: true,
+        quietStartHour: qStart,
+        quietEndHour: qEnd,
+        maxStepsPerEnrollment: 25,
+        maxSendsPer24h: 3,
+        requiresExternalApproval: true,
+      });
+      const qSub = await quietOrg.exec<EmailJourneyDetail>('email.journey.submit', { id: qCreated.id });
+      await quietOrg.exec<EmailJourneyDetail>(
+        'email.journey.decide',
+        { id: qCreated.id, decision: 'approve', expectedContentHash: qSub.contentHash },
+        quietOrg.owner,
+      );
+      for (let i = 1; i <= 2; i += 1) {
+        const contact = await quietOrg.exec<{ id: string }>('email.contact.create', {
+          email: `quiet-cap-${i}@example.test`,
+          name: `Quiet ${i}`,
+          topicIds: [quietOrg.topic.id],
+          consentBasis: 'in_person',
+          consentSource: 'front_desk',
+        });
+        await quietOrg.exec('email.journey.enroll', { journeyId: qCreated.id, contactPointId: contact.id });
+      }
+      await sweepEmailJourneys(workerDb, worker);
+      const qDeferred = await admin((c) =>
+        c.query<{ id: string; next_run_at: Date | null }>(
+          `SELECT id, next_run_at
+             FROM ludy_email.journey_enrollment
+            WHERE org_id = $1 AND journey_id = $2 AND status = 'active'`,
+          [quietOrg.orgId, qCreated.id],
+        ),
+      );
+      expect(qDeferred.rows).toHaveLength(1);
+      const deferredRow = qDeferred.rows[0]!;
+      expect(deferredRow.next_run_at).not.toBeNull();
+      expect(deferredRow.next_run_at!.getTime()).toBeGreaterThanOrEqual(
+        quietNextDayStart.getTime() + qEnd * 3_600_000 + 60_000,
+      );
+
+      // Even if a deferred_quiet_hours log interleaves later on the same node, re-hitting daily cap does not add a 2nd deferred_cap row.
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_email.journey_step_log
+             (org_id, journey_id, enrollment_id, node_id, node_type, step_index, outcome, next_node_id, detail)
+           VALUES ($1, $2, $3, 'act_email', 'action_email', 2, 'deferred_quiet_hours', 'act_email', '{}'::jsonb)`,
+          [quietOrg.orgId, qCreated.id, deferredRow.id],
+        );
+        await c.query(
+          `UPDATE ludy_email.journey_enrollment
+              SET next_run_at = now() - interval '1 minute'
+            WHERE org_id = $1 AND id = $2`,
+          [quietOrg.orgId, deferredRow.id],
+        );
+      });
+      await sweepEmailJourneys(workerDb, worker);
+      const qCapLogs = await admin((c) =>
+        c.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt
+             FROM ludy_email.journey_step_log
+            WHERE org_id = $1 AND enrollment_id = $2 AND node_id = 'act_email' AND outcome = 'deferred_cap'`,
+          [quietOrg.orgId, deferredRow.id],
+        ),
+      );
+      expect(Number(qCapLogs.rows[0]!.cnt)).toBe(1);
+    }
+  });
+
+  it('caps per-org due claims so a noisy org with >50 enrollments cannot starve another org in the same sweep (#13215)', async () => {
+    const orgA = await makeOrg('fair-a');
+    const orgB = await makeOrg('fair-b');
+
+    const simpleGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 'trig',
+      nodes: [
+        { id: 'trig', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'act_email',
+          type: 'action_email',
+          label: 'Send fair mail',
+          locale: 'vi',
+          subject: 'Chào {{recipient_name}}',
+          preheader: 'Fairness',
+          blocks: [{ type: 'text', text: 'Nội dung kiểm tra công bằng.' }],
+        },
+        { id: 'done', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 'trig', to: 'act_email', branch: 'next' },
+        { from: 'act_email', to: 'done', branch: 'next' },
+      ],
+    };
+
+    const createActiveJourney = async (org: Awaited<ReturnType<typeof makeOrg>>, name: string) => {
+      const created = await org.exec<EmailJourneyDetail>('email.journey.create', {
+        name,
+        topicId: org.topic.id,
+        graph: simpleGraph,
+        quietHoursEnabled: false,
+        quietStartHour: 21,
+        quietEndHour: 8,
+        maxStepsPerEnrollment: 25,
+        maxSendsPer24h: 3,
+        requiresExternalApproval: true,
+      });
+      const submitted = await org.exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+      await org.exec<EmailJourneyDetail>(
+        'email.journey.decide',
+        { id: created.id, decision: 'approve', expectedContentHash: submitted.contentHash },
+        org.owner,
+      );
+      return created.id;
+    };
+
+    const journeyA = await createActiveJourney(orgA, 'Noisy Org A Journey');
+    const journeyB = await createActiveJourney(orgB, 'Quiet Org B Journey');
+
+    // Seed 55 due enrollments for Org A via real commands so contact_point, consent_event, and subscription invariants match production.
+    const olderDue = new Date(Date.now() - 10 * 60_000);
+    for (let i = 1; i <= 55; i += 1) {
+      const contact = await orgA.exec<{ id: string }>('email.contact.create', {
+        email: `noisy-${i}@example.test`,
+        name: `Noisy Contact ${i}`,
+        topicIds: [orgA.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      await orgA.exec('email.journey.enroll', {
+        journeyId: journeyA,
+        contactPointId: contact.id,
+      });
+    }
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET next_run_at = $3::timestamptz
+          WHERE org_id = $1 AND journey_id = $2`,
+        [orgA.orgId, journeyA, olderDue],
+      ),
+    );
+
+    // Seed 1 due enrollment for Org B with a newer next_run_at (1 minute ago).
+    const contactB = await orgB.exec<{ id: string }>('email.contact.create', {
+      email: 'quiet-b@example.test',
+      name: 'Khách B',
+      topicIds: [orgB.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const enrolledB = await orgB.exec<{ enrollment: { id: string } }>('email.journey.enroll', {
+      journeyId: journeyB,
+      contactPointId: contactB.id,
+    });
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET next_run_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND id = $2`,
+        [orgB.orgId, enrolledB.enrollment.id],
+      ),
+    );
+
+    // Non-worker role (ludy_app) cannot execute the 2-arg claim helper either.
+    await expect(
+      appPool.query('SELECT * FROM ludy_email.journey_enrollments_due_claim(50, 10)'),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Worker claim caps Org A at 10 rows and includes Org B's enrollment despite Org A having 55 older rows.
+    const claimedTwoArg = await workerPool.query<{ org_id: string; enrollment_id: string }>(
+      'SELECT org_id, enrollment_id FROM ludy_email.journey_enrollments_due_claim(50, 10)',
+    );
+    const orgACount = claimedTwoArg.rows.filter((r) => r.org_id === orgA.orgId).length;
+    const orgBClaimed = claimedTwoArg.rows.some((r) => r.enrollment_id === enrolledB.enrollment.id);
+    expect(orgACount).toBe(10);
+    expect(orgBClaimed).toBe(true);
+
+    // 1-arg wrapper applies the same default per-org cap (10).
+    const claimedOneArg = await workerPool.query<{ org_id: string; enrollment_id: string }>(
+      'SELECT org_id, enrollment_id FROM ludy_email.journey_enrollments_due_claim(50)',
+    );
+    expect(claimedOneArg.rows.filter((r) => r.org_id === orgA.orgId).length).toBe(10);
+    expect(claimedOneArg.rows.some((r) => r.enrollment_id === enrolledB.enrollment.id)).toBe(true);
+
+    // One sweepEmailJourneys tick completes Org B's enrollment without starvation.
+    await sweepEmailJourneys(workerDb, worker);
+
+    const orgBResult = await admin(async (c) => {
+      const enr = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.journey_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgB.orgId, enrolledB.enrollment.id],
+      );
+      const mails = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.journey'`,
+        [orgB.orgId],
+      );
+      return { status: enr.rows[0]?.status, mails: Number(mails.rows[0]!.cnt) };
+    });
+    expect(orgBResult).toEqual({ status: 'completed', mails: 1 });
+
+    // Clean up remaining Org A enrollments so later tests in this shared DB do not sweep them.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.journey_enrollment
+            SET status = 'paused', next_run_at = NULL
+          WHERE org_id = $1 AND journey_id = $2 AND status = 'active'`,
+        [orgA.orgId, journeyA],
+      ),
+    );
+  });
+
+  it('progresses warm-up cap for journey-only orgs under the same health limits (#13215)', async () => {
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const yesterdayVn = vietnamYesterday(now);
+    const { start: yesterdayStart } = vietnamDayBounds(yesterdayVn);
+    const yesterdayNoon = new Date(yesterdayStart.getTime() + 12 * 3_600_000);
+    const threeDaysAgo = new Date(yesterdayStart.getTime() - 2 * 86_400_000 + 12 * 3_600_000);
+
+    const warmupGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 'trig',
+      nodes: [
+        { id: 'trig', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'act_email',
+          type: 'action_email',
+          label: 'Send warm-up mail',
+          locale: 'vi',
+          subject: 'Chào {{recipient_name}}',
+          preheader: 'Warm-up',
+          blocks: [{ type: 'text', text: 'Email hành trình.' }],
+        },
+        { id: 'done', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 'trig', to: 'act_email', branch: 'next' },
+        { from: 'act_email', to: 'done', branch: 'next' },
+      ],
+    };
+
+    async function setupJourneyWarmupOrg(tag: string) {
+      const org = await makeOrg(`j-warmup-${tag}`);
+      const created = await org.exec<EmailJourneyDetail>('email.journey.create', {
+        name: `Journey Warmup ${tag}`,
+        topicId: org.topic.id,
+        graph: warmupGraph,
+        quietHoursEnabled: false,
+        quietStartHour: 21,
+        quietEndHour: 8,
+        maxStepsPerEnrollment: 25,
+        maxSendsPer24h: 3,
+        requiresExternalApproval: true,
+      });
+      const submitted = await org.exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+      await org.exec<EmailJourneyDetail>(
+        'email.journey.decide',
+        { id: created.id, decision: 'approve', expectedContentHash: submitted.contentHash },
+        org.owner,
+      );
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, warmup_last_scaled_on)
+           VALUES ($1, 50, $2::date)
+           ON CONFLICT (org_id) DO UPDATE SET warmup_daily_cap = 50, warmup_last_scaled_on = $2::date`,
+          [org.orgId, yesterdayVn],
+        ),
+      );
+      const contact = await org.exec<{ id: string }>('email.contact.create', {
+        email: `j-warmup-${tag}@example.test`,
+        name: `Warmup ${tag}`,
+        topicIds: [org.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      await org.exec('email.journey.enroll', {
+        journeyId: created.id,
+        contactPointId: contact.id,
+      });
+      return org;
+    }
+
+    async function seedJourneyMessages(orgId: string, count: number, sentAt: Date, hardBounces = 0) {
+      const ids = Array.from({ length: count }, () => randomUUID());
+      const hashes = ids.map((id) => sha256Hex(`${orgId}-${id}`));
+      const headers = ids.map((id) => `<${id}@example.test>`);
+      const bounceIds = ids.slice(0, hardBounces);
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
+           SELECT $1::uuid, u.id, 'marketing', 'email.journey', 'email.journey', u.to_hash, u.header, 'sending', $5::timestamptz, $5::timestamptz
+             FROM UNNEST($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
+          [orgId, ids, hashes, headers, sentAt],
+        );
+        await c.query(
+          `UPDATE ludy_kernel.mail_message
+              SET status = 'sent', sent_at = $3::timestamptz, updated_at = $3::timestamptz
+            WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+          [orgId, ids, sentAt],
+        );
+        await c.query(
+          `UPDATE ludy_kernel.mail_message
+              SET status = CASE WHEN id = ANY($3::uuid[]) THEN 'bounced' ELSE 'delivered' END,
+                  updated_at = $4::timestamptz
+            WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+          [orgId, ids, bounceIds, sentAt],
+        );
+        if (hardBounces > 0) {
+          const eventIds = bounceIds.map((id) => `ev-${id}`);
+          await c.query(
+            `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at)
+             SELECT $1::uuid, u.msg_id, 'resend', u.ev_id, 'bounce_hard', $4::timestamptz
+               FROM UNNEST($2::uuid[], $3::text[]) AS u(msg_id, ev_id)`,
+            [orgId, bounceIds, eventIds, sentAt],
+          );
+        }
+      });
+    }
+
+    // 1) Clean journey-only org (25 delivered email.journey sends yesterday, 0 campaigns) scales 50 -> 100.
+    const cleanOrg = await setupJourneyWarmupOrg('clean');
+    await seedJourneyMessages(cleanOrg.orgId, 25, yesterdayNoon, 0);
+    await sweepEmailJourneys(workerDb, worker);
+
+    const cleanStatus = await cleanOrg.query<EmailMarketingStatus>('email.marketing.status');
+    expect(cleanStatus.setting.warmupDailyCap).toBe(100);
+    const cleanLastScaled = await admin((c) =>
+      c.query<{ last_scaled: string }>(
+        `SELECT warmup_last_scaled_on::text AS last_scaled FROM ludy_email.marketing_setting WHERE org_id = $1`,
+        [cleanOrg.orgId],
+      ),
+    );
+    expect(cleanLastScaled.rows[0]?.last_scaled).toBe(todayVn);
+
+    // 2) Dirty journey-only org (50 sends yesterday with 3 hard bounces = 6% >= 5%, while 7-day rolling rate < 5%) stays at 50.
+    const dirtyOrg = await setupJourneyWarmupOrg('dirty');
+    await seedJourneyMessages(dirtyOrg.orgId, 100, threeDaysAgo, 0);
+    await seedJourneyMessages(dirtyOrg.orgId, 50, yesterdayNoon, 3);
+    await sweepEmailJourneys(workerDb, worker);
+
+    const dirtyStatus = await dirtyOrg.query<EmailMarketingStatus>('email.marketing.status');
+    expect(dirtyStatus.setting.guardPausedAt).toBeNull();
+    expect(dirtyStatus.setting.warmupDailyCap).toBe(50);
   });
 });
