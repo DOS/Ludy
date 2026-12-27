@@ -152,7 +152,7 @@ describe('brand on the landing page (#1683)', () => {
   });
 
   it('keeps the roster by role and no name written in the copy', () => {
-    expect(Object.keys(ROSTER).sort()).toEqual(['finance', 'gm', 'marketing', 'sales', 'system']);
+    expect(Object.keys(ROSTER).sort()).toEqual(['finance', 'gm', 'hr', 'marketing', 'sales', 'sign', 'system']);
     // The copy reads names from content/roster.ts (`${N.finance}`): a name typed into a string is the edit a rename must not need.
     const names = new RegExp(`\\b(${Object.values(ROSTER).map((c) => c.name).join('|')})\\b(?! work)`);
     const written = sourceFiles(join(src, 'content'))

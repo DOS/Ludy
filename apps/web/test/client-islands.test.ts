@@ -16,6 +16,7 @@ const ISLANDS: Record<string, string> = {
   'components/landing/mobile-menu.tsx': "the phone header's disclosure menu",
   'components/landing/org-chart.tsx': 'cycles through org chart positions with a fixed-height detail panel and supports manual selection',
   'components/landing/pricing-tiers.tsx': 'toggles monthly and annual (-20%) billing for the 4 Ludy Cloud platform tiers',
+  'components/landing/product-tour.tsx': 'interactive 3-step workflow walkthrough and keyboard shortcut preview',
   'components/landing/products-menu.tsx': "the desktop header's Products disclosure submenu",
   'components/landing/theme-toggle.tsx': 'switches between the light and dark theme and remembers the choice',
 };
