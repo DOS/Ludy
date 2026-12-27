@@ -1368,7 +1368,7 @@ export function HrPerformanceCompWorkbench({
           ) : (
             <div className="grid gap-4 lg:grid-cols-12">
               <div className="min-w-0 space-y-2 lg:col-span-5" data-testid="hr-perf-comp-participants">
-                <h5 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <h5 className="text-xs font-medium text-muted-foreground">
                   {t('participantsHeading', { count: f.number(items.length) })}
                 </h5>
                 <ul className="space-y-2">

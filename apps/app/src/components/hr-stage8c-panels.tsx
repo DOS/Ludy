@@ -44,7 +44,7 @@ import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segm
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
-import { buildHrScopedHref } from './hr/hr-performance-comp-workbench.tsx';
+import { safeHrHref } from '../lib/vy-hr-watches.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -1081,7 +1081,11 @@ export function HrRaiseSimulatorPanel({
   });
 
   const sim = simulationOverride ?? simQ.data;
-  const stage47Href = buildHrScopedHref(orgSlug, '/hr/employees?tab=records&section=appraisals');
+  const targetAppraisals = safeHrHref('/hr/employees?tab=records&section=appraisals') ?? '/hr';
+  const trimmedSlug = orgSlug?.trim() ?? '';
+  const stage47Href = trimmedSlug && !/[\\/\s?#]/.test(trimmedSlug)
+    ? `/${encodeURIComponent(trimmedSlug)}${targetAppraisals}`
+    : targetAppraisals;
 
   return (
     <Card className="mb-6 block p-4" data-testid="hr-stage8c-raise-simulator">
