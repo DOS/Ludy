@@ -427,13 +427,12 @@ export function openFocusLines(rows: readonly OpenActionItemRow[], today: string
     });
   }
 
-  // Prefix a leading space on non-empty raw titles so the pre-#9138 glued floor never turns ordinary sentence boundaries
-  // ("Đã chốt xong." + "Ai phụ trách?") into false domains, while trimmed/spaced/sequence passes still catch every split contact (#9110).
   const held = factsHeldBack(
-    inspected.map((entry) => (entry.rawTitle === '' ? '' : ` ${entry.rawTitle}`)),
+    inspected.map((entry) => entry.rawTitle),
     {},
     {
       alsoHeld: inspected.map((entry) => !entry.eligible),
+      separateSentences: true,
       shown: (_text, index) => {
         const entry = inspected[index];
         if (!entry) return '';

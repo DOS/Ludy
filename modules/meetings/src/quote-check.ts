@@ -57,8 +57,9 @@ const MAX_ACTION_ITEM_OVERFLOW_BATCHES = 20;
 const EXTRA_INVISIBLE_RE = /(?:[\u115f\u1160\u180e\u180f\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u180b|\u180c|\u180d)+/gu;
 const COMBINING_MARK_RE = /^\p{M}$/u;
 const QUOTE_CHECK_EVICTION_ROUNDS_MAX = 6;
-// Mirrors packages/agent/src/member-vy/meeting-followup-note.ts (`cleanFollowupNoteBody`) + meeting-quote-check.ts (`clipUtf16`)
-// so NFKC ligature expansion + UTF-16 cut at 500 chars is judged on the exact text `buildMinuteRefs` sends to the model (#9110).
+const ASCII_SINGLE_LINE_RE = /^[\x20-\x7e]+$/;
+// Mirrors the quote-check prompt normalizer (NFKC + invisible/control strip + UTF-16 cut at 500 chars)
+// so NFKC ligature expansion + clipping is judged on the exact text sent to the model (#9110).
 const PROMPT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const PROMPT_MARK_RUN_CUT_RE = /([\p{M}\uFF9E\uFF9F]{8})[\p{M}\uFF9E\uFF9F]+/gu;
 const PROMPT_INVISIBLE_RE =
@@ -66,6 +67,10 @@ const PROMPT_INVISIBLE_RE =
 
 function quoteCheckPromptText(value: string, max: number): string {
   if (typeof value !== 'string' || value === '' || max <= 0) return '';
+  if (ASCII_SINGLE_LINE_RE.test(value) && !value.includes('  ')) {
+    const trimmed = value.trim();
+    return trimmed.length <= max ? trimmed : trimmed.slice(0, max).trim();
+  }
   const cleaned = value
     .replace(PROMPT_LONE_SURROGATE_RE, '')
     .replace(PROMPT_MARK_RUN_CUT_RE, '$1')
@@ -136,53 +141,87 @@ export function guardSentQuoteMinutes(meetings: readonly QuoteCheckMeeting[]): Q
   }));
 
   for (let round = 0; round < QUOTE_CHECK_EVICTION_ROUNDS_MAX; round += 1) {
-    const texts: string[] = [];
+    // Check both title-adjacent view (decisions + item titles directly beside each other) and field-flattened view
+    // (decisions + item title/who/when) so non-empty owner/due fields neither hide title-to-title splits nor leak field splits.
+    const titleTexts: string[] = [];
+    const fieldTexts: string[] = [];
+    const decisionSlots: Array<{ titleIdx: number; fieldIdx: number; promptText: string }> = [];
+    const itemSlots: Array<{
+      titleIdx: number;
+      fieldTitleIdx: number;
+      whoIdx: number;
+      whenIdx: number;
+      titlePrompt: string;
+    }> = [];
+
     for (const meeting of current) {
       for (const decision of meeting.decisions) {
-        texts.push(quoteCheckPromptText(decision.text, QUOTE_CHECK_LINE_CHARS_MAX));
+        const promptText = quoteCheckPromptText(decision.text, QUOTE_CHECK_LINE_CHARS_MAX);
+        const titleIdx = titleTexts.length;
+        titleTexts.push(promptText);
+        const fieldIdx = fieldTexts.length;
+        fieldTexts.push(promptText);
+        decisionSlots.push({ titleIdx, fieldIdx, promptText });
       }
       for (const item of meeting.items) {
-        texts.push(
-          quoteCheckPromptText(item.title, QUOTE_CHECK_LINE_CHARS_MAX),
-          quoteCheckPromptText(item.who, 120),
-          quoteCheckPromptText(item.when, 120),
-        );
+        const titlePrompt = quoteCheckPromptText(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
+        const whoPrompt = quoteCheckPromptText(item.who, 120);
+        const whenPrompt = quoteCheckPromptText(item.when, 120);
+        const titleIdx = titleTexts.length;
+        titleTexts.push(titlePrompt);
+        const fieldTitleIdx = fieldTexts.length;
+        fieldTexts.push(titlePrompt);
+        let whoIdx = -1;
+        if (whoPrompt !== '') {
+          whoIdx = fieldTexts.length;
+          fieldTexts.push(whoPrompt);
+        }
+        let whenIdx = -1;
+        if (whenPrompt !== '') {
+          whenIdx = fieldTexts.length;
+          fieldTexts.push(whenPrompt);
+        }
+        itemSlots.push({ titleIdx, fieldTitleIdx, whoIdx, whenIdx, titlePrompt });
       }
     }
-    if (texts.length === 0) return [];
-    const held = heldInSentSequence(texts);
-    let at = 0;
-    let evictedUnflaggedSibling = false;
+    if (titleTexts.length === 0) return [];
+    const titleHeld = heldInSentSequence(titleTexts);
+    const fieldHeld = heldInSentSequence(fieldTexts);
+
+    let dAt = 0;
+    let iAt = 0;
+    let needsRecheck = false;
     const out: QuoteCheckMeeting[] = [];
     for (const meeting of current) {
       const decisions = meeting.decisions.filter(() => {
-        const promptText = texts[at] ?? '';
-        const flag = held[at++] === true;
-        return promptText !== '' && !flag;
+        const slot = decisionSlots[dAt++] as (typeof decisionSlots)[number];
+        const tFlag = slot.promptText === '' || titleHeld[slot.titleIdx] === true;
+        const fFlag = slot.promptText === '' || fieldHeld[slot.fieldIdx] === true;
+        if (tFlag || fFlag) {
+          if (tFlag !== fFlag) needsRecheck = true;
+          return false;
+        }
+        return true;
       });
       const items: QuoteCheckMeeting['items'] = [];
       for (const item of meeting.items) {
-        const titlePrompt = texts[at] ?? '';
-        const titleFlag = held[at++] === true;
-        const whoPrompt = texts[at] ?? '';
-        const whoFlag = held[at++] === true;
-        const whenPrompt = texts[at] ?? '';
-        const whenFlag = held[at++] === true;
-        const titleHeld = titlePrompt === '' || titleFlag;
-        const whoHeld = whoPrompt === '' || whoFlag;
-        const whenHeld = whenPrompt === '' || whenFlag;
-        if (titleHeld) {
-          if ((whoPrompt !== '' && !whoHeld) || (whenPrompt !== '' && !whenHeld)) {
-            evictedUnflaggedSibling = true;
+        const slot = itemSlots[iAt++] as (typeof itemSlots)[number];
+        const tFlag = slot.titlePrompt === '' || titleHeld[slot.titleIdx] === true;
+        const fTitleFlag = slot.titlePrompt === '' || fieldHeld[slot.fieldTitleIdx] === true;
+        const whoFlag = slot.whoIdx === -1 || fieldHeld[slot.whoIdx] === true;
+        const whenFlag = slot.whenIdx === -1 || fieldHeld[slot.whenIdx] === true;
+        if (tFlag || fTitleFlag) {
+          if (tFlag !== fTitleFlag || (slot.whoIdx !== -1 && !whoFlag) || (slot.whenIdx !== -1 && !whenFlag)) {
+            needsRecheck = true;
           }
           continue;
         }
-        items.push({ ...item, who: whoHeld ? '' : item.who, when: whenHeld ? '' : item.when });
+        items.push({ ...item, who: whoFlag ? '' : item.who, when: whenFlag ? '' : item.when });
       }
       if (decisions.length > 0 || items.length > 0) out.push({ ...meeting, decisions, items });
     }
     current = out;
-    if (!evictedUnflaggedSibling) return current;
+    if (!needsRecheck) return current;
     if (round === QUOTE_CHECK_EVICTION_ROUNDS_MAX - 1) return [];
   }
   return current;
@@ -296,59 +335,117 @@ export function quoteCheckMeetingFacts(
     });
   }
 
+  // Pass 1 (all decisions + all item titles directly adjacent): linear across large meetings and catches title-to-title splits
+  // across any cap boundary even when every item carries non-empty `who`/`when` fields.
+  if (candidateDecisions.length > 0 || candidateItems.length > 0) {
+    const titleFacts: MinuteFact[] = [
+      ...candidateDecisions.map((d) => ({ raw: d.raw, shown: d.promptShown, alsoHeld: d.alsoHeld })),
+      ...candidateItems.map((item) => ({ raw: item.rawTitle, shown: item.titlePrompt, alsoHeld: item.titleBad })),
+    ];
+    const titleHeld = minuteFactsHeldBack(titleFacts);
+    candidateDecisions = candidateDecisions.filter((_, index) => titleHeld[index] !== true);
+    const itemsOffset = titleFacts.length - candidateItems.length;
+    candidateItems = candidateItems.filter((_, index) => titleHeld[itemsOffset + index] !== true);
+  }
+
+  // Pass 2 (field-flattened window covering the caps plus lookahead, with bounded eviction convergence):
+  // catches splits involving `who`/`when` (e.g. item 30's owner + item 31's title) before slicing to the caps,
+  // while keeping 1000-item inputs strictly linear.
+  const decisionWindowLimit = Math.min(candidateDecisions.length, QUOTE_CHECK_DECISIONS_MAX + 6);
+  const itemWindowLimit = Math.min(candidateItems.length, QUOTE_CHECK_ITEMS_MAX + 6);
+  let windowDecisions = candidateDecisions.slice(0, decisionWindowLimit);
+  let tailDecisions = candidateDecisions.slice(decisionWindowLimit);
+  let windowItems = candidateItems.slice(0, itemWindowLimit);
+  let tailItems = candidateItems.slice(itemWindowLimit);
+
   for (let round = 0; round < QUOTE_CHECK_EVICTION_ROUNDS_MAX; round += 1) {
-    if (candidateDecisions.length === 0 && candidateItems.length === 0) break;
-    const facts: MinuteFact[] = [];
-    for (const d of candidateDecisions) {
-      facts.push({ raw: d.raw, shown: d.promptShown, alsoHeld: d.alsoHeld });
+    if (windowDecisions.length === 0 && windowItems.length === 0) break;
+    const titleFacts: MinuteFact[] = [
+      ...windowDecisions.map((d) => ({ raw: d.raw, shown: d.promptShown, alsoHeld: d.alsoHeld })),
+      ...windowItems.map((item) => ({ raw: item.rawTitle, shown: item.titlePrompt, alsoHeld: item.titleBad })),
+    ];
+    const fieldFacts: MinuteFact[] = [];
+    for (const d of windowDecisions) {
+      fieldFacts.push({ raw: d.raw, shown: d.promptShown, alsoHeld: d.alsoHeld });
     }
-    for (const item of candidateItems) {
-      facts.push(
-        { raw: item.rawTitle, shown: item.titlePrompt, alsoHeld: item.titleBad },
-        { raw: item.whoPrompt === '' ? '' : item.rawWho, shown: item.whoPrompt, alsoHeld: item.whoBad },
-        { raw: item.whenPrompt === '' ? '' : item.rawWhen, shown: item.whenPrompt, alsoHeld: item.whenBad },
-      );
+    const itemSlots: Array<{ titleIdx: number; whoIdx: number; whenIdx: number }> = [];
+    for (const item of windowItems) {
+      const titleIdx = fieldFacts.length;
+      fieldFacts.push({ raw: item.rawTitle, shown: item.titlePrompt, alsoHeld: item.titleBad });
+      let whoIdx = -1;
+      if (item.whoPrompt !== '') {
+        whoIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWho, shown: item.whoPrompt, alsoHeld: item.whoBad });
+      }
+      let whenIdx = -1;
+      if (item.whenPrompt !== '') {
+        whenIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWhen, shown: item.whenPrompt, alsoHeld: item.whenBad });
+      }
+      itemSlots.push({ titleIdx, whoIdx, whenIdx });
     }
-    const held = minuteFactsHeldBack(facts);
-    let at = 0;
-    let evictedUnflaggedSibling = false;
+    const titleHeld = minuteFactsHeldBack(titleFacts);
+    const fieldHeld = minuteFactsHeldBack(fieldFacts);
+
+    let needsRecheck = false;
     const nextDecisions: CandidateDecision[] = [];
-    for (const d of candidateDecisions) {
-      if (held[at++] !== true) nextDecisions.push(d);
+    for (let i = 0; i < windowDecisions.length; i += 1) {
+      const tFlag = titleHeld[i] === true;
+      const fFlag = fieldHeld[i] === true;
+      if (tFlag || fFlag) {
+        if (tFlag !== fFlag) needsRecheck = true;
+        continue;
+      }
+      nextDecisions.push(windowDecisions[i] as CandidateDecision);
     }
     const nextItems: CandidateItem[] = [];
-    for (const item of candidateItems) {
-      const titleFlag = held[at++] === true;
-      const whoFlag = held[at++] === true;
-      const whenFlag = held[at++] === true;
-      const titleHeld = titleFlag;
-      const whoHeld = item.whoPrompt === '' || whoFlag;
-      const whenHeld = item.whenPrompt === '' || whenFlag;
-      if (titleHeld) {
-        if ((item.whoPrompt !== '' && !whoHeld) || (item.whenPrompt !== '' && !whenHeld)) {
-          evictedUnflaggedSibling = true;
+    for (let i = 0; i < windowItems.length; i += 1) {
+      const item = windowItems[i] as CandidateItem;
+      const slot = itemSlots[i] as { titleIdx: number; whoIdx: number; whenIdx: number };
+      const tFlag = titleHeld[windowDecisions.length + i] === true;
+      const fTitleFlag = fieldHeld[slot.titleIdx] === true;
+      const whoFlag = slot.whoIdx === -1 || fieldHeld[slot.whoIdx] === true;
+      const whenFlag = slot.whenIdx === -1 || fieldHeld[slot.whenIdx] === true;
+      if (tFlag || fTitleFlag) {
+        if (tFlag !== fTitleFlag || (slot.whoIdx !== -1 && !whoFlag) || (slot.whenIdx !== -1 && !whenFlag)) {
+          needsRecheck = true;
         }
         continue;
       }
       nextItems.push({
         ...item,
-        rawWho: whoHeld ? '' : item.rawWho,
-        whoShown: whoHeld ? '' : item.whoShown,
-        whoPrompt: whoHeld ? '' : item.whoPrompt,
+        rawWho: whoFlag ? '' : item.rawWho,
+        whoShown: whoFlag ? '' : item.whoShown,
+        whoPrompt: whoFlag ? '' : item.whoPrompt,
         whoBad: false,
-        rawWhen: whenHeld ? '' : item.rawWhen,
-        whenShown: whenHeld ? '' : item.whenShown,
-        whenPrompt: whenHeld ? '' : item.whenPrompt,
+        rawWhen: whenFlag ? '' : item.rawWhen,
+        whenShown: whenFlag ? '' : item.whenShown,
+        whenPrompt: whenFlag ? '' : item.whenPrompt,
         whenBad: false,
       });
     }
-    candidateDecisions = nextDecisions;
-    candidateItems = nextItems;
-    if (!evictedUnflaggedSibling) break;
+    if (nextDecisions.length < QUOTE_CHECK_DECISIONS_MAX + 4 && tailDecisions.length > 0) {
+      const refill = QUOTE_CHECK_DECISIONS_MAX + 4 - nextDecisions.length;
+      nextDecisions.push(...tailDecisions.slice(0, refill));
+      tailDecisions = tailDecisions.slice(refill);
+      needsRecheck = true;
+    }
+    if (nextItems.length < QUOTE_CHECK_ITEMS_MAX + 4 && tailItems.length > 0) {
+      const refill = QUOTE_CHECK_ITEMS_MAX + 4 - nextItems.length;
+      nextItems.push(...tailItems.slice(0, refill));
+      tailItems = tailItems.slice(refill);
+      needsRecheck = true;
+    }
+    windowDecisions = nextDecisions;
+    windowItems = nextItems;
+    if (!needsRecheck) break;
     if (round === QUOTE_CHECK_EVICTION_ROUNDS_MAX - 1) {
       return { decisions: [], items: [], cut };
     }
   }
+
+  candidateDecisions = [...windowDecisions, ...tailDecisions];
+  candidateItems = [...windowItems, ...tailItems];
 
   const decisions: QuoteCheckMeeting['decisions'] = [];
   for (const d of candidateDecisions) {

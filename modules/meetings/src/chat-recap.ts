@@ -181,64 +181,145 @@ export function recapSource(
     });
   }
 
+  // Pass 1 (all items, titles directly adjacent): catches splits across consecutive item titles even when each item
+  // also carries non-empty `who`/`when` fields that would otherwise sit between the titles.
+  if (liveItems.length > 0) {
+    const titleHeld = minuteFactsHeldBack(
+      liveItems.map((item) => ({
+        raw: item.rawTitle,
+        shown: item.title,
+        alsoHeld: item.titleBad || item.whoBad || item.whenBad,
+      })),
+    );
+    liveItems = liveItems.filter((_, index) => titleHeld[index] !== true);
+  }
+
+  // Pass 2 (field-flattened + title-adjacent convergence before capping): catches splits involving `who`/`when`
+  // (including item 60's owner + item 61's title across the cap) and re-checks newly adjacent survivors on whole-item eviction.
+  const fieldWindow = Math.min(liveItems.length, CHAT_RECAP_ITEMS_MAX + 20);
+  let windowItems = liveItems.slice(0, fieldWindow);
+  let overflowItems = liveItems.slice(fieldWindow);
   for (let round = 0; round < RECAP_EVICTION_ROUNDS_MAX; round += 1) {
-    if (liveItems.length === 0) break;
-    const itemFacts: MinuteFact[] = [];
-    for (const item of liveItems) {
-      itemFacts.push(
-        { raw: item.rawTitle, shown: item.title, alsoHeld: item.titleBad },
-        { raw: item.who === '' ? '' : item.rawWho, shown: item.who, alsoHeld: item.whoBad },
-        { raw: item.when === '' ? '' : item.rawWhen, shown: item.when, alsoHeld: item.whenBad },
-      );
+    if (windowItems.length === 0) break;
+    const titleHeld = minuteFactsHeldBack(
+      windowItems.map((item) => ({
+        raw: item.rawTitle,
+        shown: item.title,
+        alsoHeld: item.titleBad || item.whoBad || item.whenBad,
+      })),
+    );
+    const fieldFacts: MinuteFact[] = [];
+    const fieldSlots: Array<{ titleIdx: number; whoIdx: number; whenIdx: number }> = [];
+    for (const item of windowItems) {
+      const titleIdx = fieldFacts.length;
+      fieldFacts.push({ raw: item.rawTitle, shown: item.title, alsoHeld: item.titleBad });
+      let whoIdx = -1;
+      if (item.who !== '') {
+        whoIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWho, shown: item.who, alsoHeld: item.whoBad });
+      }
+      let whenIdx = -1;
+      if (item.when !== '') {
+        whenIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWhen, shown: item.when, alsoHeld: item.whenBad });
+      }
+      fieldSlots.push({ titleIdx, whoIdx, whenIdx });
     }
-    const itemHeld = minuteFactsHeldBack(itemFacts);
+    const fieldHeld = minuteFactsHeldBack(fieldFacts);
     const nextItems: CandidateItem[] = [];
-    let evictedUnflaggedSibling = false;
-    for (let i = 0; i < liveItems.length; i += 1) {
-      const item = liveItems[i] as CandidateItem;
-      const base = i * 3;
-      const titleFlag = itemHeld[base] === true;
-      const whoFlag = item.who !== '' && itemHeld[base + 1] === true;
-      const whenFlag = item.when !== '' && itemHeld[base + 2] === true;
-      if (titleFlag || whoFlag || whenFlag) {
-        if ((!titleFlag && item.title !== '') || (!whoFlag && item.who !== '') || (!whenFlag && item.when !== '')) {
-          evictedUnflaggedSibling = true;
+    let needsRecheck = false;
+    for (let i = 0; i < windowItems.length; i += 1) {
+      const item = windowItems[i] as CandidateItem;
+      const slot = fieldSlots[i] as { titleIdx: number; whoIdx: number; whenIdx: number };
+      const byTitlePass = titleHeld[i] === true;
+      const titleFlag = fieldHeld[slot.titleIdx] === true;
+      const whoFlag = slot.whoIdx !== -1 && fieldHeld[slot.whoIdx] === true;
+      const whenFlag = slot.whenIdx !== -1 && fieldHeld[slot.whenIdx] === true;
+      const byFieldPass = titleFlag || whoFlag || whenFlag;
+      if (byTitlePass || byFieldPass) {
+        if (
+          byTitlePass !== byFieldPass ||
+          (!titleFlag && item.title !== '') ||
+          (slot.whoIdx !== -1 && !whoFlag) ||
+          (slot.whenIdx !== -1 && !whenFlag)
+        ) {
+          needsRecheck = true;
         }
         continue;
       }
       nextItems.push(item);
     }
-    liveItems = nextItems;
-    if (!evictedUnflaggedSibling) break;
+    if (nextItems.length < CHAT_RECAP_ITEMS_MAX + 6 && overflowItems.length > 0) {
+      const refill = CHAT_RECAP_ITEMS_MAX + 6 - nextItems.length;
+      nextItems.push(...overflowItems.slice(0, refill));
+      overflowItems = overflowItems.slice(refill);
+      needsRecheck = true;
+    }
+    windowItems = nextItems;
+    if (!needsRecheck) break;
     if (round === RECAP_EVICTION_ROUNDS_MAX - 1) {
       // Fail closed if nested whole-item evictions still did not settle within the bounded round limit.
-      liveItems = [];
+      windowItems = [];
     }
   }
 
   let curDecisions = keptDecisions;
-  let curItems: ChatRecapFacts['items'] = liveItems
+  let curItems: ChatRecapFacts['items'] = windowItems
     .slice(0, CHAT_RECAP_ITEMS_MAX)
     .map(({ id, title, who, when }) => ({ id, title, who, when }));
 
-  // Re-check the exact sent sequence across the capped decisions and items (including who/when).
+  // Re-check the exact sent sequence across the capped decisions and items in BOTH title-adjacent and field-flattened views.
   // Dropping an entire item evicts its unflagged sibling fields too, so loop up to RECAP_EVICTION_ROUNDS_MAX until settled (fail closed otherwise).
   for (let round = 0; round < RECAP_EVICTION_ROUNDS_MAX; round += 1) {
     if (curDecisions.length === 0 && curItems.length === 0) break;
-    const sentTexts = [...curDecisions, ...curItems.flatMap((item) => [item.title, item.who, item.when])];
-    const sentHeld = heldInSentSequence(sentTexts);
-    const nextDecisions = curDecisions.filter((_, index) => sentHeld[index] !== true);
+    const titleHeld = heldInSentSequence([...curDecisions, ...curItems.map((item) => item.title)]);
+    const fieldTexts: string[] = [...curDecisions];
+    const fieldSlots: Array<{ titleIdx: number; whoIdx: number; whenIdx: number }> = [];
+    for (const item of curItems) {
+      const titleIdx = fieldTexts.length;
+      fieldTexts.push(item.title);
+      let whoIdx = -1;
+      if (item.who !== '') {
+        whoIdx = fieldTexts.length;
+        fieldTexts.push(item.who);
+      }
+      let whenIdx = -1;
+      if (item.when !== '') {
+        whenIdx = fieldTexts.length;
+        fieldTexts.push(item.when);
+      }
+      fieldSlots.push({ titleIdx, whoIdx, whenIdx });
+    }
+    const fieldHeld = heldInSentSequence(fieldTexts);
+
+    let needsRecheck = false;
+    const nextDecisions: string[] = [];
+    for (let i = 0; i < curDecisions.length; i += 1) {
+      const tFlag = titleHeld[i] === true;
+      const fFlag = fieldHeld[i] === true;
+      if (tFlag || fFlag) {
+        if (tFlag !== fFlag) needsRecheck = true;
+        continue;
+      }
+      nextDecisions.push(curDecisions[i] as string);
+    }
     const nextItems: ChatRecapFacts['items'] = [];
-    let evictedUnflaggedSibling = false;
     for (let i = 0; i < curItems.length; i += 1) {
       const item = curItems[i] as ChatRecapFacts['items'][number];
-      const base = curDecisions.length + i * 3;
-      const titleFlag = sentHeld[base] === true;
-      const whoFlag = item.who !== '' && sentHeld[base + 1] === true;
-      const whenFlag = item.when !== '' && sentHeld[base + 2] === true;
-      if (titleFlag || whoFlag || whenFlag) {
-        if ((!titleFlag && item.title !== '') || (!whoFlag && item.who !== '') || (!whenFlag && item.when !== '')) {
-          evictedUnflaggedSibling = true;
+      const slot = fieldSlots[i] as { titleIdx: number; whoIdx: number; whenIdx: number };
+      const byTitlePass = titleHeld[curDecisions.length + i] === true;
+      const titleFlag = fieldHeld[slot.titleIdx] === true;
+      const whoFlag = slot.whoIdx !== -1 && fieldHeld[slot.whoIdx] === true;
+      const whenFlag = slot.whenIdx !== -1 && fieldHeld[slot.whenIdx] === true;
+      const byFieldPass = titleFlag || whoFlag || whenFlag;
+      if (byTitlePass || byFieldPass) {
+        if (
+          byTitlePass !== byFieldPass ||
+          (!titleFlag && item.title !== '') ||
+          (slot.whoIdx !== -1 && !whoFlag) ||
+          (slot.whenIdx !== -1 && !whenFlag)
+        ) {
+          needsRecheck = true;
         }
         continue;
       }
@@ -246,7 +327,7 @@ export function recapSource(
     }
     curDecisions = nextDecisions;
     curItems = nextItems;
-    if (!evictedUnflaggedSibling) break;
+    if (!needsRecheck) break;
     if (round === RECAP_EVICTION_ROUNDS_MAX - 1) {
       return { decisions: [], items: [] };
     }

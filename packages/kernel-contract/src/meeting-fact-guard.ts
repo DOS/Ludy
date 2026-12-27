@@ -227,6 +227,12 @@ export interface FactHoldOptions {
    */
   alsoHeld?: readonly boolean[];
   /**
+   * When true, the pre-#9138 `raw` glued floor keeps sentence-ending facts separated from sentence-opening next facts
+   * (same rule as `keepsSentenceSpace`) so ordinary Vietnamese/English sentence pairs ("Đã chốt xong." + "Ai phụ trách?")
+   * never glue into false domains without needing leading-space padding (#9110). Default: false.
+   */
+  separateSentences?: boolean;
+  /**
    * The exact form of a fact that is sent to the model or shown (default: `factFlat`, 300 UTF-16 units with no ellipsis). The guard reads this form of each fact, as well as the whole text, so a cut that makes a
    * contact detail is found; the share check passes the form it sends (299 units and an ellipsis). Receives the fact's position as a second argument so callers with duplicate raw texts and distinct sent forms can
    * return the exact sent form per index (#9110).
@@ -315,6 +321,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const link = typeof safeHold.holdsLink === 'function' ? safeHold.holdsLink : undefined;
   const shown = typeof safeOptions.shown === 'function' ? safeOptions.shown : (value: string): string => factFlat(value);
   const extra = Array.isArray(safeOptions.alsoHeld) ? safeOptions.alsoHeld : undefined;
+  const separateSentences = safeOptions.separateSentences === true;
   // Three runs of the same neighbour rules, plus a bounded post-union survivor pass when the union adds holds beyond `trimmed`. The floor (`raw`) is the guard as it was before #9138, so that a fact it held is never
   // released. The glued joins of the floor are read from the facts as stored, so a space or control/invisible character at the end of a fact can change what it holds: `trimmed` reads glued joins from the facts without
   // their edge characters (keeping sentence-starting facts separated so Vietnamese sentence boundaries like "Đã chốt xong." + " Ai phụ trách?" do not glue into false domains), and `spaced` reads only the join with a
@@ -408,7 +415,15 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
           result = contact(spaced) || contact(trimmedGlued) || (link !== undefined && (linkOf(spaced) || linkOf(trimmedGlued)));
         } else {
           // Exact pre-#9138 floor (`raw`): read glued from stored parts so no fact `dev` held is ever released.
-          const glued = parts.join('');
+          // When callers opt into `separateSentences`, keep real sentence boundaries ("Đã chốt xong." + "Ai phụ trách?") spaced.
+          const glued = separateSentences
+            ? members.reduce((joined, index, at) => {
+                const part = parts[at] as string;
+                if (at === 0) return part;
+                const prevPart = parts[at - 1] as string;
+                return keepsSentenceSpace(joined, prevPart, opensAt(index)) ? `${joined} ${part}` : `${joined}${part}`;
+              }, '')
+            : parts.join('');
           // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
           result = contact(spaced) || contact(glued);
           if (!result && link !== undefined) {
