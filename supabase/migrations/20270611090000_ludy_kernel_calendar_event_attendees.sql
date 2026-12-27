@@ -50,9 +50,13 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_kernel.calendar_event
       ADD CONSTRAINT calendar_event_join_url_check
-      CHECK (join_url IS NULL OR (pg_catalog.length(join_url) BETWEEN 1 AND 2048 AND join_url ~ '^https?://'));
+      CHECK (join_url IS NULL OR (pg_catalog.length(join_url) BETWEEN 1 AND 2048 AND join_url ~ '^https?://'))
+      NOT VALID;
   END IF;
 END $$;
+
+ALTER TABLE ludy_kernel.calendar_event
+  VALIDATE CONSTRAINT calendar_event_join_url_check;
 
 CREATE TABLE IF NOT EXISTS ludy_kernel.calendar_event_attendee (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,

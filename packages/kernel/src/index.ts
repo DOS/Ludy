@@ -64,6 +64,7 @@ export {
   buildCalendarQueries,
   buildCalendarUnifiedRangeQuery,
   busyOf,
+  insertInternalCalendarEvent,
   workingHoursOf,
   type CalendarCommandsOptions,
   type CalendarHolidayOverridesProvider,

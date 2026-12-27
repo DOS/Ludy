@@ -327,8 +327,22 @@ export function CalendarEventModal({
                 checked={allDay}
                 onCheckedChange={(checked) => {
                   setAllDay(checked);
-                  if (checked && endDate < startDate) {
-                    setEndDate(startDate);
+                  if (checked) {
+                    if (endDate < startDate) {
+                      setEndDate(startDate);
+                    }
+                  } else if (draft?.allDay && effectiveAllDayZone !== timeZone) {
+                    const startObj = new Date(draft.startsAt);
+                    const endObj = new Date(draft.endsAt);
+                    const sp = zonedPartsOf(Number.isNaN(startObj.getTime()) ? new Date() : startObj, timeZone);
+                    const ep = zonedPartsOf(Number.isNaN(endObj.getTime()) ? new Date() : endObj, timeZone);
+                    setStartDate(sp.ymd);
+                    setStartTime(formatHm(sp.hour, sp.minute));
+                    setEndDate(ep.ymd);
+                    setEndTime(formatHm(ep.hour, ep.minute));
+                  } else if (startTime === '00:00' && (endTime === '00:00' || endTime === '17:00')) {
+                    setStartTime('09:00');
+                    setEndTime('10:00');
                   }
                 }}
                 data-testid="calendar-event-allday-switch"

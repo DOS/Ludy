@@ -44,6 +44,7 @@ BEGIN
       ON e.org_id = c.org_id
      AND e.id = c.interview_event_id
    WHERE c.org_id = v_org
+     AND ludy_kernel.org_app_on(c.org_id, 'hr')
      AND c.erased_at IS NULL
      AND c.interview_event_id = ANY (p_event_ids)
      AND e.user_id = v_user;

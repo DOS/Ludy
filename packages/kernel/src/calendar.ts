@@ -47,7 +47,7 @@ import {
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { calendarConnectionCommands, calendarConnectionQueries } from './calendar-connections.ts';
 import { memberProfiles } from './profiles.ts';
 
@@ -349,11 +349,51 @@ export const calendarHoursSave = defineCommand({
   },
 });
 
+// Internal non-writeback helper for sibling modules (for example meetings.next.confirm) that add a purely
+// local manual block on the caller's own Ludy calendar without emitting external write-back events.
+export async function insertInternalCalendarEvent(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'now'>,
+  input: {
+    readonly startsAt: string;
+    readonly endsAt: string;
+    readonly timeZone: string;
+    readonly title?: string | null | undefined;
+    readonly kind: 'manual' | 'time_off';
+  },
+): Promise<{ id: string; startsAt: string; endsAt: string }> {
+  const userId = userOf(ctx.actor);
+  const title = input.title?.trim() || null;
+  const row = await ctx.trx
+    .insertInto('ludy_kernel.calendar_event')
+    .values({
+      org_id: ctx.orgId,
+      user_id: userId,
+      starts_at: input.startsAt,
+      ends_at: input.endsAt,
+      time_zone: input.timeZone,
+      title,
+      kind: input.kind,
+      all_day: false,
+      join_url: null,
+      sync_external: false,
+      created_by: userId,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returning(['id', 'starts_at', 'ends_at'])
+    .executeTakeFirstOrThrow();
+  return {
+    id: row.id,
+    startsAt: new Date(row.starts_at).toISOString(),
+    endsAt: new Date(row.ends_at).toISOString(),
+  };
+}
+
 export const calendarEventAdd = defineCommand({
   name: 'kernel.calendar.event.add',
   input: zCalendarEventAdd,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   handler: async (ctx, input): Promise<CalendarEventView> => {
     const userId = userOf(ctx.actor);
@@ -420,8 +460,8 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
   return defineCommand({
     name: 'kernel.calendar.event.update',
     input: zCalendarEventUpdate,
-    risk: 'R1',
-    sideEffect: 'internal',
+    risk: 'R2',
+    sideEffect: 'external',
     access: EDITORS,
     target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
     handler: async (ctx, input): Promise<CalendarEventView> => {
@@ -578,13 +618,11 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
   });
 }
 
-export const calendarEventUpdate = buildCalendarEventUpdate();
-
 export const calendarEventCancel = defineCommand({
   name: 'kernel.calendar.event.cancel',
   input: zCalendarEventCancel,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);

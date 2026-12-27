@@ -297,6 +297,7 @@ suite('calendar core on PostgreSQL (#1313)', () => {
         startsAt: at(day, 540),
         endsAt: at(day, 600),
         timeZone: VN,
+        kind: 'manual',
         title: 'Viewer Invite Blocked',
         attendeeUserIds: [o.viewer],
       }),
@@ -344,6 +345,7 @@ suite('calendar core on PostgreSQL (#1313)', () => {
       startsAt: at(day, 780),
       endsAt: at(day, 840),
       timeZone: VN,
+      kind: 'manual',
       title: 'Before Demotion',
       attendeeUserIds: [o.member, other],
     });
@@ -378,6 +380,7 @@ suite('calendar core on PostgreSQL (#1313)', () => {
       startsAt: at(day, 660),
       endsAt: at(day, 720),
       timeZone: VN,
+      kind: 'manual',
       title: 'Departing Organizer Sync',
       attendeeUserIds: [o.member],
     });

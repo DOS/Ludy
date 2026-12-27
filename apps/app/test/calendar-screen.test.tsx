@@ -6,7 +6,7 @@
 //   dashed border + explicit status label for tentative/needs_action, mobile 375px agenda view,
 //   sole 1-click Google Calendar connect CTA + passive Outlook badge, and zero "Hỏi <name>" chatbot triggers.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ON_CALENDAR_LAYERS,
@@ -71,6 +71,77 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ legalEntityId: undefined, ready: true, entities: [] }),
 }));
+
+// Render dialogs, switches, and checkboxes inline in FakeDOM (without Base UI/Radix portals).
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const pass =
+    (tag: string) =>
+    ({ children, ...rest }: Props) =>
+      h(tag, rest, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? h('div', null, children) : null),
+    DialogContent: ({ children, closeLabel: _closeLabel, ...rest }: Props) => h('div', { role: 'dialog', ...rest }, children),
+    DialogHeader: pass('div'),
+    DialogTitle: pass('h2'),
+    DialogDescription: pass('p'),
+    DialogFooter: pass('div'),
+  };
+});
+
+vi.mock('@ludy/ui/components/switch', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Switch: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(Boolean(checked)),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('input', {
+        type: 'checkbox',
+        checked: Boolean(checked),
+        disabled: Boolean(disabled),
+        onChange: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
