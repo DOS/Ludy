@@ -96,13 +96,18 @@ const KPI_STATUS_BADGE: Record<'draft' | 'approved' | 'rejected' | 'cancelled', 
 
 const PERCENT_RE = /^-?\d{1,3}(?:\.\d{1,2})?$/;
 const MONEY_POS_RE = /^\d{1,12}(?:\.\d{1,2})?$/;
+const PAY_POS_RE = /^\d{1,12}(?:\.\d{1,4})?$/;
 const PRORATE_DAYS_RE = /^\d{1,2}(?:\.\d)?$/;
 
-type FigureKey = keyof HrPerformanceCompSimulateResult['deltas'];
-const FIGURES_BY_PACK: Record<HrPerformanceCompSimulateResult['localizationPack'], readonly FigureKey[]> = {
-  vn: ['gross', 'employeeDeductions', 'taxWithholding', 'net', 'employerStatutoryCost', 'totalEmployerCost'],
-  global: ['gross', 'employeeDeductions', 'taxWithholding', 'net', 'totalEmployerCost'],
-};
+type VnFigureKey = 'gross' | 'employeeDeductions' | 'taxWithholding' | 'net' | 'employerStatutoryCost' | 'totalEmployerCost';
+type GlobalFigureKey = 'gross' | 'employeeDeductions' | 'taxWithholding' | 'net' | 'totalEmployerCost';
+const VN_FIGURES: readonly VnFigureKey[] = ['gross', 'employeeDeductions', 'taxWithholding', 'net', 'employerStatutoryCost', 'totalEmployerCost'];
+const GLOBAL_FIGURES: readonly GlobalFigureKey[] = ['gross', 'employeeDeductions', 'taxWithholding', 'net', 'totalEmployerCost'];
+
+const ESIGN_STATUS_KEYS = ['draft', 'pending_sign', 'sent', 'completed', 'declined', 'voided', 'expired'] as const;
+type EsignStatusKey = (typeof ESIGN_STATUS_KEYS)[number];
+const isEsignStatusKey = (status: string): status is EsignStatusKey =>
+  (ESIGN_STATUS_KEYS as readonly string[]).includes(status);
 
 /** Builds a safe org-prefixed in-app HR path; falls back to `/hr` if the target path is unsafe. */
 export function buildHrScopedHref(orgSlug: string | undefined, hrPath: string): string {
@@ -328,6 +333,22 @@ function isPositiveMoney(raw: string): boolean {
   return MONEY_POS_RE.test(raw) && !/^0+(?:\.0+)?$/.test(raw);
 }
 
+function isPositivePay(raw: string): boolean {
+  return PAY_POS_RE.test(raw) && !/^0+(?:\.0+)?$/.test(raw);
+}
+
+/** Keeps full currency minor units (up to 4 dp for KWD/BHD/CLF) matching `zHrStage43Money` & `assertCurrencyPrecision`. */
+function normalizePositivePayInput(
+  raw: string,
+  currency: string,
+  locale: Locale,
+): string | null {
+  if (raw.trim() === '') return null;
+  const maxDecimals = Math.min(hrCurrencyMinorUnits(currency), 4);
+  const normalized = normalizeHrCurrencyInput(raw, currency, locale, maxDecimals);
+  return isPositivePay(normalized) ? normalized : null;
+}
+
 function normalizePositiveMoneyInput(
   raw: string,
   currency: string,
@@ -491,12 +512,12 @@ export function HrPerfCompChecksAndBrief({
 }: {
   checks: readonly HrPerformanceCompCheck[];
   checksError?: unknown;
-  onRefetchChecks?: () => void;
-  checksFetching?: boolean;
+  onRefetchChecks?: (() => void) | undefined;
+  checksFetching?: boolean | undefined;
   briefResult: HrPerformanceCompBriefResult | null;
   briefPending: boolean;
   briefError?: unknown;
-  onRequestBrief?: () => void;
+  onRequestBrief?: (() => void) | undefined;
   locale: Locale;
 }) {
   const t = useTranslations('hrEmployees.appraisal.perfComp');
@@ -647,18 +668,31 @@ function SimulationImpactTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {FIGURES_BY_PACK[pack].map((key) => (
-                <TableRow key={key} data-testid={`hr-perf-comp-impact-${key}`}>
-                  <TableCell className="whitespace-normal">{t(`impact.${pack}.${key}`)}</TableCell>
-                  <TableCell className="text-right">{hrMoney.format(sim.before[key])}</TableCell>
-                  <TableCell className="text-right font-medium text-foreground">
-                    {hrMoney.format(sim.after[key])}
-                  </TableCell>
-                  <TableCell className="text-right text-muted-foreground">
-                    {hrMoney.formatSigned(sim.deltas[key])}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {pack === 'vn'
+                ? VN_FIGURES.map((key) => (
+                    <TableRow key={key} data-testid={`hr-perf-comp-impact-${key}`}>
+                      <TableCell className="whitespace-normal">{t(`impact.vn.${key}`)}</TableCell>
+                      <TableCell className="text-right">{hrMoney.format(sim.before[key])}</TableCell>
+                      <TableCell className="text-right font-medium text-foreground">
+                        {hrMoney.format(sim.after[key])}
+                      </TableCell>
+                      <TableCell className="text-right text-muted-foreground">
+                        {hrMoney.formatSigned(sim.deltas[key])}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                : GLOBAL_FIGURES.map((key) => (
+                    <TableRow key={key} data-testid={`hr-perf-comp-impact-${key}`}>
+                      <TableCell className="whitespace-normal">{t(`impact.global.${key}`)}</TableCell>
+                      <TableCell className="text-right">{hrMoney.format(sim.before[key])}</TableCell>
+                      <TableCell className="text-right font-medium text-foreground">
+                        {hrMoney.format(sim.after[key])}
+                      </TableCell>
+                      <TableCell className="text-right text-muted-foreground">
+                        {hrMoney.formatSigned(sim.deltas[key])}
+                      </TableCell>
+                    </TableRow>
+                  ))}
             </TableBody>
           </Table>
         </div>
@@ -1017,9 +1051,10 @@ export function HrPerformanceCompWorkbench({
   const activeBasis: HrJobPayChangePayBasis = effectiveBasisOverride ?? activeParticipant?.payBasis ?? 'monthly';
   const currentRate = activeParticipant ? currentRateOf(activeParticipant) : null;
   const effectiveMeritBaseRate = meritBaseRateOverride ?? currentRate;
-  // Server `assertCurrencyPrecision` enforces `currency` minor units on base/hourly/piece/bonus alike.
-  const targetPrecision = Math.min(minorUnits, 2);
-  const normalizedTargetAmount = normalizePositiveMoneyInput(targetAmountRaw, currency, locale);
+  // Server `assertCurrencyPrecision` enforces full currency minor units (up to 4 dp for KWD/BHD/CLF) on pay rates;
+  // bonus & allowances keep the 2-decimal `zHrStage47BonusAllowanceMoney` cap.
+  const targetPrecision = Math.min(minorUnits, 4);
+  const normalizedTargetAmount = normalizePositivePayInput(targetAmountRaw, currency, locale);
   const normalizedBonusAmount = normalizePositiveMoneyInput(bonusAmountRaw, currency, locale);
 
   const handleMeritPctChange = (raw: string, baseOverride?: string | null) => {
@@ -1248,7 +1283,9 @@ export function HrPerformanceCompWorkbench({
     proposeMut.mutate(payload);
   };
 
-  const budgetForBar = sim?.budgetImpact ?? null;
+  const hasScopedBudget = created !== null || sim !== undefined;
+  const budgetSummaryForBar = hasScopedBudget ? null : (workbench?.budgetSummary ?? null);
+  const budgetForBar = created !== null ? created.budgetImpact : sim !== undefined ? sim.budgetImpact : null;
   const targetAmountInvalid = targetAmountRaw.trim() !== '' && normalizedTargetAmount === null;
   const bonusAmountInvalid = bonusAmountRaw.trim() !== '' && normalizedBonusAmount === null;
   const canPropose =
@@ -1319,7 +1356,7 @@ export function HrPerformanceCompWorkbench({
       ) : !workbench ? null : (
         <>
           <HrPerfCompBudgetBar
-            budgetSummary={workbench.budgetSummary}
+            budgetSummary={budgetSummaryForBar}
             budgetImpact={budgetForBar}
             currency={workbench.currency}
           />
@@ -1406,9 +1443,7 @@ export function HrPerformanceCompWorkbench({
                             {item.linkedChange?.addendumEsignStatus && (
                               <Badge variant="outline">
                                 {t('linkedEsignBadge', {
-                                  status: ['draft', 'pending_sign', 'sent', 'completed', 'declined', 'voided', 'expired'].includes(
-                                    item.linkedChange.addendumEsignStatus,
-                                  )
+                                  status: isEsignStatusKey(item.linkedChange.addendumEsignStatus)
                                     ? t(`esignStatuses.${item.linkedChange.addendumEsignStatus}`)
                                     : item.linkedChange.addendumEsignStatus,
                                 })}

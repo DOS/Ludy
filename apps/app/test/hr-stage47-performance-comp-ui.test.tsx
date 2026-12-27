@@ -425,6 +425,7 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     expect(computeMeritTargetAmount('20000000', '10', 0)).toBe('22000000');
     expect(computeMeritTargetAmount('28846', '7.5', 0)).toBe('31009');
     expect(computeMeritTargetAmount('15.25', '10', 2)).toBe('16.78');
+    expect(computeMeritTargetAmount('1000.005', '10', 3)).toBe('1100.006');
     expect(computeMeritTargetAmount('0.10', '20', 2)).toBe('0.12');
     expect(computeMeritTargetAmount('4000.00', '7.5', 2)).toBe('4300.00');
     expect(computeMeritTargetAmount('1000', '-100', 0)).toBeNull();
@@ -730,6 +731,19 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
     expect(html).toContain('Phụ cấp ăn trưa');
     expect(html).toContain('data-testid="hr-perf-comp-addendum-lifecycle-note"');
     expect(html).not.toContain('data-testid="hr-perf-comp-addendum-vnd-note"');
+  });
+
+  it('does not fall back to cycle budget summary once a simulation has no budget plan for its effective month', () => {
+    const html = wrap(
+      <HrPerformanceCompWorkbench
+        cycleId={CYCLE_ID}
+        workbenchOverride={makeWorkbench('vn', true)}
+        simulationOverride={{ ...makeSimulation('vn', false), budgetImpact: null }}
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="hr-perf-comp-budget-none"');
+    expect(html).not.toContain('data-testid="hr-perf-comp-budget-bar"');
   });
 
   it('shows an explicit alert when selected participant is missing from the loaded list', () => {

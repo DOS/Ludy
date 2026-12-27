@@ -11658,7 +11658,7 @@ export const en = {
           byRules: 'Rule-based summary',
           humanDecides: 'Advisory output only (aliases E1/D1, tainted AI data). A person approves every pay change.',
           reasons: {
-            ok: '',
+            ok: 'Generated from anonymized aggregates.',
             off: 'AI is turned off. Core checks and proposals work 100% normally.',
             budget: 'AI budget reached. Showing deterministic rule-based summary.',
             rate_limited: 'AI rate limit reached. Showing deterministic rule-based summary.',

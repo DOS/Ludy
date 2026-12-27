@@ -11687,7 +11687,7 @@ export const vi = {
           byRules: 'Tóm tắt theo quy tắc',
           humanDecides: 'Chỉ mang tính tham khảo (dữ liệu AI đã ẩn danh E1/D1). Mọi thay đổi lương đều do người duyệt.',
           reasons: {
-            ok: '',
+            ok: 'Đã tóm tắt từ dữ liệu tổng hợp ẩn danh.',
             off: 'AI đang tắt. Các bước kiểm tra và đề xuất vẫn hoạt động đầy đủ 100%.',
             budget: 'Hết hạn mức AI. Đang hiển thị tóm tắt theo quy tắc hệ thống.',
             rate_limited: 'Chạm giới hạn tần suất AI. Đang hiển thị tóm tắt theo quy tắc hệ thống.',
