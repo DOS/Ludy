@@ -104,6 +104,50 @@ describe('AiUsagePage', () => {
     expect(html).not.toContain('VND');
   });
 
+  it('shows the server AI price currency in usage stats and budget rows when configured (#7351)', () => {
+    const qc = client.current;
+    for (const currency of ['VND', 'USD'] as const) {
+      qc.clear();
+      qc.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+      qc.setQueryData(['chart', 'get'], chart);
+      qc.setQueryData(['agents', 'budgets'], [
+        {
+          id: 'b1',
+          scope: 'org',
+          target: '*',
+          monthlyLimit: currency === 'VND' ? '5000000' : '25',
+          spent: currency === 'VND' ? '100000' : '1.5',
+          warnPercent: 80,
+          hardStop: true,
+          updatedAt: '2026-12-01T00:00:00Z',
+          currency,
+        },
+      ]);
+      qc.setQueryData(['ai', 'usage'], {
+        aiOn: true,
+        month: '2026-12',
+        spent: currency === 'VND' ? '100000' : '1.5',
+        calls: 2,
+        resetAt: '2027-01-01T00:00:00Z',
+        currency,
+        byFeature: [{ feature: 'social.draft', module: 'social', calls: 2, inputTokens: 100, outputTokens: 50, cost: currency === 'VND' ? '100000' : '1.5' }],
+        byAgent: [],
+      });
+      qc.setQueryData(['ai', 'meter', {}], { aiOn: true, state: 'ok', percent: 2, scope: 'org', resetAt: '2027-01-01T00:00:00Z' });
+
+      const html = renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AiUsagePage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      expect(html).toContain('data-testid="budget-row-unit"');
+      expect(html).toContain(`>${currency}<`);
+      expect(html).toContain(` ${currency}`);
+    }
+  });
+
   it('uses plain wording with zero MCP jargon on AI connections when disabled (#3594)', () => {
     const qc = client.current;
     qc.clear();

@@ -26,6 +26,7 @@ import {
   zTaskChecklist,
   zTaskDoneCount,
   zTaskDoneCountInput,
+  type AiPriceCurrency,
   type Check,
   type FilterAst,
   type TaskChecklistStep,
@@ -2322,40 +2323,45 @@ export const templateList = defineQuery({
 
 // The monthly AI budgets with what this month's model calls they cover cost so far (the month in Asia/Ho_Chi_Minh, read
 // through ludy_kernel.ai_budget_spent as the run gate and the meter read it). Amounts are decimal strings. Owners and admins: costs are management data.
-export const budgetList = defineQuery({
-  name: 'kernel.agent.budgets.list',
-  input: z.object({}),
-  access: ['owner', 'admin'],
-  handler: async (ctx) => {
-    const { rows } = await sql<{
-      id: string;
-      scope: AgentScope;
-      target: string;
-      monthly_limit: string;
-      warn_percent: number;
-      hard_stop: boolean;
-      updated_at: Date;
-      spent: string;
-    }>`
-      SELECT b.id, b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop, b.updated_at,
-        ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)::text AS spent
-      FROM ludy_kernel.budget_policy b
-      WHERE b.org_id = ${ctx.orgId}::uuid
-      ORDER BY b.scope, b.target`.execute(ctx.trx);
-    return {
-      budgets: rows.map((b) => ({
-        id: b.id,
-        scope: b.scope,
-        target: b.target,
-        monthlyLimit: b.monthly_limit,
-        warnPercent: b.warn_percent,
-        hardStop: b.hard_stop,
-        spent: b.spent,
-        updatedAt: b.updated_at.toISOString(),
-      })),
-    };
-  },
-});
+export function buildBudgetListQuery(aiPriceCurrency: AiPriceCurrency | null = null) {
+  return defineQuery({
+    name: 'kernel.agent.budgets.list',
+    input: z.object({}),
+    access: ['owner', 'admin'],
+    handler: async (ctx) => {
+      const { rows } = await sql<{
+        id: string;
+        scope: AgentScope;
+        target: string;
+        monthly_limit: string;
+        warn_percent: number;
+        hard_stop: boolean;
+        updated_at: Date;
+        spent: string;
+      }>`
+        SELECT b.id, b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop, b.updated_at,
+          ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)::text AS spent
+        FROM ludy_kernel.budget_policy b
+        WHERE b.org_id = ${ctx.orgId}::uuid
+        ORDER BY b.scope, b.target`.execute(ctx.trx);
+      return {
+        budgets: rows.map((b) => ({
+          id: b.id,
+          scope: b.scope,
+          target: b.target,
+          monthlyLimit: b.monthly_limit,
+          warnPercent: b.warn_percent,
+          hardStop: b.hard_stop,
+          spent: b.spent,
+          updatedAt: b.updated_at.toISOString(),
+          currency: aiPriceCurrency,
+        })),
+      };
+    },
+  });
+}
+
+export const budgetList = buildBudgetListQuery();
 
 // ---------------------------------------------------------------------------------------------------------------
 // Agent proposals and approvals (ADR-0029 section 6, issue #260)
@@ -2817,4 +2823,8 @@ export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshot
 
 export const agentCommands = buildAgentCommands();
 
-export const agentQueries = [chartGet, taskList, taskDoneCount, taskGet, templateList, budgetList];
+export function buildAgentQueries(options?: { aiPriceCurrency?: AiPriceCurrency | null | undefined }) {
+  return [chartGet, taskList, taskDoneCount, taskGet, templateList, buildBudgetListQuery(options?.aiPriceCurrency ?? null)];
+}
+
+export const agentQueries = buildAgentQueries();

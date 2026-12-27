@@ -592,6 +592,7 @@ export function moduleDefinitions(
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
           billingSnapshot,
+          aiPriceCurrency: config.aiPriceCurrency,
         }),
       };
     },
