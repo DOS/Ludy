@@ -57829,6 +57829,8 @@ export const vi = {
       HR_ALLOWANCE_CONFLICT: 'Không thể vừa cập nhật vừa ngưng hiệu lực cùng một khoản phụ cấp trong một đề xuất',
       HR_ALLOWANCE_DATE_MISMATCH: 'Ngày bắt đầu hiệu lực phụ cấp phải trùng với ngày 01 của kỳ lương áp dụng thay đổi',
       HR_ALLOWANCE_DATE_OVERLAP: 'Đã có khoản phụ cấp cùng loại còn hiệu lực trùng kỳ lương này',
+      HR_ALLOWANCE_SCHEDULED_CONFLICT: 'Đã có yêu cầu thay đổi đã lên lịch khác tác động cùng khoản phụ cấp định kỳ này; hãy đợi áp dụng hoặc hủy yêu cầu trước',
+      HR_ALLOWANCE_SUPERSEDED: 'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
       HR_ALLOWANCE_TEMP_OVERWRITE_CONFLICT: 'Phụ cấp tạm thời có ngày kết thúc sẽ làm ngưng khoản phụ cấp dài hạn hiện tại; hãy bỏ ngày kết thúc hoặc ngưng khoản cũ riêng',
       HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Không thể hủy yêu cầu vì phụ lục liên kết đã ký hoàn tất hoặc đã đồng bộ điều khoản lương',
       HR_LIFECYCLE_CHANGE_ALLOWANCE_INVALID: 'Thay đổi phụ cấp định kỳ không hợp lệ hoặc không thể kiểm tra',

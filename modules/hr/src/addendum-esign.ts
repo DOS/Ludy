@@ -1048,6 +1048,7 @@ export const addendumEsignSync = defineCommand({
                 currency: linkedChange.currency,
                 localizationPack: locale.localizationPack,
                 rawAllowanceChanges: linkedChange.allowance_changes,
+                excludeChangeId: linkedChange.id,
               });
               await syncOpenDraftRunsForEmployeeAllowances(ctx, locked.legal_entity_id, locked.employee_id);
             }
@@ -1143,6 +1144,7 @@ export const addendumEsignSync = defineCommand({
                   currency: linkedChange.currency,
                   localizationPack: locale.localizationPack,
                   rawAllowanceChanges: linkedChange.allowance_changes,
+                  excludeChangeId: linkedChange.id,
                 });
                 await syncOpenDraftRunsForEmployeeAllowances(ctx, locked.legal_entity_id, locked.employee_id);
               }

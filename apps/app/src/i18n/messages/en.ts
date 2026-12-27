@@ -57796,6 +57796,8 @@ export const en = {
       HR_ALLOWANCE_CONFLICT: 'Cannot both update and deactivate the same recurring allowance in one proposal',
       HR_ALLOWANCE_DATE_MISMATCH: 'Allowance effective start date must match day 01 of the change payroll month',
       HR_ALLOWANCE_DATE_OVERLAP: 'Another active allowance of the same type already overlaps this payroll month',
+      HR_ALLOWANCE_SCHEDULED_CONFLICT: 'Another scheduled change already updates this recurring allowance; wait for it to apply or cancel it first',
+      HR_ALLOWANCE_SUPERSEDED: 'The referenced recurring allowance is inactive or has already been superseded; reload and select the current row',
       HR_ALLOWANCE_TEMP_OVERWRITE_CONFLICT: 'A fixed-term allowance would cut off a longer-running allowance; remove the end date or deactivate the older row separately',
       HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Cannot cancel this change because its linked addendum is already signed or synced',
       HR_LIFECYCLE_CHANGE_ALLOWANCE_INVALID: 'Recurring allowance changes are invalid or could not be validated',
