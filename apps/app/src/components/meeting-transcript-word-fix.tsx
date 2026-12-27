@@ -740,6 +740,7 @@ export function WordLookalikeCard({
     preserveTicked: boolean,
   ) => {
     const seq = (refetchSeqRef.current += 1);
+    setRefetching(true);
     void orpc.meetings.transcript.wordMatches
       .call({ meetingId: targetMeetingId, from: targetToken })
       .then((res) => {
@@ -841,7 +842,10 @@ export function WordLookalikeCard({
 
   useEffect(() => {
     refetchSeqRef.current += 1;
-    if (refreshEpoch === 0 || closed) return;
+    if (refreshEpoch === 0 || closed) {
+      setRefetching(false);
+      return;
+    }
     requestWordMatchesRefetch(meetingId, suggestion.token, cardEpoch, true);
     return () => {
       refetchSeqRef.current += 1;
