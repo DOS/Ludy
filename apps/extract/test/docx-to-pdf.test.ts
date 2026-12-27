@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFPage } from 'pdf-lib';
 import {
   EXTRACT_LIMITS,
   encodeDocxMergeToPdfInput,
@@ -12,7 +12,7 @@ import {
   mergeDocxToPdf,
   neutralizeMergeDoubleBraces,
 } from '../src/docx-to-pdf.ts';
-import { PdfFontContext } from '../src/fonts.ts';
+import { PdfFontContext, tokenizeBreakableText } from '../src/fonts.ts';
 import { parse } from '../src/parse.ts';
 import { createExtractApp } from '../src/server.ts';
 import { buildZip } from './zip-fixture.ts';
@@ -684,5 +684,272 @@ describe('docx_to_pdf detectedVariables and docx_merge_to_pdf (#5436)', () => {
       }),
     );
     expect(res).toMatchObject({ ok: false, code: 'invalid' });
+  });
+});
+
+describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph warnings (#13296)', () => {
+  it('converts mixed Chinese, Traditional Chinese, Japanese, Korean, Vietnamese, and English with zero ? fallback', async () => {
+    const docx = buildDocx({
+      'word/styles.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>',
+        '</w:styles>',
+      ].join(''),
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body>',
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:t>WeCom 企业账号认证申请公函</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>法定代表人：Lê Giang Anh (Giám đốc)，联系电话：+84-28-12345678。</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>标点测试：，。、（）《》“”‘’：；！？</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>繁體：企業帳號認證申請公函 契約簽署</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>日本語：契約書 署名 あいうえお アイウエオ</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>한국어：계약서 서명 대한민국</w:t></w:r></w:p>',
+        '</w:body></w:document>',
+      ].join(''),
+    });
+
+    const converted = await parse('docx_to_pdf', docx);
+    expect(converted.ok).toBe(true);
+    if (!converted.ok || converted.kind !== 'docx_to_pdf') {
+      throw new Error(`unexpected result: ${JSON.stringify(converted)}`);
+    }
+    expect(converted.warnings).toEqual([]);
+
+    const inspected = await parse('pdf_inspect', Buffer.from(converted.pdfBase64, 'base64'));
+    expect(inspected.ok).toBe(true);
+    if (!inspected.ok || inspected.kind !== 'pdf_inspect') {
+      throw new Error(`unexpected inspect result: ${JSON.stringify(inspected)}`);
+    }
+    const text = inspected.pages.map((p) => p.text).join('\n');
+    expect(text).not.toContain('?');
+    expect(text).toContain('WeCom 企业账号认证申请公函');
+    expect(text).toContain('Lê Giang Anh');
+    expect(text).toContain('Giám đốc');
+    expect(text).toContain('企業帳號認證申請公函');
+    expect(text).toContain('契約書');
+    expect(text).toContain('あいうえお');
+    expect(text).toContain('계약서');
+    expect(text).toContain('대한민국');
+  });
+
+  it('wraps long spaceless Chinese paragraphs cleanly without leading closing punctuation', async () => {
+    expect(tokenizeBreakableText('WeCom企业。')).toEqual(['WeCom', '企', '业。']);
+    expect(tokenizeBreakableText('（以下简称“甲方”）')).toEqual(['（以', '下', '简', '称', '“甲', '方”）']);
+
+    const pdfDoc = await PDFDocument.create();
+    const fonts = await PdfFontContext.create(pdfDoc);
+    const longClause =
+      '本公函用于确认企业微信账号主体身份及授权管理员信息，甲方承诺所提交之营业执照、法定代表人身份证明及联络信息均为真实有效，如有变更应及时书面通知平台。';
+    const wrapped = await fonts.wrapLines(longClause, 'regular', 11, 200);
+    expect(wrapped.length).toBeGreaterThan(2);
+    const noStartChars = new Set(['，', '。', '、', '；', '：', '！', '？', '）', '》', '”', '’']);
+    for (const line of wrapped) {
+      const firstChar = Array.from(line)[0] ?? '';
+      expect(noStartChars.has(firstChar)).toBe(false);
+    }
+
+    const drawnByY = new Map<number, string>();
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const drawSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (
+      this: PdfFontContext,
+      page,
+      raw,
+      options,
+    ) {
+      const yKey = Math.round(options.y * 10);
+      drawnByY.set(yKey, (drawnByY.get(yKey) ?? '') + raw);
+      return origDrawText.call(this, page, raw, options);
+    });
+
+    try {
+      const docx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          `<w:body><w:p><w:r><w:t>WeCom ${longClause}${longClause}</w:t></w:r></w:p></w:body>`,
+          '</w:document>',
+        ].join(''),
+      });
+      const res = await convertDocxToPdf(docx);
+      expect(res.warnings).toEqual([]);
+      expect(drawnByY.size).toBeGreaterThan(2);
+      for (const lineText of drawnByY.values()) {
+        const firstChar = Array.from(lineText.trimStart())[0] ?? '';
+        expect(noStartChars.has(firstChar)).toBe(false);
+      }
+    } finally {
+      drawSpy.mockRestore();
+    }
+  });
+
+  it('preserves valid hex w:color, w:u underline, and default hyperlink styling while ignoring invalid color values', async () => {
+    const drawnText: Array<{ text: string; color: { red?: number; green?: number; blue?: number } }> = [];
+    const drawnLines: Array<{
+      start: { x: number; y: number };
+      end: { x: number; y: number };
+      color: { red?: number; green?: number; blue?: number };
+    }> = [];
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const origDrawLine = PDFPage.prototype.drawLine;
+
+    const textSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (
+      this: PdfFontContext,
+      page,
+      raw,
+      options,
+    ) {
+      drawnText.push({ text: raw, color: options.color as { red?: number; green?: number; blue?: number } });
+      return origDrawText.call(this, page, raw, options);
+    });
+    const lineSpy = vi.spyOn(PDFPage.prototype, 'drawLine').mockImplementation(function (this: PDFPage, options) {
+      drawnLines.push({
+        start: options.start,
+        end: options.end,
+        color: options.color as { red?: number; green?: number; blue?: number },
+      });
+      return origDrawLine.call(this, options);
+    });
+
+    try {
+      const docx = buildDocx({
+        'word/styles.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/></w:style>',
+          '</w:styles>',
+        ].join(''),
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
+          '<w:body>',
+          '<w:p>',
+          '<w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>ID12345</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t> AUTO</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="ZZZ"/></w:rPr><w:t> BADHEX</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:t> WHITE</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="FFFF00"/></w:rPr><w:t> YELLOW</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t> UL</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="none"/></w:rPr><w:t> NOUL</w:t></w:r>',
+          '<w:hyperlink r:id="rId1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>https://example.com</w:t></w:r></w:hyperlink>',
+          '<w:hyperlink r:id="rId2"><w:r><w:rPr><w:color w:val="008000"/><w:u w:val="none"/></w:rPr><w:t>CUSTOM</w:t></w:r></w:hyperlink>',
+          '</w:p>',
+          '</w:body></w:document>',
+        ].join(''),
+      });
+
+      const res = await convertDocxToPdf(docx);
+      expect(res.warnings).toEqual([]);
+
+      const redRun = drawnText.find((d) => d.text === 'ID12345');
+      expect(redRun?.color.red).toBeCloseTo(1, 3);
+      expect(redRun?.color.green).toBeCloseTo(0, 3);
+      expect(redRun?.color.blue).toBeCloseTo(0, 3);
+
+      const autoRun = drawnText.find((d) => d.text.includes('AUTO'));
+      expect(autoRun?.color.red).toBeCloseTo(0.09, 2);
+      expect(autoRun?.color.green).toBeCloseTo(0.11, 2);
+      expect(autoRun?.color.blue).toBeCloseTo(0.14, 2);
+
+      const badHexRun = drawnText.find((d) => d.text.includes('BADHEX'));
+      expect(badHexRun?.color.red).toBeCloseTo(0.09, 2);
+
+      // Low-contrast / white-on-white colors must fall back to visible TEXT_COLOR so text cannot be hidden visually.
+      const whiteRun = drawnText.find((d) => d.text.includes('WHITE'));
+      expect(whiteRun?.color.red).toBeCloseTo(0.09, 2);
+      expect(whiteRun?.color.green).toBeCloseTo(0.11, 2);
+      expect(whiteRun?.color.blue).toBeCloseTo(0.14, 2);
+
+      const yellowRun = drawnText.find((d) => d.text.includes('YELLOW'));
+      expect(yellowRun?.color.red).toBeCloseTo(0.09, 2);
+      expect(yellowRun?.color.green).toBeCloseTo(0.11, 2);
+      expect(yellowRun?.color.blue).toBeCloseTo(0.14, 2);
+
+      const linkRun = drawnText.find((d) => d.text === 'https://example.com');
+      expect(linkRun?.color.red).toBeCloseTo(0x05 / 255, 3);
+      expect(linkRun?.color.green).toBeCloseTo(0x63 / 255, 3);
+      expect(linkRun?.color.blue).toBeCloseTo(0xc1 / 255, 3);
+
+      const customLinkRun = drawnText.find((d) => d.text === 'CUSTOM');
+      expect(customLinkRun?.color.red).toBeCloseTo(0, 3);
+      expect(customLinkRun?.color.green).toBeCloseTo(0x80 / 255, 3);
+      expect(customLinkRun?.color.blue).toBeCloseTo(0, 3);
+
+      // Underline lines: one for "UL" (default dark color) and one for "https://example.com" (hyperlink blue).
+      expect(drawnLines).toHaveLength(2);
+      expect(drawnLines.some((l) => Math.abs((l.color.blue ?? 0) - 0xc1 / 255) < 0.01)).toBe(true);
+    } finally {
+      textSpy.mockRestore();
+      lineSpy.mockRestore();
+    }
+  });
+
+  it('keeps Latin/Vietnamese documents on the Be Vietnam Pro fast path and loads only needed CJK subsets', async () => {
+    const embedSpy = vi.spyOn(PDFDocument.prototype, 'embedFont');
+    try {
+      const latinDocx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body><w:p><w:r><w:t>Hợp đồng thương mại Việt Nam - Lê Giang Anh.</w:t></w:r></w:p></w:body>',
+          '</w:document>',
+        ].join(''),
+      });
+      const latinRes = await convertDocxToPdf(latinDocx);
+      expect(latinRes.warnings).toEqual([]);
+      // Only Be Vietnam Pro regular + bold subsets (latin, vietnamese, latin-ext) are embedded.
+      expect(embedSpy).toHaveBeenCalledTimes(6);
+
+      embedSpy.mockClear();
+      const scOnlyDocx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body><w:p><w:r><w:t>WeCom 企业账号认证申请公函</w:t></w:r></w:p></w:body>',
+          '</w:document>',
+        ].join(''),
+      });
+      const scRes = await convertDocxToPdf(scOnlyDocx);
+      expect(scRes.warnings).toEqual([]);
+      // 6 Be Vietnam Pro subsets + 1 lazy regular SC subset (no TC, JP, or KR loaded).
+      expect(embedSpy).toHaveBeenCalledTimes(7);
+    } finally {
+      embedSpy.mockRestore();
+    }
+  });
+
+  it('emits unsupported_glyphs_replaced when a rare code point falls back to ? but not for literal ASCII ?', async () => {
+    const literalQuestionDocx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body><w:p><w:r><w:t>Bạn có đồng ý ký hợp đồng này không?</w:t></w:r></w:p></w:body>',
+        '</w:document>',
+      ].join(''),
+    });
+    const literalRes = await parse('docx_to_pdf', literalQuestionDocx);
+    expect(literalRes).toMatchObject({ ok: true, kind: 'docx_to_pdf', warnings: [] });
+
+    const puaDocx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body><w:p><w:r><w:t>Mã đặc biệt: \uE001 OK</w:t></w:r></w:p></w:body>',
+        '</w:document>',
+      ].join(''),
+    });
+    const puaRes = await parse('docx_to_pdf', puaDocx);
+    expect(puaRes).toMatchObject({
+      ok: true,
+      kind: 'docx_to_pdf',
+      warnings: ['unsupported_glyphs_replaced'],
+    });
+    if (!puaRes.ok || puaRes.kind !== 'docx_to_pdf') throw new Error('expected ok');
+    const inspected = await parse('pdf_inspect', Buffer.from(puaRes.pdfBase64, 'base64'));
+    expect(inspected).toMatchObject({ ok: true, kind: 'pdf_inspect' });
+    if (inspected.ok && inspected.kind === 'pdf_inspect') {
+      expect(inspected.pages[0]?.text).toContain('Mã đặc biệt: ? OK');
+    }
   });
 });
