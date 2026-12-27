@@ -70,6 +70,7 @@ import {
   resolveLiveVerifiedOrgId,
   revokeOrgAccessConfirmation,
   wipeQueryCache,
+  type SessionValidationToken,
 } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
@@ -1045,7 +1046,7 @@ function isOrgAppsAccessDenied(error: unknown): boolean {
 // network. Cached Tier 1 org.apps is ONLY used for zero-CLS Frame 1 shell chrome and NEVER counts as live org-access confirmation: an initial forced server fetch always runs and only
 // on a verified non-cancelled live 200 OK paired with a live me.get (slug, orgId) mapping unlocks Tier 2 sensitive org content hydration from IndexedDB (#13315).
 let appsLoadedFor: string | null = null;
-let appsDeniedFor: string | null = null;
+let appsDeniedFor: { slug: string; token: SessionValidationToken } | null = null;
 async function readOrgApps(slug: string, forceRefresh = false) {
   const startToken = getSessionValidationToken(queryClient);
   try {
@@ -1154,16 +1155,12 @@ async function readOrgApps(slug: string, forceRefresh = false) {
       revokeOrgAccessConfirmation(queryClient, slug);
       cancelPendingHydration();
       if (appsLoadedFor === slug) appsLoadedFor = null;
-      appsDeniedFor = slug;
+      const isForbiddenNotRevoked = !isUnauthenticated(error) && !isOrgAccessRevoked(error);
       // Resolve the known orgId before evicting org-scoped RAM queries, then evict stale cached org.apps
       // and other org-scoped queries so router.invalidate() from setOrgModules(null) never re-applies
       // denied cached modules or loops on 403 NOT_A_MEMBER (#13315).
-      const deniedOrgId =
-        !isUnauthenticated(error) && !isOrgAccessRevoked(error)
-          ? resolveKnownOrgId(queryClient, slug)
-          : null;
+      const deniedOrgId = isForbiddenNotRevoked ? resolveKnownOrgId(queryClient, slug) : null;
       evictOrgScopedQueriesFromMemory(queryClient);
-      setOrgModules(null);
       // 401/SESSION_REVOKED_IN_ORG are already wiped by api.ts QueryCache.onError; for 403/NOT_A_MEMBER,
       // purge ONLY the known cached orgId in IndexedDB without clearing user-level queries (avoiding
       // notMember flicker) and never escalate an unknown/typo slug into a global wipe (#13315).
@@ -1179,6 +1176,10 @@ async function readOrgApps(slug: string, forceRefresh = false) {
           void queryClient.invalidateQueries({ queryKey: meKey, exact: true });
         }
       }
+      // Capture session-scoped denial token AFTER wipeQueryCache (which bumps wipeGeneration synchronously)
+      // and BEFORE setOrgModules(null) (which triggers router.invalidate() -> loadOrgApps()) (#13315).
+      appsDeniedFor = isForbiddenNotRevoked ? { slug, token: getSessionValidationToken(queryClient) } : null;
+      setOrgModules(null);
       return;
     }
     // The first read of an org that fails leaves the deployment's list; one that fails later keeps the last answer.
@@ -1186,10 +1187,14 @@ async function readOrgApps(slug: string, forceRefresh = false) {
   }
 }
 async function loadOrgApps(slug: string): Promise<boolean> {
-  // Keep 403/access-denied state stable so router.invalidate() from setOrgModules(null)
-  // never re-applies stale cached org.apps or loops on 403 (#13315).
-  if (appsDeniedFor === slug) {
-    return false;
+  // Keep 403/access-denied state stable within the same session/wipe epoch so router.invalidate()
+  // from setOrgModules(null) never re-applies stale cached org.apps or loops, while allowing a
+  // subsequent sign-out and re-login to the same org to revalidate cleanly (#13315).
+  if (appsDeniedFor !== null) {
+    if (appsDeniedFor.slug === slug && isSessionValidationTokenCurrent(queryClient, appsDeniedFor.token)) {
+      return false;
+    }
+    appsDeniedFor = null;
   }
   // Only take the 30s SWR fast path when live server access was ALREADY confirmed in this session (#13315).
   if (appsLoadedFor === slug && isOrgAccessConfirmed(queryClient, { orgSlug: slug })) {

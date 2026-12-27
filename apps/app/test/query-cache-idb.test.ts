@@ -1775,6 +1775,10 @@ describe('query-cache-idb security hardening (#13315)', () => {
       deps: { ...deps, createChannel: null },
     });
     expect(isSessionValidationTokenCurrent(qc, tokenBeforeWipe, deps)).toBe(false);
+    // A denial token captured right AFTER the targeted org_revoked wipe stays current within the same session
+    // (blocking 403 reload loops) until a subsequent logout/session switch invalidates it (unblocking re-login).
+    const postWipeDeniedToken = getSessionValidationToken(qc, deps);
+    expect(isSessionValidationTokenCurrent(qc, postWipeDeniedToken, deps)).toBe(true);
     expect(fakeIdb.records.has('vy')).toBe(false);
     expect(fakeIdb.records.has('conv')).toBe(false);
     expect(fakeIdb.records.has('inbox')).toBe(false);
@@ -1803,6 +1807,14 @@ describe('query-cache-idb security hardening (#13315)', () => {
       await hydrateOrgContentQueryCache({ queryClient: qcHealthy, orgSlug: 'healthy', orgId: 'org-healthy', deps }),
     ).toBe(0);
     expect(qcHealthy.getQueryState(['coworker-chat', 'events', 'org-healthy', 'gm', 'th-2'])?.status).toBe('error');
+
+    // A subsequent logout wipe invalidates postWipeDeniedToken so same-tab re-login to 'acme' revalidates cleanly.
+    await wipeQueryCache({
+      reason: 'logout',
+      queryClient: qc,
+      deps: { ...deps, createChannel: null },
+    });
+    expect(isSessionValidationTokenCurrent(qc, postWipeDeniedToken, deps)).toBe(false);
   });
 
   it('replays pending org_revoked wipes using the original account fingerprint when another account boots next', async () => {
