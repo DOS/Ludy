@@ -2354,6 +2354,66 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       job,
     );
     expect(suppressedRes).toEqual({ staged: false, origin: 'skipped' });
+
+    // 6. If proposal_stage reports skippedDecidedSource: true (mid-flight decision on an older burst source),
+    //    re-fetch extract_context once and extract cleanly from the refreshed context (#13316).
+    let retryQueries = 0;
+    let retryExtracts = 0;
+    const retryStagedInputs: Array<Record<string, unknown>> = [];
+    const retryRuntime = {
+      query: async () => {
+        retryQueries += 1;
+        return {
+          ...baseCtx,
+          aiAllowed: true,
+          priorInboundMessages:
+            retryQueries === 1
+              ? [{ id: priorMsgId, subject: 'Old', bodyText: 'Already decided', sentAtIso: '2026-12-26T09:00:00.000Z' }]
+              : [],
+        };
+      },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'crm.rep_mailbox.proposal_stage') {
+          retryStagedInputs.push(input);
+          if (retryStagedInputs.length === 1) {
+            return { proposalId: null, skippedDecidedSource: true };
+          }
+          return { proposalId: '00000000-0000-4000-8000-000000000101' };
+        }
+        return {};
+      },
+    } as unknown as Runtime;
+    const retryRes = await runRepMailboxExtractJob(
+      {
+        runtime: retryRuntime,
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => {
+            retryExtracts += 1;
+            return {
+              kind: 'proposal' as const,
+              actorOrigin: 'ai' as const,
+              proposal: {
+                kind: 'follow_up_task' as const,
+                summary: retryExtracts === 1 ? 'Combined with decided prior' : 'Fresh request from newest email',
+                proposedTaskTitle: 'Follow up newest email',
+                proposedDueDate: null,
+                proposedStageId: null,
+                confidence: 'high' as const,
+              },
+            };
+          },
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: dummyMeter,
+      },
+      job,
+    );
+    expect(retryRes).toEqual({ staged: true, origin: 'ai' });
+    expect(retryQueries).toBe(2);
+    expect(retryExtracts).toBe(2);
+    expect(retryStagedInputs).toHaveLength(2);
+    expect(retryStagedInputs[0]?.sourceMessageIds).toEqual([priorMsgId]);
+    expect(retryStagedInputs[1]?.sourceMessageIds).toBeUndefined();
   });
 
   it('classifies Gmail messages with SENT label from a send-mail-as alias as outbound', async () => {

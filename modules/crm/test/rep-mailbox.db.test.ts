@@ -3145,8 +3145,8 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(outOfOrderSourceStage.proposalId).toBeNull();
 
-    // Same-sender burst proposal on old2 (derived from old1) stages cleanly and is fully redacted
-    // when oldEmail is erased via PDPL without erasing keeperId.
+    // Same-sender burst proposal on old2 (derived from old1) AND independent proposal on new1 both stay pending
+    // (isolated sender streams of a merged contact never supersede or drop each other's open cards).
     const sameSenderProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
       {
@@ -3163,6 +3163,197 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: systemActor, orgId },
     );
     expect(sameSenderProp.proposalId).toBeTruthy();
+
+    const newSenderProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: new1Id,
+        kind: 'follow_up_task',
+        summary: 'Cap nhat email moi cua Anh Khoa',
+        proposedTaskTitle: 'Cap nhat email moi',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(newSenderProp.proposalId).toBeTruthy();
+
+    const bothSenderProps = await adminPool.query<{ id: string; status: string }>(
+      'SELECT id, status FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [orgId, [sameSenderProp.proposalId!, newSenderProp.proposalId!]],
+    );
+    expect(bothSenderProps.rows.find((r) => r.id === sameSenderProp.proposalId)?.status).toBe('pending');
+    expect(bothSenderProps.rows.find((r) => r.id === newSenderProp.proposalId)?.status).toBe('pending');
+
+    // Reverse staging order + interleaved sender isolation on a merged contact:
+    // staging new@ first MUST NOT block old@ (newerPendingRows), and a pending commitment on intermediate new@
+    // MUST NOT suppress old@ burst coalescing or staging (handled_m / blocks_source).
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'pdpl-c1b',
+        messages: [
+          {
+            providerMessageId: 'inter-old-1',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'Old 1: gui phu luc hop dong.',
+            sentAt: isoAgo(55 * MIN),
+          },
+          {
+            providerMessageId: 'inter-new-1',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'New 1: hen thu Nam ky.',
+            sentAt: isoAgo(45 * MIN),
+          },
+          {
+            providerMessageId: 'inter-old-2',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: oldEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'Old 2: cam on em!',
+            sentAt: isoAgo(35 * MIN),
+          },
+          {
+            providerMessageId: 'inter-new-2',
+            threadId: 'th-interleaved-senders',
+            direction: 'inbound',
+            fromEmail: newEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Hoi phu luc',
+            bodyHtml: null,
+            bodyText: 'New 2: gui them lich dao tao.',
+            sentAt: isoAgo(25 * MIN),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const interRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-interleaved-senders'`,
+      [orgId],
+    );
+    const interByProv = new Map(interRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const interOld1Id = interByProv.get('inter-old-1')!;
+    const interNew1Id = interByProv.get('inter-new-1')!;
+    const interOld2Id = interByProv.get('inter-old-2')!;
+    const interNew2Id = interByProv.get('inter-new-2')!;
+
+    // Stage pending commitment on intermediate inter-new-1 AND pending follow_up_task on newer inter-new-2 first.
+    await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interNew1Id,
+        kind: 'commitment',
+        summary: 'Hen thu Nam ky',
+        proposedTaskTitle: 'Theo doi ky thu Nam',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const interNew2Prop = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interNew2Id,
+        kind: 'follow_up_task',
+        summary: 'Gui lich dao tao',
+        proposedTaskTitle: 'Gui lich dao tao',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(interNew2Prop.proposalId).toBeTruthy();
+
+    // old2 still coalesces old1 despite intermediate new1's pending commitment, and stages follow_up_task even
+    // though strictly newer inter-new-2 already holds a pending follow_up_task.
+    const interOld2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: interOld2Id }, { actor: systemActor, orgId });
+    expect(interOld2Ctx?.priorInboundMessages.map((p) => p.id)).toEqual([interOld1Id]);
+
+    const interOld2Prop = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interOld2Id,
+        sourceMessageIds: [interOld1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui phu luc hop dong cho dia chi cu',
+        proposedTaskTitle: 'Gui phu luc hop dong',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(interOld2Prop.proposalId).toBeTruthy();
+
+    // Provider-split outbound reply to inter-new-2 marks earlier inter-old-2 answered in extract_context & proposal_stage.
+    const interSplitReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: conn.id,
+        contactId: keeperId,
+        replyToMessageId: interNew2Id,
+        toEmail: newEmail,
+        subject: 'Re: Hoi phu luc',
+        bodyText: 'Em da gui du phu luc va lich dao tao cho anh.',
+      },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute('crm.rep_mailbox.reply_claim', { messageId: interSplitReply.id }, { actor: systemActor, orgId });
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: interSplitReply.id,
+        deliveryStatus: 'sent',
+        providerMessageId: 'gm-inter-split-reply',
+        threadId: 'th-interleaved-moved',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(
+      await worker.query('crm.rep_mailbox.extract_context', { messageId: interOld2Id }, { actor: systemActor, orgId }),
+    ).toBeNull();
+    const answeredOldStage = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: interOld2Id,
+        kind: 'follow_up_task',
+        summary: 'Late follow-up after split reply to inter-new-2',
+        proposedTaskTitle: 'Should be skipped',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(answeredOldStage.proposalId).toBeNull();
 
     await api.execute(
       'kernel.personal_data.erase',
@@ -3294,7 +3485,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { proposalId: mfPropA1.proposalId! },
       { actor: asUser(rep), orgId },
     );
-    const staleReStage = await worker.execute<{ proposalId: string | null }>(
+    const staleReStage = await worker.execute<{ proposalId: string | null; skippedDecidedSource?: boolean }>(
       'crm.rep_mailbox.proposal_stage',
       {
         messageId: mfA2Id,
@@ -3309,7 +3500,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       },
       { actor: systemActor, orgId },
     );
-    expect(staleReStage.proposalId).toBeNull();
+    expect(staleReStage).toEqual({ proposalId: null, skippedDecidedSource: true });
 
     // Intermediate pending commitment between earliest sourceMessageId and msg also blocks stale burst staging,
     // while staging directly on msg without sourceMessageIds still succeeds.

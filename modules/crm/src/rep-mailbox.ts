@@ -1808,13 +1808,21 @@ export const repMailboxIngestBatch = defineCommand({
            )
            AND NOT EXISTS (
              SELECT 1
-               FROM ludy_crm.rep_mailbox_message newer
-              WHERE newer.org_id = m.org_id
-                AND newer.member_id = m.member_id
-                AND newer.reply_to_provider_message_id = m.provider_message_id
+               FROM ludy_crm.rep_mailbox_message ref_m
+               JOIN ludy_crm.rep_mailbox_message newer
+                 ON newer.org_id = ref_m.org_id
+                AND newer.member_id = ref_m.member_id
+                AND newer.reply_to_provider_message_id = ref_m.provider_message_id
+              WHERE ref_m.org_id = m.org_id
+                AND ref_m.member_id = m.member_id
+                AND ref_m.thread_id = m.thread_id
+                AND ref_m.contact_id = m.contact_id
+                AND ref_m.direction = 'inbound'
+                AND newer.reply_to_provider_message_id IS NOT NULL
                 AND newer.direction = 'outbound'
                 AND newer.delivery_status IN ('sent', 'synced')
                 AND newer.sent_at >= m.sent_at
+                AND newer.sent_at >= ref_m.sent_at
                 AND (newer.contact_id = m.contact_id OR m.from_email = ANY(newer.to_emails))
            )`.execute(ctx.trx);
       const eligibleIdSet = new Set(eligibleExtractRows.map((r) => r.id));
@@ -2414,27 +2422,38 @@ export const repMailboxSetVisibility = defineCommand({
     } else {
       // Re-share proposals on this message ONLY when no earlier inbound message in the same
       // (member_id, thread_id, contact_id) remains private_to_rep (prevents exposing burst-derived private text).
+      // Lock in deterministic p.id ASC order to match to_privatize and proposal_stage (#13316).
       await sql`
+        WITH to_share AS (
+          SELECT p.id
+            FROM ludy_crm.rep_mailbox_proposal p
+            JOIN ludy_crm.rep_mailbox_message cur_m
+              ON cur_m.org_id = p.org_id
+             AND cur_m.id = ${updated.id}::uuid
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.message_id = cur_m.id
+             AND p.visibility <> 'shared_with_crm'
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM ludy_crm.rep_mailbox_message earlier
+                WHERE earlier.org_id = cur_m.org_id
+                  AND earlier.member_id = cur_m.member_id
+                  AND earlier.thread_id = cur_m.thread_id
+                  AND earlier.contact_id = cur_m.contact_id
+                  AND earlier.direction = 'inbound'
+                  AND earlier.visibility = 'private_to_rep'
+                  AND earlier.id <> cur_m.id
+                  AND (earlier.sent_at < cur_m.sent_at OR (earlier.sent_at = cur_m.sent_at AND earlier.id < cur_m.id))
+             )
+           ORDER BY p.id ASC
+           FOR UPDATE OF p
+        )
         UPDATE ludy_crm.rep_mailbox_proposal p
            SET visibility = 'shared_with_crm',
                updated_at = ${ctx.now}
-          FROM ludy_crm.rep_mailbox_message cur_m
+          FROM to_share ts
          WHERE p.org_id = ${ctx.orgId}::uuid
-           AND cur_m.org_id = p.org_id
-           AND cur_m.id = ${updated.id}::uuid
-           AND p.message_id = cur_m.id
-           AND NOT EXISTS (
-             SELECT 1
-               FROM ludy_crm.rep_mailbox_message earlier
-              WHERE earlier.org_id = cur_m.org_id
-                AND earlier.member_id = cur_m.member_id
-                AND earlier.thread_id = cur_m.thread_id
-                AND earlier.contact_id = cur_m.contact_id
-                AND earlier.direction = 'inbound'
-                AND earlier.visibility = 'private_to_rep'
-                AND earlier.id <> cur_m.id
-                AND (earlier.sent_at < cur_m.sent_at OR (earlier.sent_at = cur_m.sent_at AND earlier.id < cur_m.id))
-           )`.execute(ctx.trx);
+           AND p.id = ts.id`.execute(ctx.trx);
     }
 
     ctx.audit({ messageId: updated.id, visibility: input.visibility });
@@ -2579,16 +2598,21 @@ export const repMailboxProposalStage = defineCommand({
     }
 
     // Serialize concurrent proposal staging and reply auto-dismissal on the same (org_id, member_id, thread_id, kind)
-    // so at most one pending proposal of a given kind exists per thread even under burst/reply races (#13216).
+    // so at most one pending proposal of a given kind exists per sender stream even under burst/reply races (#13216, #13316).
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_mailbox_proposal:${ctx.orgId}:${msg.member_id}:${msg.thread_id}:${input.kind}`}, 0))`.execute(ctx.trx);
 
+    // Thread-level superseding applies per (member_id, thread_id, contact_id, lower(from_email)) to follow_up_task
+    // and deal_stage_change so isolated sender streams of a merged contact never drop each other's open cards (#13316).
+    const supersedesOlderInThread = input.kind === 'follow_up_task' || input.kind === 'deal_stage_change';
+
     // Re-check mid-flight proposal decisions and pending commitments across burst source messages (#13316).
-    // Locks earlier thread proposals in deterministic dp.id ASC order (a superset of the superseding lock set below
-    // to prevent lock-upgrade or out-of-order deadlocks) so an in-flight approve/dismiss commits first and is seen.
+    // Bounds the locked row set to the burst window [min_src, cur_m) plus any pending same-kind proposals eligible
+    // for superseding below, locked in deterministic dp.id ASC order so in-flight approve/dismiss commits first
+    // without scanning full thread history or introducing lock-order deadlocks.
     if (extraSourceIds.length > 0) {
       const { rows: sourceDecisionRows } = await sql<{ id: string; blocks_source: boolean }>`
         WITH cur_m AS (
-          SELECT org_id, id, member_id, thread_id, contact_id, sent_at
+          SELECT org_id, id, member_id, thread_id, contact_id, from_email, sent_at
             FROM ludy_crm.rep_mailbox_message
            WHERE org_id = ${ctx.orgId}::uuid
              AND id = ${msg.id}::uuid
@@ -2624,19 +2648,31 @@ export const repMailboxProposalStage = defineCommand({
            AND handled_m.member_id = cur_m.member_id
            AND handled_m.thread_id = cur_m.thread_id
            AND handled_m.contact_id = cur_m.contact_id
+           AND pg_catalog.lower(handled_m.from_email) = pg_catalog.lower(cur_m.from_email)
            AND handled_m.sent_at <= cur_m.sent_at
            AND handled_m.id <> cur_m.id
            AND (handled_m.sent_at < cur_m.sent_at OR handled_m.id < cur_m.id)
+           AND (
+             (
+               handled_m.direction = 'inbound'
+               AND (
+                 handled_m.sent_at > min_src.sent_at
+                 OR (handled_m.sent_at = min_src.sent_at AND handled_m.id >= min_src.id)
+               )
+             )
+             OR (${supersedesOlderInThread} AND dp.kind = ${input.kind} AND dp.status = 'pending')
+           )
          ORDER BY dp.id ASC
          FOR UPDATE OF dp`.execute(ctx.trx);
       if (sourceDecisionRows.some((r) => r.blocks_source)) {
         ctx.audit({ messageId: msg.id, proposalId: null, kind: input.kind, skippedDecidedSource: true });
-        return { proposalId: null };
+        return { proposalId: null, skippedDecidedSource: true };
       }
     }
 
-    // If a confirmed outbound reply to this customer already answered this inbound message (same thread or explicit
-    // reply_to_provider_message_id), never stage a stale follow_up_task card even if the reply landed mid-LLM call.
+    // If a confirmed outbound reply to this customer already answered this inbound message (same thread or a
+    // provider-split reply referencing any inbound message in the same thread for this contact), never stage a
+    // stale follow_up_task card even if the reply landed mid-LLM call (#13216, #13316).
     if (input.kind === 'follow_up_task' && msg.direction === 'inbound') {
       const { rows: answeredRows } = await sql<{ answered: boolean }>`
         SELECT (
@@ -2656,16 +2692,24 @@ export const repMailboxProposalStage = defineCommand({
           )
           OR EXISTS (
             SELECT 1
-              FROM ludy_crm.rep_mailbox_message out_m
-              JOIN ludy_crm.rep_mailbox_message cur_m
-                ON cur_m.org_id = out_m.org_id
+              FROM ludy_crm.rep_mailbox_message cur_m
+              JOIN ludy_crm.rep_mailbox_message ref_m
+                ON ref_m.org_id = cur_m.org_id
+               AND ref_m.member_id = cur_m.member_id
+               AND ref_m.thread_id = cur_m.thread_id
+               AND ref_m.contact_id = cur_m.contact_id
+               AND ref_m.direction = 'inbound'
+              JOIN ludy_crm.rep_mailbox_message out_m
+                ON out_m.org_id = ref_m.org_id
+               AND out_m.member_id = ref_m.member_id
+               AND out_m.reply_to_provider_message_id = ref_m.provider_message_id
+             WHERE cur_m.org_id = ${ctx.orgId}::uuid
                AND cur_m.id = ${msg.id}::uuid
-             WHERE out_m.org_id = ${ctx.orgId}::uuid
-               AND out_m.member_id = ${msg.member_id}::uuid
-               AND out_m.reply_to_provider_message_id = cur_m.provider_message_id
+               AND out_m.reply_to_provider_message_id IS NOT NULL
                AND out_m.direction = 'outbound'
                AND out_m.delivery_status IN ('sent', 'synced')
                AND out_m.sent_at >= cur_m.sent_at
+               AND out_m.sent_at >= ref_m.sent_at
                AND (out_m.contact_id = cur_m.contact_id OR cur_m.from_email = ANY(out_m.to_emails))
           )
         ) AS answered`.execute(ctx.trx);
@@ -2675,13 +2719,10 @@ export const repMailboxProposalStage = defineCommand({
       }
     }
 
-    // Thread-level superseding applies per (member_id, thread_id, contact_id) to follow_up_task and deal_stage_change
-    // (keep distinct commitments and other contacts' threads intact).
-    const supersedesOlderInThread = input.kind === 'follow_up_task' || input.kind === 'deal_stage_change';
-
     if (supersedesOlderInThread) {
-      // If a strictly newer message for the same contact in the same thread already holds a pending proposal of
-      // the same kind, skip staging this older message so an out-of-order worker cannot create a duplicate card.
+      // If a strictly newer message for the same contact and sender address in the same thread already holds a
+      // pending proposal of the same kind, skip staging this older message so an out-of-order worker cannot create
+      // a duplicate card without dropping another sender address's independent card (#13216, #13316).
       const { rows: newerPendingRows } = await sql<{ id: string }>`
         SELECT p.id
           FROM ludy_crm.rep_mailbox_proposal p
@@ -2698,6 +2739,7 @@ export const repMailboxProposalStage = defineCommand({
            AND m.member_id = ${msg.member_id}::uuid
            AND m.thread_id = cur_m.thread_id
            AND m.contact_id = cur_m.contact_id
+           AND pg_catalog.lower(m.from_email) = pg_catalog.lower(cur_m.from_email)
            AND m.sent_at >= cur_m.sent_at
            AND m.id <> cur_m.id
            AND (m.sent_at > cur_m.sent_at OR m.id > cur_m.id)
@@ -2720,7 +2762,7 @@ export const repMailboxProposalStage = defineCommand({
     }
 
     // Supersede any older pending follow_up_task / deal_stage_change proposals on earlier messages for the same
-    // contact in the thread (#13216).
+    // (member_id, thread_id, contact_id, lower(from_email)) (#13216, #13316).
     if (supersedesOlderInThread) {
       await sql`
         WITH superseded AS (
@@ -2739,6 +2781,7 @@ export const repMailboxProposalStage = defineCommand({
              AND m.member_id = ${msg.member_id}::uuid
              AND m.thread_id = cur_m.thread_id
              AND m.contact_id = cur_m.contact_id
+             AND pg_catalog.lower(m.from_email) = pg_catalog.lower(cur_m.from_email)
              AND m.sent_at <= cur_m.sent_at
              AND m.id <> cur_m.id
              AND (m.sent_at < cur_m.sent_at OR m.id < cur_m.id)
@@ -3251,13 +3294,21 @@ export const repMailboxExtractContext = defineQuery({
          )
          AND NOT EXISTS (
            SELECT 1
-             FROM ludy_crm.rep_mailbox_message newer
-            WHERE newer.org_id = m.org_id
-              AND newer.member_id = m.member_id
-              AND newer.reply_to_provider_message_id = m.provider_message_id
+             FROM ludy_crm.rep_mailbox_message ref_m
+             JOIN ludy_crm.rep_mailbox_message newer
+               ON newer.org_id = ref_m.org_id
+              AND newer.member_id = ref_m.member_id
+              AND newer.reply_to_provider_message_id = ref_m.provider_message_id
+            WHERE ref_m.org_id = m.org_id
+              AND ref_m.member_id = m.member_id
+              AND ref_m.thread_id = m.thread_id
+              AND ref_m.contact_id = m.contact_id
+              AND ref_m.direction = 'inbound'
+              AND newer.reply_to_provider_message_id IS NOT NULL
               AND newer.direction = 'outbound'
               AND newer.delivery_status IN ('sent', 'synced')
               AND newer.sent_at >= m.sent_at
+              AND newer.sent_at >= ref_m.sent_at
               AND (newer.contact_id = m.contact_id OR m.from_email = ANY(newer.to_emails))
          )`.execute(ctx.trx);
 
@@ -3357,6 +3408,7 @@ export const repMailboxExtractContext = defineQuery({
                 AND handled_m.thread_id = prev.thread_id
                 AND handled_m.contact_id = prev.contact_id
                 AND handled_m.direction = 'inbound'
+                AND pg_catalog.lower(handled_m.from_email) = pg_catalog.lower(prev.from_email)
                 AND (dp.decided_at IS NOT NULL OR (dp.kind = 'commitment' AND dp.status = 'pending'))
                 AND (handled_m.sent_at > prev.sent_at OR (handled_m.sent_at = prev.sent_at AND handled_m.id >= prev.id))
                 AND (handled_m.sent_at < cur.sent_at OR (handled_m.sent_at = cur.sent_at AND handled_m.id < cur.id))

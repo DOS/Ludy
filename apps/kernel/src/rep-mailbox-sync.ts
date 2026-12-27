@@ -570,80 +570,88 @@ export async function runRepMailboxExtractJob(
   },
   job: RepMailboxExtractJob,
 ): Promise<{ staged: boolean; origin: 'ai' | 'skipped' }> {
-  const ctxData = await deps.runtime.query<ExtractContextResult | null>(
-    'crm.rep_mailbox.extract_context',
-    { messageId: job.messageId },
-    { actor: SYSTEM, orgId: job.orgId },
-  );
-  if (!ctxData) return { staged: false, origin: 'skipped' };
-
-  // When AI is disabled (kill-switch or unconfigured), skip staging noisy generic fallback follow-up cards;
-  // synced emails and manual CRM replies continue working cleanly in the timeline (#13216).
-  if (ctxData.aiAllowed === false || !deps.dyBundleWriter?.extractMailboxNextStep || !deps.meter) {
-    return { staged: false, origin: 'skipped' };
-  }
-
-  const facts: RepMailboxExtractFacts = {
-    contactName: ctxData.contactName,
-    dealTitle: ctxData.dealTitle,
-    currentStageName: ctxData.currentStageName,
-    candidateStages: ctxData.candidateStages,
-    direction: ctxData.direction,
-    subject: ctxData.subject,
-    bodyText: ctxData.bodyText,
-    sentAtIso: ctxData.sentAtIso,
-    ...(ctxData.priorInboundMessages && ctxData.priorInboundMessages.length > 0
-      ? { priorInboundMessages: ctxData.priorInboundMessages }
-      : {}),
-  };
-
-  let proposal: RepMailboxExtractedProposal | null = null;
-  try {
-    const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
-      deps.dyBundleWriter!.extractMailboxNextStep!(facts),
+  // Retry at most once if a burst source message was decided mid-flight so the newest email's own request
+  // is re-extracted cleanly against the refreshed context without resurrecting the decided card (#13316).
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ctxData = await deps.runtime.query<ExtractContextResult | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: job.messageId },
+      { actor: SYSTEM, orgId: job.orgId },
     );
-    if (aiRes.kind !== 'proposal') {
-      if (aiRes.reason === 'TRANSIENT_ERROR') {
-        throw new Error('Transient AI failure during rep mailbox extraction');
+    if (!ctxData) return { staged: false, origin: 'skipped' };
+
+    // When AI is disabled (kill-switch or unconfigured), skip staging noisy generic fallback follow-up cards;
+    // synced emails and manual CRM replies continue working cleanly in the timeline (#13216).
+    if (ctxData.aiAllowed === false || !deps.dyBundleWriter?.extractMailboxNextStep || !deps.meter) {
+      return { staged: false, origin: 'skipped' };
+    }
+
+    const facts: RepMailboxExtractFacts = {
+      contactName: ctxData.contactName,
+      dealTitle: ctxData.dealTitle,
+      currentStageName: ctxData.currentStageName,
+      candidateStages: ctxData.candidateStages,
+      direction: ctxData.direction,
+      subject: ctxData.subject,
+      bodyText: ctxData.bodyText,
+      sentAtIso: ctxData.sentAtIso,
+      ...(ctxData.priorInboundMessages && ctxData.priorInboundMessages.length > 0
+        ? { priorInboundMessages: ctxData.priorInboundMessages }
+        : {}),
+    };
+
+    let proposal: RepMailboxExtractedProposal | null = null;
+    try {
+      const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
+        deps.dyBundleWriter!.extractMailboxNextStep!(facts),
+      );
+      if (aiRes.kind !== 'proposal') {
+        if (aiRes.reason === 'TRANSIENT_ERROR') {
+          throw new Error('Transient AI failure during rep mailbox extraction');
+        }
+        // EMPTY, FAILED (budget exhaustion), UNSAFE, TOO_LONG, or INVALID_STAGE:
+        // do not stage generic fallback follow-up cards (#13216).
+        return { staged: false, origin: 'skipped' };
       }
-      // EMPTY, FAILED (budget exhaustion), UNSAFE, TOO_LONG, or INVALID_STAGE:
-      // do not stage generic fallback follow-up cards (#13216).
-      return { staged: false, origin: 'skipped' };
+      proposal = aiRes.proposal;
+    } catch (err) {
+      if (err instanceof AiBudgetExhaustedError) {
+        // Budget exhaustion: skip cleanly without retrying or staging noisy fallback cards (#13216).
+        return { staged: false, origin: 'skipped' };
+      }
+      // Rethrow transient upstream/network errors so pg-boss retries up to retryLimit (#13216).
+      throw err;
     }
-    proposal = aiRes.proposal;
-  } catch (err) {
-    if (err instanceof AiBudgetExhaustedError) {
-      // Budget exhaustion: skip cleanly without retrying or staging noisy fallback cards (#13216).
-      return { staged: false, origin: 'skipped' };
+
+    const sourceMessageIds = (ctxData.priorInboundMessages ?? [])
+      .map((m) => m.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+    const stagedRes = await deps.runtime.execute<{ proposalId?: string | null; skippedDecidedSource?: boolean }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: ctxData.messageId,
+        ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {}),
+        kind: proposal.kind,
+        summary: proposal.summary,
+        proposedTaskTitle: proposal.proposedTaskTitle,
+        proposedDueDate: proposal.proposedDueDate,
+        proposedStageId: proposal.proposedStageId,
+        confidence: proposal.confidence,
+        actorOrigin: 'ai',
+      },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+
+    if (stagedRes?.proposalId) {
+      return { staged: true, origin: 'ai' };
     }
-    // Rethrow transient upstream/network errors so pg-boss retries up to retryLimit (#13216).
-    throw err;
-  }
-
-  const sourceMessageIds = (ctxData.priorInboundMessages ?? [])
-    .map((m) => m.id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
-
-  const stagedRes = await deps.runtime.execute<{ proposalId?: string | null }>(
-    'crm.rep_mailbox.proposal_stage',
-    {
-      messageId: ctxData.messageId,
-      ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {}),
-      kind: proposal.kind,
-      summary: proposal.summary,
-      proposedTaskTitle: proposal.proposedTaskTitle,
-      proposedDueDate: proposal.proposedDueDate,
-      proposedStageId: proposal.proposedStageId,
-      confidence: proposal.confidence,
-      actorOrigin: 'ai',
-    },
-    { actor: SYSTEM, orgId: job.orgId },
-  );
-
-  if (!stagedRes?.proposalId) {
+    if (stagedRes?.skippedDecidedSource === true && attempt === 0) {
+      continue;
+    }
     return { staged: false, origin: 'skipped' };
   }
-  return { staged: true, origin: 'ai' };
+  return { staged: false, origin: 'skipped' };
 }
 
 /** Periodic sweep: fails stale sending rows, cleans up orphaned connections, and keyset-sweeps due mailboxes across ticks. */
