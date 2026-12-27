@@ -703,21 +703,40 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
       }),
     ).rejects.toMatchObject({ code: 'FILE_SOURCE_CONFLICT', status: 409 });
 
-    // 4. Unattached hr_evidence ACL: only uploading owner/admin may preview; other admin, members, viewer, and foreign org get 404.
-    await expect(o.query(o.admin, 'kernel.file.get', { id: hrStored.fileId })).resolves.toMatchObject({
-      id: hrStored.fileId,
-      source: 'hr_evidence',
-    });
-    for (const deniedUser of [o.owner, o.staffA, o.staffB, viewer]) {
-      await expect(o.query(deniedUser, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+    // 4. Unattached hr_evidence ACL: whole-org owner/admin may preview and re-upload/attach deduplicated files;
+    //    members, viewer, and foreign org get 404.
+    const unattachedBytes = new TextEncoder().encode(`%PDF-1.4 hr-unattached-${randomUUID()}`);
+    const unattachedStored = await ingest(o.orgId, o.admin, unattachedBytes, 'hr_evidence');
+    const ownerReupload = await ingest(o.orgId, o.owner, unattachedBytes, 'hr_evidence');
+    expect(ownerReupload).toEqual({ fileId: unattachedStored.fileId, duplicate: true });
+    for (const allowedHr of [o.admin, o.owner]) {
+      await expect(o.query(allowedHr, 'kernel.file.get', { id: unattachedStored.fileId })).resolves.toMatchObject({
+        id: unattachedStored.fileId,
+        source: 'hr_evidence',
+      });
+    }
+    for (const deniedUser of [o.staffA, o.staffB, viewer]) {
+      await expect(o.query(deniedUser, 'kernel.file.get', { id: unattachedStored.fileId })).rejects.toMatchObject({
         code: 'NOT_FOUND',
         status: 404,
       });
     }
-    await expect(otherOrg.query(otherOrg.owner, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+    await expect(otherOrg.query(otherOrg.owner, 'kernel.file.get', { id: unattachedStored.fileId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
       status: 404,
     });
+    // Owner can attach the deduplicated file that admin originally uploaded and cancelled.
+    await expect(
+      o.exec<HrCertificateWriteResult>(o.owner, 'hr.certificates.create', {
+        employeeId: empAId,
+        category: 'data_privacy',
+        recordKind: 'training',
+        isMandatory: false,
+        fileId: ownerReupload.fileId,
+        title: 'Owner Attached Deduplicated Evidence',
+        issuedOn: today,
+      }),
+    ).resolves.toMatchObject({ certificateId: expect.any(String) });
 
     // 5. Attach to Alice's certificate: owner, admin, and linked staffA can read; staffB, viewer, foreign org, and narrowed le_scope get 404.
     await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.create', {

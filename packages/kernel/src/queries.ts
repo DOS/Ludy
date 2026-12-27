@@ -1141,7 +1141,7 @@ export function isHrEvidenceFileSource(source: string): boolean {
 
 async function canReadHrEvidenceFile(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  file: Pick<AccessibleOrgFile, 'id' | 'created_by' | 'upload_entity_id'>,
+  file: Pick<AccessibleOrgFile, 'id'>,
 ): Promise<boolean> {
   const { rows: ctxRows } = await sql<{
     actor_type: string | null;
@@ -1177,10 +1177,10 @@ async function canReadHrEvidenceFile(
   `.execute(ctx.trx);
   if (attached.rows.length > 0) return true;
 
-  // Unattached upload preview: only the uploading owner/admin with whole-org scope ('*') may preview their own
-  // file before saving. Requiring '*' guarantees zero rows from employee_certificate truly means unattached (never
-  // attached to another legal entity hidden by le_scope RLS).
-  if ((member.role === 'owner' || member.role === 'admin') && file.created_by === userId && leScope.includes('*')) {
+  // Unattached upload/detached evidence: any owner/admin with whole-org scope ('*') may preview and attach
+  // so deduplicated re-uploads by another HR manager never brick the file (#13235). Requiring '*' guarantees
+  // zero rows from employee_certificate truly means unattached (never hidden by le_scope RLS).
+  if ((member.role === 'owner' || member.role === 'admin') && leScope.includes('*')) {
     return true;
   }
   return false;
