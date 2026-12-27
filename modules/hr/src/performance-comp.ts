@@ -1003,8 +1003,10 @@ async function runSimulationInternal(
           targetMonth: bonusPeriodMonth,
           currency,
           localizationPack: locale.localizationPack,
-          proposedMonthlyGrossDelta: ZERO,
-          proposedMonthlyEmployerCostDelta: ZERO,
+          // Include the ongoing raise/allowance delta when the bonus month is after the change takes effect.
+          proposedMonthlyGrossDelta: bonusPeriodMonth > payrollEffectiveMonth ? grossDeltaDec : ZERO,
+          proposedMonthlyEmployerCostDelta:
+            bonusPeriodMonth > payrollEffectiveMonth ? employerCostDeltaDec : ZERO,
           oneTimeBonusAmount: oneTimeBonusDec,
         })
       : Promise.resolve(null),

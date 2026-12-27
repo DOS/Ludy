@@ -1223,7 +1223,7 @@ export async function hrTodayItemsForManager(
       title: hrTitle('perfCompPendingProposal', { count: perfCompWatches.pendingProposalCount }),
       count: perfCompWatches.pendingProposalCount,
       severity: 'warn',
-      href: '/hr/employees?tab=approvals&section=performance_comp',
+      href: '/hr/employees?tab=approvals&section=job_pay_changes',
     });
   }
   if (perfCompWatches.unsignedAddendumCount > 0) {
@@ -1234,7 +1234,7 @@ export async function hrTodayItemsForManager(
       title: hrTitle('perfCompUnsignedAddendum', { count: perfCompWatches.unsignedAddendumCount }),
       count: perfCompWatches.unsignedAddendumCount,
       severity: 'warn',
-      href: '/hr/employees?tab=approvals&section=performance_comp&filter=unsigned_addendum',
+      href: '/hr/employees?tab=directory&filter=scheduled_changes',
     });
   }
 

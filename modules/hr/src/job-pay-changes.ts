@@ -602,6 +602,7 @@ export async function validateAllowanceChangesForOrg(
   const defaultDeactivateTo = dayBeforeIso(payrollBoundary);
 
   const seenUpsertCodes = new Set<string>();
+  const seenUpsertAllowanceIds = new Set<string>();
   const deactivatingIds = new Set<string>();
   const deactivatingIdCutoff = new Map<string, string>();
   const deactivatingCodeCutoff = new Map<string, string>();
@@ -667,6 +668,16 @@ export async function validateAllowanceChangesForOrg(
         );
       }
       seenUpsertCodes.add(item.code);
+    }
+    if (item.allowanceId) {
+      if (seenUpsertAllowanceIds.has(item.allowanceId)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_DUPLICATE_ACTIVE',
+          422,
+          'Không thể cập nhật trùng cùng một khoản phụ cấp định kỳ trong một đề xuất',
+        );
+      }
+      seenUpsertAllowanceIds.add(item.allowanceId);
     }
 
     assertCurrencyPrecision(item.amount, currency, `Phụ cấp ${item.code}`);

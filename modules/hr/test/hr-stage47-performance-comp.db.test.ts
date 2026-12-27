@@ -506,7 +506,7 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(sim.hasAllowanceChange).toBe(true);
     expect(money(sim.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('48600000');
 
-    // Allowance-only change with namedInContract=true crossing the 2026 social insurance ceiling (46.8M) must be flagged.
+    // Allowance-only change with namedInContract=true crossing the 2026-07+ social insurance ceiling (20 * 2,530,000 = 50,600,000) must be flagged.
     const briefSrc = await o.query<HrPerformanceCompBriefSourceData>(o.owner, 'hr.performance_comp.brief_read', {
       reviewParticipantId: participantId,
       effectiveOn: '2026-08-01',
@@ -515,7 +515,7 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
           op: 'upsert',
           code: 'responsibility',
           label: 'Lead stipend',
-          amount: '2000000',
+          amount: '5000000',
           taxExemptAmount: '0',
           namedInContract: true,
           calcBasis: 'flat_monthly',
