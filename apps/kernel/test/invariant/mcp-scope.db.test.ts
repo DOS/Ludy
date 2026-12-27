@@ -272,6 +272,10 @@ const REACHABLE = [
   // Time-boxed flash sales, limited-quantity drops, and restock waitlist alerts (#12849, Wave I5, graduated from Step 0 #12884): zero-PII restock waitlist MCP read (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/flash-sales-restock-waitlist.db.test.ts.
   'crm.mcp.restock_waitlist:ludy.read',
   'crm.wake.restock_waitlist:ludy.read',
+  // Company-grant workspace reads for Vy (#13268, graduated from Step 0 #13270): self-contained Today summary (`kernel.mcp.today`), Approval Inbox proposals list (`kernel.mcp.proposals`), and org/standalone tasks list (`kernel.mcp.tasks`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`. Pinned in test/invariant/mcp-vy-workspace-reads.db.test.ts.
+  'kernel.mcp.today:ludy.read',
+  'kernel.mcp.proposals:ludy.read',
+  'kernel.mcp.tasks:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -373,13 +377,8 @@ const CRM_READS: readonly string[] = [
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), and `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1.
-// #13268 (Step 0): read-only company-grant workspace reads for Vy (`ludy_today`, `ludy_proposals_list`, `ludy_tasks_list`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`; Step 1 graduates all three into REACHABLE and pins projections and isolations in test/invariant/mcp-vy-workspace-reads.db.test.ts.
-const KERNEL_READS_PENDING: readonly string[] = [
-  'kernel.mcp.today:ludy.read',
-  'kernel.mcp.proposals:ludy.read',
-  'kernel.mcp.tasks:ludy.read',
-];
+// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857), and `kernel.mcp.today:ludy.read` / `kernel.mcp.proposals:ludy.read` / `kernel.mcp.tasks:ludy.read` (#13268, Step 0 #13270) graduated into REACHABLE in Step 1.
+const KERNEL_READS_PENDING: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];

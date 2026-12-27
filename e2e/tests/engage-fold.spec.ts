@@ -33,16 +33,75 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       await expect(facets.getByRole('link', { name, exact: true }), `no buried ${name}`).toHaveCount(0);
     }
 
-    // Responsive hygiene on desktop 1440px and mobile 375px (#13245): zero horizontal overflow and >= 44px mobile touch targets.
+    // Responsive hygiene on desktop 1440px and mobile 375px (#13245) + compact non-overlapping Vy dock (#13287).
     const originalViewport = page.viewportSize();
+    await page.route('**/api/rpc/ai/meter', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          json: {
+            aiOn: true,
+            state: 'ok',
+            percent: 12,
+            scope: 'org',
+            resetAt: '2027-01-01T00:00:00.000Z',
+          },
+        }),
+      });
+    });
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
+      await page.reload();
       await expect(topNav).toBeVisible();
-      const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-      expect(desktopOverflow).toBe(false);
+      const compactTrigger = page.getByTestId('vy-floating-dock-expand');
+      await expect(compactTrigger).toBeVisible();
+      await expect(compactTrigger).toHaveAttribute('data-compact', 'true');
+      await expect(page.getByTestId('vy-floating-dock')).toHaveCount(0);
+
+      const desktopMetrics = await page.evaluate(() => {
+        const horizontalOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+        const triggerRect = document.querySelector('[data-testid="vy-floating-dock-expand"]')?.getBoundingClientRect();
+        const readingRect = document.querySelector('[data-testid="inbox-reading"]')?.getBoundingClientRect();
+        const facetsRect = document.querySelector('[data-testid="inbox-facets"]')?.getBoundingClientRect();
+        const listRect = document.querySelector('[data-testid="inbox-list"]')?.getBoundingClientRect();
+        const overlaps = (a: DOMRect | undefined, b: DOMRect | undefined) => {
+          if (!a || !b) return true;
+          return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        };
+        return {
+          horizontalOverflow,
+          triggerHeight: triggerRect?.height ?? 0,
+          triggerWidth: triggerRect?.width ?? 0,
+          overlapsReading: overlaps(triggerRect, readingRect),
+          overlapsFacets: overlaps(triggerRect, facetsRect),
+          overlapsList: overlaps(triggerRect, listRect),
+        };
+      });
+      expect(desktopMetrics.horizontalOverflow).toBe(false);
+      expect(desktopMetrics.triggerHeight).toBeGreaterThanOrEqual(44);
+      expect(desktopMetrics.triggerWidth).toBeGreaterThanOrEqual(44);
+      expect(desktopMetrics.overlapsReading).toBe(false);
+      expect(desktopMetrics.overlapsFacets).toBe(false);
+      expect(desktopMetrics.overlapsList).toBe(false);
+
+      // Clicking compact trigger opens the standard Vy floating dock composer with CRM suggestions; Escape collapses it cleanly.
+      await compactTrigger.click();
+      await expect(page.getByTestId('vy-floating-dock')).toBeVisible();
+      await expect(page.getByTestId('vy-floating-dock-suggestions')).toBeVisible();
+      await expect(page.getByTestId('vy-floating-dock-chip-crmPipeline')).toBeVisible();
+      await expect(page.getByTestId('vy-floating-dock-chip-crmFollowUps')).toBeVisible();
+      await expect(page.getByTestId('vy-floating-dock-chip-crmQuotes')).toBeVisible();
+      await expect(page.getByTestId('vy-floating-dock-input')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('vy-floating-dock')).toHaveCount(0);
+      await expect(compactTrigger).toBeVisible();
+      await expect(compactTrigger).toBeFocused();
 
       await page.setViewportSize({ width: 375, height: 812 });
       await expect(topNav).toBeVisible();
+      await expect(compactTrigger).toBeHidden();
+      await expect(page.getByTestId('phone-vy-btn')).toBeVisible();
       const mobileMetrics = await page.evaluate(() => {
         const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
         const links = [...document.querySelectorAll('[data-testid="crm-inbox-top-nav"] a')];
@@ -53,6 +112,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       expect(mobileMetrics.count).toBe(4);
       expect(mobileMetrics.minHeight).toBeGreaterThanOrEqual(44);
     } finally {
+      await page.unroute('**/api/rpc/ai/meter');
       if (originalViewport) await page.setViewportSize(originalViewport);
     }
 

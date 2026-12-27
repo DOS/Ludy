@@ -163,6 +163,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (key === 'chart.get') return Promise.resolve({ agents: [] });
                 if (key === 'chart.templates') return Promise.resolve([]);
                 if (key === 'tasks.list') return Promise.resolve(state.tasksList);
+                if (key === 'today.list') return Promise.resolve({ items: [] });
                 if (key === 'hr.today.actionFeed') {
                   if (state.hrActionFeed === null) return Promise.reject(new Error('FORBIDDEN'));
                   return Promise.resolve(state.hrActionFeed);

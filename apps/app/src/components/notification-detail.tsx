@@ -226,6 +226,19 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
       }
       case 'kernel.channel_expired':
         return t('text.channel_expired');
+      case 'ads.autopilot_paused': {
+        const reason = n.detail.reasonCode;
+        if (reason === 'budget_cap_reached') return t('text.ads_autopilot_paused_cap');
+        if (reason === 'zero_result_bleeder') return t('text.ads_autopilot_paused_zero_result');
+        if (reason === 'cpa_stop_loss' || reason === 'roas_stop_loss') return t('text.ads_autopilot_paused_cpa');
+        return t('text.ads_autopilot_paused_other');
+      }
+      case 'ads.autopilot_escalated': {
+        const reason = n.detail.reasonCode;
+        if (reason === 'cap_constrained_winner') return t('text.ads_autopilot_escalated_cap');
+        if (reason === 'creative_fatigue') return t('text.ads_autopilot_escalated_fatigue');
+        return t('text.ads_autopilot_escalated_other');
+      }
       case 'kernel.telegram_chat_displaced':
         return t('text.telegram_chat_displaced');
       case 'kernel.ai_budget':
@@ -353,6 +366,10 @@ export function useNotificationTitle() {
         return titles('kernel_conversation_note_mention');
       case 'kernel.channel_expired':
         return titles('kernel_channel_expired');
+      case 'ads.autopilot_paused':
+        return titles('ads_autopilot_paused');
+      case 'ads.autopilot_escalated':
+        return titles('ads_autopilot_escalated');
       case 'kernel.telegram_chat_displaced':
         return titles('kernel_telegram_chat_displaced');
       case 'kernel.coworker_provision_stuck': {

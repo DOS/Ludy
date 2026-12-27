@@ -19,6 +19,7 @@ import { clearAppRailPins } from './app-rail-pins.ts';
 import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
 import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
 import { clearRecentItems } from './palette-recents.ts';
+import { wipeQueryCache } from './query-cache-idb.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
@@ -107,6 +108,9 @@ export async function signOut(
   clearAllMeetingHubSavedViews();
   clearAllMeetingPlaybooks();
   clearShellChromeCache();
+  if (!isolated) {
+    void wipeQueryCache({ reason: 'logout', queryClient });
+  }
   clearAllCreatedDocxWarnings();
   clearAllSignerContactBooks();
   await forgetPushDevice((endpoint) => client.notifications.push.unsubscribe({ endpoint }));
@@ -134,6 +138,10 @@ export async function signOut(
     throw error;
   }
   const storageCleared = ensureLocalAuthStorageCleared(options.storage, () => isolated);
+  // Final wipe after signOutWithRevoke's fresh me.get fetch so nothing re-persists before unload (#13280).
+  if (!isolated) {
+    await wipeQueryCache({ reason: 'logout', queryClient, broadcast: false });
+  }
   if (postLogoutUrl) {
     if (!storageCleared) {
       setPostLogoutRedirectPending(false);

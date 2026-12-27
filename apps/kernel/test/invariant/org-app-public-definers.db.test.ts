@@ -191,6 +191,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13111 (Wave J4, graduated from Step 0 #13118 and Step 0b #13158): all 5 ludy_crm.rep_mailbox_* sealed-context definers graduated to EXEMPT below.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
+  [
+    'ludy_hr.managed_interview_event_ids(uuid[])',
+    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', ludy_kernel.org_app_on(ctx_org_id, 'hr'), and caller-owned calendar_event join e.user_id = ctx_user_id); returns only caller-owned HR-managed interview calendar event IDs for unified-calendar edit gating (#13257)",
+    { reason: '#13257 (Unified Calendar Slice 2 Step 0b: pre-register HR-managed interview event ID helper; Step 1 PR #13283 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

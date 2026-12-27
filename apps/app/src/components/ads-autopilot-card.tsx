@@ -217,11 +217,11 @@ export function AdsAutopilotCard({
     const parsedShift = parsePositive(maxShiftPct, SHIFT_PCT_RE);
 
     if (!parsedWeekly || !parsedMonthly || !parsedZero) {
-      setFormError(t('errors.invalidAmounts'));
+      setFormError(t(autoPauseEnabled ? 'errors.invalidAmounts' : 'errors.invalidAmountsNoAutoPause'));
       return;
     }
     if (toUnits(parsedMonthly) < toUnits(parsedWeekly)) {
-      setFormError(t('errors.monthlyBelowWeekly'));
+      setFormError(t(autoPauseEnabled ? 'errors.monthlyBelowWeekly' : 'errors.monthlyBelowWeeklyNoAutoPause'));
       return;
     }
     if (targetCpa.trim() !== '' && !parsedCpa) {
@@ -261,6 +261,7 @@ export function AdsAutopilotCard({
 
   const actions = actionsQuery.data ?? [];
   const needsReapproval = currentPolicy !== null && currentPolicy.status === 'active' && !currentPolicy.standing;
+  const figuresStale = currentPolicy !== null && currentPolicy.status === 'active' && currentPolicy.standing && currentPolicy.figuresStale;
   const showControls = currentPolicy !== null && (currentPolicy.status === 'active' || currentPolicy.status === 'paused');
 
   return (
@@ -271,10 +272,14 @@ export function AdsAutopilotCard({
             <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
             {currentPolicy && (
               <Badge
-                variant={needsReapproval ? 'warning' : policyBadgeVariant(currentPolicy.status)}
+                variant={needsReapproval || figuresStale ? 'warning' : policyBadgeVariant(currentPolicy.status)}
                 data-testid="ads-autopilot-status"
               >
-                {needsReapproval ? t('status.needs_reapproval') : t(`status.${currentPolicy.status}`)}
+                {needsReapproval
+                  ? t('status.needs_reapproval')
+                  : figuresStale
+                    ? t('status.stale_figures')
+                    : t(`status.${currentPolicy.status}`)}
               </Badge>
             )}
           </div>
@@ -321,6 +326,18 @@ export function AdsAutopilotCard({
         </p>
       )}
 
+      {accountReady && figuresStale && currentPolicy && (
+        <p
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          role="status"
+          data-testid="ads-autopilot-stale-figures"
+        >
+          {currentPolicy.syncedThrough
+            ? t('staleFiguresBanner', { date: f.date(currentPolicy.syncedThrough) })
+            : t('staleFiguresNeverSyncedBanner')}
+        </p>
+      )}
+
       {currentPending && (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/40 p-3 text-sm"
@@ -328,7 +345,7 @@ export function AdsAutopilotCard({
           data-testid="ads-autopilot-pending"
         >
           <p className="text-foreground">
-            {t('pendingBanner', {
+            {t(currentPending.autoPauseEnabled ? 'pendingBanner' : 'pendingBannerNoAutoPause', {
               weeklyCap: f.money(currentPending.weeklyCap, currentPending.currency),
               monthlyCap: f.money(currentPending.monthlyCap, currentPending.currency),
             })}
@@ -347,20 +364,25 @@ export function AdsAutopilotCard({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm">
           <div className="space-y-0.5">
             <p className="font-medium text-foreground">
-              {currentPolicy.status === 'active' && currentPolicy.standing
-                ? t('activeSummary', {
+              {currentPolicy.status === 'active' && currentPolicy.standing && currentPolicy.figuresStale
+                ? t(currentPolicy.autoPauseEnabled ? 'staleFiguresSummary' : 'staleFiguresSummaryNoAutoPause', {
                     weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
                     monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
                   })
-                : currentPolicy.status === 'active'
-                  ? t('needsReapprovalSummary', {
+                : currentPolicy.status === 'active' && currentPolicy.standing
+                  ? t(currentPolicy.autoPauseEnabled ? 'activeSummary' : 'activeSummaryNoAutoPause', {
                       weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
                       monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
                     })
-                  : t('pausedSummary', {
-                      weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
-                      monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
-                    })}
+                  : currentPolicy.status === 'active'
+                    ? t(currentPolicy.autoPauseEnabled ? 'needsReapprovalSummary' : 'needsReapprovalSummaryNoAutoPause', {
+                        weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                        monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                      })
+                    : t(currentPolicy.autoPauseEnabled ? 'pausedSummary' : 'pausedSummaryNoAutoPause', {
+                        weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                        monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                      })}
             </p>
             <p className="text-xs text-muted-foreground">{t('lowerFirstGuarantee')}</p>
           </div>
@@ -425,7 +447,7 @@ export function AdsAutopilotCard({
       {isOwner ? (
         <form onSubmit={handlePropose} className="space-y-4" data-testid="ads-autopilot-form">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label={t('weeklyCapLabel')} hint={currentAccount?.currency ?? ''}>
+            <Field label={t(autoPauseEnabled ? 'weeklyCapLabel' : 'weeklyRebalanceCapLabel')} hint={currentAccount?.currency ?? ''}>
               {(control) => (
                 <Input
                   {...control}
@@ -437,7 +459,7 @@ export function AdsAutopilotCard({
                 />
               )}
             </Field>
-            <Field label={t('monthlyCapLabel')} hint={currentAccount?.currency ?? ''}>
+            <Field label={t(autoPauseEnabled ? 'monthlyCapLabel' : 'monthlyRebalanceCapLabel')} hint={currentAccount?.currency ?? ''}>
               {(control) => (
                 <Input
                   {...control}
@@ -509,6 +531,16 @@ export function AdsAutopilotCard({
               />
             </label>
           </div>
+
+          {!autoPauseEnabled && (
+            <p
+              className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground"
+              role="note"
+              data-testid="ads-autopilot-form-no-autopause"
+            >
+              {t('noAutoPauseCapNote')}
+            </p>
+          )}
 
           {(formError || proposeMutation.error) && (
             <ErrorText>
