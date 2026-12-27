@@ -137,6 +137,12 @@ import {
   zHrMinutesAttachSwitchState,
 } from './hr-minutes-copy.ts';
 import { zPersonalDataErasure, zPersonalDataNotice, zPersonalDataQuery, zPersonalDataResult } from './personal-data.ts';
+import {
+  zVyActivityDetailInput,
+  zVyActivityDetailResult,
+  zVyActivityListInput,
+  zVyActivityListResult,
+} from './vy-activity.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
 // (#876): days after which a proposal still pending expires. Expiry needs the escalation and comes after it.
@@ -527,5 +533,12 @@ export const coreContractParts = {
           z.object({ kind: z.literal('approval_required'), proposal: zExternalMcpProposalView }),
         ]),
       ),
+  },
+  // Vy Workspace v2 unified Activity/Tasks lifecycle feed and progress timeline (#13279, Refs #13271).
+  vy: {
+    activity: {
+      list: oc.input(zVyActivityListInput.optional()).output(zVyActivityListResult),
+      detail: oc.input(zVyActivityDetailInput).output(zVyActivityDetailResult),
+    },
   },
 };

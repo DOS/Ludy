@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Upgraded Claude-Duet-style right-hand Tasks rail for /$slug/vy (#10889).
-// Segmented filter tabs + collapsible grouped sections with live counts, read-only coworker attribution,
+// Upgraded right-hand Activity/Tasks lifecycle rail (Mode A) for /$slug/vy (#10889, #13279).
+// Segmented lifecycle filter tabs, inline "+ Assign task to Vy" quick-create (works with AI off),
+// 1-click "Start" promotion for suggestions, rich semantic status badges, read-only coworker attribution,
 // metadata (money/due), and >= 44px phone touch targets.
-import { useId, useState, type KeyboardEvent } from 'react';
+import { useId, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
+import type { VyActivityLifecycleStatus } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
+import { isImeComposing } from '../../lib/ime.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
   VY_RAIL_FILTERS,
@@ -18,6 +24,15 @@ import {
   type VyRailItem,
   type VyRailSection,
 } from '../../lib/vy-today.ts';
+
+function formatRailError(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim().length > 0) return msg.trim();
+  }
+  return String(err);
+}
 
 export type TaskStatus = 'all' | 'needsInput' | 'inProgress' | 'readyForReview' | 'suggested' | 'tracking';
 
@@ -42,6 +57,10 @@ export interface VyTasksRailProps {
   /** Legacy task list prop kept for standalone unit tests. */
   tasks?: readonly TaskItem[];
   isPending?: boolean | undefined;
+  gmName?: string | undefined;
+  canCreateTask?: boolean | undefined;
+  onQuickCreateTask?: ((title: string) => Promise<void>) | undefined;
+  onStartSuggestedItem?: ((item: VyRailItem) => Promise<void>) | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
   className?: string | undefined;
@@ -54,7 +73,29 @@ const SECTION_DOT_CLASS: Record<VyRailSection, string> = {
   inProgress: 'bg-primary',
   suggested: 'bg-proposal',
   tracking: 'bg-muted-foreground/60',
+  completed: 'bg-success',
 };
+
+function lifecycleBadgeVariant(
+  status: VyActivityLifecycleStatus,
+): 'brand' | 'warning' | 'success' | 'destructive' | 'proposal' | 'secondary' {
+  switch (status) {
+    case 'working':
+    case 'started':
+      return 'brand';
+    case 'ready_for_review':
+      return 'proposal';
+    case 'needs_attention':
+      return 'warning';
+    case 'approved':
+    case 'completed':
+      return 'success';
+    case 'failed':
+      return 'destructive';
+    default:
+      return 'secondary';
+  }
+}
 
 export function VyTasksRail({
   filter,
@@ -62,6 +103,10 @@ export function VyTasksRail({
   items,
   tasks,
   isPending = false,
+  gmName = 'Vy',
+  canCreateTask = false,
+  onQuickCreateTask,
+  onStartSuggestedItem,
   onSelectItem,
   onSelectTask,
   className,
@@ -71,7 +116,14 @@ export function VyTasksRail({
   const t = useTranslations('vyWorkspace.tasksRail');
   const tc = useTranslations('common');
   const idBase = useId();
-  const [collapsedSections, setCollapsedSections] = useState<Partial<Record<VyRailSection, boolean>>>({});
+  const [collapsedSections, setCollapsedSections] = useState<Partial<Record<VyRailSection, boolean>>>({
+    completed: true,
+  });
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [quickCreateTitle, setQuickCreateTitle] = useState('');
+  const [quickCreateBusy, setQuickCreateBusy] = useState(false);
+  const [quickCreateError, setQuickCreateError] = useState<string | null>(null);
+  const [startingItemId, setStartingItemId] = useState<string | null>(null);
 
   const activeFilter = normalizeRailFilter(filter);
   const railItems = items ?? taskItemsToVyRailItems(tasks ?? []);
@@ -125,6 +177,44 @@ export function VyTasksRail({
     }
   };
 
+  const handleQuickCreateSubmit = async (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault();
+    if (!onQuickCreateTask || quickCreateBusy) return;
+    const trimmed = quickCreateTitle.trim();
+    if (!trimmed) return;
+    setQuickCreateBusy(true);
+    setQuickCreateError(null);
+    try {
+      await onQuickCreateTask(trimmed);
+      setQuickCreateTitle('');
+      setQuickCreateOpen(false);
+    } catch (err) {
+      setQuickCreateError(formatRailError(err));
+    } finally {
+      setQuickCreateBusy(false);
+    }
+  };
+
+  const handleQuickCreateKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
+      event.preventDefault();
+      void handleQuickCreateSubmit();
+    } else if (event.key === 'Escape') {
+      setQuickCreateOpen(false);
+      setQuickCreateError(null);
+    }
+  };
+
+  const handleStartSuggested = async (item: VyRailItem) => {
+    if (!onStartSuggestedItem || startingItemId !== null) return;
+    setStartingItemId(item.id);
+    try {
+      await onStartSuggestedItem(item);
+    } finally {
+      setStartingItemId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
   return (
     <aside
       aria-label={t('title')}
@@ -164,7 +254,74 @@ export function VyTasksRail({
         ) : null}
       </div>
 
-      {/* Segmented filter tabs (Claude Duet style) */}
+      {/* Inline "+ Assign task to Vy" quick-create (works deterministically even when AI is off) */}
+      {canCreateTask && onQuickCreateTask ? (
+        <div className="border-b border-border px-3 py-2">
+          {quickCreateOpen ? (
+            <form
+              onSubmit={(event) => void handleQuickCreateSubmit(event)}
+              data-testid="vy-rail-quick-create-form"
+              className="space-y-2"
+            >
+              <Input
+                autoFocus
+                value={quickCreateTitle}
+                onChange={(event) => setQuickCreateTitle(event.target.value)}
+                onKeyDown={handleQuickCreateKeyDown}
+                disabled={quickCreateBusy}
+                maxLength={300}
+                placeholder={t('quickCreate.placeholder')}
+                aria-label={t('quickCreate.button', { name: gmName })}
+                data-testid="vy-rail-quick-create-input"
+                className={cn('h-9 text-xs', PHONE_TARGET)}
+              />
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={quickCreateBusy || quickCreateTitle.trim().length === 0}
+                  data-testid="vy-rail-quick-create-submit"
+                  className={cn('h-8 text-xs', PHONE_TARGET)}
+                >
+                  {quickCreateBusy ? t('quickCreate.creating') : t('quickCreate.submit')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={quickCreateBusy}
+                  onClick={() => {
+                    setQuickCreateOpen(false);
+                    setQuickCreateError(null);
+                  }}
+                  className={cn('h-8 text-xs', PHONE_TARGET)}
+                >
+                  {t('quickCreate.cancel')}
+                </Button>
+              </div>
+              {quickCreateError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {quickCreateError}
+                </p>
+              ) : null}
+            </form>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setQuickCreateOpen(true)}
+              data-testid="vy-rail-quick-create-trigger"
+              className={cn('w-full justify-start gap-2 rounded-lg text-xs font-medium', PHONE_TARGET)}
+            >
+              <NavIcon name="add" className="size-3.5" />
+              <span className="truncate">{t('quickCreate.button', { name: gmName })}</span>
+            </Button>
+          )}
+        </div>
+      ) : null}
+
+      {/* Segmented lifecycle filter tabs */}
       <div className="border-b border-border px-3 py-2">
         <div
           role="tablist"
@@ -224,7 +381,11 @@ export function VyTasksRail({
         ) : (
           <div className="divide-y divide-border/80">
             {groups.map((group) => {
-              const isCollapsed = collapsedSections[group.section] === true;
+              // When the user explicitly selects the Completed tab, always expand completed items.
+              const isCollapsed =
+                group.section === 'completed' && activeFilter === 'completed'
+                  ? false
+                  : collapsedSections[group.section] === true;
               const listId = `${idBase}-section-${group.section}`;
               return (
                 <section key={group.section} data-testid={`vy-rail-section-${group.section}`}>
@@ -272,46 +433,83 @@ export function VyTasksRail({
                           : item.severity === 'warn'
                             ? 'bg-warning'
                             : SECTION_DOT_CLASS[item.section];
+                      const showStartSuggested =
+                        Boolean(onStartSuggestedItem) &&
+                        canCreateTask &&
+                        item.section === 'suggested' &&
+                        !item.inspectable;
                       return (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => handleActivateItem(item)}
-                            data-testid={testId}
-                            className={cn(
-                              'group flex min-h-11 w-full flex-col gap-1 px-4 py-2.5 text-left transition-colors motion-reduce:transition-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
-                              PHONE_TARGET,
-                            )}
-                          >
-                            <div className="flex w-full items-start gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', dotClass)}
-                              />
-                              <span className="min-w-0 flex-1 text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary">
-                                {item.title}
-                              </span>
-                              {item.count !== undefined && item.count > 1 && (
-                                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                                  {item.count}
-                                </span>
+                        <li key={item.id} className="flex flex-col">
+                          <div className="flex items-stretch">
+                            <button
+                              type="button"
+                              onClick={() => handleActivateItem(item)}
+                              data-testid={testId}
+                              data-vy-rail-item-id={item.id}
+                              className={cn(
+                                'group flex min-h-11 min-w-0 flex-1 flex-col gap-1 px-4 py-2.5 text-left transition-colors motion-reduce:transition-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
+                                PHONE_TARGET,
                               )}
-                            </div>
+                            >
+                              <div className="flex w-full items-start gap-2">
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'mt-1.5 size-1.5 shrink-0 rounded-full',
+                                    dotClass,
+                                    item.lifecycleStatus === 'working' && 'motion-safe:animate-pulse',
+                                  )}
+                                />
+                                <span className="min-w-0 flex-1 text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary">
+                                  {item.title}
+                                </span>
+                                {item.count !== undefined && item.count > 1 && (
+                                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                                    {item.count}
+                                  </span>
+                                )}
+                              </div>
 
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-xs text-muted-foreground">
-                              {item.owner ? (
-                                <span data-testid="vy-rail-task-owner">
-                                  {t('preparedBy', { name: item.owner })}
-                                </span>
-                              ) : null}
-                              {item.amountLabel ? (
-                                <span className="font-mono tabular-nums text-foreground">
-                                  {item.amountLabel}
-                                </span>
-                              ) : null}
-                              <span className="tabular-nums">{item.timestamp}</span>
-                            </div>
-                          </button>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-xs text-muted-foreground">
+                                {item.lifecycleStatus ? (
+                                  <Badge
+                                    variant={lifecycleBadgeVariant(item.lifecycleStatus)}
+                                    data-testid="vy-rail-status-badge"
+                                    className="px-1.5 text-xs"
+                                  >
+                                    {t(`status.${item.lifecycleStatus}`)}
+                                  </Badge>
+                                ) : null}
+                                {item.owner ? (
+                                  <span data-testid="vy-rail-task-owner">
+                                    {t('preparedBy', { name: item.owner })}
+                                  </span>
+                                ) : null}
+                                {item.amountLabel ? (
+                                  <span className="font-mono tabular-nums text-foreground">
+                                    {item.amountLabel}
+                                  </span>
+                                ) : null}
+                                <span className="tabular-nums">{item.timestamp}</span>
+                              </div>
+                            </button>
+
+                            {showStartSuggested ? (
+                              <div className="flex shrink-0 items-center pr-3">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={startingItemId !== null}
+                                  onClick={() => void handleStartSuggested(item)}
+                                  data-testid="vy-rail-start-suggested"
+                                  className={cn('h-7 px-2 text-xs', PHONE_TARGET)}
+                                >
+                                  {startingItemId === item.id ? t('startingSuggested') : t('startSuggested')}
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
                         </li>
                       );
                     })}
