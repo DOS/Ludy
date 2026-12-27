@@ -9,7 +9,16 @@ import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { VyTasksRail } from '../src/components/vy/vy-tasks-rail.tsx';
-import { HR_WATCH_ID_PREFIX, hrWatchStatus, hrWatchesToTasks, safeHrHref, type HrWatchLabels } from '../src/lib/vy-hr-watches.ts';
+import {
+  HR_CERTIFICATE_WATCH_HREFS,
+  HR_WATCH_ID_PREFIX,
+  hrTodayWatchHref,
+  hrWatchHref,
+  hrWatchStatus,
+  hrWatchesToTasks,
+  safeHrHref,
+  type HrWatchLabels,
+} from '../src/lib/vy-hr-watches.ts';
 
 function item(over: Partial<HrActionFeedItem> & Pick<HrActionFeedItem, 'id' | 'category'>): HrActionFeedItem {
   return {
@@ -44,13 +53,12 @@ describe('Ly HR watches in the Vy workspace rail (#9729)', () => {
     expect(hrWatchStatus({ category: 'open_appraisal_cycles', bucket: 'attention' })).toBe('readyForReview');
     expect(hrWatchStatus({ category: 'pli_01_window', bucket: 'within_7d' })).toBe('readyForReview');
     expect(hrWatchStatus({ category: 'pending_approvals', bucket: 'attention' })).toBe('needsInput');
-    for (const category of ['contract_renewal', 'probation', 'work_permits'] as const) {
+    for (const category of ['contract_renewal', 'probation', 'work_permits', 'certificates'] as const) {
       expect(hrWatchStatus({ category, bucket: 'overdue' })).toBe('needsInput');
       expect(hrWatchStatus({ category, bucket: 'within_7d' })).toBe('needsInput');
       expect(hrWatchStatus({ category, bucket: 'days_8_15' })).toBe('tracking');
     }
     for (const category of [
-      'certificates',
       'leave_carryover',
       'missing_onboarding_docs',
       'unreturned_offboarding_assets',
@@ -119,6 +127,19 @@ describe('Ly HR watches in the Vy workspace rail (#9729)', () => {
     }
     expect(html.vi).toContain('Ly chuẩn bị');
     expect(html.en).toContain('Prepared by Ly');
+  });
+
+  it('routes certificate watches to /hr/employees?tab=records&section=certificates', () => {
+    expect(hrWatchHref({ href: '/hr/employees', tabHint: 'certificates', category: 'certificates' })).toBe(
+      '/hr/employees?tab=records&section=certificates',
+    );
+    expect(hrWatchHref({ href: '//evil.example/hr', tabHint: 'certificates', category: 'certificates' })).toBeNull();
+    expect(Object.keys(HR_CERTIFICATE_WATCH_HREFS).sort()).toEqual([
+      'certificates-expired',
+      'certificates-expiring',
+    ]);
+    expect(hrTodayWatchHref('certificates-expiring')).toBe('/hr/employees?tab=records&section=certificates');
+    expect(hrTodayWatchHref('certificates-expired')).toBe('/hr/employees?tab=records&section=certificates');
   });
 
   it('ships matching VI/EN rail strings with no em or en dashes', () => {
