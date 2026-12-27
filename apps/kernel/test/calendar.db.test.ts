@@ -238,7 +238,7 @@ suite('calendar core on PostgreSQL (#1313)', () => {
         kind: 'manual',
         attendeeUserIds: [outsider],
       }),
-    ).rejects.toMatchObject({ code: 'CALENDAR_ATTENDEE_INVALID' });
+    ).rejects.toMatchObject({ code: 'CALENDAR_ATTENDEE_NOT_MEMBER' });
 
     // Creates internal event with joinUrl, allDay, syncExternal, and deduplicated attendees (excluding owner)
     const created = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.add', {
@@ -283,6 +283,13 @@ suite('calendar core on PostgreSQL (#1313)', () => {
     await expect(
       o.exec(o.member, 'kernel.calendar.event.update', { eventId: created.id, title: 'Nope' }),
     ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Invited member's free slots exclude an accepted invited event (busyOf counts accepted invites, not pending/declined)
+    const slotsWithAccepted = await o.query<Array<{ start: string; end: string }>>(o.member, 'kernel.calendar.slots', {
+      ...dayRange(day),
+      durationMin: 60,
+    });
+    expect(slotsWithAccepted.some((s) => s.start === at(day, 540) && s.end === at(day, 600))).toBe(false);
 
     // Owner updates event: preserves retained attendee's accepted RSVP and drops removed attendee
     const updated = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {

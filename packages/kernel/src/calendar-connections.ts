@@ -603,7 +603,7 @@ async function writtenCopyCuts(ctx: TrxContext, connectionId: string, from: numb
   const copies = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event_link as l')
     .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
-    .select(['l.synced_hash', 'e.id', 'e.kind', 'e.starts_at', 'e.ends_at', 'e.title'])
+    .select(['l.synced_hash', 'e.id', 'e.kind', 'e.starts_at', 'e.ends_at', 'e.title', 'e.all_day', 'e.time_zone'])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.connection_id', '=', connectionId)
     .where('l.state', '=', 'written')
@@ -630,7 +630,8 @@ async function writtenCopyCuts(ctx: TrxContext, connectionId: string, from: numb
     }
     if (c.kind === 'manual') {
       const summary = c.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY;
-      if (c.synced_hash === writeBackHash(s, e, summary) || c.synced_hash === writeBackHash(s, e, c.title)) {
+      const hashOpts = c.all_day ? { allDay: true, timeZone: c.time_zone } : undefined;
+      if (c.synced_hash === writeBackHash(s, e, summary, hashOpts) || c.synced_hash === writeBackHash(s, e, c.title, hashOpts)) {
         cuts.push({ start: s.getTime(), end: e.getTime() });
       }
       continue;
@@ -756,7 +757,7 @@ export const calendarBusyAdd = defineCommand({
     const copies = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event_link as l')
       .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
-      .select(['l.state', 'l.synced_hash', 'e.id', 'e.kind', 'e.status', 'e.starts_at', 'e.ends_at', 'e.title'])
+      .select(['l.state', 'l.synced_hash', 'e.id', 'e.kind', 'e.status', 'e.starts_at', 'e.ends_at', 'e.title', 'e.all_day', 'e.time_zone'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.connection_id', '=', input.connectionId)
       .where('l.state', '=', 'written')
@@ -785,9 +786,10 @@ export const calendarBusyAdd = defineCommand({
         if (c.kind === 'manual') {
           const bs = new Date(b.start);
           const be = new Date(b.end);
+          const hashOpts = c.all_day ? { allDay: true, timeZone: c.time_zone } : undefined;
           return (
-            writeBackHash(bs, be, c.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY) === c.synced_hash ||
-            writeBackHash(bs, be, c.title) === c.synced_hash
+            writeBackHash(bs, be, c.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY, hashOpts) === c.synced_hash ||
+            writeBackHash(bs, be, c.title, hashOpts) === c.synced_hash
           );
         }
         return writeBackHash(new Date(b.start), new Date(b.end), c.title) === c.synced_hash;
@@ -1048,9 +1050,15 @@ export function writeBackEventId(orgId: string, eventId: string, connectionId: s
   return base32hex(createHash('sha256').update(`${orgId}:${eventId}:${connectionId}`).digest());
 }
 
-/** A fingerprint of what is written for a booking event: the link keeps it, so an unchanged booking costs no call. */
-export function writeBackHash(startsAt: Date, endsAt: Date, title: string | null): string {
-  return `sha256:${createHash('sha256').update(`${startsAt.getTime()}|${endsAt.getTime()}|${title ?? ''}`).digest('hex')}`;
+/** A fingerprint of what is written for an event: the link keeps it, so an unchanged event costs no call. */
+export function writeBackHash(
+  startsAt: Date,
+  endsAt: Date,
+  title: string | null,
+  options?: { allDay?: boolean; timeZone?: string },
+): string {
+  const suffix = options?.allDay ? `|allDay|${options.timeZone ?? 'UTC'}` : '';
+  return `sha256:${createHash('sha256').update(`${startsAt.getTime()}|${endsAt.getTime()}|${title ?? ''}${suffix}`).digest('hex')}`;
 }
 const DELETED_HASH = 'deleted';
 // How far back a booking still matters (a day), and the most actions one plan holds.
@@ -1201,6 +1209,9 @@ export interface WriteBackAction {
   summary: string | null;
   startsAt: string | null;
   endsAt: string | null;
+  // Optional date-only all-day flag + IANA time zone for Google Calendar manual event write-back (#13257).
+  allDay?: boolean;
+  timeZone?: string;
   // For an upsert: the event asks the provider to make a conference (a Google Meet) for it (C7, #1375). The fingerprint does not include it: a
   // conference is asked for when an event is first written, and the outcome is the booking's (crm.booking.meeting_settle).
   conference: boolean;
@@ -1247,7 +1258,9 @@ export const calendarWriteBackPlan = defineQuery({
     const notesAppOn = conn.write_back_todos
       ? (await sql<{ on: boolean }>`SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'notes') AS on`.execute(ctx.trx)).rows[0]?.on === true
       : false;
-    type PlanEvent = { id: string; kind: string; starts_at: Date | string; ends_at: Date | string; title: string | null; status: string; conference: boolean; sync_external: boolean };
+    // Slice 2 (#13257): opt-in manual event write-back targets Google Calendar connections only.
+    const manualWriteBack = conn.provider === 'google';
+    type PlanEvent = { id: string; kind: string; starts_at: Date | string; ends_at: Date | string; time_zone: string; title: string | null; status: string; conference: boolean; all_day: boolean; sync_external: boolean };
     type PlanLink = { event_id: string; external_id: string; state: string; synced_hash: string; attempts: number; updated_at: Date | string };
     const actions: WriteBackAction[] = [];
     const linksOf = async (ids: string[]): Promise<Map<string, PlanLink>> => {
@@ -1285,12 +1298,12 @@ export const calendarWriteBackPlan = defineQuery({
         const externalId = link?.external_id ?? writeBackEventId(ctx.orgId, e.id, input.connectionId);
         if (e.kind === 'manual') {
           if (e.status === 'cancelled') {
-            if (deleteNeeded(link, window && e.sync_external)) {
+            if (deleteNeeded(link, window && manualWriteBack && e.sync_external)) {
               actions.push({ eventId: e.id, externalId, kind: 'delete', summary: null, startsAt: null, endsAt: null, conference: false, hash: DELETED_HASH });
             }
             continue;
           }
-          if (!e.sync_external || !conn.write_back) {
+          if (!manualWriteBack || !e.sync_external || !conn.write_back) {
             if (deleteNeeded(link, false)) {
               actions.push({ eventId: e.id, externalId, kind: 'delete', summary: null, startsAt: null, endsAt: null, conference: false, hash: DELETED_HASH });
             }
@@ -1298,10 +1311,21 @@ export const calendarWriteBackPlan = defineQuery({
           }
           if (!window) continue;
           const summary = e.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY;
-          const hash = writeBackHash(new Date(e.starts_at), new Date(e.ends_at), summary);
+          const hashOpts = e.all_day ? { allDay: true, timeZone: e.time_zone } : undefined;
+          const hash = writeBackHash(new Date(e.starts_at), new Date(e.ends_at), summary, hashOpts);
           const unchanged = link !== undefined && link.synced_hash === hash;
           if (unchanged && (link.state === 'written' || link.state === 'removed' || (link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))))) continue;
-          actions.push({ eventId: e.id, externalId, kind: 'upsert', summary, startsAt: new Date(e.starts_at).toISOString(), endsAt: new Date(e.ends_at).toISOString(), conference: false, hash });
+          actions.push({
+            eventId: e.id,
+            externalId,
+            kind: 'upsert',
+            summary,
+            startsAt: new Date(e.starts_at).toISOString(),
+            endsAt: new Date(e.ends_at).toISOString(),
+            ...(e.all_day ? { allDay: true, timeZone: e.time_zone } : {}),
+            conference: false,
+            hash,
+          });
           continue;
         }
         if (e.status === 'cancelled' || (e.kind === 'todo' && !conn.write_back_todos)) {
@@ -1334,17 +1358,17 @@ export const calendarWriteBackPlan = defineQuery({
       }
     };
     const activeKinds: Array<'booking' | 'todo' | 'manual'> = [
-      ...(conn.write_back ? (['booking', 'manual'] as const) : []),
+      ...(conn.write_back ? (manualWriteBack ? (['booking', 'manual'] as const) : (['booking'] as const)) : []),
       ...(conn.write_back_todos ? (['todo'] as const) : []),
     ];
-    // The member's booking, opted-in manual, and opted-in to-do events of the last day and ahead, in pages by (start, id), until the plan is full:
+    // The member's booking, opted-in Google manual, and opted-in to-do events of the last day and ahead, in pages by (start, id), until the plan is full:
     // non-opted-in manual events (sync_external = false) are excluded here so they are never written back.
     let cursor: { startsAt: Date; id: string } | null = null;
     for (let page = 0; page < PLAN_MAX_PAGES && activeKinds.length > 0 && actions.length < PLAN_LIMIT; page++) {
       const after: { startsAt: Date; id: string } | null = cursor;
       const events: PlanEvent[] = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event')
-        .select(['id', 'kind', 'starts_at', 'ends_at', 'title', 'status', 'conference', 'sync_external'])
+        .select(['id', 'kind', 'starts_at', 'ends_at', 'time_zone', 'title', 'status', 'conference', 'all_day', 'sync_external'])
         .where('org_id', '=', ctx.orgId)
         .where('user_id', '=', conn.user_id)
         .where('kind', 'in', activeKinds)
@@ -1375,7 +1399,7 @@ export const calendarWriteBackPlan = defineQuery({
       const owed: OwedRow[] = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link as l')
         .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
-        .select(['e.id', 'e.kind', 'e.starts_at', 'e.ends_at', 'e.title', 'e.status', 'e.conference', 'e.sync_external', 'l.external_id', 'l.state', 'l.synced_hash', 'l.attempts', 'l.updated_at'])
+        .select(['e.id', 'e.kind', 'e.starts_at', 'e.ends_at', 'e.time_zone', 'e.title', 'e.status', 'e.conference', 'e.all_day', 'e.sync_external', 'l.external_id', 'l.state', 'l.synced_hash', 'l.attempts', 'l.updated_at'])
         .where('l.org_id', '=', ctx.orgId)
         .where('l.connection_id', '=', input.connectionId)
         .where((eb) =>
@@ -1383,15 +1407,21 @@ export const calendarWriteBackPlan = defineQuery({
             ...(conn.write_back
               ? [
                   eb.and([eb('e.kind', '=', 'booking'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)]),
-                  eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)]),
-                  eb.and([eb('e.kind', '=', 'manual'), eb('e.sync_external', '=', false)]),
+                  ...(manualWriteBack
+                    ? [
+                        eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)]),
+                        eb.and([eb('e.kind', '=', 'manual'), eb('e.sync_external', '=', false)]),
+                      ]
+                    : []),
                 ]
-              : [
-                  eb.and([
-                    eb('e.kind', '=', 'manual'),
-                    eb.or([eb('e.status', '=', 'cancelled'), eb('e.sync_external', '=', false)]),
-                  ]),
-                ]),
+              : manualWriteBack
+                ? [
+                    eb.and([
+                      eb('e.kind', '=', 'manual'),
+                      eb.or([eb('e.status', '=', 'cancelled'), eb('e.sync_external', '=', false)]),
+                    ]),
+                  ]
+                : []),
             ...(conn.write_back_todos
               ? [eb.and([eb('e.kind', '=', 'todo'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)])]
               : [eb('e.kind', '=', 'todo')]),
@@ -1537,6 +1567,7 @@ export const calendarWriteBackConnections = defineQuery({
                 ebKind.or([
                   ebKind('e.kind', '=', 'todo'),
                   ebKind.and([
+                    ebKind('c.provider', '=', 'google'),
                     ebKind('e.kind', '=', 'manual'),
                     ebKind.or([ebKind('e.status', '=', 'cancelled'), ebKind('e.sync_external', '=', false)]),
                   ]),

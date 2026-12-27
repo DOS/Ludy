@@ -1009,11 +1009,24 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     await expect(appPool.query('SELECT * FROM ludy_kernel.calendar_sync_due(NULL, NULL, 10)')).rejects.toThrow();
   });
 
-  it('writes back manual events only when sync_external is opted in and deletes external copy on opt-out or cancel (#13257)', async () => {
+  it('writes back manual events only when sync_external is opted in (Google only, including allDay) and deletes external copy on opt-out or cancel (#13257)', async () => {
     const o = await org();
     const day = nextWorkday();
     const c = await connectWriter(o, o.member);
-    await o.exec(o.member, 'kernel.calendar.writeback_set', { connectionId: c.connectionId, writeBack: true });
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
+
+    // A Microsoft connection with write_back enabled must NOT receive manual event upserts
+    const msAccount = `${randomUUID().slice(0, 8)}@outlook.test`;
+    const msSealed = vault.seal(JSON.stringify({ accessToken: 'ms-access', refreshToken: 'ms-refresh' }), calendarBinding(o.orgId, 'microsoft', msAccount));
+    const msConn = await o.exec<{ connectionId: string }>(o.member, 'kernel.calendar.connect', {
+      provider: 'microsoft',
+      externalAccount: msAccount,
+      displayName: msAccount,
+      scopes: [MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE],
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      credential: { keyId: msSealed.keyId, envelope: msSealed.envelope.toString('base64') },
+    });
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: msConn.connectionId, enabled: true });
 
     // 1. Non-opted-in manual event (default syncExternal = false) NEVER appears in writeback_plan
     const privateEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
@@ -1025,7 +1038,7 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     });
     expect(await plan(o, c.connectionId)).toEqual([]);
 
-    // 2. Opted-in manual event (syncExternal = true) produces a deterministic upsert action
+    // 2. Opted-in manual event (syncExternal = true) produces a deterministic upsert action on Google only
     const syncedEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
       startsAt: at(day, 660),
       endsAt: at(day, 720),
@@ -1034,6 +1047,7 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
       kind: 'manual',
       syncExternal: true,
     });
+    expect(await plan(o, msConn.connectionId)).toEqual([]);
     const firstPlan = await plan(o, c.connectionId);
     expect(firstPlan).toHaveLength(1);
     expect(firstPlan[0]).toMatchObject({
@@ -1049,19 +1063,22 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     await record(o, c.connectionId, firstPlan[0]!, 'written');
     expect(await plan(o, c.connectionId)).toEqual([]);
 
-    // 3. Updating title/time emits a fresh upsert with a new content hash
+    // 3. Updating title/time/allDay emits a fresh upsert with allDay + timeZone and a new content hash
     await o.exec(o.member, 'kernel.calendar.event.update', {
       eventId: syncedEv.id,
-      title: 'Synced Team Review (Moved)',
-      startsAt: at(day, 720),
-      endsAt: at(day, 780),
+      title: 'Synced Team Review (All Day)',
+      startsAt: at(day, 0),
+      endsAt: at(day, 1440),
+      allDay: true,
     });
     const updatePlan = await plan(o, c.connectionId);
     expect(updatePlan).toHaveLength(1);
     expect(updatePlan[0]).toMatchObject({
       eventId: syncedEv.id,
       kind: 'upsert',
-      summary: 'Synced Team Review (Moved)',
+      summary: 'Synced Team Review (All Day)',
+      allDay: true,
+      timeZone: VN,
     });
     expect(updatePlan[0]!.hash).not.toBe(firstPlan[0]!.hash);
     await record(o, c.connectionId, updatePlan[0]!, 'written');

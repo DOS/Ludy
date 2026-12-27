@@ -344,11 +344,14 @@ export function CalendarPage() {
 
   const openEditEventModal = (item: CalendarGridItem) => {
     if (!canEditCalendar || item.source !== 'calendar_event' || !item.id.startsWith('ev:')) return;
+    const meta = item.meta ?? {};
     setSelectedItem(null);
     setEventModalDraft({
       mode: 'edit',
       eventId: item.id.slice(3),
-      title: item.title,
+      kind: meta.kind === 'time_off' ? 'time_off' : 'manual',
+      eventTimeZone: item.timeZone,
+      title: meta.untitled === true ? '' : item.title,
       startsAt: item.startsAt,
       endsAt: item.endsAt,
       allDay: item.allDay,

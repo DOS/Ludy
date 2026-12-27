@@ -90,12 +90,16 @@ export function CalendarGrid({
   const [dragState, setDragState] = useState<{
     readonly ymd: string;
     readonly pointerId: number;
+    readonly startClientY: number;
+    readonly moved: boolean;
     readonly anchorMinute: number;
     readonly currentMinute: number;
   } | null>(null);
   const dragRef = useRef<{
     ymd: string;
     pointerId: number;
+    startClientY: number;
+    moved: boolean;
     anchorMinute: number;
     currentMinute: number;
   } | null>(null);
@@ -115,8 +119,16 @@ export function CalendarGrid({
     const target = event.target as HTMLElement | null;
     if (target && typeof target.closest === 'function' && target.closest('button')) return;
     const colEl = event.currentTarget;
-    const anchorMinute = snapOffsetToQuarterMinute(offsetYForColumn(colEl, event.clientY), HOUR_HEIGHT_PX, 'floor');
-    const next = { ymd, pointerId: event.pointerId ?? 0, anchorMinute, currentMinute: anchorMinute };
+    const startClientY = Number.isFinite(event.clientY) ? event.clientY : 0;
+    const anchorMinute = snapOffsetToQuarterMinute(offsetYForColumn(colEl, startClientY), HOUR_HEIGHT_PX, 'floor');
+    const next = {
+      ymd,
+      pointerId: event.pointerId ?? 0,
+      startClientY,
+      moved: false,
+      anchorMinute,
+      currentMinute: anchorMinute,
+    };
     dragRef.current = next;
     setDragState(next);
     colEl.setPointerCapture?.(next.pointerId);
@@ -126,9 +138,13 @@ export function CalendarGrid({
     const active = dragRef.current;
     if (!active || active.ymd !== ymd) return;
     const colEl = event.currentTarget;
-    const currentMinute = snapOffsetToQuarterMinute(offsetYForColumn(colEl, event.clientY), HOUR_HEIGHT_PX, 'round');
-    if (currentMinute === active.currentMinute) return;
-    const next = { ...active, currentMinute };
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
+    const moved = active.moved || Math.abs(clientY - active.startClientY) >= 4;
+    const currentMinute = moved
+      ? snapOffsetToQuarterMinute(offsetYForColumn(colEl, clientY), HOUR_HEIGHT_PX, 'round')
+      : active.anchorMinute;
+    if (moved === active.moved && currentMinute === active.currentMinute) return;
+    const next = { ...active, moved, currentMinute };
     dragRef.current = next;
     setDragState(next);
   };
@@ -137,10 +153,14 @@ export function CalendarGrid({
     const active = dragRef.current;
     if (!active || active.ymd !== ymd) return;
     const colEl = event.currentTarget;
-    colEl.releasePointerCapture?.(active.pointerId);
-    const finalMinute = Number.isFinite(event.clientY)
-      ? snapOffsetToQuarterMinute(offsetYForColumn(colEl, event.clientY), HOUR_HEIGHT_PX, 'round')
-      : active.currentMinute;
+    if (colEl.hasPointerCapture?.(active.pointerId)) {
+      colEl.releasePointerCapture?.(active.pointerId);
+    }
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
+    const didMove = active.moved || Math.abs(clientY - active.startClientY) >= 4;
+    const finalMinute = didMove
+      ? snapOffsetToQuarterMinute(offsetYForColumn(colEl, clientY), HOUR_HEIGHT_PX, 'round')
+      : active.anchorMinute;
     dragRef.current = null;
     setDragState(null);
     if (!onCreateRange) return;
@@ -155,7 +175,9 @@ export function CalendarGrid({
   const cancelColumnDrag = (ymd: string, event: ReactPointerEvent<HTMLDivElement>) => {
     const active = dragRef.current;
     if (!active || active.ymd !== ymd) return;
-    event.currentTarget.releasePointerCapture?.(active.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(active.pointerId);
+    }
     dragRef.current = null;
     setDragState(null);
   };
@@ -695,6 +717,7 @@ export function CalendarGrid({
                     onPointerMove={(e) => handleColumnPointerMove(ymd, e)}
                     onPointerUp={(e) => finishColumnDrag(ymd, e)}
                     onPointerCancel={(e) => cancelColumnDrag(ymd, e)}
+                    onLostPointerCapture={(e) => cancelColumnDrag(ymd, e)}
                     className={cn(
                       'relative border-r border-border/60 last:border-r-0',
                       canCreateEvent && onCreateRange && 'select-none cursor-crosshair',

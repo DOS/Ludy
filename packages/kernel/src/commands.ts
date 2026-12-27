@@ -111,7 +111,7 @@ import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
 import { buildMemberVyCommands, cancelMemberVyRuns } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
-import { calendarCommands } from './calendar.ts';
+import { buildCalendarCommands, calendarCommands, type ManagedCalendarEventsResolver } from './calendar.ts';
 import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
@@ -1511,7 +1511,6 @@ const otherKernelCommands = [
   ...legalEntityCommands,
   ...numberingCommands,
   ...roleCommands,
-  ...calendarCommands,
   ...meetingPlatformCommands,
   setAddress,
   setContactEmail,
@@ -1641,6 +1640,8 @@ export function buildKernelCommands(
     youtubeOrgDailyBudget?: number | undefined;
     // Canonical public origin used to compose optional same-org links in keyword comment-to-DM replies (#12845).
     publicOrigin?: string | null | undefined;
+    // Module-owned calendar_event resolvers (e.g. HR recruiting interviews) so kernel.calendar.event.update refuses direct edits (#13257).
+    calendarManagedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
   } = {},
 ): CommandDef<any, any>[] {
   const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
@@ -1659,6 +1660,9 @@ export function buildKernelCommands(
       : createInvite,
     seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...(options.calendarManagedEvents !== undefined
+      ? buildCalendarCommands({ managedEvents: options.calendarManagedEvents })
+      : calendarCommands),
     ...buildMailCommands({ billingSnapshot: quotaBillingSnapshot }),
     ...buildCoworkerChatCommands({
       billingSnapshot: coworkerBillingSnapshot,

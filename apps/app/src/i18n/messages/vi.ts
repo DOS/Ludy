@@ -57210,6 +57210,9 @@ export const vi = {
       LAST_CHIEF_ACCOUNTANT: 'Tổ chức đang dùng quy tắc chỉ kế toán trưởng duyệt bút toán nên phải còn ít nhất một kế toán trưởng; hãy giao vai trò cho người khác hoặc đổi quy tắc duyệt trước',
       WORKING_HOURS_EMPTY: 'Hãy chọn ít nhất một khung giờ làm việc',
       CALENDAR_EVENT_NOT_FOUND: 'Không tìm thấy sự kiện này trên lịch của bạn',
+      CALENDAR_ATTENDEE_NOT_MEMBER: 'Người tham gia phải là thành viên đang hoạt động trong tổ chức',
+      CALENDAR_EVENT_CANCELLED: 'Sự kiện này đã bị hủy',
+      CALENDAR_EVENT_IS_MANAGED: 'Sự kiện này được quản lý từ ứng dụng khác; hãy chỉnh sửa tại ứng dụng đó',
       CALENDAR_EVENT_IS_BOOKING: 'Đây là lịch hẹn của khách; hãy hủy từ mục Lịch hẹn',
       CALENDAR_EVENT_IS_TODO: 'Đây là khung giờ việc cá nhân; hãy bỏ khung giờ từ Việc của tôi',
       CALENDAR_EVENT_IS_EXTERNAL: 'Đây là giờ bận từ lịch bên ngoài; hãy ngắt kết nối lịch đó nếu không muốn dùng',
@@ -64375,7 +64378,9 @@ export const vi = {
         },
         event: {
           add: 'Thêm sự kiện vào lịch',
+          update: 'Cập nhật sự kiện trên lịch',
           cancel: 'Hủy sự kiện trên lịch',
+          rsvp: 'Phản hồi lời mời sự kiện trên lịch',
         },
         get: 'Xem lịch',
         hours: {

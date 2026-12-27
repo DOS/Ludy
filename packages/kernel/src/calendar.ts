@@ -103,10 +103,21 @@ export interface CalendarHolidayOverridesProvider {
   readOverrides(ctx: QueryContext, input: CalendarLayerReadInput): Promise<OrgHolidayOverrideEntry[]>;
 }
 
+export interface ManagedCalendarEventsResolver {
+  readonly module: ModuleId;
+  /** Returns the subset of kernel calendar_event IDs owned by this module (e.g. HR recruiting interviews). */
+  findManagedIds(ctx: Reader, eventIds: readonly string[]): Promise<ReadonlySet<string>>;
+}
+
 export interface CalendarUnifiedOptions {
   providers?: readonly CalendarLayerProvider[] | undefined;
   holidayOverrides?: CalendarHolidayOverridesProvider | undefined;
+  managedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
   now?: (() => Date) | undefined;
+}
+
+export interface CalendarCommandsOptions {
+  managedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
 }
 
 type Reader = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -135,15 +146,26 @@ export async function workingHoursOf(ctx: Reader, userId: string): Promise<{ hou
 }
 
 /**
- * A member's busy time that overlaps [from, to): every active event, whatever its kind, but `exceptEventId` (a booking
- * being moved does not stand in its own way).
+ * A member's busy time that overlaps [from, to): every active event on their calendar (plus internal events they
+ * accepted as an invited attendee), whatever its kind, except `exceptEventId` (a booking being moved does not stand in
+ * its own way).
  */
 export async function busyOf(ctx: Reader, userId: string, from: Date, to: Date, exceptEventId?: string): Promise<Interval[]> {
+  const acceptedInviteCond = sql<boolean>`(
+    kind IN ('manual', 'time_off')
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.calendar_event_attendee a
+      WHERE a.org_id = ludy_kernel.calendar_event.org_id
+        AND a.event_id = ludy_kernel.calendar_event.id
+        AND a.user_id = ${userId}::uuid
+        AND a.rsvp_status = 'accepted'
+    )
+  )`;
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event')
     .select(['starts_at', 'ends_at'])
     .where('org_id', '=', ctx.orgId)
-    .where('user_id', '=', userId)
+    .where((eb) => eb.or([eb('user_id', '=', userId), acceptedInviteCond]))
     .where('status', '=', 'active')
     .$if(exceptEventId !== undefined, (q) => q.where('id', '<>', exceptEventId as string))
     .where('starts_at', '<', to)
@@ -378,32 +400,43 @@ export const calendarEventAdd = defineCommand({
   },
 });
 
-export const calendarEventUpdate = defineCommand({
-  name: 'kernel.calendar.event.update',
-  input: zCalendarEventUpdate,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: EDITORS,
-  target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
-  handler: async (ctx, input): Promise<CalendarEventView> => {
-    const userId = userOf(ctx.actor);
-    const event = await ctx.trx
-      .selectFrom('ludy_kernel.calendar_event')
-      .select(['id', 'kind', 'status', 'starts_at', 'ends_at', 'time_zone', 'title', 'all_day', 'join_url', 'sync_external'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.eventId)
-      .where('user_id', '=', userId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!event) throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
-    if (event.kind === 'booking') throw new DomainError('CALENDAR_EVENT_IS_BOOKING', 409, 'Đây là lịch hẹn của khách; hãy chỉnh sửa từ mục Lịch hẹn');
-    if (event.kind === 'todo') throw new DomainError('CALENDAR_EVENT_IS_TODO', 409, 'Đây là khung giờ việc cá nhân; hãy chỉnh sửa từ Việc của tôi');
-    if (event.kind !== 'manual' && event.kind !== 'time_off') {
-      throw new DomainError('CALENDAR_EVENT_IS_EXTERNAL', 409, 'Đây là giờ bận từ lịch bên ngoài; không thể chỉnh sửa tại đây');
-    }
-    if (event.status !== 'active') {
-      throw new DomainError('CALENDAR_EVENT_CANCELLED', 409, 'Sự kiện này đã bị hủy');
-    }
+function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
+  const managedResolvers = options.managedEvents ?? [];
+  return defineCommand({
+    name: 'kernel.calendar.event.update',
+    input: zCalendarEventUpdate,
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: EDITORS,
+    target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
+    handler: async (ctx, input): Promise<CalendarEventView> => {
+      const userId = userOf(ctx.actor);
+      const event = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event')
+        .select(['id', 'kind', 'status', 'starts_at', 'ends_at', 'time_zone', 'title', 'all_day', 'join_url', 'sync_external'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.eventId)
+        .where('user_id', '=', userId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!event) throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
+      if (event.kind === 'booking') throw new DomainError('CALENDAR_EVENT_IS_BOOKING', 409, 'Đây là lịch hẹn của khách; hãy chỉnh sửa từ mục Lịch hẹn');
+      if (event.kind === 'todo') throw new DomainError('CALENDAR_EVENT_IS_TODO', 409, 'Đây là khung giờ việc cá nhân; hãy chỉnh sửa từ Việc của tôi');
+      if (event.kind !== 'manual' && event.kind !== 'time_off') {
+        throw new DomainError('CALENDAR_EVENT_IS_EXTERNAL', 409, 'Đây là giờ bận từ lịch bên ngoài; không thể chỉnh sửa tại đây');
+      }
+      if (event.status !== 'active') {
+        throw new DomainError('CALENDAR_EVENT_CANCELLED', 409, 'Sự kiện này đã bị hủy');
+      }
+      if (event.kind === 'manual' && managedResolvers.length > 0) {
+        for (const resolver of managedResolvers) {
+          if (!ctx.installed(resolver.module)) continue;
+          const managedIds = await resolver.findManagedIds(ctx, [event.id]);
+          if (managedIds.has(event.id)) {
+            throw new DomainError('CALENDAR_EVENT_IS_MANAGED', 409, 'Sự kiện này được quản lý từ ứng dụng khác; hãy chỉnh sửa tại ứng dụng đó');
+          }
+        }
+      }
 
     const nextStartsAt = input.startsAt ?? new Date(event.starts_at).toISOString();
     const nextEndsAt = input.endsAt ?? new Date(event.ends_at).toISOString();
@@ -501,7 +534,10 @@ export const calendarEventUpdate = defineCommand({
     });
     return view(updated, attendees);
   },
-});
+  });
+}
+
+export const calendarEventUpdate = buildCalendarEventUpdate();
 
 export const calendarEventCancel = defineCommand({
   name: 'kernel.calendar.event.cancel',
@@ -556,9 +592,10 @@ export const calendarEventRsvp = defineCommand({
       .select(['id', 'kind', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventId)
+      .forUpdate()
       .executeTakeFirst();
     if (!event || event.status !== 'active' || (event.kind !== 'manual' && event.kind !== 'time_off')) {
-      throw new DomainError('CALENDAR_RSVP_NOT_FOUND', 404, 'Không tìm thấy lời mời sự kiện này');
+      throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
     }
     const attendee = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event_attendee')
@@ -569,7 +606,7 @@ export const calendarEventRsvp = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!attendee) {
-      throw new DomainError('CALENDAR_RSVP_NOT_FOUND', 404, 'Bạn không nằm trong danh sách người tham gia sự kiện này');
+      throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
     }
     await ctx.trx
       .updateTable('ludy_kernel.calendar_event_attendee')
@@ -630,6 +667,7 @@ async function readKernelCalendarEvents(
       WHERE a.org_id = ludy_kernel.calendar_event.org_id
         AND a.event_id = ludy_kernel.calendar_event.id
         AND a.user_id = ${input.userId}::uuid
+        AND a.rsvp_status <> 'declined'
     )
   )`;
   const rows = await ctx.trx
@@ -832,6 +870,7 @@ function mapKernelEventToGridItem(
   viewerUserId: string,
   viewerCanEdit: boolean,
   attendees: CalendarAttendeeView[] | undefined,
+  isManaged = false,
 ): CalendarGridItem {
   const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
   const isInternalEditableKind = row.kind === 'manual' || row.kind === 'time_off';
@@ -873,13 +912,16 @@ function mapKernelEventToGridItem(
     href: null,
     ...(isInternalEditableKind
       ? {
-          editable: isOwner && viewerCanEdit,
+          editable: isOwner && viewerCanEdit && !isManaged,
           syncExternal: isOwner ? row.sync_external : false,
           attendees: attendees ?? [],
           myRsvpStatus,
         }
       : {}),
-    meta: { kind: row.kind },
+    meta: {
+      kind: row.kind,
+      ...(row.title === null ? { untitled: true } : {}),
+    },
   };
 }
 
@@ -1033,9 +1075,24 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
         if (kernelEvents.truncated) layerMeta.my_calendar.truncated = true;
         const myCalendarItems = itemsByLayer.get('my_calendar')!;
         const viewerCanEdit = ctx.role !== 'viewer';
+        const managedEventIds = new Set<string>();
+        const managedResolvers = options.managedEvents ?? [];
+        if (managedResolvers.length > 0 && viewerCanEdit) {
+          const candidateManualIds = kernelEvents.rows
+            .filter((row) => row.kind === 'manual' && row.user_id === userId && !supersededEventIds.has(row.id))
+            .map((row) => row.id);
+          if (candidateManualIds.length > 0) {
+            const activeManagedResolvers = managedResolvers.filter((r) => ctx.installed(r.module));
+            const sets = await Promise.all(activeManagedResolvers.map((r) => r.findManagedIds(ctx, candidateManualIds)));
+            for (const set of sets) {
+              for (const id of set) managedEventIds.add(id);
+            }
+          }
+        }
         for (const row of kernelEvents.rows) {
           if (supersededEventIds.has(row.id)) continue;
           const rowAttendees = kernelEvents.attendeesByEvent.get(row.id);
+          const isManaged = managedEventIds.has(row.id);
           const isExternal = row.kind === 'google' || row.kind === 'microsoft' || row.kind === 'caldav';
           if (isExternal && row.source_id !== null) {
             if (row.external_id !== null && coveredAgendaKeys.has(`${row.source_id}:${row.external_id}`)) {
@@ -1048,9 +1105,9 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
               const remaining = subtractCoveredIntervals(startMs, endMs, covered);
               if (remaining.length === 0) continue;
               if (remaining.length === 1 && remaining[0]!.startsAt === startMs && remaining[0]!.endsAt === endMs) {
-                myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees));
+                myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees, isManaged));
               } else {
-                const base = mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees);
+                const base = mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees, isManaged);
                 remaining.forEach((slice, idx) => {
                   myCalendarItems.push({
                     ...base,
@@ -1063,7 +1120,7 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
               continue;
             }
           }
-          myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees));
+          myCalendarItems.push(mapKernelEventToGridItem(row, timeZone, userId, viewerCanEdit, rowAttendees, isManaged));
         }
       }
 
@@ -1107,11 +1164,15 @@ export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
   return [calendarGet, buildCalendarUnifiedRangeQuery(options), calendarSlots, ...calendarConnectionQueries];
 }
 
-export const calendarCommands = [
-  calendarHoursSave,
-  calendarEventAdd,
-  calendarEventUpdate,
-  calendarEventCancel,
-  calendarEventRsvp,
-  ...calendarConnectionCommands,
-];
+export function buildCalendarCommands(options: CalendarCommandsOptions = {}) {
+  return [
+    calendarHoursSave,
+    calendarEventAdd,
+    buildCalendarEventUpdate(options),
+    calendarEventCancel,
+    calendarEventRsvp,
+    ...calendarConnectionCommands,
+  ];
+}
+
+export const calendarCommands = buildCalendarCommands();

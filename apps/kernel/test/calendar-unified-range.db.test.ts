@@ -16,7 +16,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   GOOGLE_CALENDAR_EVENTS_READ_SCOPE,
   MODULE_IDS,
@@ -34,6 +34,7 @@ import { socialQueries } from '@ludy/mod-social';
 import {
   calendarHolidayOverridesFor,
   calendarLayerProviders,
+  managedCalendarEventsFor,
   readUnifiedCalendarRange,
 } from '../src/calendar-layers.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -98,13 +99,21 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     pools.push(appPool, workerPool);
 
     const allModules = [...MODULE_IDS];
+    const managedCalendarEvents = managedCalendarEventsFor(allModules);
     const fullRegistry = {
-      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands, ...crmCommands, ...hrCommands],
+      commands: [
+        ...buildKernelCommands({ calendarManagedEvents: managedCalendarEvents }),
+        ...meetingsCommands,
+        ...notesCommands,
+        ...crmCommands,
+        ...hrCommands,
+      ],
       queries: [
         ...kernelQueries({
           inboundDomain: null,
           calendarLayers: calendarLayerProviders(allModules),
           calendarHolidayOverrides: calendarHolidayOverridesFor(allModules),
+          calendarManagedEvents: managedCalendarEvents,
         }),
         ...meetingsQueries,
         ...notesQueries,
@@ -461,6 +470,22 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(ownerRes.items.some((i) => i.title.includes('Cancelled Role'))).toBe(false);
     expect(ownerRes.items.some((i) => i.id === `ev:${ivEvId}`)).toBe(false);
 
+    // Even when hr_events layer is turned off, the HR-managed interview event stays non-editable and refuses direct edits
+    const myCalOnlyRes = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(myCalOnlyRes.items.find((i) => i.id === `ev:${ivEvId}`)?.editable).toBe(false);
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.update',
+        { eventId: ivEvId, title: 'Hijacked Interview' },
+        { actor: asUser('owner'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_IS_MANAGED' });
+
     // Published social post scheduled before rangeFrom but published inside [rangeFrom, rangeTo] uses published_at
     const chId = randomUUID();
     const postId = randomUUID();
@@ -615,6 +640,29 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     });
     expect(ownerAfter.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
       { userId: users.lan, displayName: 'lan', rsvpStatus: 'accepted' },
+    ]);
+
+    // After Lan declines, the event drops from Lan's active my_calendar grid while organizer still sees 'declined'
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: created.id, rsvpStatus: 'declined' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const lanDeclined = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanDeclined.items.some((i) => i.id === `ev:${created.id}`)).toBe(false);
+    const ownerAfterDecline = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(ownerAfterDecline.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'declined' },
     ]);
   });
 });

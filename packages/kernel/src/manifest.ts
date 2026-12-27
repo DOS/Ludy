@@ -265,6 +265,7 @@ export const kernelManifest = defineModule({
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.calendar_event', table: 'calendar_event', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.channel_connection', table: 'channel_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_point', table: 'contact_point', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_share_consent', table: 'contact_share_consent', legalEntityScoped: false, audit: 'command' },

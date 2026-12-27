@@ -27,8 +27,10 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   CALENDAR_LAYER_VISUALS,
+  addDaysYmd,
   isTentativeOrPending,
   safeInternalDeepLink,
+  zonedPartsOf,
 } from './calendar-layout.ts';
 
 export type CalendarRsvpChoice = (typeof CALENDAR_RSVP_RESPONSES)[number];
@@ -64,7 +66,32 @@ function formatEventTimeRange(
       year: 'numeric',
     });
     if (item.allDay) {
-      return `${dateFmt.format(startDate)} · ${allDayLabel}`;
+      const displayZone = item.timeZone || timeZone;
+      const allDayFmt = new Intl.DateTimeFormat(locale, {
+        timeZone: 'UTC',
+        weekday: 'short',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      const formatYmd = (ymd: string) => {
+        const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+        return allDayFmt.format(new Date(Date.UTC(y, m - 1, d)));
+      };
+      const startParts = zonedPartsOf(startDate, displayZone);
+      let inclusiveEndYmd = startParts.ymd;
+      if (!Number.isNaN(endDate.getTime())) {
+        const endParts = zonedPartsOf(endDate, displayZone);
+        if (endParts.hour === 0 && endParts.minute === 0 && endParts.ymd > startParts.ymd) {
+          inclusiveEndYmd = addDaysYmd(endParts.ymd, -1);
+        } else if (endParts.ymd > startParts.ymd) {
+          inclusiveEndYmd = endParts.ymd;
+        }
+      }
+      if (inclusiveEndYmd > startParts.ymd) {
+        return `${formatYmd(startParts.ymd)} - ${formatYmd(inclusiveEndYmd)} · ${allDayLabel}`;
+      }
+      return `${formatYmd(startParts.ymd)} · ${allDayLabel}`;
     }
     const timeFmt = new Intl.DateTimeFormat(locale, {
       timeZone,

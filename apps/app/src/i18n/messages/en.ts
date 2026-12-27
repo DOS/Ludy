@@ -57177,6 +57177,9 @@ export const en = {
       LEGAL_ENTITY_DEFAULT_TAX_CODE: "The default legal entity has the organization's tax code; change it under Tax code.",
       WORKING_HOURS_EMPTY: 'Choose at least one working window.',
       CALENDAR_EVENT_NOT_FOUND: 'This event is not on your calendar.',
+      CALENDAR_ATTENDEE_NOT_MEMBER: 'Attendees must be active members of this organization.',
+      CALENDAR_EVENT_CANCELLED: 'This event has already been cancelled.',
+      CALENDAR_EVENT_IS_MANAGED: 'This event is managed by another app; edit it from that app.',
       CALENDAR_EVENT_IS_BOOKING: 'This is a client booking; cancel it from Appointments.',
       CALENDAR_EVENT_IS_TODO: 'This is a personal to-do timeblock; clear it from My Work.',
       CALENDAR_EVENT_IS_EXTERNAL: 'This is busy time from an outside calendar; disconnect that calendar if you do not want it used',
@@ -64342,7 +64345,9 @@ export const en = {
         },
         event: {
           add: 'Add a calendar event',
+          update: 'Update a calendar event',
           cancel: 'Cancel a calendar event',
+          rsvp: 'Respond to a calendar event invitation',
         },
         get: 'Read the calendar',
         hours: {

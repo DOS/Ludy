@@ -43,6 +43,8 @@ export interface CalendarOrgMemberOption {
 export interface CalendarEventModalDraft {
   readonly mode: 'create' | 'edit';
   readonly eventId?: string | undefined;
+  readonly kind?: 'manual' | 'time_off' | undefined;
+  readonly eventTimeZone?: string | undefined;
   readonly title: string;
   readonly startsAt: string;
   readonly endsAt: string;
@@ -143,9 +145,11 @@ export function CalendarEventModal({
   const [memberFilter, setMemberFilter] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  const effectiveAllDayZone = draft?.allDay && draft.eventTimeZone ? draft.eventTimeZone : timeZone;
+
   useEffect(() => {
     if (!open || !draft) return;
-    const fields = deriveFormFields(draft, timeZone);
+    const fields = deriveFormFields(draft, effectiveAllDayZone);
     setTitle(fields.title);
     setAllDay(fields.allDay);
     setStartDate(fields.startDate);
@@ -157,7 +161,7 @@ export function CalendarEventModal({
     setAttendeeIds(fields.attendeeUserIds);
     setMemberFilter('');
     setErrorText(null);
-  }, [open, draft, timeZone]);
+  }, [open, draft, effectiveAllDayZone]);
 
   const invitableMembers = useMemo(
     () =>
@@ -175,15 +179,16 @@ export function CalendarEventModal({
     );
   }, [invitableMembers, memberFilter]);
 
+  const isTimeOff = draft?.kind === 'time_off';
   const activeExternalConnections = useMemo(
-    () => connections.filter((c) => c.status === 'active'),
+    () => connections.filter((c) => c.provider === 'google' && c.status === 'active'),
     [connections],
   );
   const hasWritableExternalConnection = useMemo(
     () => activeExternalConnections.some((c) => c.writeBack && c.canWriteBack),
     [activeExternalConnections],
   );
-  const showExternalSyncSection = activeExternalConnections.length > 0 || syncExternal;
+  const showExternalSyncSection = !isTimeOff && (activeExternalConnections.length > 0 || syncExternal);
 
   const selectedSet = useMemo(() => new Set(attendeeIds), [attendeeIds]);
 
@@ -205,6 +210,7 @@ export function CalendarEventModal({
       return;
     }
 
+    const submitTimeZone = allDay ? effectiveAllDayZone : timeZone;
     let startsAtIso: string;
     let endsAtIso: string;
     if (allDay) {
@@ -212,8 +218,8 @@ export function CalendarEventModal({
         setErrorText(t('modal.endAfterStartError'));
         return;
       }
-      startsAtIso = localWallTimeUtcIso(startDate, 0, timeZone);
-      endsAtIso = localWallTimeUtcIso(addDaysYmd(endDate, 1), 0, timeZone);
+      startsAtIso = localWallTimeUtcIso(startDate, 0, submitTimeZone);
+      endsAtIso = localWallTimeUtcIso(addDaysYmd(endDate, 1), 0, submitTimeZone);
     } else {
       const startMin = parseHm(startTime);
       const endMin = parseHm(endTime);
@@ -221,8 +227,8 @@ export function CalendarEventModal({
         setErrorText(t('modal.invalidTimeError'));
         return;
       }
-      startsAtIso = localWallTimeUtcIso(startDate, startMin, timeZone);
-      endsAtIso = localWallTimeUtcIso(endDate, endMin, timeZone);
+      startsAtIso = localWallTimeUtcIso(startDate, startMin, submitTimeZone);
+      endsAtIso = localWallTimeUtcIso(endDate, endMin, submitTimeZone);
     }
 
     const startMs = Date.parse(startsAtIso);
@@ -253,10 +259,14 @@ export function CalendarEventModal({
       title: trimmedTitle.length > 0 ? trimmedTitle : null,
       startsAt: startsAtIso,
       endsAt: endsAtIso,
-      timeZone,
+      timeZone: submitTimeZone,
       allDay,
       joinUrl: normalizedJoin,
-      syncExternal: hasWritableExternalConnection ? syncExternal : false,
+      syncExternal: isTimeOff
+        ? false
+        : draft.mode === 'edit'
+          ? syncExternal
+          : hasWritableExternalConnection && syncExternal,
       attendeeUserIds: attendeeIds,
     });
   };
