@@ -4,25 +4,29 @@
 import { useMemo, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  CalendarConnectionView,
-  CalendarLayerId,
-  CalendarLayerMeta,
-  CalendarOAuthProvider,
+import {
+  CALENDAR_TEAMMATE_OVERLAY_MAX,
+  type CalendarConnectionView,
+  type CalendarLayerId,
+  type CalendarLayerMeta,
+  type CalendarOAuthProvider,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
+import type { CalendarOrgMemberOption } from './calendar-event-modal.tsx';
 import {
   CALENDAR_LAYER_VISUALS,
   PERSONAL_CALENDAR_LAYERS,
   TEAM_CALENDAR_LAYERS,
   monthGridDays,
   parseYmd,
+  teammateOverlayVisualAt,
 } from './calendar-layout.ts';
 
 export interface CalendarSidebarProps {
@@ -37,8 +41,13 @@ export interface CalendarSidebarProps {
   readonly connectionsReady: boolean;
   readonly connectingGoogle: boolean;
   readonly canConnectCalendar: boolean;
+  readonly currentUserId?: string | undefined;
+  readonly members?: readonly CalendarOrgMemberOption[] | undefined;
+  readonly selectedTeammateIds?: readonly string[] | undefined;
   readonly onSelectDate: (ymd: string) => void;
   readonly onToggleLayer: (layerId: CalendarLayerId, checked: boolean) => void;
+  readonly onToggleTeammate?: ((userId: string, checked: boolean) => void) | undefined;
+  readonly onClearTeammates?: (() => void) | undefined;
   readonly onConnectGoogle: () => void;
 }
 
@@ -56,8 +65,13 @@ export function CalendarSidebar({
   connectionsReady,
   connectingGoogle,
   canConnectCalendar,
+  currentUserId,
+  members = [],
+  selectedTeammateIds = [],
   onSelectDate,
   onToggleLayer,
+  onToggleTeammate,
+  onClearTeammates,
   onConnectGoogle,
 }: CalendarSidebarProps) {
   const t = useTranslations('calendarScreen');
@@ -80,6 +94,29 @@ export function CalendarSidebar({
   }, [locale, miniYear, miniMonth]);
 
   const enabledSet = useMemo(() => new Set<CalendarLayerId>(enabledLayers), [enabledLayers]);
+  const [teammateFilter, setTeammateFilter] = useState('');
+  const selectedTeammateIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    selectedTeammateIds.forEach((id, idx) => map.set(id, idx));
+    return map;
+  }, [selectedTeammateIds]);
+
+  const availableTeammates = useMemo(
+    () =>
+      members
+        .filter((m) => m.userId !== currentUserId)
+        .sort((a, b) => (a.displayName ?? a.email).localeCompare(b.displayName ?? b.email)),
+    [members, currentUserId],
+  );
+
+  const filteredTeammates = useMemo(() => {
+    const q = teammateFilter.trim().toLowerCase();
+    if (!q) return availableTeammates;
+    return availableTeammates.filter(
+      (m) => (m.displayName ?? '').toLowerCase().includes(q) || m.email.toLowerCase().includes(q),
+    );
+  }, [availableTeammates, teammateFilter]);
+  const teammateCapReached = selectedTeammateIds.length >= CALENDAR_TEAMMATE_OVERLAY_MAX;
 
   const googleConnections = connections.filter((c) => c.provider === 'google');
   const activeGoogle = googleConnections.find((c) => c.status === 'active');
@@ -220,6 +257,100 @@ export function CalendarSidebar({
           {TEAM_CALENDAR_LAYERS.map(renderLayerRow)}
         </div>
       </section>
+
+      {/* Teammate free/busy overlay picker (#13333, capped at 5 active teammates) */}
+      {onToggleTeammate && availableTeammates.length > 0 && (
+        <section
+          aria-label={t('teammates.heading')}
+          className="space-y-2 border-t border-border pt-4"
+          data-testid="calendar-teammates-section"
+        >
+          <div className="flex items-center justify-between gap-1 px-2">
+            <div className="flex items-center gap-1.5">
+              <ProjectIcon name="users" className="size-3.5 text-muted-foreground" />
+              <h2 className="text-xs font-semibold text-muted-foreground">
+                {t('teammates.heading')}
+              </h2>
+            </div>
+            <div className="flex items-center gap-1">
+              <Badge variant="secondary" className="text-xs tabular-nums" data-testid="calendar-teammates-count">
+                {`${selectedTeammateIds.length}/${CALENDAR_TEAMMATE_OVERLAY_MAX}`}
+              </Badge>
+              {selectedTeammateIds.length > 0 && onClearTeammates && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-1.5 text-xs max-md:min-h-11"
+                  onClick={onClearTeammates}
+                  data-testid="calendar-teammates-clear"
+                >
+                  {t('teammates.clear')}
+                </Button>
+              )}
+            </div>
+          </div>
+          <p className="px-2 text-xs leading-relaxed text-muted-foreground">
+            {t('teammates.hint', { max: String(CALENDAR_TEAMMATE_OVERLAY_MAX) })}
+          </p>
+          {availableTeammates.length > 6 && (
+            <div className="px-1">
+              <Input
+                type="search"
+                value={teammateFilter}
+                onChange={(e) => setTeammateFilter(e.target.value)}
+                placeholder={t('teammates.searchPlaceholder')}
+                className="h-8 text-xs max-md:min-h-11"
+                data-testid="calendar-teammates-search"
+              />
+            </div>
+          )}
+          <div className="max-h-48 space-y-0.5 overflow-y-auto">
+            {filteredTeammates.length === 0 ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">{t('teammates.noMatches')}</p>
+            ) : (
+              filteredTeammates.map((member) => {
+                const selectedIdx = selectedTeammateIndex.get(member.userId);
+                const checked = selectedIdx !== undefined;
+                const disabled = !checked && teammateCapReached;
+                const label = member.displayName?.trim() || member.email;
+                const visual = checked ? teammateOverlayVisualAt(selectedIdx) : null;
+                return (
+                  <label
+                    key={member.userId}
+                    data-testid={`calendar-teammate-row-${member.userId}`}
+                    className={cn(
+                      'flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/60 max-md:min-h-11',
+                      disabled && 'cursor-not-allowed opacity-55',
+                    )}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={disabled}
+                      data-testid={`calendar-teammate-checkbox-${member.userId}`}
+                      onCheckedChange={(next) => onToggleTeammate(member.userId, Boolean(next))}
+                      aria-label={label}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-2 shrink-0 rounded-full',
+                        visual ? visual.dotBg : 'bg-muted-foreground/35',
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground">{label}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+          {teammateCapReached && (
+            <p className="px-2 text-xs text-muted-foreground" data-testid="calendar-teammates-limit-note">
+              {t('teammates.limitReached', { max: String(CALENDAR_TEAMMATE_OVERLAY_MAX) })}
+            </p>
+          )}
+        </section>
+      )}
 
       {/* External Calendar Sync (UC-3A: Google Calendar sole 1-click CTA; Microsoft/CalDAV passive only) */}
       <section aria-label={t('externalSyncHeading')} className="space-y-2.5 border-t border-border pt-4">

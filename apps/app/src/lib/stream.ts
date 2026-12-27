@@ -204,12 +204,12 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // A member's note (#1671): the notes lists and panels read again, and that note.
     case 'note':
       return path.startsWith('notes.');
-    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, Global Home layout, and unified calendar layers read again (#4925, #13243).
+    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, Global Home layout, and unified calendar layers read again (#4925, #13243, #13333).
     case 'org_apps':
-      return path === 'org.apps' || path === 'overview.homeLayout.get' || path === 'calendar.unifiedRange';
-    // A member's own to-do (#1673): their to-do lists, calendar overlays (#6751, #13243), and linked record notes panels (#2595) read again.
+      return path === 'org.apps' || path === 'overview.homeLayout.get' || path === 'calendar.unifiedRange' || path === 'calendar.findOpenSlots';
+    // A member's own to-do (#1673): their to-do lists, calendar overlays (#6751, #13243, #13333), and linked record notes panels (#2595) read again.
     case 'todo':
-      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get' || path === 'calendar.unifiedRange';
+      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get' || path === 'calendar.unifiedRange' || path === 'calendar.findOpenSlots';
     // A deal created, changed, moved or deleted by anyone in the org (#3293): the deal board and list, the deal of that id, a contact's deals and timeline (the hint does not name
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
