@@ -30,7 +30,7 @@ export const en: Dictionary = {
     viewAllProducts: 'View all products',
     mega: {
       title: 'The Ludy Business OS',
-      subtitle: 'Finance, teamwork, CRM, marketing, HR and eSign running on one shared ledger.',
+      subtitle: 'Nine core apps on one shared ledger: finance, teamwork, CRM, marketing, HR, eSign, messenger, analytics and Ludy AI.',
       btnFree: 'Start free',
       btnAll: 'Overview of all products',
       cta: 'Learn more',
@@ -250,9 +250,10 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six domain apps. One shared source of truth.',
-    desc: `Paired with Inbox, Messenger, and ${N.gm} for all 9 core apps on one shared ledger, with no re-entry across invoices, deals, or payroll.`,
+    title: 'Nine core apps. One shared source of truth.',
+    desc: 'All 9 core apps across 13 modules on one shared ledger, with no re-entry across invoices, deals, payroll, or team chat.',
     details: 'Learn more',
+    tryCta: 'Start free',
     coworkerPrefix: 'AI coworker:',
     apps: [
       {
@@ -301,6 +302,30 @@ export const en: Dictionary = {
         bullets: [
           'Send contracts for e-signature via direct link or QR with no signer account needed.',
           'Seal tamper-evident audit trails with instant public verification.'
+        ]
+      },
+      {
+        key: 'messenger' as const, name: 'Ludy Messenger', shortLabel: 'Messenger', coworker: N.gm,
+        short: 'Team channels, direct messages and record-linked threads.',
+        bullets: [
+          'Collaborate in public channels, private rooms, and direct messages across your company.',
+          `Link discussions directly to invoices, deals, contracts, or projects and tag @${N.gm} in context.`
+        ]
+      },
+      {
+        key: 'analytics' as const, name: 'Ludy Analytics', shortLabel: 'Analytics', coworker: N.gm,
+        short: 'Cross-app KPIs across Finance, CRM, Marketing and external data sources.',
+        bullets: [
+          'Track live cash, revenue, ad spend, ROAS, and CRM pipeline metrics across 7, 30, or 90 days.',
+          'Connect external sources or import daily CSV metric series to monitor trends in one dashboard.'
+        ]
+      },
+      {
+        key: 'ai' as const, name: 'Ludy AI', shortLabel: 'Ludy AI', coworker: N.gm,
+        short: 'AI coworker orchestration, monthly budgets and human approval queues.',
+        bullets: [
+          `Ask and delegate to ${N.gm} to coordinate ${N.finance}, ${N.sales}, and ${N.marketing} across every department.`,
+          'Enforce monthly AI budgets, risk limits, an instant kill switch, and human sign-off on sensitive actions.'
         ]
       }
     ],

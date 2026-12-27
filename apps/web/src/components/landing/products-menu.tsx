@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use client';
 
-import { ArrowRight, ChevronDown, Sparkles } from 'lucide-react';
+import { ArrowRight, ChevronDown } from 'lucide-react';
 import { type FocusEvent, type PointerEvent as ReactPointerEvent, useEffect, useId, useRef, useState } from 'react';
-import { appPagePath, type AppPageKey } from '../../content/site';
+import { appCardHref, isAppPageKey } from '../../content/site';
 import type { Dictionary } from '../../content/vi';
 import { APP_LOGOS } from './app-logos';
 
@@ -131,9 +131,9 @@ export function ProductsMenu({
         className={`absolute inset-x-0 top-full z-50 w-full pt-2 pb-6 px-5 sm:px-6 transition-all duration-200 ease-out motion-reduce:transition-none ${open ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2 pointer-events-none'}`}
         style={open ? { '@startingStyle': { opacity: 0, transform: 'translateY(-8px)' } } as any : {}}
       >
-        <div className="mx-auto max-w-6xl overflow-hidden rounded-2xl border border-line bg-surface shadow-lg">
+        <div className="mx-auto max-h-[calc(100dvh-5rem)] max-w-6xl overflow-y-auto rounded-2xl border border-line bg-surface shadow-lg">
           {/* Header Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-7 py-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-7 py-4">
             <div>
               <div className="text-base font-semibold tracking-tight text-fg">{mega.title}</div>
               <div className="mt-0.5 text-sm text-muted">{mega.subtitle}</div>
@@ -156,23 +156,25 @@ export function ProductsMenu({
             </div>
           </div>
 
-          {/* 3x2 Grid */}
-          <ul className="grid grid-cols-1 gap-1.5 p-4 sm:grid-cols-2 lg:grid-cols-3">
+          {/* 3x3 Grid */}
+          <ul className="grid grid-cols-1 gap-1 p-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {apps.map((app) => {
-              const Logo = APP_LOGOS[app.key as keyof typeof APP_LOGOS] || Sparkles;
+              const Logo = APP_LOGOS[app.key];
+              const href = appCardHref(app.key, { homeBase, signUpHref });
+              const ctaLabel = isAppPageKey(app.key) || app.key === 'ai' ? mega.cta : mega.btnFree;
               return (
                 <li key={app.key}>
                   <a
-                    href={appPagePath(app.key as AppPageKey)}
+                    href={href}
                     onClick={() => setOpen(false)}
-                    className="group flex items-start gap-3.5 rounded-xl p-3.5 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
+                    className="group flex items-start gap-3 rounded-xl p-3 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
                   >
                     <span className="mt-0.5 shrink-0"><Logo className="size-6" /></span>
                     <span className="block min-w-0">
                       <span className="block text-sm font-semibold text-fg">{app.name}</span>
                       <span className="mt-1 block text-[13px] leading-snug text-muted">{app.short}</span>
-                      <span className="mt-2 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
-                        {mega.cta}
+                      <span className="mt-1.5 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
+                        {ctaLabel}
                       </span>
                     </span>
                   </a>
@@ -182,7 +184,7 @@ export function ProductsMenu({
           </ul>
 
           {/* Bottom Strip */}
-          <div className="grid grid-cols-1 gap-4 border-t border-line bg-surface-2 px-7 py-5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 border-t border-line bg-surface-2 px-7 py-4 sm:grid-cols-3">
             {mega.footer.map((item) => {
               const href = item.target.startsWith('#') ? `${homeBase}${item.target}` : item.target;
               return (

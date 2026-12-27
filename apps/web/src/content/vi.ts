@@ -30,7 +30,7 @@ export const vi = {
     viewAllProducts: 'Xem tất cả sản phẩm',
     mega: {
       title: 'Hệ điều hành doanh nghiệp Ludy',
-      subtitle: 'Kế toán, cộng tác, bán hàng, marketing, nhân sự và ký số trên cùng một dữ liệu gốc.',
+      subtitle: '9 ứng dụng cốt lõi trên cùng một dữ liệu gốc: kế toán, cộng tác, CRM, marketing, nhân sự, ký số, tin nhắn, phân tích và Ludy AI.',
       btnFree: 'Dùng thử miễn phí',
       btnAll: 'Xem tất cả sản phẩm',
       cta: 'Tìm hiểu thêm',
@@ -250,9 +250,10 @@ export const vi = {
     ],
   },
   appCards: {
-    title: 'Sáu sản phẩm nghiệp vụ. Một dữ liệu duy nhất.',
-    desc: `Đi kèm Inbox, Messenger và ${N.gm} tạo thành đủ 9 ứng dụng cốt lõi trên một gốc dữ liệu, không phải nhập lại chứng từ, khách hàng hay bảng lương.`,
+    title: '9 ứng dụng cốt lõi. Một nguồn dữ liệu duy nhất.',
+    desc: 'Vận hành trọn bộ 9 ứng dụng cốt lõi qua 13 phân hệ trên một gốc dữ liệu duy nhất, không phải nhập lại chứng từ, khách hàng hay bảng lương.',
     details: 'Tìm hiểu thêm',
+    tryCta: 'Dùng thử miễn phí',
     coworkerPrefix: 'Đồng nghiệp AI:',
     apps: [
       {
@@ -301,6 +302,30 @@ export const vi = {
         bullets: [
           'Gửi ký hợp đồng qua Zalo hoặc mã QR, khách ký ngay không cần tạo tài khoản.',
           'Lưu vết kiểm toán chống sửa đổi và kiểm tra bản gốc công khai.'
+        ]
+      },
+      {
+        key: 'messenger' as const, name: 'Ludy Messenger', shortLabel: 'Messenger', coworker: N.gm,
+        short: 'Kênh nhóm nội bộ, tin nhắn trực tiếp và luồng gắn chứng từ.',
+        bullets: [
+          'Trao đổi theo kênh công khai, kênh riêng tư và tin nhắn trực tiếp trong toàn công ty.',
+          `Mở luồng thảo luận gắn trực tiếp vào hóa đơn, hợp đồng, dự án và gọi @${N.gm} ngay trong kênh.`
+        ]
+      },
+      {
+        key: 'analytics' as const, name: 'Ludy Analytics', shortLabel: 'Analytics', coworker: N.gm,
+        short: 'Tổng quan KPI Tài chính, Bán hàng, Marketing và nguồn dữ liệu ngoài.',
+        bullets: [
+          'Tự động tổng hợp doanh thu, dòng tiền, chi tiêu quảng cáo, ROAS và phễu CRM theo kỳ 7, 30 hoặc 90 ngày.',
+          'Kết nối nguồn dữ liệu ngoài hoặc nhập chuỗi chỉ số hàng ngày từ CSV để theo dõi xu hướng trên một màn hình.'
+        ]
+      },
+      {
+        key: 'ai' as const, name: 'Ludy AI', shortLabel: 'Ludy AI', coworker: N.gm,
+        short: 'Điều phối đội đồng nghiệp AI, hạn mức ngân sách và hàng chờ duyệt.',
+        bullets: [
+          `Hỏi đáp và giao việc qua ${N.gm} để điều phối ${N.finance}, ${N.sales}, ${N.marketing} xử lý nghiệp vụ nền theo từng phòng ban.`,
+          'Đặt ngân sách tháng, giới hạn rủi ro, nút dừng khẩn cấp và yêu cầu người duyệt trước mọi thao tác quan trọng.'
         ]
       }
     ],
