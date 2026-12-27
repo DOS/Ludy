@@ -571,6 +571,7 @@ async function createMeetingWithFallback(
   partyId: string | null,
   isActive?: () => boolean,
 ): Promise<{ meetingId: string }> {
+  const lengthSeconds = sendableLengthSeconds(item.lengthSeconds);
   const basePayload = {
     ...(item.createKey ? { idempotencyKey: item.createKey } : {}),
     title: item.title,
@@ -581,7 +582,7 @@ async function createMeetingWithFallback(
     summaryTemplate: normalizeSummaryTemplate(item.summaryTemplate),
     consentMethod: item.consentMethod,
     consentNoticeVersion: item.consentNoticeVersion,
-    ...(sendableLengthSeconds(item.lengthSeconds) !== null ? { lengthSeconds: item.lengthSeconds } : {}),
+    ...(lengthSeconds !== null ? { lengthSeconds } : {}),
   };
 
   let attempt = 0;

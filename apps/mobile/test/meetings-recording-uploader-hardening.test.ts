@@ -229,17 +229,34 @@ describe('finite size and length guards (#10895)', () => {
   });
 
   it('never serializes a non-finite lengthSeconds', async () => {
+    const createPayloads: Array<Record<string, unknown>> = [];
     const forms: FormData[] = [];
     const outcome = await uploadMeetingRecordingToServer(
       deps({
+        createClient: () =>
+          ({
+            meetings: {
+              create: async (payload: Record<string, unknown>) => {
+                createPayloads.push(payload);
+                return { meetingId: MEETING_ID };
+              },
+            },
+          }) as unknown as LudyClient,
         fetchFn: async (_input, init) => {
           forms.push(init?.body as FormData);
           return jsonResponse(200, { fileId: FILE_ID });
         },
       }),
-      { scope: SCOPE, item: item({ lengthSeconds: Number.POSITIVE_INFINITY }), memoryBytes: AUDIO, isActive: () => true },
+      {
+        scope: SCOPE,
+        item: item({ serverMeetingId: null, lengthSeconds: Number.POSITIVE_INFINITY }),
+        memoryBytes: AUDIO,
+        isActive: () => true,
+      },
     );
     expect(outcome).toMatchObject({ ok: true, fileId: FILE_ID });
+    expect(createPayloads).toHaveLength(1);
+    expect('lengthSeconds' in (createPayloads[0] ?? {})).toBe(false);
     expect(forms[0]?.get('lengthSeconds')).toBeNull();
   });
 });
