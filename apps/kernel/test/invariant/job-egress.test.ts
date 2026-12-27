@@ -257,9 +257,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // Wave J1 outbound Ad Conversions API retry sweep (#13108, graduated from Step 0 #13117): the minute sweep (egress: 'none') hands due retryable queued conversion deliveries to ads-conversion-deliver; each exists only for a destination configured by an owner or admin via ads.conversion.destination_save (R2 external) and a consent-verified conversion event.
   [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
   // Wave K4 Uy Autopilot hourly per-org sweep (#13209, Step 0): fans out one stately per-org job from the hourly ads sweep for orgs with active R3-approved autopilot policies; deterministic stop-loss and lower-first rebalance rules run 100% with AI off, optional Uy note is metered via provider:ai, and every ad-platform mutation goes through ad_manage_change guardrails.
-  [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: {
-    reason: 'hourly per-org sweep fan-out for Uy Autopilot (#13209, Wave K4): evaluates active R3-approved autopilot policies deterministically (100% AI-off parity), attaches optional metered Vietnamese Uy commentary via provider:ai, and queues every ad-platform change through lower-first ad_manage_change guardrails',
-  },
+  [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: { command: 'ads.autopilot.policy_activate' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
