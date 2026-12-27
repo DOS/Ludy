@@ -6098,6 +6098,13 @@ export interface HrEmployeeCertificateTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  record_kind: Generated<string>;
+  skill_area: string | null;
+  proficiency_level: string | null;
+  training_hours: string | null;
+  completion_status: Generated<string>;
+  is_mandatory: Generated<boolean>;
+  file_id: string | null;
 }
 
 /** ludy_hr.employee_document */
