@@ -8491,6 +8491,7 @@ export interface KernelFileTable {
   inbound_message_id: string | null;
   original_deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   promoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.file_upload */

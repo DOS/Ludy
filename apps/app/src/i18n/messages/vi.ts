@@ -57960,6 +57960,7 @@ export const vi = {
       HR_UNRETURNED_ASSETS: 'Nhân viên còn tài sản chưa thu hồi; hãy thu hồi hoặc nhập lý do ngoại lệ trước khi cho nghỉ việc',
       HR_CERTIFICATE_NOT_FOUND: 'Không tìm thấy chứng chỉ hoặc khóa đào tạo này',
       HR_CERTIFICATE_FILE_NOT_FOUND: 'Không tìm thấy tệp minh chứng này trong tổ chức',
+      HR_CERTIFICATE_FILE_ENTITY_MISMATCH: 'Tệp minh chứng này đã được gắn với pháp nhân khác trong tổ chức',
       HR_CERTIFICATE_ALREADY_CLOSED: 'Chỉ có thể cập nhật, gia hạn hoặc thu hồi chứng chỉ đang hiệu lực',
       HR_CERTIFICATE_INVALID_DATES: 'Ngày hết hạn chứng chỉ không thể trước ngày cấp',
       HR_CERTIFICATE_INVALID_RENEWAL_STATUS: 'Bản gia hạn thay thế chứng chỉ phải ở trạng thái đã hoàn thành',

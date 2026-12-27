@@ -337,9 +337,13 @@ const certificateFileInvalidSource = () =>
     'Tệp này thuộc mục đích khác trong tổ chức; hãy tải lên tệp minh chứng nhân sự mới',
   );
 
-async function assertCertificateFileAllowed(ctx: QueryContext, fileId: string | null): Promise<void> {
+async function assertCertificateFileAllowed(
+  ctx: QueryContext,
+  fileId: string | null,
+  employeeLegalEntityId: string,
+): Promise<void> {
   if (fileId === null) return;
-  let row: { id: string; source: string };
+  let row: { id: string; source: string; upload_entity_id: string | null };
   try {
     row = await readAccessibleOrgFile(ctx, fileId);
   } catch (err) {
@@ -350,6 +354,17 @@ async function assertCertificateFileAllowed(ctx: QueryContext, fileId: string | 
   }
   if (!(ALLOWED_CERTIFICATE_FILE_SOURCES as readonly string[]).includes(row.source)) {
     throw certificateFileInvalidSource();
+  }
+  if (
+    row.source === 'hr_evidence' &&
+    row.upload_entity_id !== null &&
+    row.upload_entity_id !== employeeLegalEntityId
+  ) {
+    throw new DomainError(
+      'HR_CERTIFICATE_FILE_ENTITY_MISMATCH',
+      409,
+      'Tệp minh chứng này đã được gắn với pháp nhân khác trong tổ chức',
+    );
   }
 }
 
@@ -618,7 +633,7 @@ export const certificateCreate = defineCommand({
     requireActive(employee);
 
     const fileId = input.fileId ?? null;
-    await assertCertificateFileAllowed(ctx, fileId);
+    await assertCertificateFileAllowed(ctx, fileId, employee.legal_entity_id);
 
     const expiresOn = input.expiresOn ?? null;
     assertValidExpiryBounds(input.issuedOn, expiresOn);
@@ -733,7 +748,7 @@ export const certificateUpdate = defineCommand({
 
     const nextFileId = input.fileId !== undefined ? input.fileId : existing.file_id;
     if (input.fileId !== undefined && input.fileId !== existing.file_id) {
-      await assertCertificateFileAllowed(ctx, nextFileId);
+      await assertCertificateFileAllowed(ctx, nextFileId, employee.legal_entity_id);
     }
 
     const nextCategory = input.category ?? existing.category;
@@ -864,7 +879,7 @@ export const certificateRenew = defineCommand({
     // Require explicit evidence file on renewal instead of silently reusing a superseded file.
     const nextFileId = input.fileId !== undefined ? input.fileId : null;
     if (nextFileId !== null) {
-      await assertCertificateFileAllowed(ctx, nextFileId);
+      await assertCertificateFileAllowed(ctx, nextFileId, employee.legal_entity_id);
     }
 
     const nextReminder = input.renewalReminderDays ?? existing.renewal_reminder_days;

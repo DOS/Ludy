@@ -11510,8 +11510,8 @@ export function createHttpApp(deps: HttpDeps) {
                       : 'upload',
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(size ? { imageWidth: size.width, imageHeight: size.height } : {}),
-        // A document only: the entity it is booked in (#1764), which the command checks the uploader sees.
-        ...(purpose === 'document' && legalEntityId !== undefined ? { legalEntityId } : {}),
+        // A document or HR evidence (#1764, #13285): the entity it belongs to, which the command checks the uploader sees.
+        ...((purpose === 'document' || purpose === 'hr_evidence') && legalEntityId !== undefined ? { legalEntityId } : {}),
       },
       { actor: actorOf(user), orgId },
     );
