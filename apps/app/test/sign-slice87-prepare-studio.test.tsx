@@ -533,5 +533,78 @@ describe('sign-prepare-studio helpers (#8763)', () => {
       ...Object.values(en.sign.prepareStudio.contactPresets),
     ];
     expect(new Set(enLabels).size).toBe(enLabels.length);
+
+    // Multi-page VI floating pill overrides NativeSelect sm radius specificity and uses compact desktop spacing (#13314)
+    const multiPageStudioVi = renderWithIntl(
+      'vi',
+      <SignPrepareStudio
+        open
+        onClose={() => {}}
+        orgKey="org-demo"
+        envelopeTitle="Hợp đồng nhiều trang 2026"
+        pdfBytes={null}
+        pageNumber={1}
+        pageCount={5}
+        scale={1}
+        onPageChange={() => {}}
+        onScaleChange={() => {}}
+        documents={[]}
+        activeDocKey="doc-1"
+        onSelectDocument={() => {}}
+        signers={signers}
+        activeSignerId="s1"
+        onSelectSigner={() => {}}
+        fields={[]}
+        fieldsOnDoc={[]}
+        proposals={[]}
+        selectedFieldId={null}
+        onSelectField={() => {}}
+        onAddField={() => {}}
+        onUpdateFieldBox={() => {}}
+        onDeleteField={() => {}}
+        onApplyProposal={() => {}}
+        onDismissProposal={() => {}}
+        onAddAttachmentPack={() => {}}
+        initialAllPosition="bottom-right"
+        onChangeInitialAllPosition={() => {}}
+        initialAllScope="preceding"
+        onChangeInitialAllScope={() => {}}
+        onInitialAllPrecedingPages={() => {}}
+        signingSignersCount={1}
+        onInitialAllSigners={() => {}}
+        initialCoverage={{ coveredPages: 0, targetPages: 5 }}
+        docInitialsCount={0}
+        onClearPlacedInitials={() => {}}
+        canUndo={false}
+        canRedo={false}
+        onUndo={() => {}}
+        onRedo={() => {}}
+        snappingEnabled
+        onToggleSnapping={() => {}}
+        fieldsDirty={false}
+        savingFields={false}
+        onSaveDraft={() => {}}
+        canSend
+        onOpenSend={() => {}}
+        inspectorContent={null}
+      />,
+    );
+    expect(multiPageStudioVi).toContain('data-testid="pdf-floating-toolbar"');
+    expect(multiPageStudioVi).toContain('[&amp;&gt;select[data-size=sm]]:rounded-full');
+    expect(multiPageStudioVi).toContain('lg:px-2');
+    expect(multiPageStudioVi).toContain('lg:min-w-8');
+
+    // senderPrefill.emptyHint matches the current Nhập liệu / Nâng cao (Inputs / Advanced) group names (#13314)
+    const viEmptyHint = viCatalog.sign.prepareStudio.senderPrefill.emptyHint;
+    const enEmptyHint = en.sign.prepareStudio.senderPrefill.emptyHint;
+    expect(viEmptyHint).toContain('Nhập liệu');
+    expect(viEmptyHint).toContain('Nâng cao');
+    expect(viEmptyHint).not.toContain('Thông tin liên hệ');
+    expect(viEmptyHint).not.toMatch(/[\u2013\u2014]/);
+    expect(viEmptyHint).not.toMatch(/Hỏi\s+\w+/);
+    expect(enEmptyHint).toContain('Inputs');
+    expect(enEmptyHint).toContain('Advanced');
+    expect(enEmptyHint).not.toContain('Contact Info');
+    expect(enEmptyHint).not.toMatch(/[\u2013\u2014]/);
   });
 });

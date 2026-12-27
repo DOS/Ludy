@@ -68640,7 +68640,7 @@ export const vi = {
         modeBadge: '{count} đã điền sẵn',
         panelTitle: 'Tôi tự điền trước (điền sẵn cho người ký)',
         panelHint: 'Giá trị bạn nhập sẽ hiển thị sẵn trong ô chữ trên bản PDF và trên trang ký. Người ký vẫn có thể kiểm tra và chỉnh sửa.',
-        emptyHint: 'Chưa có ô chữ nào trên tài liệu này. Thêm nhanh ô chữ hoặc kéo một mục Thông tin liên hệ ở cột trái.',
+        emptyHint: 'Chưa có ô chữ nào. Thêm nhanh ô chữ hoặc kéo ô liên hệ từ nhóm Nhập liệu / Nâng cao ở cột trái.',
         addQuickTextButton: '+ Thêm ô chữ điền sẵn',
         inspectorLabel: 'Điền sẵn cho người ký',
         inspectorPlaceholder: 'Nhập giá trị điền sẵn (tối đa 500 ký tự)...',
