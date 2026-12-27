@@ -201,7 +201,7 @@ export function buildStagedAllowanceUpsert(args: {
   namedInContract: boolean;
   calcBasis: HrRecurringAllowanceCalcBasis;
   capDaysRaw: string;
-  effectiveFrom: string;
+  payrollBoundary?: string | undefined;
   effectiveTo: string;
   currency: string;
   localizationPack: 'vn' | 'global';
@@ -229,9 +229,8 @@ export function buildStagedAllowanceUpsert(args: {
     }
   }
 
-  const effFrom = args.effectiveFrom.trim();
   const effTo = args.effectiveTo.trim();
-  if (effFrom && effTo && effTo < effFrom) {
+  if (effTo && args.payrollBoundary && effTo < args.payrollBoundary) {
     return { ok: false, error: 'dateRange' };
   }
 
@@ -247,10 +246,31 @@ export function buildStagedAllowanceUpsert(args: {
       namedInContract: args.namedInContract,
       calcBasis: args.calcBasis,
       ...(capDaysNorm !== null ? { prorateCapDays: capDaysNorm } : {}),
-      ...(effFrom ? { effectiveFrom: effFrom } : {}),
       ...(effTo ? { effectiveTo: effTo } : {}),
     },
   };
+}
+
+/**
+ * Replaces any existing staged allowance entry targeting the same `allowanceId` or (for non-`other`
+ * codes) the same allowance `code`, preventing `HR_ALLOWANCE_DUPLICATE_ACTIVE` / `HR_ALLOWANCE_CONFLICT`.
+ */
+export function mergeStagedAllowanceChange(
+  prev: readonly HrPerformanceCompAllowanceChange[],
+  next: HrPerformanceCompAllowanceChange,
+): HrPerformanceCompAllowanceChange[] {
+  const sameTarget = (existing: HrPerformanceCompAllowanceChange): boolean => {
+    if (next.allowanceId && existing.allowanceId && existing.allowanceId === next.allowanceId) {
+      return true;
+    }
+    if (next.code !== 'other' && existing.code === next.code) {
+      return true;
+    }
+    return false;
+  };
+  const filtered = prev.filter((item) => !sameTarget(item));
+  if (filtered.length >= 20) return [...filtered];
+  return [...filtered, next];
 }
 
 function isPositiveMoney(raw: string): boolean {
@@ -857,7 +877,6 @@ export function HrPerformanceCompWorkbench({
   const [allowExemptRaw, setAllowExemptRaw] = useState('');
   const [allowCapDaysRaw, setAllowCapDaysRaw] = useState('');
   const [allowNamedInContract, setAllowNamedInContract] = useState(true);
-  const [allowEffectiveFrom, setAllowEffectiveFrom] = useState('');
   const [allowEffectiveTo, setAllowEffectiveTo] = useState('');
   const [allowEditingId, setAllowEditingId] = useState<string | null>(null);
   const [meritPctInvalid, setMeritPctInvalid] = useState(false);
@@ -908,7 +927,6 @@ export function HrPerformanceCompWorkbench({
     setAllowExemptRaw('');
     setAllowCapDaysRaw('');
     setAllowNamedInContract(true);
-    setAllowEffectiveFrom('');
     setAllowEffectiveTo('');
   };
 
@@ -1077,12 +1095,25 @@ export function HrPerformanceCompWorkbench({
     clearDraft(participant);
   };
 
+  const hasValidBonusMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(bonusPeriodMonth);
+  const bonusMonthInvalid = normalizedBonusAmount !== null && !hasValidBonusMonth;
+  const payrollBoundary = /^\d{4}-\d{2}-\d{2}$/.test(effectiveOn) ? `${effectiveOn.slice(0, 7)}-01` : undefined;
+  const hasTitleChange =
+    changeKind === 'promotion' &&
+    newJobTitle.trim() !== '' &&
+    newJobTitle.trim() !== (activeParticipant?.jobTitle ?? '');
+
   const sim = simulationOverride ?? (liveAsking ? simQ.data : undefined);
   const activeBrief = briefOverride ?? (briefMut.data?.key === inputKey ? briefMut.data.result : null);
   const checks: readonly HrPerformanceCompCheck[] =
     briefOverride?.checks ?? (liveAsking ? (checksQ.data?.checks ?? []) : []);
   const blocked = checks.some((check) => check.severity === 'block');
-  const addendumAllowed = sim === undefined || perfCompAddendumCanState(sim);
+  const hasLifecycleChange = sim !== undefined
+    ? sim.hasPayChange || sim.hasAllowanceChange || hasTitleChange
+    : (normalizedTargetAmount !== null && normalizedTargetAmount !== currentRate) ||
+      allowanceChanges.length > 0 ||
+      hasTitleChange;
+  const addendumAllowed = (sim === undefined || perfCompAddendumCanState(sim)) && hasLifecycleChange;
   const effectiveAddendum = withAddendum && addendumAllowed;
 
   const allowAmountNorm = normalizePositiveMoneyInput(allowAmountRaw, currency, locale);
@@ -1095,7 +1126,7 @@ export function HrPerformanceCompWorkbench({
     namedInContract: allowNamedInContract,
     calcBasis: allowBasis,
     capDaysRaw: allowCapDaysRaw,
-    effectiveFrom: allowEffectiveFrom,
+    payrollBoundary,
     effectiveTo: allowEffectiveTo,
     currency,
     localizationPack,
@@ -1110,15 +1141,12 @@ export function HrPerformanceCompWorkbench({
 
   const handleAddAllowanceUpsert = () => {
     if (!stagedCandidate.ok) return;
-    setAllowanceChanges((prev) => {
-      if (prev.length >= 20) return prev;
-      return [...prev, stagedCandidate.item];
-    });
+    setAllowanceChanges((prev) => mergeStagedAllowanceChange(prev, stagedCandidate.item));
     resetAllowanceEditor();
   };
 
   const handlePropose = () => {
-    if (!simInput || !sim || blocked || submittedRef.current || proposeMut.isPending) return;
+    if (!simInput || !sim || blocked || meritPctInvalid || bonusMonthInvalid || submittedRef.current || proposeMut.isPending) return;
     submittedRef.current = true;
     const payload: HrPerformanceCompProposeInput = {
       ...simInput,
@@ -1138,8 +1166,10 @@ export function HrPerformanceCompWorkbench({
     (simulationOverride !== undefined || settled) &&
     (briefOverride !== undefined || (!checksQ.error && !checksQ.isPending)) &&
     !blocked &&
+    !meritPctInvalid &&
     !targetAmountInvalid &&
     !bonusAmountInvalid &&
+    !bonusMonthInvalid &&
     !proposeMut.isPending;
 
   return (
@@ -1486,7 +1516,6 @@ export function HrPerformanceCompWorkbench({
                                     setAllowExemptRaw(formatHrCanonicalForLocale(a.taxExemptAmount, locale, activeParticipant.currency));
                                     setAllowCapDaysRaw(a.prorateCapDays ?? '');
                                     setAllowNamedInContract(a.namedInContract);
-                                    setAllowEffectiveFrom(a.effectiveFrom ?? '');
                                     setAllowEffectiveTo(a.effectiveTo ?? '');
                                   }}
                                 >
@@ -1499,16 +1528,11 @@ export function HrPerformanceCompWorkbench({
                                   className={TARGET}
                                   onClick={() =>
                                     setAllowanceChanges((prev) =>
-                                      prev.length >= 20
-                                        ? prev
-                                        : [
-                                            ...prev,
-                                            {
-                                              op: 'deactivate',
-                                              allowanceId: a.id,
-                                              code: a.code,
-                                            },
-                                          ],
+                                      mergeStagedAllowanceChange(prev, {
+                                        op: 'deactivate',
+                                        allowanceId: a.id,
+                                        code: a.code,
+                                      }),
                                     )
                                   }
                                 >
@@ -1531,7 +1555,6 @@ export function HrPerformanceCompWorkbench({
                               setAllowCode(ev.target.value as HrRecurringAllowanceCode);
                               setAllowEditingId(null);
                               setAllowNamedInContract(true);
-                              setAllowEffectiveFrom('');
                               setAllowEffectiveTo('');
                             }}
                           >
@@ -1718,9 +1741,11 @@ export function HrPerformanceCompWorkbench({
                           type="month"
                           className={TARGET}
                           value={bonusPeriodMonth}
+                          aria-invalid={bonusMonthInvalid || undefined}
                           onChange={(ev) => setBonusPeriodMonth(ev.target.value)}
                           data-testid="hr-perf-comp-bonus-month"
                         />
+                        {bonusMonthInvalid && <ErrorText>{t('fields.invalidBonusMonth')}</ErrorText>}
                       </div>
                       <div className="space-y-1">
                         <Label htmlFor={`${id}-bonus-title`}>{t('fields.bonusTitle')}</Label>

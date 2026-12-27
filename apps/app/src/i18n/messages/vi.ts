@@ -11568,6 +11568,7 @@ export const vi = {
           newJobTitle: 'Chức danh mới',
           bonusAmount: 'Thưởng KPI 1 lần ({currency})',
           bonusMonth: 'Tháng tính thưởng',
+          invalidBonusMonth: 'Nhập tháng tính thưởng hợp lệ (YYYY-MM).',
           bonusTitle: 'Tên khoản thưởng',
           note: 'Ghi chú rà soát',
           withAddendum: 'Tạo nháp phụ lục hợp đồng',

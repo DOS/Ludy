@@ -892,7 +892,7 @@ export function HrAppraisalCyclesPanel({
 
           {perfCompOpen && activeCycle && (
             <HrPerformanceCompWorkbench
-              key={`${activeCycle.id}:${perfCompParticipantId ?? 'auto'}`}
+              key={`${activeCycle.id}:${perfCompParticipantId ?? 'auto'}:${perfCompFocusNonce}`}
               cycleId={activeCycle.id}
               cycleTitle={activeCycle.title}
               entities={entities}

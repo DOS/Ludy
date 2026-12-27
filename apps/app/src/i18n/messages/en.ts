@@ -11539,6 +11539,7 @@ export const en = {
           newJobTitle: 'New job title',
           bonusAmount: '1-time KPI bonus ({currency})',
           bonusMonth: 'Bonus payroll month',
+          invalidBonusMonth: 'Enter a valid bonus month (YYYY-MM).',
           bonusTitle: 'Bonus label',
           note: 'Review note',
           withAddendum: 'Create contract addendum draft',

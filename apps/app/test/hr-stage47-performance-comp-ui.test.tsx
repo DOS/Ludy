@@ -95,6 +95,7 @@ const {
   buildStagedAllowanceUpsert,
   computeBudgetEnvelopePct,
   computeMeritTargetAmount,
+  mergeStagedAllowanceChange,
   parseAllowanceCapDays,
   perfCompAddendumCanState,
 } = await import('../src/components/hr/hr-performance-comp-workbench.tsx');
@@ -561,7 +562,7 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
       namedInContract: false,
       calcBasis: 'per_worked_day',
       capDaysRaw: '26,5',
-      effectiveFrom: '2026-01-01',
+      payrollBoundary: '2027-01-01',
       effectiveTo: '2027-06-30',
       currency: 'VND',
       localizationPack: 'vn',
@@ -580,10 +581,17 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
         namedInContract: false,
         calcBasis: 'per_worked_day',
         prorateCapDays: '26.5',
-        effectiveFrom: '2026-01-01',
         effectiveTo: '2027-06-30',
       },
     });
+    expect('effectiveFrom' in (edited.ok ? edited.item : {})).toBe(false);
+
+    // Replacing an existing allowance edit with a deactivate or updated edit avoids duplicate/conflict errors.
+    const replaced = mergeStagedAllowanceChange(
+      edited.ok ? [edited.item] : [],
+      { op: 'deactivate', allowanceId: ALLOW_1, code: 'transport' },
+    );
+    expect(replaced).toEqual([{ op: 'deactivate', allowanceId: ALLOW_1, code: 'transport' }]);
 
     expect(
       buildStagedAllowanceUpsert({
@@ -595,7 +603,7 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
         namedInContract: true,
         calcBasis: 'flat_monthly',
         capDaysRaw: '',
-        effectiveFrom: '',
+        payrollBoundary: '2027-01-01',
         effectiveTo: '',
         currency: 'VND',
         localizationPack: 'vn',
@@ -614,7 +622,7 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
         namedInContract: true,
         calcBasis: 'per_worked_day',
         capDaysRaw: '35',
-        effectiveFrom: '',
+        payrollBoundary: '2027-01-01',
         effectiveTo: '',
         currency: 'VND',
         localizationPack: 'vn',
@@ -633,8 +641,8 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
         namedInContract: true,
         calcBasis: 'flat_monthly',
         capDaysRaw: '',
-        effectiveFrom: '2027-06-01',
-        effectiveTo: '2027-01-01',
+        payrollBoundary: '2027-01-01',
+        effectiveTo: '2026-12-31',
         currency: 'VND',
         localizationPack: 'vn',
         locale: 'vi',
