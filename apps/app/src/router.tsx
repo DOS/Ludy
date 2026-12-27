@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
+import { isMfaRequired, isOrgAccessRevoked } from './lib/errors.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import {
   clearOauthLoginAttempt,
@@ -53,7 +54,24 @@ import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
-import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache, wipeQueryCache } from './lib/query-cache-idb.ts';
+import {
+  cancelPendingHydration,
+  confirmOrgAccess,
+  consumeBootHydratedOrg,
+  evictOrgScopedQueriesFromMemory,
+  getHydratedQueryUpdatedAt,
+  getSessionValidationToken,
+  hydrateOrgContentQueryCache,
+  hydrateOrgQueryCache,
+  isOrgAccessConfirmed,
+  isSessionValidationTokenCurrent,
+  recordLiveMeOrgMappings,
+  resolveKnownOrgId,
+  resolveLiveVerifiedOrgId,
+  revokeOrgAccessConfirmation,
+  wipeQueryCache,
+  type SessionValidationToken,
+} from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -231,6 +249,9 @@ const OrderReturnsPage = lazyPage(['core', 'crm'], () => import('./routes/order-
 const GiftCardsPage = lazyPage(['core', 'crm'], () => import('./routes/gift-cards.tsx'), 'GiftCardsPage');
 const AffiliatesPage = lazyPage(['core', 'crm'], () => import('./routes/affiliates.tsx'), 'AffiliatesPage');
 const FeedbackPage = lazyPage(['core', 'crm'], () => import('./routes/feedback.tsx'), 'FeedbackPage');
+const HelpCenterPage = lazyPage(['core', 'crm'], () => import('./routes/help-center.tsx'), 'HelpCenterPage');
+const PublicHelpCenterPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/public-help-center.tsx'), 'PublicHelpCenterPage');
+const PublicHelpArticlePage = lazyPage(['public-core', 'public-misc'], () => import('./routes/public-help-center.tsx'), 'PublicHelpArticlePage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
 const VatPage = lazyPage(['core', 'finance', 'sign'], () => import('./routes/vat.tsx'), 'VatPage');
@@ -554,6 +575,27 @@ const feedbackPublicRoute = createRoute({
   path: FEEDBACK_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: FeedbackPublicPage,
+});
+
+// Public Customer Support Help Center portal (#13306): /-/help/$orgSlug and /-/help/$orgSlug/$articleSlug, no account.
+const publicHelpCenterRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/help/$orgSlug',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicHelpCenterRouteView() {
+    const { orgSlug } = publicHelpCenterRoute.useParams();
+    return <PublicHelpCenterPage orgSlug={orgSlug} />;
+  },
+});
+
+const publicHelpArticleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/help/$orgSlug/$articleSlug',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicHelpArticleRouteView() {
+    const { orgSlug, articleSlug } = publicHelpArticleRoute.useParams();
+    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} />;
+  },
 });
 
 // The shared minutes page of the meetings module (#4822): /-/minutes#<token>, no account. The API answers 404 without meetings, or when the link is not live.
@@ -955,23 +997,28 @@ async function enterOrg(slug: string) {
       if (bootMatch === 'matched_org') {
         setCurrentOrg(slug);
         appsLoadedFor = null;
+        appsDeniedFor = null;
         return;
       }
       if (bootMatch === 'user_only') {
         setCurrentOrg(slug);
         appsLoadedFor = null;
-        await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+        appsDeniedFor = null;
+        await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
         return;
       }
     }
-    // Cached data belongs to one org; cancel any late IDB hydration, bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    // Cached data belongs to one org; cancel any late IDB hydration, revoke prior org confirmation,
+    // bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
     cancelPendingHydration();
+    revokeOrgAccessConfirmation(queryClient);
     bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
-    await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+    appsDeniedFor = null;
+    await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
   }
 }
 
@@ -1006,38 +1053,188 @@ function cachedChosenEntityId(slug: string): string | null | undefined {
   return chooseEntity(entities, keptEntity(slug));
 }
 
+function isOrgAppsAccessDenied(error: unknown): boolean {
+  if (isMfaRequired(error)) return false;
+  if (isOrgAccessRevoked(error) || isUnauthenticated(error)) return true;
+  const record = error as { status?: unknown; code?: unknown } | null;
+  return (
+    record?.status === 401 ||
+    record?.status === 403 ||
+    record?.code === 'NOT_A_MEMBER' ||
+    record?.code === 'FORBIDDEN'
+  );
+}
+
 // The org's own apps (kernel.org.apps, ADR-0053 slice d): read before a screen opens, once for each org entered, so a menu or a screen never flashes for an app the org switched off.
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
-// network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
+// network. Cached Tier 1 org.apps is ONLY used for zero-CLS Frame 1 shell chrome and NEVER counts as live org-access confirmation: an initial forced server fetch always runs and only
+// on a verified non-cancelled live 200 OK paired with a live me.get (slug, orgId) mapping unlocks Tier 2 sensitive org content hydration from IndexedDB (#13315).
 let appsLoadedFor: string | null = null;
+let appsDeniedFor: { slug: string; token: SessionValidationToken } | null = null;
 async function readOrgApps(slug: string, forceRefresh = false) {
+  const startToken = getSessionValidationToken(queryClient);
   try {
+    const orgAppsOptions = orpc.org.apps.queryOptions();
+    const orgAppsHydratedAt = getHydratedQueryUpdatedAt(queryClient, orgAppsOptions.queryKey);
+    const beforeAppsUpdateCount = queryClient.getQueryState(orgAppsOptions.queryKey)?.dataUpdateCount ?? 0;
+    if (forceRefresh) {
+      // Force live network validation even under device clock skew (#13315).
+      void queryClient.invalidateQueries({
+        queryKey: orgAppsOptions.queryKey,
+        exact: true,
+        refetchType: 'none',
+      });
+    }
+    const baseOrgAppsQueryFn = orgAppsOptions.queryFn;
+    let orgAppsFetchedFromNetwork = false;
     const answer = await queryClient.fetchQuery({
-      ...orpc.org.apps.queryOptions(),
+      ...orgAppsOptions,
+      ...(typeof baseOrgAppsQueryFn === 'function'
+        ? {
+            queryFn: async (ctx) => {
+              const res = await baseOrgAppsQueryFn(ctx);
+              orgAppsFetchedFromNetwork = true;
+              return res;
+            },
+          }
+        : {}),
       staleTime: forceRefresh ? 0 : 30_000,
       retry: false,
     });
     if (getCurrentOrg() !== slug) return;
+    if (!isSessionValidationTokenCurrent(queryClient, startToken)) return;
+
+    const afterAppsState = queryClient.getQueryState(orgAppsOptions.queryKey);
+    const orgAppsConfirmedLive =
+      orgAppsFetchedFromNetwork ||
+      (afterAppsState !== undefined &&
+        afterAppsState.dataUpdateCount > beforeAppsUpdateCount &&
+        (orgAppsHydratedAt === null || afterAppsState.dataUpdatedAt !== orgAppsHydratedAt));
+
     setOrgModules(effectiveModules(getConfig().modules, answer.apps));
     appsLoadedFor = slug;
-  } catch {
+    appsDeniedFor = null;
+
+    // Never treat a cancelled/reverted fetchQuery (TanStack Query revert: true) as live server confirmation (#13315).
+    if (!orgAppsConfirmedLive) return;
+
+    // Resolve the authoritative (slug, orgId) pair ONLY from a live (non-hydrated) me.get response so a
+    // slug rename cannot confirm a stale hydrated orgId (#13315).
+    let verifiedOrgId = resolveLiveVerifiedOrgId(queryClient, slug);
+    if (!verifiedOrgId) {
+      const meOptions = orpc.me.get.queryOptions();
+      const meHydratedAt = getHydratedQueryUpdatedAt(queryClient, meOptions.queryKey);
+      const beforeMeState = queryClient.getQueryState(meOptions.queryKey);
+      const beforeMeUpdateCount = beforeMeState?.dataUpdateCount ?? 0;
+      if (meHydratedAt !== null && beforeMeState?.dataUpdatedAt === meHydratedAt) {
+        void queryClient.invalidateQueries({
+          queryKey: meOptions.queryKey,
+          exact: true,
+          refetchType: 'none',
+        });
+      }
+      const baseMeQueryFn = meOptions.queryFn;
+      let meFetchedFromNetwork = false;
+      const liveMe = await queryClient.fetchQuery({
+        ...meOptions,
+        ...(typeof baseMeQueryFn === 'function'
+          ? {
+              queryFn: async (ctx) => {
+                const res = await baseMeQueryFn(ctx);
+                meFetchedFromNetwork = true;
+                return res;
+              },
+            }
+          : {}),
+        staleTime: 0,
+        retry: false,
+      });
+      if (getCurrentOrg() !== slug) return;
+      if (!isSessionValidationTokenCurrent(queryClient, startToken)) return;
+      const afterMeState = queryClient.getQueryState(meOptions.queryKey);
+      const meConfirmedLive =
+        meFetchedFromNetwork ||
+        (afterMeState !== undefined &&
+          afterMeState.dataUpdateCount > beforeMeUpdateCount &&
+          (meHydratedAt === null || afterMeState.dataUpdatedAt !== meHydratedAt));
+      if (!meConfirmedLive) return;
+      recordLiveMeOrgMappings(queryClient, liveMe);
+      verifiedOrgId = resolveLiveVerifiedOrgId(queryClient, slug);
+    }
+    if (!verifiedOrgId) return;
+
+    const wasConfirmed = isOrgAccessConfirmed(queryClient, { orgSlug: slug, orgId: verifiedOrgId });
+    if (confirmOrgAccess(queryClient, { orgSlug: slug, orgId: verifiedOrgId }) && !wasConfirmed) {
+      void hydrateOrgContentQueryCache({ queryClient, orgSlug: slug, orgId: verifiedOrgId });
+    }
+  } catch (error) {
+    if (isMfaRequired(error)) {
+      // Session is valid pending 2nd factor (#1611/#1912): stay fail-closed for Tier 2 content
+      // without wiping QueryClient/IDB so api.ts retryRefused can resume after MFA completes (#13315).
+      revokeOrgAccessConfirmation(queryClient, slug);
+      cancelPendingHydration();
+      return;
+    }
+    if (isOrgAppsAccessDenied(error)) {
+      revokeOrgAccessConfirmation(queryClient, slug);
+      cancelPendingHydration();
+      if (appsLoadedFor === slug) appsLoadedFor = null;
+      const isForbiddenNotRevoked = !isUnauthenticated(error) && !isOrgAccessRevoked(error);
+      // Resolve the known orgId before evicting org-scoped RAM queries, then evict stale cached org.apps
+      // and other org-scoped queries so router.invalidate() from setOrgModules(null) never re-applies
+      // denied cached modules or loops on 403 NOT_A_MEMBER (#13315).
+      const deniedOrgId = isForbiddenNotRevoked ? resolveKnownOrgId(queryClient, slug) : null;
+      evictOrgScopedQueriesFromMemory(queryClient);
+      // 401/SESSION_REVOKED_IN_ORG are already wiped by api.ts QueryCache.onError; for 403/NOT_A_MEMBER,
+      // purge ONLY the known cached orgId in IndexedDB without clearing user-level queries (avoiding
+      // notMember flicker) and never escalate an unknown/typo slug into a global wipe (#13315).
+      if (deniedOrgId) {
+        void wipeQueryCache({
+          reason: 'org_revoked',
+          orgId: deniedOrgId,
+        });
+        const meKey = orpc.me.get.queryKey();
+        const meHydratedAt = getHydratedQueryUpdatedAt(queryClient, meKey);
+        const meState = queryClient.getQueryState(meKey);
+        if (meHydratedAt !== null && meState?.dataUpdatedAt === meHydratedAt) {
+          void queryClient.invalidateQueries({ queryKey: meKey, exact: true });
+        }
+      }
+      // Capture session-scoped denial token AFTER wipeQueryCache (which bumps wipeGeneration synchronously)
+      // and BEFORE setOrgModules(null) (which triggers router.invalidate() -> loadOrgApps()) (#13315).
+      appsDeniedFor = isForbiddenNotRevoked ? { slug, token: getSessionValidationToken(queryClient) } : null;
+      setOrgModules(null);
+      return;
+    }
     // The first read of an org that fails leaves the deployment's list; one that fails later keeps the last answer.
     if (appsLoadedFor !== slug) setOrgModules(null);
   }
 }
 async function loadOrgApps(slug: string): Promise<boolean> {
-  if (appsLoadedFor === slug) {
+  // Keep 403/access-denied state stable within the same session/wipe epoch so router.invalidate()
+  // from setOrgModules(null) never re-applies stale cached org.apps or loops, while allowing a
+  // subsequent sign-out and re-login to the same org to revalidate cleanly (#13315).
+  if (appsDeniedFor !== null) {
+    if (appsDeniedFor.slug === slug && isSessionValidationTokenCurrent(queryClient, appsDeniedFor.token)) {
+      return false;
+    }
+    appsDeniedFor = null;
+  }
+  // Only take the 30s SWR fast path when live server access was ALREADY confirmed in this session (#13315).
+  if (appsLoadedFor === slug && isOrgAccessConfirmed(queryClient, { orgSlug: slug })) {
     void readOrgApps(slug);
     return true;
   }
   const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
   if (cached && Array.isArray(cached.apps)) {
     setOrgModules(effectiveModules(getConfig().modules, cached.apps));
+    // Mark display state populated so a transient 5xx does not reset modules and trigger a router.invalidate() loop,
+    // while keeping org-access confirmation false until forced live server validation succeeds (#13315).
     appsLoadedFor = slug;
-    void readOrgApps(slug);
+    void readOrgApps(slug, true);
     return true;
   }
-  await readOrgApps(slug);
+  await readOrgApps(slug, true);
   return false;
 }
 
@@ -1859,6 +2056,12 @@ const feedbackRoute = createRoute({
   path: 'feedback',
   component: FeedbackPage,
 });
+// CRM Customer Support Help Center admin workspace (#13306).
+const helpCenterRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'help-center',
+  component: HelpCenterPage,
+});
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
 const notesRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -2109,6 +2312,8 @@ const routeTree = rootRoute.addChildren([
   customerPortalRoute,
   giftCardPublicRoute,
   feedbackPublicRoute,
+  publicHelpCenterRoute,
+  publicHelpArticleRoute,
   minutesPageRoute,
   publicDocUploadRoute,
   publicBalanceConfirmRoute,
@@ -2150,7 +2355,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, helpCenterRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -32,26 +33,41 @@ import {
   type NavItem,
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
-import { useAppRailCollapsed, useAppRailOrder } from '../lib/app-rail-prefs.ts';
+import { parseOrgPathname } from '../lib/org-path.ts';
+import { useAppRailCollapsed, useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
+import { AccountPopover } from './app-nav.tsx';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
+import { WorkplaceLauncher, resolveWorkplaceAppBadge } from './workplace-launcher.tsx';
 
 export interface AppRailProps {
   variant?: 'desktop' | 'drawer';
   slug: string;
+  /**
+   * Verified org key for personal AppRail order & pin/unpin persistence.
+   * Pass `null` when org tenancy is unverified (fail-closed); defaults to `slug` when omitted.
+   */
+  prefOrgKey?: string | null | undefined;
   apps: readonly InstalledApp[];
   pinnedItems?: readonly NavItem[] | undefined;
+  pinnedPaths?: ReadonlySet<string> | undefined;
   currentAppId: AppId | null;
   badges: Partial<Record<string, number | string | null>>;
   appDots: Partial<Record<string, boolean>>;
   vyOpen?: boolean | undefined;
   onOpenVy?: (() => void) | undefined;
   onNavigate?: (() => void) | undefined;
+  onTogglePin?: ((to: NavItem['to']) => void) | undefined;
   onUnpinItem?: ((to: NavItem['to']) => void) | undefined;
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
   canUseVy: boolean;
+  canManageOrgApps?: boolean | undefined;
   gmName: string;
+  unreadNotices?: string | null | undefined;
+  orgs?: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean | undefined }[] | undefined;
+  email?: string | undefined;
+  identityPending?: boolean | undefined;
 }
 
 type RailLayout = 'icon' | 'stacked' | 'row';
@@ -80,6 +96,16 @@ function railItemClass(layout: RailLayout, isSelected: boolean): string {
       : isSelected
         ? 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground'
         : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+  );
+}
+
+function railFooterItemClass(isCollapsed: boolean, isSelected: boolean): string {
+  if (!isCollapsed) return railItemClass('row', isSelected);
+  return cn(
+    'group relative flex min-h-[42px] w-full shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none',
+    isSelected
+      ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
+      : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
   );
 }
 
@@ -355,12 +381,14 @@ function AppRailItem({
   index,
   total,
   hasCustomOrder,
+  canUnpinFromRail,
   isDragging,
   dropPosition,
   setAnchorRef,
   onNavigateApp,
   onShouldSuppressClick,
   onMove,
+  onUnpinFromRail,
   onResetOrder,
   onDragStart,
   onDragOver,
@@ -377,12 +405,14 @@ function AppRailItem({
   index: number;
   total: number;
   hasCustomOrder: boolean;
+  canUnpinFromRail: boolean;
   isDragging: boolean;
   dropPosition: 'before' | 'after' | null;
   setAnchorRef: (el: HTMLAnchorElement | null) => void;
   onNavigateApp: (to: NavItem['to']) => void;
   onShouldSuppressClick: () => boolean;
   onMove: (id: AppId, direction: 'up' | 'down', restoreFocus: boolean) => void;
+  onUnpinFromRail: (id: AppId) => void;
   onResetOrder: (focusId: AppId) => void;
   onDragStart: (id: AppId, event: DragEvent<HTMLAnchorElement>) => void;
   onDragOver: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
@@ -399,8 +429,8 @@ function AppRailItem({
       ? `${label} (${t('unreadBadge')})`
       : label;
   const href = app.home.replace('$slug', encodedSlug);
-  const canReorder = !isDrawer && total > 1;
-  const canShowMenu = !isDrawer && (total > 1 || hasCustomOrder);
+  const canReorder = !isDrawer && canUnpinFromRail && total > 1;
+  const canShowMenu = !isDrawer && canUnpinFromRail;
   const canMoveUp = index > 0;
   const canMoveDown = index < total - 1;
 
@@ -507,22 +537,38 @@ function AppRailItem({
             className="pointer-events-none absolute inset-0 opacity-0"
           />
           <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-52 min-w-52">
-            <DropdownMenuItem
-              disabled={!canMoveUp}
-              data-testid={`rail-app-move-up-${app.id}`}
-              onClick={() => onMove(app.id, 'up', true)}
-            >
-              <ProjectIcon name="arrowUp" className="size-3.5" />
-              {t('appOrderMenu.moveUp')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!canMoveDown}
-              data-testid={`rail-app-move-down-${app.id}`}
-              onClick={() => onMove(app.id, 'down', true)}
-            >
-              <ProjectIcon name="arrowDown" className="size-3.5" />
-              {t('appOrderMenu.moveDown')}
-            </DropdownMenuItem>
+            {total > 1 && (
+              <>
+                <DropdownMenuItem
+                  disabled={!canMoveUp}
+                  data-testid={`rail-app-move-up-${app.id}`}
+                  onClick={() => onMove(app.id, 'up', true)}
+                >
+                  <ProjectIcon name="arrowUp" className="size-3.5" />
+                  {t('appOrderMenu.moveUp')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!canMoveDown}
+                  data-testid={`rail-app-move-down-${app.id}`}
+                  onClick={() => onMove(app.id, 'down', true)}
+                >
+                  <ProjectIcon name="arrowDown" className="size-3.5" />
+                  {t('appOrderMenu.moveDown')}
+                </DropdownMenuItem>
+              </>
+            )}
+            {canUnpinFromRail && (
+              <>
+                {total > 1 && <DropdownMenuSeparator />}
+                <DropdownMenuItem
+                  data-testid={`rail-app-unpin-${app.id}`}
+                  onClick={() => onUnpinFromRail(app.id)}
+                >
+                  <ProjectIcon name="pinOff" className="size-3.5" />
+                  {t('appOrderMenu.unpinFromRail')}
+                </DropdownMenuItem>
+              </>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               disabled={!hasCustomOrder}
@@ -539,19 +585,152 @@ function AppRailItem({
   );
 }
 
+function TransientAppRailItem({
+  app,
+  encodedSlug,
+  layout,
+  isDrawer,
+  showDot,
+  badgeCount,
+  canPinToRail,
+  setAnchorRef,
+  onNavigateApp,
+  onPinToRail,
+}: {
+  app: InstalledApp;
+  encodedSlug: string;
+  layout: RailLayout;
+  isDrawer: boolean;
+  showDot: boolean;
+  badgeCount: number | string | null;
+  canPinToRail: boolean;
+  setAnchorRef: (el: HTMLAnchorElement | null) => void;
+  onNavigateApp: (to: NavItem['to']) => void;
+  onPinToRail: (id: AppId) => void;
+}) {
+  const t = useTranslations('nav');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const label = t(`apps.${app.id}`);
+  const transientHint = t('workplace.transientSlotLabel');
+  const fullAriaLabel = badgeCount
+    ? `${label} (${badgeCount}, ${transientHint})`
+    : showDot
+      ? `${label} (${t('unreadBadge')}, ${transientHint})`
+      : `${label} (${transientHint})`;
+  const href = app.home.replace('$slug', encodedSlug);
+  const canShowMenu = !isDrawer && canPinToRail;
+
+  const anchor = (
+    <a
+      ref={setAnchorRef}
+      href={href}
+      data-testid={`rail-app-transient-link-${app.id}`}
+      draggable={false}
+      aria-current="page"
+      aria-label={fullAriaLabel}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        event.preventDefault();
+        onNavigateApp(app.home);
+      }}
+      onContextMenu={
+        canShowMenu
+          ? (event) => {
+              event.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      className={cn(
+        railItemClass(layout, true),
+        'border border-dashed border-primary/50 bg-primary/5 shadow-none ring-0 dark:border-primary/50 dark:bg-foreground/10',
+      )}
+    >
+      <RailItemBody
+        layout={layout}
+        label={label}
+        isSelected={true}
+        icon={
+          <NavIcon
+            name={APP_ICON[app.id]}
+            strokeWidth={2}
+            className={railIconClass(layout, true)}
+          />
+        }
+        badge={
+          (showDot || badgeCount) && (
+            <span className={railBadgeClass(layout, !badgeCount)} aria-hidden="true">
+              {badgeCount || ''}
+            </span>
+          )
+        }
+      />
+    </a>
+  );
+
+  return (
+    <div
+      data-testid={`rail-app-transient-${app.id}`}
+      className={cn(
+        'relative shrink-0 border-t border-dashed border-sidebar-border/80 pt-1.5',
+        isDrawer ? 'flex w-full justify-center' : 'w-full',
+      )}
+    >
+      {isDrawer ? (
+        anchor
+      ) : (
+        <Tooltip>
+          <TooltipTrigger render={anchor} />
+          <TooltipContent side="right">{`${label} (${transientHint})`}</TooltipContent>
+        </Tooltip>
+      )}
+      {canShowMenu && (
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger
+            type="button"
+            tabIndex={-1}
+            aria-hidden="true"
+            data-rail-item-action="true"
+            className="pointer-events-none absolute inset-0 opacity-0"
+          />
+          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-48 min-w-48">
+            <DropdownMenuItem
+              data-testid={`rail-app-pin-${app.id}`}
+              onClick={() => onPinToRail(app.id)}
+            >
+              <ProjectIcon name="pin" className="size-3.5" />
+              {t('appOrderMenu.pinToRail')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
 export function AppRail({
   variant = 'desktop',
   slug,
+  prefOrgKey,
   apps,
   pinnedItems = [],
+  pinnedPaths,
   currentAppId,
   badges,
   appDots,
   onNavigate,
+  onTogglePin,
   onUnpinItem,
   onReorderPin,
   canUseVy: _canUseVy,
+  canManageOrgApps = false,
   gmName,
+  unreadNotices = null,
+  orgs = [],
+  email,
+  identityPending = false,
 }: AppRailProps) {
   const t = useTranslations('nav');
   const navigate = useNavigate();
@@ -560,19 +739,29 @@ export function AppRail({
   const [collapsed, setCollapsed] = useAppRailCollapsed();
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
+  const effectivePrefOrgKey = prefOrgKey === undefined ? slug : prefOrgKey;
+  const canCustomizeRail = Boolean(effectivePrefOrgKey && effectivePrefOrgKey.trim());
+  const {
+    hiddenSet,
+    toggle: toggleAppHidden,
+    reset: resetAppHidden,
+  } = useAppRailHidden(effectivePrefOrgKey);
+  const pinnedApps = useMemo(() => apps.filter((a) => !hiddenSet.has(a.id)), [apps, hiddenSet]);
   const {
     orderedApps,
     hasCustomOrder,
     reorder: reorderAppOrder,
     move: moveAppOrder,
     reset: resetAppOrder,
-  } = useAppRailOrder(slug, apps);
+  } = useAppRailOrder(effectivePrefOrgKey, pinnedApps, apps);
   const [draggingAppId, setDraggingAppId] = useState<AppId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{ targetId: AppId; position: 'before' | 'after' } | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const suppressNextClickRef = useRef(false);
   const clearSuppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appAnchorRefs = useRef<Partial<Record<AppId, HTMLAnchorElement | null>>>({});
+  const transientAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const workplaceTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(
     () => () => {
@@ -649,8 +838,45 @@ export function AppRail({
     scheduleAppFocus(focusId);
   };
 
+  const scheduleFocusElement = (getEl: () => HTMLElement | null | undefined) => {
+    const focusEl = () => {
+      getEl()?.focus({ preventScroll: true });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focusEl);
+    } else {
+      queueMicrotask(focusEl);
+    }
+  };
+
+  const handleToggleHiddenApp = (appId: AppId, restoreFocus = false) => {
+    if (!canCustomizeRail) return;
+    const wasHidden = hiddenSet.has(appId);
+    toggleAppHidden(appId);
+    setAnnouncement(
+      t(wasHidden ? 'appOrderMenu.pinnedAnnouncement' : 'appOrderMenu.unpinnedAnnouncement', {
+        name: t(`apps.${appId}`),
+      }),
+    );
+    if (!restoreFocus) return;
+    if (wasHidden) {
+      scheduleAppFocus(appId);
+    } else {
+      scheduleFocusElement(() =>
+        appId === currentAppId ? transientAnchorRef.current ?? workplaceTriggerRef.current : workplaceTriggerRef.current,
+      );
+    }
+  };
+
+  const handleResetAllRailPrefs = () => {
+    if (!canCustomizeRail) return;
+    resetAppOrder();
+    resetAppHidden();
+    setAnnouncement(t('appOrderMenu.resetAllAnnouncement'));
+  };
+
   const handleAppDragStart = (appId: AppId, event: DragEvent<HTMLAnchorElement>) => {
-    if (isDrawer || orderedApps.length <= 1) {
+    if (isDrawer || !canCustomizeRail || orderedApps.length <= 1) {
       event.preventDefault();
       return;
     }
@@ -764,8 +990,21 @@ export function AppRail({
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
   const isVyCurrent = activePinnedTo === null && (isVyWorkspacePath(pathname) || isHomeOrOverview);
+  const parsedPath = parseOrgPathname(pathname);
+  const isNotificationsCurrent =
+    activePinnedTo === null &&
+    currentAppId === null &&
+    Boolean(parsedPath?.slug) &&
+    parsedPath?.segments[0]?.toLowerCase() === 'notifications';
   const settingsSelected = activePinnedTo === null && currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
+  const bellLabel = unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell');
+  const transientActiveApp = useMemo(() => {
+    if (currentAppId === null || activePinnedTo !== null || !hiddenSet.has(currentAppId)) return null;
+    return apps.find((a) => a.id === currentAppId) ?? null;
+  }, [apps, currentAppId, activePinnedTo, hiddenSet]);
+  const hasVisibleHiddenApps = useMemo(() => apps.some((a) => hiddenSet.has(a.id)), [apps, hiddenSet]);
+  const hasCustomPrefs = hasCustomOrder || hasVisibleHiddenApps;
 
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
 
@@ -777,17 +1016,30 @@ export function AppRail({
         isDrawer
           ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
           : cn(
-              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0',
+              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
               isCollapsed ? 'md:w-[76px]' : 'md:w-[200px]',
             ),
       )}
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+        const navEl = e.currentTarget;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('[role="menu"], [data-slot="dropdown-menu-content"]')) return;
+        if (!target || !navEl.contains(target)) return;
+        const overlaySelector =
+          '[role="menu"], [role="dialog"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="sheet-content"]';
+        const isInsideNestedOverlay = (node: HTMLElement): boolean => {
+          const overlay = node.closest(overlaySelector);
+          return Boolean(overlay && overlay !== navEl && navEl.contains(overlay));
+        };
+        if (isInsideNestedOverlay(target)) {
+          return;
+        }
         const items = Array.from(
-          e.currentTarget.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
-        ).filter((el) => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
+          navEl.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
+        ).filter((el) => {
+          const htmlEl = el as HTMLElement;
+          return htmlEl.offsetParent !== null && !isInsideNestedOverlay(htmlEl);
+        }) as HTMLElement[];
         const index = items.indexOf(target as HTMLElement);
         if (index === -1) return;
         let nextIndex = index;
@@ -936,17 +1188,7 @@ export function AppRail({
         >
           {orderedApps.map((a, index) => {
             const selected = activePinnedTo === null && a.id === currentAppId;
-            const showDot = appDots?.[a.id] === true;
-            const badgeValues = a.groups
-              .flatMap((g) => g.items)
-              .map((item) => badges[item.label as keyof typeof badges])
-              .filter((b): b is number | string => b != null && b !== 0 && b !== '');
-            const badgeCount: number | string | null =
-              badgeValues.length > 0
-                ? badgeValues.every((b) => typeof b === 'number')
-                  ? badgeValues.reduce<number>((sum, b) => sum + (b as number), 0)
-                  : (badgeValues[0] ?? null)
-                : null;
+            const { badgeCount, showDot } = resolveWorkplaceAppBadge(a, badges, appDots);
 
             return (
               <AppRailItem
@@ -961,6 +1203,7 @@ export function AppRail({
                 index={index}
                 total={orderedApps.length}
                 hasCustomOrder={hasCustomOrder}
+                canUnpinFromRail={canCustomizeRail}
                 isDragging={draggingAppId === a.id}
                 dropPosition={dropIndicator?.targetId === a.id ? dropIndicator.position : null}
                 setAnchorRef={(el) => {
@@ -971,6 +1214,7 @@ export function AppRail({
                 }}
                 onShouldSuppressClick={consumeSuppressClick}
                 onMove={handleMoveApp}
+                onUnpinFromRail={(id) => handleToggleHiddenApp(id, true)}
                 onResetOrder={handleResetAppOrder}
                 onDragStart={handleAppDragStart}
                 onDragOver={handleAppDragOver}
@@ -980,47 +1224,204 @@ export function AppRail({
             );
           })}
         </div>
+
+        {transientActiveApp && (
+          <TransientAppRailItem
+            app={transientActiveApp}
+            encodedSlug={encodedSlug}
+            layout={layout}
+            isDrawer={isDrawer}
+            {...resolveWorkplaceAppBadge(transientActiveApp, badges, appDots)}
+            canPinToRail={canCustomizeRail}
+            setAnchorRef={(el) => {
+              transientAnchorRef.current = el;
+            }}
+            onNavigateApp={(to) => {
+              void navigate({ to, params: { slug } });
+            }}
+            onPinToRail={(id) => handleToggleHiddenApp(id, true)}
+          />
+        )}
+
+        {apps.length > 0 && (
+          <WorkplaceLauncher
+            mode={isDrawer ? 'sheet' : 'popover'}
+            slug={slug}
+            apps={apps}
+            currentAppId={currentAppId}
+            badges={badges}
+            appDots={appDots}
+            hiddenSet={hiddenSet}
+            hasCustomPrefs={hasCustomPrefs}
+            canCustomizeRail={canCustomizeRail}
+            canManageOrgApps={canManageOrgApps}
+            pinnedPaths={pinnedPaths}
+            onToggleSubAppPin={onTogglePin}
+            onToggleHidden={(id) => handleToggleHiddenApp(id, false)}
+            onResetDefaults={handleResetAllRailPrefs}
+            onLaunchApp={(to) => {
+              void navigate({ to, params: { slug } });
+              onNavigate?.();
+            }}
+            onOpenManageOrgApps={() => {
+              void navigate({ to: '/$slug/settings/apps', params: { slug } });
+              onNavigate?.();
+            }}
+            triggerClassName={railItemClass(layout, false)}
+            triggerAriaLabel={t('workplace.triggerLabel')}
+            triggerRef={(el) => {
+              workplaceTriggerRef.current = el;
+            }}
+            triggerContent={
+              <RailItemBody
+                layout={layout}
+                label={layout === 'row' ? t('workplace.triggerLabel') : t('workplace.triggerShort')}
+                isSelected={false}
+                icon={
+                  <NavIcon
+                    name="settingsApps"
+                    strokeWidth={1.85}
+                    className={railIconClass(layout, false)}
+                  />
+                }
+              />
+            }
+          />
+        )}
       </div>
 
       {!isDrawer && (
         <div
+          data-testid="rail-footer-utilities"
           className={cn(
             'flex shrink-0 flex-col border-t border-sidebar-border/60',
-            isCollapsed ? 'gap-1.5 px-1 py-2.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5' : 'gap-1 p-2',
+            isCollapsed ? 'gap-0.5 px-1 py-1.5' : 'gap-1 p-2',
           )}
         >
+          {isCollapsed ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Link
+                    to="/$slug/notifications"
+                    params={{ slug }}
+                    activeOptions={{ exact: true }}
+                    aria-current={isNotificationsCurrent ? 'page' : undefined}
+                    data-testid="rail-notifications-link"
+                    className={railFooterItemClass(true, isNotificationsCurrent)}
+                  >
+                    <span className="sr-only">{bellLabel}</span>
+                    <span
+                      className={cn(
+                        'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                        isNotificationsCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      )}
+                    >
+                      <NavIcon
+                        name="alerts"
+                        strokeWidth={isNotificationsCurrent ? 2 : 1.85}
+                        className="size-[18px] shrink-0"
+                      />
+                      {unreadNotices && (
+                        <span
+                          aria-hidden="true"
+                          data-testid="rail-notifications-badge"
+                          className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
+                        >
+                          {unreadNotices}
+                        </span>
+                      )}
+                    </span>
+                  </Link>
+                }
+              />
+              <TooltipContent side="right">{bellLabel}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Link
+              to="/$slug/notifications"
+              params={{ slug }}
+              activeOptions={{ exact: true }}
+              aria-current={isNotificationsCurrent ? 'page' : undefined}
+              data-testid="rail-notifications-link"
+              className={railFooterItemClass(false, isNotificationsCurrent)}
+            >
+              <NavIcon
+                name="alerts"
+                strokeWidth={isNotificationsCurrent ? 2 : 1.85}
+                className={railIconClass('row', isNotificationsCurrent)}
+              />
+              <span className="truncate text-sm font-medium">{t('bell')}</span>
+              {unreadNotices && (
+                <>
+                  <span className="sr-only"> ({unreadNotices})</span>
+                  <span
+                    aria-hidden="true"
+                    data-testid="rail-notifications-badge"
+                    className="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums"
+                  >
+                    {unreadNotices}
+                  </span>
+                </>
+              )}
+            </Link>
+          )}
+
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {
               const resolvedPath = item.to.replace('/$slug', `/${encodedSlug}`);
               const isItemCurrent = pathname === resolvedPath;
-              return (
+              const adminLink = (
                 <Link
                   key={item.to}
                   to={item.to}
                   params={{ slug }}
                   aria-current={isItemCurrent ? 'page' : undefined}
                   aria-label={label}
-                  className={railItemClass(layout, isItemCurrent)}
+                  className={railFooterItemClass(isCollapsed, isItemCurrent)}
                 >
-                  <RailItemBody
-                    layout={layout}
-                    label={label}
-                    isSelected={isItemCurrent}
-                    icon={
+                  {isCollapsed ? (
+                    <span
+                      className={cn(
+                        'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                        isItemCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      )}
+                    >
                       <NavIcon
                         name={menuIcon(item.label)}
                         strokeWidth={isItemCurrent ? 2 : 1.85}
-                        className={railIconClass(layout, isItemCurrent)}
+                        className="size-[18px] shrink-0"
                       />
-                    }
-                  />
+                    </span>
+                  ) : (
+                    <RailItemBody
+                      layout="row"
+                      label={label}
+                      isSelected={isItemCurrent}
+                      icon={
+                        <NavIcon
+                          name={menuIcon(item.label)}
+                          strokeWidth={isItemCurrent ? 2 : 1.85}
+                          className={railIconClass('row', isItemCurrent)}
+                        />
+                      }
+                    />
+                  )}
                 </Link>
+              );
+              return isCollapsed ? (
+                <Tooltip key={item.to}>
+                  <TooltipTrigger render={adminLink} />
+                  <TooltipContent side="right">{label}</TooltipContent>
+                </Tooltip>
+              ) : (
+                adminLink
               );
             }
             // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
             // to "page" on /<slug>/settings while Settings sub-pages hold aria-current="page" (#4499, #10087).
-            return (
+            const settingsAnchor = (
               <a
                 key={item.to}
                 href={`/${encodedSlug}/settings`}
@@ -1034,23 +1435,56 @@ export function AppRail({
                   event.preventDefault();
                   void navigate({ to: item.to, params: { slug } });
                 }}
-                className={railItemClass(layout, settingsSelected)}
+                className={railFooterItemClass(isCollapsed, settingsSelected)}
               >
-                <RailItemBody
-                  layout={layout}
-                  label={label}
-                  isSelected={settingsSelected}
-                  icon={
+                {isCollapsed ? (
+                  <span
+                    className={cn(
+                      'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
+                      settingsSelected ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                    )}
+                  >
                     <NavIcon
                       name={menuIcon(item.label)}
                       strokeWidth={settingsSelected ? 2 : 1.85}
-                      className={railIconClass(layout, settingsSelected)}
+                      className="size-[18px] shrink-0"
                     />
-                  }
-                />
+                  </span>
+                ) : (
+                  <RailItemBody
+                    layout="row"
+                    label={label}
+                    isSelected={settingsSelected}
+                    icon={
+                      <NavIcon
+                        name={menuIcon(item.label)}
+                        strokeWidth={settingsSelected ? 2 : 1.85}
+                        className={railIconClass('row', settingsSelected)}
+                      />
+                    }
+                  />
+                )}
               </a>
             );
+            return isCollapsed ? (
+              <Tooltip key={item.to}>
+                <TooltipTrigger render={settingsAnchor} />
+                <TooltipContent side="right">{label}</TooltipContent>
+              </Tooltip>
+            ) : (
+              settingsAnchor
+            );
           })}
+
+          <AccountPopover
+            slug={slug}
+            orgs={orgs}
+            email={email}
+            identityPending={identityPending}
+            compact={isCollapsed}
+            variant="rail"
+          />
+
           <Tooltip>
             <TooltipTrigger
               render={
@@ -1058,19 +1492,29 @@ export function AppRail({
                   type="button"
                   onClick={() => setCollapsed((c) => !c)}
                   aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
-                  className={railItemClass(layout, false)}
+                  className={railFooterItemClass(isCollapsed, false)}
                 >
-                  <RailItemBody
-                    layout={layout}
-                    label={isCollapsed ? t('expandAppRailShort') : t('collapseAppRailShort')}
-                    icon={
+                  {isCollapsed ? (
+                    <span className="relative flex size-8 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground motion-reduce:transition-none">
                       <NavIcon
-                        name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'}
+                        name="sidebarExpand"
                         strokeWidth={1.85}
-                        className={railIconClass(layout, false, false)}
+                        className="size-[18px] shrink-0"
                       />
-                    }
-                  />
+                    </span>
+                  ) : (
+                    <RailItemBody
+                      layout="row"
+                      label={t('collapseAppRailShort')}
+                      icon={
+                        <NavIcon
+                          name="sidebarCollapse"
+                          strokeWidth={1.85}
+                          className={railIconClass('row', false, false)}
+                        />
+                      }
+                    />
+                  )}
                 </button>
               }
             />

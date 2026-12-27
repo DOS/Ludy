@@ -15,6 +15,7 @@ import {
   safeTodayItemPath,
   timeOfDayGreetingKey,
   topBriefTodayItems,
+  vyActivityItemsToVyRailItems,
 } from '../src/lib/vy-today.ts';
 import { HR_WATCH_ID_PREFIX } from '../src/lib/vy-hr-watches.ts';
 
@@ -368,5 +369,68 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     expect(html).toContain('data-testid="vy-brief-skeleton"');
     expect(html).toContain('min-h-28');
     expect(html).not.toContain('data-testid="vy-brief-day1"');
+  });
+
+  it('preserves HR focus query params when mapping today_signal items from vy.activity.list (#13279)', () => {
+    const railItems = vyActivityItemsToVyRailItems({
+      slug: 'acme',
+      items: [
+        {
+          id: 'today:hr:probation-ending',
+          subjectType: 'today_signal',
+          subjectId: 'probation-ending',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'hr.probationEnding',
+          titleKey: 'hr.probationEnding',
+          coworkerKey: 'finance',
+          coworkerName: 'Ly',
+          severity: 'warn',
+          amount: null,
+          currency: null,
+          dueAt: null,
+          updatedAt: '2026-12-27T08:00:00Z',
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/hr/employees',
+          inspectable: false,
+        },
+        {
+          id: 'today:hr:contracts-expiring',
+          subjectType: 'today_signal',
+          subjectId: 'contracts-expiring',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'hr.contractsExpiring',
+          titleKey: 'hr.contractsExpiring',
+          coworkerKey: 'finance',
+          coworkerName: 'Ly',
+          severity: 'warn',
+          amount: null,
+          currency: null,
+          dueAt: null,
+          updatedAt: '2026-12-27T08:00:00Z',
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/hr/employees',
+          inspectable: false,
+        },
+      ],
+      resolveTodayTitleKey: (key) => key,
+      resolveHrWatchTitleKey: (key) => key,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Hom nay',
+      dueLabel: (d) => d,
+    });
+    expect(railItems.map((r) => r.href)).toEqual([
+      '/acme/hr/employees?focus=probation',
+      '/acme/hr/employees?focus=expiring',
+    ]);
   });
 });

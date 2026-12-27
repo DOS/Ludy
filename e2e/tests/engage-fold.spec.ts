@@ -15,25 +15,34 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
-  await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
+  await test.step('CRM holds flat Hộp thư and CRM groups with bottom-pinned settings and horizontal RouteTabStrip', async () => {
     await openApp(page, 'CRM');
-    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162)
-    // and elevates CRM section navigation (Hộp thư, Liên hệ, Deals, Lịch hẹn) to the top header bar (#13245).
+    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162).
+    // On desktop (>= xl, #13300), the full-width <header data-inbox-intro> is eliminated: Hộp thư title + compact CRM quick-switcher
+    // live in Col 1 header and Availability + Settings live in Col 1 footer.
     await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox(\\?.*)?$`));
     const facets = page.getByTestId('inbox-facets');
     await expect(facets).toBeVisible();
+    await expect(page.locator('[data-inbox-intro]')).toHaveCount(0);
+    await expect(facets.getByTestId('inbox-facets-header').getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
+    await expect(facets.getByTestId('inbox-facets-footer').getByTestId('inbox-settings-trigger')).toBeVisible();
+    const crmSwitcher = facets.getByTestId('crm-inbox-switcher');
+    await expect(crmSwitcher).toBeVisible();
+    await crmSwitcher.click();
     const topNav = page.getByTestId('crm-inbox-top-nav');
     await expect(topNav).toBeVisible();
-    for (const name of ['Hộp thư', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
+    for (const name of ['Hộp thư', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(topNav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     await expect(topNav.getByRole('link', { name: 'Hộp thư', exact: true })).toHaveAttribute('aria-current', 'page');
-    // Buried bottom CRM footer links are removed from InboxFacetRail (#13245).
+    await page.keyboard.press('Escape');
+    await expect(topNav).toHaveCount(0);
+    // Buried bottom CRM footer links remain absent from InboxFacetRail (#13245).
     for (const name of ['Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(facets.getByRole('link', { name, exact: true }), `no buried ${name}`).toHaveCount(0);
     }
 
-    // Responsive hygiene on desktop 1440px and mobile 375px (#13245) + compact non-overlapping Vy dock (#13287).
+    // Responsive hygiene on desktop 1440px and mobile 375px (#13245, #13300) + compact non-overlapping Vy dock (#13287).
     const originalViewport = page.viewportSize();
     await page.route('**/api/rpc/ai/meter', async (route) => {
       await route.fulfill({
@@ -53,7 +62,8 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.reload();
-      await expect(topNav).toBeVisible();
+      await expect(page.locator('[data-inbox-intro]')).toHaveCount(0);
+      await expect(crmSwitcher).toBeVisible();
       const compactTrigger = page.getByTestId('vy-floating-dock-expand');
       await expect(compactTrigger).toBeVisible();
       await expect(compactTrigger).toHaveAttribute('data-compact', 'true');
@@ -109,26 +119,30 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
         return { overflow, count: links.length, minHeight };
       });
       expect(mobileMetrics.overflow).toBe(false);
-      expect(mobileMetrics.count).toBe(4);
+      expect(mobileMetrics.count).toBe(5);
       expect(mobileMetrics.minHeight).toBeGreaterThanOrEqual(44);
     } finally {
       await page.unroute('**/api/rpc/ai/meter');
       if (originalViewport) await page.setViewportSize(originalViewport);
     }
 
-    // Navigate to Contacts via the promoted top header CRM nav bar to verify the full CRM secondary sidebar tree.
+    // Navigate to Contacts via the Col 1 CRM quick-switcher popover to verify the flat 1-level CRM sidebar and RouteTabStrip (#13301).
+    await crmSwitcher.click();
+    await expect(topNav).toBeVisible();
     await topNav.getByRole('link', { name: 'Liên hệ', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/contacts$`));
     for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Hội thoại', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
+    for (const name of ['Hội thoại', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty']) {
-      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
-    }
+    await expect(nav.getByTestId('sidebar-app-settings-link')).toBeVisible();
+    await expect(nav.locator('[data-testid^="sidebar-engage-"]')).toHaveCount(0);
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+    const contactsTabStrip = page.getByTestId('route-tab-strip');
+    await expect(contactsTabStrip.getByTestId('route-tab-contacts')).toBeVisible();
+    await expect(contactsTabStrip.getByTestId('route-tab-companies')).toBeVisible();
   });
 
   await test.step('each CRM item opens its screens and keeps the CRM menu active', async () => {
@@ -164,7 +178,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     }
   });
 
-  await test.step('Marketing holds Marketing and Báo cáo groups with nested sub-trees and reports tabs', async () => {
+  await test.step('Marketing holds flat Marketing and Báo cáo groups, RouteTabStrip, bottom-pinned settings popover, and reports tabs', async () => {
     await openApp(page, 'Marketing');
     for (const name of ['Marketing', 'Báo cáo']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
@@ -172,10 +186,13 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const name of ['Bài đăng', 'Quảng cáo', 'Báo cáo']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Lịch đăng', 'Thông báo bài đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin', 'Số liệu QC', 'Chiến dịch QC']) {
-      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
-    }
+    await expect(nav.locator('[data-testid^="sidebar-engage-"]')).toHaveCount(0);
+    await expect(nav.getByTestId('sidebar-marketing-settings-trigger')).toBeVisible();
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+    const socialStrip = page.getByTestId('route-tab-strip');
+    await expect(socialStrip.getByTestId('route-tab-social')).toBeVisible();
+    await expect(socialStrip.getByTestId('route-tab-social-notifications')).toBeVisible();
+    await expect(socialStrip.getByTestId('route-tab-strip-more')).toBeVisible();
 
     for (const [name, path] of [
       ['Bài đăng', 'social'],
@@ -184,6 +201,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
       await nav.getByRole('link', { name, exact: true }).click();
       await expect(page, `${name}`).toHaveURL(new RegExp(`/${slug}/${path}(\\?.*)?$`));
     }
+    await expect(page.getByTestId('route-tab-strip').getByTestId('route-tab-ads-campaigns')).toBeVisible();
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await openTab(page, 'Cập nhật bài đăng');
     await expect(page).toHaveURL(new RegExp(`/${slug}/social/notifications$`));

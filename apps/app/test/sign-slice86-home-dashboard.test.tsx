@@ -390,20 +390,19 @@ describe('Slice 86 SSR: SignEmptyOnboarding, SignEnvelopesPage 4-tier dashboard 
     const writerSidebar = renderSidebar(true);
     expect(writerSidebar).toContain('data-testid="sidebar-sign-create-btn"');
     expect(writerSidebar).toContain('+ Tạo hợp đồng');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcuts"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-actionNeeded"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-waiting"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-scheduled"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-completed"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-drafts"');
-    expect(writerSidebar).toContain('data-testid="sidebar-sign-shortcut-starred"');
+    // Duplicated status shortcuts removed in Nav & Shell v2 Slice 2 (#13301); status tabs live in envelopes.
+    expect(writerSidebar).not.toContain('data-testid="sidebar-sign-shortcuts"');
+    expect(writerSidebar).not.toContain('data-testid="sidebar-sign-shortcut-actionNeeded"');
     expect(writerSidebar).toContain('data-testid="sidebar-sign-folders"');
+    expect(writerSidebar).toContain('data-testid="sidebar-sign-folders-toggle"');
     expect(writerSidebar).toContain('data-testid="sidebar-sign-folder-f-rent"');
     expect(writerSidebar).toContain('Thuê mặt bằng');
+    expect(writerSidebar).toContain('data-testid="sidebar-app-settings-link"');
+    expect(writerSidebar).toContain('data-app-settings="sign"');
 
     const viewerSidebar = renderSidebar(false);
     expect(viewerSidebar).not.toContain('data-testid="sidebar-sign-create-btn"');
-    expect(viewerSidebar).toContain('data-testid="sidebar-sign-shortcuts"');
+    expect(viewerSidebar).not.toContain('data-testid="sidebar-sign-shortcuts"');
     expect(viewerSidebar).toContain('data-testid="sidebar-sign-folder-f-rent"');
   });
 

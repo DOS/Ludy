@@ -21,7 +21,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs, selfKinOf, type SelfKin } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, quotesGrounded, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -82,10 +82,10 @@ export interface MeetingCommitmentsResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
-// Whether a line of text names a person, says a number in words or says a weekday or relative date that the line it cites (the speaker's own words at that second) does not say. A name is read with the checks
-// of the other Vy cards (nameGuard with the marks folded, as meeting-ask does), against that line and the speaker's own label; the number words and day words are the shared ones of meeting-grounding.
-const addsUnsaid = (cited: string, label: string, text: string): boolean =>
-  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
+// Whether a line of text names a person, puts in quotation marks what no cited segment of the speaker holds word for word (#9396), says a number in words or says a weekday or relative date that the line it cites (the speaker's own words at that second) does not say. A name is read with the checks
+// of the other Vy cards (nameGuard with the marks folded, as meeting-ask does), against that line and the speaker's own label; the quotation, number-word and day-word checks are the shared ones of meeting-grounding.
+const addsUnsaid = (cited: string, citedLines: readonly string[], label: string, text: string): boolean =>
+  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !quotesGrounded(text, citedLines) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
 // A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format and control characters and every default-ignorable code point (the Hangul and Braille fillers, the combining grapheme joiner, the variation
@@ -121,8 +121,9 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   // Who speaks which whole second, and the order speakers first appear in. A speaker's lines are only those that rest on a second this very speaker has, and a figure in a line must be one that
   // very transcript line says (the line the reader opens), not one said anywhere in the meeting.
   const secondsOf = new Map<string, Map<number, Set<string>>>();
-  // The words that very line says, for the polarity check (#7179).
+  // The words that very line says, for the polarity check (#7179), and each segment of that speaker at that second alone, so a quotation cannot stitch across two segments (#9396).
   const wordsOf = new Map<string, Map<number, string>>();
+  const partsOfLabel = new Map<string, Map<number, string[]>>();
   // Each line a speaker says at that second, alone: a commitment resting on a second where ANY line reads like an instruction to the model repeats an injected line (#9323). The lines of EVERY speaker at the cited second are read
   // (the injected line may be under another label, or under the cited label written with a hidden character, and the model sees all of them at that moment), and the lines of the SAME speaker at the second before and after
   // (a label compared by its folded key, so a variant of the cited label is the same speaker): the adjacent second of another speaker is not read, a misfire of the detector on someone else's line would otherwise take too many honest commitments.
@@ -149,6 +150,11 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     const said = wordsOf.get(label) ?? new Map<number, string>();
     said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
     wordsOf.set(label, said);
+    const labelParts = partsOfLabel.get(label) ?? new Map<number, string[]>();
+    const atSecondParts = labelParts.get(second) ?? [];
+    atSecondParts.push(s.text);
+    labelParts.set(second, atSecondParts);
+    partsOfLabel.set(label, labelParts);
   }
   // The verdicts, each computed once: "ANY line of ANY speaker that starts at this whole second reads like an instruction" per second, and "ANY line of THIS speaker (folded label) that starts at this second does" per (speaker, second). A model
   // may cite the same second for dozens of items, and a pile of segments in one second (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1). A commitment is judged by the
@@ -249,7 +255,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words
         // ("ba ngày" kept as "năm ngày") and a weekday or relative date ("thứ Hai" said by another speaker, "hôm nay" kept as "ngày mai"). The speaker's own label may be written, since the card is under it.
-        addsUnsaid(wordsOf.get(label)?.get(line.second as number) ?? '', label, text) ||
+        addsUnsaid(wordsOf.get(label)?.get(line.second as number) ?? '', partsOfLabel.get(label)?.get(line.second as number) ?? [], label, text) ||
         into.seen.has(key) ||
         into.lines.length >= COMMITMENT_LIMITS.linesPerSpeaker
       ) {

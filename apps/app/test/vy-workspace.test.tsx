@@ -35,7 +35,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
-  useOrgPermissions: () => ({ orgDetail: { isSuccess: true }, canUseVy: state.canUseVy }),
+  useOrgPermissions: () => ({ orgDetail: { isSuccess: true, data: { baseCurrency: 'VND' } }, canUseVy: state.canUseVy }),
 }));
 
 vi.mock('../src/lib/auth.ts', async (importOriginal) => {
@@ -101,13 +101,31 @@ vi.mock('../src/lib/coworker-chat.ts', async (importOriginal) => {
       events: state.eventsByThread[opts.threadId] ?? [],
     })),
     listCoworkerAttachments: vi.fn(async () => ({ attachments: [] })),
-    createThread: vi.fn(async () => ({
+    createThread: vi.fn(async (opts?: { title?: string; taskId?: string; proposalId?: string }) => ({
       thread: {
         id: 'thread-new',
         coworkerKey: 'gm' as const,
         externalAgentId: 'ext-gm',
         externalSessionId: 'sess-new',
-        title: 'New thread',
+        title: opts?.title ?? 'New thread',
+        pinnedAt: null,
+        taskId: opts?.taskId ?? null,
+        proposalId: opts?.proposalId ?? null,
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    })),
+    updateThread: vi.fn(async (opts: { threadId: string; pinned?: boolean }) => ({
+      thread: {
+        id: opts.threadId,
+        coworkerKey: 'gm' as const,
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-updated',
+        title: 'Updated thread',
+        pinnedAt: opts.pinned ? '2026-12-27T09:00:00Z' : null,
+        taskId: null,
+        proposalId: null,
         archivedAt: null,
         createdAt: '2026-12-27T00:00:00Z',
         updatedAt: '2026-12-27T00:00:00Z',
@@ -137,8 +155,57 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
+        if (prop === 'key' || prop === 'queryKey') return () => path;
+        if (prop === 'call') {
+          return (input: unknown) => {
+            if (path[0] === 'tasks' && path[1] === 'create') {
+              return Promise.resolve({ taskId: 'task-created-1', input });
+            }
+            return Promise.resolve({});
+          };
+        }
         if (prop === 'queryOptions') {
           return () => {
+            if (path[0] === 'vy' && path[1] === 'activity' && path[2] === 'detail') {
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve({
+                    subjectType: 'task',
+                    subjectId: 't1',
+                    title: 'Task 1',
+                    description: 'Chi tiet cong viec 1',
+                    lifecycleStatus: 'working',
+                    coworkerKey: 'gm',
+                    coworkerName: 'Vy',
+                    dueAt: null,
+                    createdAt: '2026-12-17T08:00:00Z',
+                    updatedAt: '2026-12-17T08:00:00Z',
+                    taskId: 't1',
+                    taskStatus: 'in_progress',
+                    proposalId: null,
+                    linkedThreadId: null,
+                    deepLink: '/tasks/t1',
+                    steps: [
+                      {
+                        id: 's1',
+                        stepOrder: 1,
+                        kind: 'started',
+                        status: 'done',
+                        coworkerKey: 'gm',
+                        coworkerName: 'Vy',
+                        actorType: 'user',
+                        summary: 'Task 1',
+                        occurredAt: '2026-12-17T08:00:00Z',
+                        source: 'step',
+                      },
+                    ],
+                    embeddedProposal: null,
+                    externalMcpProposal: null,
+                    sourceRecords: [{ id: 't1', label: 'Task 1', kind: 'task', href: '/tasks/t1' }],
+                  }),
+              };
+            }
             if (path[0] === 'me' && path[1] === 'get') {
               return {
                 queryKey: path,
@@ -210,6 +277,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    fetchStreamTicket: vi.fn(async () => 'ticket'),
   };
 });
 
@@ -311,9 +380,9 @@ describe('VyWorkspacePage', () => {
     expect(text).toContain('Công việc & Hoạt động');
     expect(container.querySelector('[data-testid="vy-rail-filter-tabs"]')).not.toBeNull();
     expect(text).toContain('Tất cả');
-    expect(text).toContain('Quan trọng');
+    expect(text).toContain('Cần bạn');
     expect(text).toContain('Gợi ý');
-    expect(text).toContain('Đang làm');
+    expect(text).toContain('Hoàn thành');
 
     expect(text).not.toContain('Ask Ly');
     expect(text).not.toContain('Hỏi Ly');
@@ -372,7 +441,7 @@ describe('VyWorkspacePage', () => {
     const container = await mountPage('vi');
     const page = container.querySelector('[data-testid="vy-workspace-page"]');
     expect(page).not.toBeNull();
-    expect(page?.getAttribute('class')).toContain('md:h-[calc(100dvh-3rem)]');
+    expect(page?.getAttribute('class')).toContain('h-[calc(100dvh-var(--shell-topbar-h))]');
 
     const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
     expect(panel?.getAttribute('data-layout')).toBe('workspace');
@@ -424,7 +493,7 @@ describe('VyWorkspacePage', () => {
       expect(tabClass).not.toContain('truncate');
     }
     const labels = Array.from(tabs).map((tab) => tab.textContent?.trim());
-    expect(labels).toEqual(['All', 'Important', 'Suggested', 'In progress']);
+    expect(labels).toEqual(['All', 'Needs you', 'Suggested', 'Completed']);
   });
 
   it('defaults Today Brief to collapsed, supports 1-click expand/collapse with desktop height cap, and auto-collapses unpinned brief on chat engagement (#13266)', async () => {
@@ -842,5 +911,53 @@ describe('VyWorkspacePage', () => {
     expect(container.querySelector('[data-testid="vy-brief-day1"]')).toBeNull();
     expect(container.querySelector('[data-testid="vy-rail-skeleton"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-workspace-chat-skeleton"]')).not.toBeNull();
+  });
+
+  it('swaps right rail into Mode B VyActivityDrawer on task click and supports inline quick-create (#13279)', async () => {
+    const container = await mountPage('vi');
+
+    // Quick-create button opens inline form and creates a task without leaving workspace.
+    const quickTrigger = container.querySelector('[data-testid="vy-rail-quick-create-trigger"]')!;
+    expect(quickTrigger).not.toBeNull();
+    await act(async () => {
+      clickNode(quickTrigger);
+    });
+    const quickInput = container.querySelector('[data-testid="vy-rail-quick-create-input"]')!;
+    expect(quickInput).not.toBeNull();
+    await act(async () => {
+      typeInput(quickInput, 'Doi chieu cong no nha cung cap');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="vy-rail-quick-create-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+
+    // Clicking Task 1 swaps Mode A (VyTasksRail) -> Mode B (VyActivityDrawer) without blocking center chat.
+    const taskButton = container.querySelector('[data-vy-rail-item-id="t1"]')!;
+    expect(taskButton).not.toBeNull();
+    await act(async () => {
+      clickNode(taskButton);
+    });
+    for (let i = 0; i < 15; i += 1) {
+      if (container.querySelector('[data-testid="vy-activity-drawer"]') !== null && (container.textContent || '').includes('Chi tiet cong viec 1')) {
+        break;
+      }
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(container.querySelector('[data-testid="vy-activity-drawer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
+
+    // Clicking < Back returns cleanly to Mode A (VyTasksRail).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-activity-drawer-back"]')!);
+    });
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-activity-drawer"]')).toBeNull();
   });
 });

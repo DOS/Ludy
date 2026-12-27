@@ -385,26 +385,26 @@ describe('Slice 86 mounted DOM focus, live region, deep-link & sidebar aria-curr
     });
     await flushQueryEffects();
 
-    const waitingLink = byTestId(container, 'sidebar-sign-shortcut-waiting');
-    const draftsLink = byTestId(container, 'sidebar-sign-shortcut-drafts');
+    // Duplicated status shortcuts are removed (#13301); collapsible folders and bottom-pinned eSign settings remain.
+    expect(byTestId(container, 'sidebar-sign-shortcuts')).toBeNull();
+    expect(byTestId(container, 'sidebar-app-settings-link')?.getAttribute('data-app-settings')).toBe('sign');
+
+    const foldersToggle = byTestId(container, 'sidebar-sign-folders-toggle');
+    expect(foldersToggle).not.toBeNull();
+    if (foldersToggle?.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(foldersToggle);
+      });
+    }
     const folderLink = byTestId(container, 'sidebar-sign-folder-f-rent');
+    expect(folderLink).not.toBeNull();
+    expect(folderLink?.getAttribute('aria-current')).toBeNull();
 
-    expect(waitingLink?.getAttribute('aria-current')).toBe('page');
-    expect(draftsLink?.getAttribute('aria-current')).toBeNull();
-
-    // Clicking Drafts in-route immediately moves aria-current="page" without router remount
-    await act(async () => {
-      clickNode(draftsLink);
-    });
-    expect(byTestId(container, 'sidebar-sign-shortcut-drafts')?.getAttribute('aria-current')).toBe('page');
-    expect(byTestId(container, 'sidebar-sign-shortcut-waiting')?.getAttribute('aria-current')).toBeNull();
-
-    // Clicking a folder shortcut moves aria-current="page" to that folder
+    // Clicking a folder shortcut immediately moves aria-current="page" to that folder without router remount
     await act(async () => {
       clickNode(folderLink);
     });
     expect(byTestId(container, 'sidebar-sign-folder-f-rent')?.getAttribute('aria-current')).toBe('page');
-    expect(byTestId(container, 'sidebar-sign-shortcut-drafts')?.getAttribute('aria-current')).toBeNull();
   });
 
   it('applies sidebar shortcut navigation events and keeps 44px targets with zero native title tooltips', async () => {

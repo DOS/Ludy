@@ -77,6 +77,9 @@ export interface LudyCrmSchema {
   'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
   'ludy_crm.group_session': CrmGroupSessionTable;
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
+  'ludy_crm.help_article': CrmHelpArticleTable;
+  'ludy_crm.help_center_settings': CrmHelpCenterSettingsTable;
+  'ludy_crm.help_collection': CrmHelpCollectionTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
@@ -1991,6 +1994,54 @@ export interface CrmGroupSessionTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.help_article */
+export interface CrmHelpArticleTable {
+  org_id: string;
+  id: Generated<string>;
+  collection_id: string | null;
+  slug: string;
+  title: string;
+  summary: Generated<string>;
+  body_md: Generated<string>;
+  status: Generated<string>;
+  position: Generated<number>;
+  helpful_yes: Generated<number>;
+  helpful_no: Generated<number>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_by: string | null;
+  search: ColumnType<string | null, never, never>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.help_center_settings */
+export interface CrmHelpCenterSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  enabled: Generated<boolean>;
+  title: Generated<string>;
+  subtitle: Generated<string>;
+  support_email: string | null;
+  booking_event_type_id: string | null;
+  embed_enabled: Generated<boolean>;
+  embed_allowed_origins: Generated<string[]>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.help_collection */
+export interface CrmHelpCollectionTable {
+  org_id: string;
+  id: Generated<string>;
+  slug: string;
+  title: string;
+  description: Generated<string>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

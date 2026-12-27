@@ -2,10 +2,19 @@
 // Runtime commands and queries for org coworker entitlements and per-member external coworker chat threads (#5682, Refs #5673).
 // One write path: every entitlement and thread mutation runs through Runtime.execute(), with member-scoped RLS and
 // ID/code-only audit payloads (never message text or client-supplied subjects).
-import { sql } from 'kysely';
+import { sql, type UpdateObject } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { COWORKER_ATTACHMENT_EXTRACTION_STATUSES, ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type CoworkerAttachmentExtractionStatus, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
+import {
+  COWORKER_ATTACHMENT_EXTRACTION_STATUSES,
+  ORG_COWORKER_ENTITLEMENT_GRANT_MODES,
+  ORG_COWORKER_KEYS,
+  contextTaint,
+  type CoworkerAttachmentExtractionStatus,
+  type Database,
+  type MemberRole,
+  type OrgCoworkerKey,
+} from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
@@ -227,8 +236,50 @@ export interface CoworkerThreadView {
   externalSessionId: string;
   title: string | null;
   archivedAt: string | null;
+  pinnedAt: string | null;
+  taskId: string | null;
+  proposalId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+const THREAD_SELECT_COLUMNS = [
+  'id',
+  'coworker_key',
+  'external_agent_id',
+  'external_session_id',
+  'title',
+  'archived_at',
+  'pinned_at',
+  'task_id',
+  'proposal_id',
+  'created_at',
+  'updated_at',
+] as const;
+
+function pgErrorCodeOf(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === 'string') return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const nested = (cause as { code?: unknown }).code;
+    if (typeof nested === 'string') return nested;
+  }
+  return null;
+}
+
+function mapThreadSubjectWriteError(error: unknown, hasSubjectLink: boolean): never {
+  // Never mask context-seal / re-entry security faults (which also raise SQLSTATE 42501).
+  if (contextTaint(error)) throw error;
+  const code = pgErrorCodeOf(error);
+  if (hasSubjectLink && (code === '42501' || code === '23503')) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy công việc hoặc đề xuất liên kết');
+  }
+  if (code === '23514') {
+    throw new DomainError('INVALID', 422, 'Cuộc trò chuyện chỉ có thể gắn với một công việc hoặc một đề xuất');
+  }
+  throw error;
 }
 
 export interface CoworkerChatPreflightResult {
@@ -288,6 +339,9 @@ function toThreadView(row: {
   external_session_id: string;
   title: string | null;
   archived_at: Date | null;
+  pinned_at: Date | null;
+  task_id: string | null;
+  proposal_id: string | null;
   created_at: Date;
   updated_at: Date;
 }): CoworkerThreadView {
@@ -298,6 +352,9 @@ function toThreadView(row: {
     externalSessionId: row.external_session_id,
     title: row.title,
     archivedAt: row.archived_at ? row.archived_at.toISOString() : null,
+    pinnedAt: row.pinned_at ? row.pinned_at.toISOString() : null,
+    taskId: row.task_id,
+    proposalId: row.proposal_id,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -1168,17 +1225,21 @@ export const coworkerProvisionNotify = defineCommand({
 
 export const coworkerThreadList = defineQuery({
   name: 'kernel.coworker.thread.list',
-  input: z.object({
-    coworkerKey: zCoworkerKey.optional(),
-    includeArchived: z.boolean().optional(),
-    limit: z.number().int().min(1).max(100).optional(),
-  }),
+  input: z
+    .object({
+      coworkerKey: zCoworkerKey.optional(),
+      includeArchived: z.boolean().optional(),
+      taskId: zId.optional(),
+      proposalId: zId.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .refine((val) => !(val.taskId && val.proposalId), 'cannot filter by both taskId and proposalId'),
   access: ALL_ROLES,
   handler: async (ctx, input): Promise<{ threads: CoworkerThreadView[] }> => {
     const userId = requireUser(ctx);
     let query = ctx.trx
       .selectFrom('ludy_kernel.member_coworker_thread')
-      .select(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
+      .select(THREAD_SELECT_COLUMNS)
       .where('org_id', '=', ctx.orgId)
       .where('member_user_id', '=', userId);
     if (input.coworkerKey !== undefined) {
@@ -1187,7 +1248,14 @@ export const coworkerThreadList = defineQuery({
     if (!input.includeArchived) {
       query = query.where('archived_at', 'is', null);
     }
+    if (input.taskId !== undefined) {
+      query = query.where('task_id', '=', input.taskId);
+    }
+    if (input.proposalId !== undefined) {
+      query = query.where('proposal_id', '=', input.proposalId);
+    }
     const rows = await query
+      .orderBy(sql`pinned_at DESC NULLS LAST`)
       .orderBy('updated_at', 'desc')
       .orderBy('id', 'desc')
       .limit(input.limit ?? 50)
@@ -1207,7 +1275,7 @@ export const coworkerThreadGet = defineQuery({
     const userId = requireUser(ctx);
     let query = ctx.trx
       .selectFrom('ludy_kernel.member_coworker_thread')
-      .select(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
+      .select(THREAD_SELECT_COLUMNS)
       .where('org_id', '=', ctx.orgId)
       .where('member_user_id', '=', userId)
       .where('id', '=', input.threadId);
@@ -1224,12 +1292,19 @@ export const coworkerThreadGet = defineQuery({
 
 export const coworkerThreadCreate = defineCommand({
   name: 'kernel.coworker.thread.create',
-  input: z.object({
-    coworkerKey: zCoworkerKey,
-    externalAgentId: zBoundedExternalId,
-    externalSessionId: zBoundedExternalId,
-    title: zOptionalTitle.nullable().optional(),
-  }),
+  input: z
+    .object({
+      coworkerKey: zCoworkerKey,
+      externalAgentId: zBoundedExternalId,
+      externalSessionId: zBoundedExternalId,
+      title: zOptionalTitle.nullable().optional(),
+      taskId: zId.nullable().optional(),
+      proposalId: zId.nullable().optional(),
+    })
+    .refine(
+      (val) => !(val.taskId && val.proposalId),
+      'a thread can be linked to at most one subject (taskId or proposalId)',
+    ),
   risk: 'R1',
   sideEffect: 'internal',
   access: ALL_ROLES,
@@ -1241,6 +1316,8 @@ export const coworkerThreadCreate = defineCommand({
       'external_agent_id',
       'external_session_id',
       'title',
+      'task_id',
+      'proposal_id',
       'updated_at',
     ]),
   ],
@@ -1248,24 +1325,33 @@ export const coworkerThreadCreate = defineCommand({
     const userId = requireUser(ctx);
     await requireVyUse(ctx);
     const title = sanitizeCoworkerThreadTitle(input.title);
-    const row = await ctx.trx
-      .insertInto('ludy_kernel.member_coworker_thread')
-      .values({
-        org_id: ctx.orgId,
-        member_user_id: userId,
-        coworker_key: input.coworkerKey,
-        external_agent_id: input.externalAgentId,
-        external_session_id: input.externalSessionId,
-        title,
-        updated_at: sql<Date>`pg_catalog.now()`,
-      })
-      .returning(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
-      .executeTakeFirstOrThrow();
+    let row;
+    try {
+      row = await ctx.trx
+        .insertInto('ludy_kernel.member_coworker_thread')
+        .values({
+          org_id: ctx.orgId,
+          member_user_id: userId,
+          coworker_key: input.coworkerKey,
+          external_agent_id: input.externalAgentId,
+          external_session_id: input.externalSessionId,
+          title,
+          task_id: input.taskId ?? null,
+          proposal_id: input.proposalId ?? null,
+          updated_at: sql<Date>`pg_catalog.now()`,
+        })
+        .returning(THREAD_SELECT_COLUMNS)
+        .executeTakeFirstOrThrow();
+    } catch (error) {
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
+    }
     ctx.audit({
       thread_id: row.id,
       coworker_key: row.coworker_key,
       external_agent_id: row.external_agent_id,
       external_session_id: row.external_session_id,
+      ...(row.task_id ? { task_id: row.task_id } : {}),
+      ...(row.proposal_id ? { proposal_id: row.proposal_id } : {}),
     });
     return toThreadView(row);
   },
@@ -1276,13 +1362,27 @@ export const coworkerThreadUpdate = defineCommand({
   input: z
     .object({
       threadId: zId,
+      coworkerKey: zCoworkerKey.optional(),
       title: zOptionalTitle.nullable().optional(),
       archived: z.boolean().optional(),
+      pinned: z.boolean().optional(),
+      taskId: zId.nullable().optional(),
+      proposalId: zId.nullable().optional(),
       touch: z.boolean().optional(),
     })
     .refine(
-      (val) => val.title !== undefined || val.archived !== undefined || val.touch === true,
-      'at least one field (title, archived, or touch) is required',
+      (val) =>
+        val.title !== undefined ||
+        val.archived !== undefined ||
+        val.pinned !== undefined ||
+        val.taskId !== undefined ||
+        val.proposalId !== undefined ||
+        val.touch === true,
+      'at least one field (title, archived, pinned, taskId, proposalId, or touch) is required',
+    )
+    .refine(
+      (val) => !(val.taskId && val.proposalId),
+      'a thread can be linked to at most one subject (taskId or proposalId)',
     ),
   risk: 'R1',
   sideEffect: 'internal',
@@ -1291,25 +1391,51 @@ export const coworkerThreadUpdate = defineCommand({
     tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_thread', [
       'title',
       'archived_at',
+      'pinned_at',
+      'task_id',
+      'proposal_id',
       'updated_at',
     ]),
   ],
   handler: async (ctx, input): Promise<CoworkerThreadView> => {
     const userId = requireUser(ctx);
-    const row = await ctx.trx
+    const shouldBumpUpdatedAt =
+      input.title !== undefined ||
+      input.archived !== undefined ||
+      input.taskId !== undefined ||
+      input.proposalId !== undefined ||
+      input.touch === true;
+    const setValues: UpdateObject<Database, 'ludy_kernel.member_coworker_thread'> = {
+      ...(input.title !== undefined ? { title: sanitizeCoworkerThreadTitle(input.title) } : {}),
+      ...(input.archived !== undefined
+        ? { archived_at: input.archived ? sql<Date>`COALESCE(archived_at, pg_catalog.now())` : null }
+        : {}),
+      ...(input.pinned !== undefined
+        ? { pinned_at: input.pinned ? sql<Date>`COALESCE(pinned_at, pg_catalog.now())` : null }
+        : {}),
+      ...(input.taskId !== undefined
+        ? { task_id: input.taskId, ...(input.taskId !== null && input.proposalId === undefined ? { proposal_id: null } : {}) }
+        : {}),
+      ...(input.proposalId !== undefined
+        ? { proposal_id: input.proposalId, ...(input.proposalId !== null && input.taskId === undefined ? { task_id: null } : {}) }
+        : {}),
+      ...(shouldBumpUpdatedAt ? { updated_at: sql<Date>`pg_catalog.now()` } : {}),
+    };
+    let updateQuery = ctx.trx
       .updateTable('ludy_kernel.member_coworker_thread')
-      .set({
-        ...(input.title !== undefined ? { title: sanitizeCoworkerThreadTitle(input.title) } : {}),
-        ...(input.archived !== undefined
-          ? { archived_at: input.archived ? sql<Date>`COALESCE(archived_at, pg_catalog.now())` : null }
-          : {}),
-        updated_at: sql<Date>`pg_catalog.now()`,
-      })
+      .set(setValues)
       .where('org_id', '=', ctx.orgId)
       .where('member_user_id', '=', userId)
-      .where('id', '=', input.threadId)
-      .returning(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
-      .executeTakeFirst();
+      .where('id', '=', input.threadId);
+    if (input.coworkerKey !== undefined) {
+      updateQuery = updateQuery.where('coworker_key', '=', input.coworkerKey);
+    }
+    let row;
+    try {
+      row = await updateQuery.returning(THREAD_SELECT_COLUMNS).executeTakeFirst();
+    } catch (error) {
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
+    }
     if (!row) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
@@ -1318,6 +1444,9 @@ export const coworkerThreadUpdate = defineCommand({
       coworker_key: row.coworker_key,
       ...(input.title !== undefined ? { title_updated: true } : {}),
       ...(input.archived !== undefined ? { archived: input.archived } : {}),
+      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+      ...(input.taskId !== undefined ? { task_id: row.task_id } : {}),
+      ...(input.proposalId !== undefined ? { proposal_id: row.proposal_id } : {}),
     });
     return toThreadView(row);
   },
@@ -1346,7 +1475,7 @@ export const coworkerThreadArchive = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('member_user_id', '=', userId)
       .where('id', '=', input.threadId)
-      .returning(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
+      .returning(THREAD_SELECT_COLUMNS)
       .executeTakeFirst();
     if (!row) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
@@ -1379,6 +1508,8 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
     input: z.object({
       coworkerKey: zCoworkerKey,
       threadId: zId.optional(),
+      taskId: zId.optional(),
+      proposalId: zId.optional(),
       mode: z.enum(['create_thread', 'send_message', 'list_events', 'interrupt']),
       requireConfigured: z.boolean(),
     }),
@@ -1405,14 +1536,45 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       external_session_id: string;
       title: string | null;
       archived_at: Date | null;
+      pinned_at: Date | null;
+      task_id: string | null;
+      proposal_id: string | null;
       created_at: Date;
       updated_at: Date;
     } | undefined;
 
+    if (input.mode === 'create_thread') {
+      if (input.taskId !== undefined && input.proposalId !== undefined) {
+        throw new DomainError('INVALID', 422, 'Cuộc trò chuyện chỉ có thể gắn với một công việc hoặc một đề xuất');
+      }
+      if (input.taskId !== undefined) {
+        const visibleTask = await ctx.trx
+          .selectFrom('ludy_kernel.task')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.taskId)
+          .executeTakeFirst();
+        if (!visibleTask) {
+          throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy công việc hoặc đề xuất liên kết');
+        }
+      }
+      if (input.proposalId !== undefined) {
+        const visibleProposal = await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.proposalId)
+          .executeTakeFirst();
+        if (!visibleProposal) {
+          throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy công việc hoặc đề xuất liên kết');
+        }
+      }
+    }
+
     if (input.threadId !== undefined) {
       threadRow = await ctx.trx
         .selectFrom('ludy_kernel.member_coworker_thread')
-        .select(['id', 'coworker_key', 'external_agent_id', 'external_session_id', 'title', 'archived_at', 'created_at', 'updated_at'])
+        .select(THREAD_SELECT_COLUMNS)
         .where('org_id', '=', ctx.orgId)
         .where('member_user_id', '=', userId)
         .where('coworker_key', '=', input.coworkerKey)

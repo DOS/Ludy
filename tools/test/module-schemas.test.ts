@@ -331,6 +331,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'orgless public CSAT feedback collector view and submit routes (#12508, Wave G4): calls ludy_crm.feedback_link_view and feedback_link_submit behind publicPageAllowed, registered only when crm is installed (http.ts)',
   },
+  'apps/kernel/src/help-center-public.ts': {
+    modules: ['crm'],
+    why: 'orgless public Customer Support Help Center portal list, article, and vote routes (#13306, Slice 1): calls ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote behind publicPageAllowed, registered only when crm is installed (http.ts)',
+  },
   'apps/kernel/src/quote-link.ts': {
     modules: ['crm', 'sign'],
     why: 'the public quote page route (the definer crove_crm.quote_link_view, plus read-only ludy_sign.public_quote_sign_bridge_for_token gated on runtime.installed("sign") and appEntitled(orgId, "sign") for accepted quotes, #13136), registered only when crm is installed (http.ts)',

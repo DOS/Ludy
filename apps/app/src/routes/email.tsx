@@ -1589,10 +1589,51 @@ export function EmailPage() {
 
   const isCampaignsGroup = EMAIL_CAMPAIGNS_GROUP.includes(tab);
   const isAudiencesGroup = EMAIL_AUDIENCES_GROUP.includes(tab);
+  const isTechnicalSetupTab = tab === 'domains' || tab === 'messages' || tab === 'api';
   const memberRole = role === 'owner' || role === 'admin' ? role : 'member';
+  const topTabs: Array<{ key: EmailTab; label: string; active: boolean }> = [
+    { key: 'campaigns', label: tNav('engageSidebar.emailCampaigns'), active: isCampaignsGroup },
+    { key: 'audiences', label: tNav('engageSidebar.emailAudiences'), active: isAudiencesGroup },
+    ...(canManage ? [{ key: 'templates' as const, label: tNav('engageSidebar.emailTemplates'), active: tab === 'templates' }] : []),
+    { key: 'topics', label: tNav('engageSidebar.emailTopics'), active: tab === 'topics' },
+  ];
 
   return (
     <div className="space-y-6">
+      <nav
+        aria-label={tNav('appSettings.emailTopTabsLabel')}
+        data-testid="email-top-tabs"
+        className="-mx-4 border-b border-border bg-background px-4 md:-mx-6 md:px-6 print:hidden"
+      >
+        <div className="scroll-fade-x flex items-center gap-1 overflow-x-auto">
+          {topTabs.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              data-testid={`email-top-tab-${item.key}`}
+              data-active={item.active ? 'true' : undefined}
+              aria-current={item.active ? 'page' : undefined}
+              className={
+                item.active
+                  ? 'inline-flex min-h-11 shrink-0 items-center whitespace-nowrap border-b-2 border-primary px-3 text-sm font-medium text-foreground transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-9'
+                  : 'inline-flex min-h-11 shrink-0 items-center whitespace-nowrap border-b-2 border-transparent px-3 text-sm text-muted-foreground transition-colors hover:text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-9'
+              }
+            >
+              {item.label}
+            </button>
+          ))}
+          {isTechnicalSetupTab && (
+            <span
+              data-testid={`email-setup-indicator-${tab}`}
+              aria-current="page"
+              className="ml-auto inline-flex min-h-11 shrink-0 items-center whitespace-nowrap border-b-2 border-primary px-3 text-sm font-medium text-foreground md:min-h-9"
+            >
+              {sectionHeader.title}
+            </span>
+          )}
+        </div>
+      </nav>
       <PageHeader title={sectionHeader.title} subtitle={sectionHeader.subtitle} />
       {showQuickStart && (
         <EmailQuickStartBanner

@@ -1045,6 +1045,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.sales_order.buyer_email': { kind: 'email', handling: 'keep_record', reason: 'The buyer on a sales order, a frozen copy of the sent quote it was made from; the order is not changed after it is made. Whether the copy is redacted or kept on an erasure request stays open under #2820' },
   'ludy_crm.quote_setting.phone': { kind: 'phone', handling: 'keep_org', reason: "The business's own phone number, printed on its quotes" },
   'ludy_crm.quote_setting.email': { kind: 'email', handling: 'keep_org', reason: "The business's own email address, printed on its quotes" },
+  'ludy_crm.help_center_settings.support_email': { kind: 'email', handling: 'keep_org', reason: "The business's own support email address, shown on its public help center (#13306)" },
   'ludy_crm.shipping_carrier_config.from_name': { kind: 'name', handling: 'keep_org', reason: "The business's own default sender name for shipping carrier pickups" },
   'ludy_crm.shipping_carrier_config.from_phone': { kind: 'phone', handling: 'keep_org', reason: "The business's own default pickup phone number for shipping carriers" },
   'ludy_crm.shipping_carrier_config.from_address': { kind: 'address', handling: 'keep_org', reason: "The business's own default pickup address for shipping carriers" },

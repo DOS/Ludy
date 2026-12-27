@@ -97,6 +97,8 @@ describe('module screens against the router (#1652)', () => {
       '/-/extension/connect',
       '/-/feedback',
       '/-/gift',
+      '/-/help/$orgSlug',
+      '/-/help/$orgSlug/$articleSlug',
       '/-/intake',
       '/-/intake/$token',
       '/-/interview',
@@ -156,6 +158,8 @@ describe('module screens against the router (#1652)', () => {
       '/-/customer': 'crm',
       '/-/feedback': 'crm',
       '/-/gift': 'crm',
+      '/-/help/$orgSlug': 'crm',
+      '/-/help/$orgSlug/$articleSlug': 'crm',
       '/crm/mailbox/oauth/$provider/callback': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
@@ -273,11 +277,11 @@ describe('module screens against the router (#1652)', () => {
           ['more', ['stock', 'journal']],
         ],
       ],
-      // CRM (#8777): Hộp thư (social/inbox) + CRM (contacts, deals, bookings).
+      // CRM (#8777, #13306): Hộp thư (social/inbox, help-center) + CRM (contacts, deals, bookings).
       [
         'crm',
         [
-          ['inbox', ['social/inbox']],
+          ['inbox', ['social/inbox', 'help-center']],
           ['crm', ['contacts', 'deals', 'bookings']],
         ],
       ],
@@ -289,9 +293,8 @@ describe('module screens against the router (#1652)', () => {
           ['reports', ['reports']],
         ],
       ],
-      // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
-      // Lean nav F6 (#4796): the declarations are a tab of Bảng lương, and Tuyển dụng is in "Thêm".
-      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
+      // The HR app (#2530, #4300, #4447, #13301): 5 flat items for managers (employees, attendance, payroll, recruiting, hrMy), no 1-item "Thêm" fold.
+      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/recruiting', 'hr/my']]]],
       // The eSign app (#3325, #3526, #3554, #7216): all 4 primary screens in the left sidebar.
       ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
       // The Analytics app (#9060, D-1): opt-in per-org analytics workspace.
@@ -303,7 +306,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -312,9 +315,9 @@ describe('module screens against the router (#1652)', () => {
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
     expect(hrManager?.home).toBe('/$slug/hr/employees');
-    // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/hr/employees', '/$slug/hr/attendance', '/$slug/hr/payroll', '/$slug/hr/my']);
-    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/$slug/hr/recruiting' }] });
+    // Nav & Shell v2 Slice 2 (#13301): 5 flat HRM items for managers, no "Thêm" fold.
+    expect(hrManager?.groups).toHaveLength(1);
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/hr/employees', '/$slug/hr/attendance', '/$slug/hr/payroll', '/$slug/hr/recruiting', '/$slug/hr/my']);
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');
@@ -385,15 +388,16 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     const crmMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'crm')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
     const marketingMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'marketing')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
     expect(crmMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['inbox', ['socialInbox']],
+      ['inbox', ['socialInbox', 'helpCenter']],
       ['crm', ['contacts', 'deals', 'bookings']],
     ]);
     expect(marketingMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
       ['marketing', ['social', 'ads']],
       ['reports', ['reports']],
     ]);
-    // Only crm: CRM group (contacts, deals, bookings) in CRM; Báo cáo in Marketing.
+    // Only crm: Hộp thư (helpCenter) and CRM group (contacts, deals, bookings) in CRM; Báo cáo in Marketing.
     expect(crmMenu(['kernel', 'crm'])).toEqual([
+      ['inbox', ['helpCenter']],
       ['crm', ['contacts', 'deals', 'bookings']],
     ]);
     expect(marketingMenu(['kernel', 'crm'])).toEqual([
@@ -555,11 +559,11 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/customer', '/-/doc-upload', '/-/feedback', '/-/gift', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/order', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/customer', '/-/doc-upload', '/-/feedback', '/-/gift', '/-/help/$orgSlug', '/-/help/$orgSlug/$articleSlug', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/order', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
       session.modules = ['kernel', 'finance', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/gift', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/gift', '/-/help/acme', '/-/help/acme/chinh-sach-doi-tra', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/gift', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/gift', '/-/help/acme', '/-/help/acme/chinh-sach-doi-tra', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');

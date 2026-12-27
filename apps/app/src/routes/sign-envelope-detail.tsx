@@ -142,6 +142,7 @@ import {
   useWithdrawEnvelopeApprovalMutation,
   type SignAiAnalysis,
   type SignApprovalMode,
+  type SignApprovalStatus,
   type SignDocxToPdfWarning,
   type SignEnvelopeDocumentSummary,
   type SignEnvelopeExtendExpiryInput,
@@ -177,6 +178,7 @@ import {
   type InitialAllPosition,
   type InitialPageScope,
   type NormalizedBox,
+  type SendReadinessIssue,
   type SignDeliveryMode,
   type SignFieldType,
   type SignRoutingMode,
@@ -524,6 +526,40 @@ export function resolvePrimaryEnvelopeSource(
     sourceSha256,
     reusableDoc1Bytes: viewingDoc1Original ? loadedPdfBytes : null,
   };
+}
+
+export type EnvelopeStudioSendDisabledReasonKey =
+  | `sendConfirm.readyHints.${SendReadinessIssue}`
+  | `approval.banners.${SignApprovalStatus}.body`
+  | 'approval.staleAlertBody';
+
+/**
+ * Resolves the disabled-Send explanation key for SignPrepareStudio so approval-blocked
+ * envelopes never fall through to the generic missing-signature hint.
+ */
+export function resolveEnvelopeStudioSendDisabledReasonKey(params: {
+  readinessIssue: SendReadinessIssue | null;
+  configuredApproversCount: number;
+  approvalStatus: SignApprovalStatus;
+  approvalContentStale: boolean;
+}): EnvelopeStudioSendDisabledReasonKey | null {
+  const { readinessIssue, configuredApproversCount, approvalStatus, approvalContentStale } = params;
+  if (readinessIssue !== null) {
+    return `sendConfirm.readyHints.${readinessIssue}`;
+  }
+  if (approvalStatus === 'pending') {
+    return 'approval.banners.pending.body';
+  }
+  if (approvalStatus === 'changes_requested') {
+    return 'approval.banners.changes_requested.body';
+  }
+  if (approvalStatus === 'approved') {
+    return approvalContentStale ? 'approval.staleAlertBody' : null;
+  }
+  if (configuredApproversCount > 0) {
+    return 'approval.banners.none.body';
+  }
+  return null;
 }
 
 export function filterPendingProposalsForSigners(
@@ -6334,7 +6370,15 @@ export function SignEnvelopeDetailPage() {
           savingFields={saveFieldsMutation.isPending}
           onSaveDraft={() => saveFieldsMutation.mutate(draftFields)}
           canSend={configuredApproversCount === 0 && approvalStatus === 'none' && readinessIssue === null}
-          sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
+          sendDisabledReason={(() => {
+            const reasonKey = resolveEnvelopeStudioSendDisabledReasonKey({
+              readinessIssue,
+              configuredApproversCount,
+              approvalStatus,
+              approvalContentStale,
+            });
+            return reasonKey ? t(reasonKey) : null;
+          })()}
           onOpenSend={() => setSendDialogOpen(true)}
           canScheduleSend={Boolean(canScheduleSend && !scheduledSendAt)}
           onOpenSendLater={() => setSendLaterOpen(true)}

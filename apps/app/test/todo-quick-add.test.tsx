@@ -378,10 +378,7 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
         onOpenVy={() => undefined}
         canUseVy
         gmName="Vy"
-        unreadNotices={null}
         canViewAiBudgets
-        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
-        email="user@example.com"
       />,
     );
     expect(topBarWithTrigger).toContain('data-testid="shell-quick-capture-btn"');
@@ -402,10 +399,7 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
         onOpenVy={() => undefined}
         canUseVy={false}
         gmName="Vy"
-        unreadNotices={null}
         canViewAiBudgets={false}
-        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
-        email="viewer@example.com"
       />,
     );
     expect(topBarViewer).not.toContain('data-testid="shell-quick-capture-btn"');

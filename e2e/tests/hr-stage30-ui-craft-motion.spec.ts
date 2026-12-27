@@ -283,12 +283,10 @@ async function exerciseHrMyPrimitives(page: Page, modeLabel: string): Promise<vo
     `${modeLabel} /hr/my L1 Team Manager Console`,
   );
 
-  // Popover: the account popover in the top bar opens fully visible and closes completely on Escape.
-  await page
-    .getByRole('banner')
-    .getByRole('button', { name: /^Tài khoản:/ })
-    .click();
-  const accountPopover = page.getByRole('banner').getByTestId('account-popover');
+  // Popover: the account popover in the AppRail opens fully visible and closes completely on Escape.
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+  const accountPopover = appRail.getByTestId('account-popover');
   await expectSettledVisible(accountPopover, `${modeLabel} account popover`);
   await page.keyboard.press('Escape');
   await expect(accountPopover, `${modeLabel} account popover must close fully`).toBeHidden();

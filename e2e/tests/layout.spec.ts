@@ -24,15 +24,17 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const sidebar = page.getByRole('complementary');
   const desktopSidebar = page.getByTestId('desktop-sidebar');
-  const account = topBar.getByRole('button', { name: /^Tài khoản:/ });
+  const account = appRail.getByRole('button', { name: /^Tài khoản:/ });
+  expect(Math.round((await topBar.boundingBox())?.height ?? 0), 'slim 40px desktop top bar').toBe(40);
   await expect(account).toBeInViewport();
   await expect(topBar.getByTestId('topbar-home-link')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-search-btn')).toBeInViewport();
   // On /vy home, topbar-vy-btn is intentionally hidden (#10720, #10889); it appears on non-/vy screens below.
   await expect(topBar.getByTestId('topbar-vy-btn')).toHaveCount(0);
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
-  await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
+  await expect(topBar.getByTestId('topbar-notifications-link')).toHaveCount(0);
   await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
+  await expect(appRail.getByTestId('rail-notifications-link')).toBeInViewport();
   await expect(appRail.getByTestId('rail-settings-link')).toBeInViewport();
   // On /overview, only the vertical AppRail appears on the left (no duplicate desktop secondary sidebar, #10087).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
@@ -43,7 +45,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(appRail.getByRole('link', { name: 'Teamwork' })).toBeVisible();
 
   const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
-  const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  const quickCreateX = Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1);
+  const railNotificationsY = Math.round((await appRail.getByTestId('rail-notifications-link').boundingBox())?.y ?? -1);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected in AppRail and its 224px contextual sidebar (#11740, #12674), keeping 0px chrome shift.
@@ -54,7 +57,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(sidebarWidth).toBe(224);
   expect(Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1)).toBe(switcherY);
-  expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
+  expect(Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1)).toBe(quickCreateX);
+  expect(Math.round((await appRail.getByTestId('rail-notifications-link').boundingBox())?.y ?? -1)).toBe(railNotificationsY);
   expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
@@ -108,7 +112,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     await link.click();
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
-    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy') || urlPath.endsWith('/social/inbox');
+    const isRailOnlyRoute =
+      urlPath.endsWith('/overview') ||
+      urlPath.endsWith('/messenger') ||
+      urlPath.endsWith('/vy') ||
+      urlPath.endsWith('/notifications') ||
+      urlPath.endsWith('/social/inbox');
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);
@@ -138,18 +147,18 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.waitForLoadState('networkidle');
   await expect(desktopSidebar).toHaveCount(0);
 
-  // Opening Create Channel <Dialog> produces 0px horizontal shift on #root and the topbar notification button.
+  // Opening Create Channel <Dialog> produces 0px horizontal shift on #root and the topbar quick-create button.
   const measureShellGeometry = () =>
     page.evaluate(() => ({
       rootWidth: document.getElementById('root')?.getBoundingClientRect().width ?? 0,
-      notifX: Math.round(document.querySelector('[data-testid="topbar-notifications-link"]')?.getBoundingClientRect().x ?? -1),
+      quickCreateX: Math.round(document.querySelector('[data-testid="shell-quick-capture-btn"]')?.getBoundingClientRect().x ?? -1),
     }));
   const beforeDialog = await measureShellGeometry();
   await page.getByTestId('messenger-create-channel-btn').click();
   await expect(page.getByTestId('messenger-create-channel-dialog')).toBeVisible();
   const duringDialog = await measureShellGeometry();
   expect(Math.abs(duringDialog.rootWidth - beforeDialog.rootWidth)).toBeLessThanOrEqual(0.5);
-  expect(duringDialog.notifX).toBe(beforeDialog.notifX);
+  expect(duringDialog.quickCreateX).toBe(beforeDialog.quickCreateX);
 
   // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, accent-insensitive search.
   await page.getByTestId('messenger-create-channel-name').fill('BD');
@@ -177,11 +186,70 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toBeVisible();
   await page.keyboard.press('Escape');
 
+  // Navigation & Shell v2 Slice 3 (#13302): Workplace categorized launcher & personal AppRail pin/unpin.
+  const workplaceTrigger = appRail.getByTestId('rail-workplace-trigger');
+  await expect(workplaceTrigger).toBeVisible();
+  await workplaceTrigger.click();
+  const workplacePopover = page.getByTestId('workplace-launcher-popover');
+  await expect(workplacePopover).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-collaboration')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-growth')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-operations')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-category-intelligence')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-manage-apps-link')).toBeVisible();
+
+  // Instant Vietnamese diacritic-insensitive search inside Workplace launcher.
+  const workplaceSearch = workplacePopover.getByTestId('workplace-search-input');
+  await workplaceSearch.fill('tai chinh');
+  await expect(workplacePopover.getByTestId('workplace-app-card-finance')).toBeVisible();
+  await expect(workplacePopover.getByTestId('workplace-app-card-crm')).toHaveCount(0);
+
+  // Unpin Finance from AppRail, persist across reload with stable rail geometry, and show transient active slot on visit.
+  const financePinToggle = workplacePopover.getByTestId('workplace-pin-toggle-finance');
+  await expect(financePinToggle).toHaveAttribute('aria-pressed', 'true');
+  await financePinToggle.click();
+  await expect(financePinToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(appRail.getByTestId('rail-app-link-finance')).toHaveCount(0);
+
+  // Launch unpinned Finance directly from Workplace -> closes popover and renders transient active slot above Workplace.
+  await workplacePopover.getByTestId('workplace-app-launch-finance').click();
+  await expect(workplacePopover).toBeHidden();
+  await expect(page).toHaveURL(/\/accounting$/);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toBeVisible();
+
+  // Full page reload keeps Finance unpinned with transient active slot preserved synchronously.
+  await page.reload();
+  await expect(appRail.getByTestId('rail-app-link-finance')).toHaveCount(0);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toBeVisible();
+
+  // Leaving Finance to Vy removes the transient slot cleanly.
+  await appRail.getByTestId('rail-vy-link').click();
+  await expect(page).toHaveURL(/\/vy$/);
+  await expect(appRail.getByTestId('rail-app-transient-finance')).toHaveCount(0);
+
+  // Reset default from Workplace restores Finance to AppRail.
+  await workplaceTrigger.click();
+  await expect(workplacePopover).toBeVisible();
+  await workplacePopover.getByTestId('workplace-reset-default').click();
+  await expect(appRail.getByTestId('rail-app-link-finance')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(workplacePopover).toBeHidden();
+  await expect(workplaceTrigger).toBeFocused();
+
+  // Re-unpin one app right before logout so we verify clearShellChromeCache wipes ludy-app-rail-hidden:* on sign-out.
+  await workplaceTrigger.click();
+  await workplacePopover.getByTestId('workplace-pin-toggle-finance').click();
+  await page.keyboard.press('Escape');
+
   // Back to the home screen: some linked screens have their own layout without this sidebar.
   await page.goto('/');
   await account.click();
-  await topBar.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
+  await appRail.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
+  const remainingHiddenKeys = await page.evaluate(() =>
+    Object.keys(window.localStorage).filter((k) => k.startsWith('ludy-app-rail-hidden:')),
+  );
+  expect(remainingHiddenKeys).toEqual([]);
 });
 
 
@@ -270,5 +338,30 @@ test.describe('at phone width', () => {
     await open.click();
     await page.mouse.click(350, 400);
     await expect(drawer).toBeHidden();
+
+    // Mobile Workplace Sheet (#13302): opens from NavDrawer rail-workplace-trigger with >= 44px targets and zero horizontal overflow.
+    await open.click();
+    await expect(drawer).toBeVisible();
+    const mobileWorkplaceTrigger = drawer.getByTestId('rail-workplace-trigger');
+    await expect(mobileWorkplaceTrigger).toBeVisible();
+    expect((await mobileWorkplaceTrigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await mobileWorkplaceTrigger.click();
+    const workplaceSheet = page.getByTestId('workplace-launcher-sheet');
+    await expect(workplaceSheet).toBeVisible();
+    for (const control of [
+      workplaceSheet.getByTestId('workplace-sheet-close'),
+      workplaceSheet.getByTestId('workplace-search-input'),
+      workplaceSheet.getByTestId('workplace-pin-toggle-finance'),
+    ]) {
+      expect((await control.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    );
+    expect(mobileOverflow).toBe(true);
+    await workplaceSheet.getByTestId('workplace-app-launch-finance').click();
+    await expect(workplaceSheet).toBeHidden();
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(/\/accounting$/);
   });
 });

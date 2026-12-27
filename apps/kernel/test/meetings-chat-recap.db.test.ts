@@ -3,6 +3,7 @@
 //   - readers only (a non-reader, even the org owner, and an expired text date get 404; a viewer is refused); the recorder reads it too
 //   - refuses unpublished and redacted minutes with 0 model calls
 //   - the code-built recap (decisions, then "• title (owner, date)") works with AI off, and leaves out a draft item, an item flagged contact_in_title and a decision with a phone number
+//   - the facts are gated like the start, dismissed items stay out, the item read is bounded and concurrent starts are serialized (#10451)
 //   - the prompt holds the published decisions and items only (never the summary, a transcript, a draft, a note), a failed check falls back to the code-built list, counts only are stored, no prose is logged
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -270,6 +271,90 @@ suite('chat recap of published minutes (#8896)', () => {
     } finally {
       await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);
     }
+    expect(modelCalls).toBe(0);
+  });
+
+  it('gates the facts like the start, leaves out dismissed items, bounds the item read and serializes concurrent starts (#10451)', async () => {
+    const { meetingId } = await seedMeeting();
+    const onlyContact = await seedMeeting({ onlyContact: true });
+    const facts = (who: string, id: string) => runtime.query<{ decisions: string[]; items: Array<{ title: string }> }>('meetings.chat_recap.facts', { meetingId: id }, { actor: asUser(who), orgId });
+
+    // A dismissed item is in neither the code-built recap nor the facts, but a redaction mark on a dismissed item still blocks the recap.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, flags, dismissed_by, dismissed_at)
+       VALUES ($1, $2, $3, 'Việc đã bỏ qua không còn hiệu lực', 'Lan', null, 'thứ hai', 'published', 'dismissed', null, false, 5, '[]'::jsonb, $4, now())`,
+      [orgId, randomUUID(), meetingId, users.recorder],
+    );
+    const status = await chatRecapStatusOf(deps(), orgId, asUser('reader'), meetingId);
+    expect(status.lines).toEqual(FULL);
+    const read = await facts('reader', meetingId);
+    expect(read.items.map((i) => i.title)).toEqual(['Gửi báo giá cho khách A', 'Rà soát tài liệu ra mắt']);
+
+    const redactedDismissed = await seedMeeting();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, flags, dismissed_by, dismissed_at)
+       VALUES ($1, $2, $3, $4, 'Lan', null, 'thứ hai', 'published', 'dismissed', null, false, 5, '[]'::jsonb, $5, now())`,
+      [orgId, randomUUID(), redactedDismissed.meetingId, `Liên hệ ${REDACTION_MARK_BY_KIND.email.normalize('NFD')}`, users.recorder],
+    );
+    expect(await chatRecapStatusOf(deps(), orgId, asUser('reader'), redactedDismissed.meetingId)).toMatchObject({ ready: false, notReadyReason: 'redacted', lines: [] });
+    expect(await refuses(facts('reader', redactedDismissed.meetingId))).toMatchObject({ code: 'CHAT_RECAP_REDACTED', status: 422 });
+    expect(await refuses(exec('reader', 'meetings.chat_recap.start', { meetingId: redactedDismissed.meetingId }))).toMatchObject({ code: 'CHAT_RECAP_REDACTED', status: 422 });
+
+    // The facts refuse an empty recap and every Vy gate, as the start does: a direct read never gets round them.
+    expect(await refuses(facts('reader', onlyContact.meetingId))).toMatchObject({ code: 'CHAT_RECAP_EMPTY', status: 422 });
+    setSummaryEnabled(false);
+    expect(await refuses(facts('reader', meetingId))).toMatchObject({ code: 'CHAT_RECAP_OFF', status: 422 });
+    // AI off still leaves the code-built status usable.
+    expect(await chatRecapStatusOf(deps({ model: null }), orgId, asUser('reader'), meetingId)).toMatchObject({ ready: true, available: false, reason: 'off' });
+    setSummaryEnabled(true);
+    await runtime.execute('kernel.member.permission.set', { userId: users.reader, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(facts('reader', meetingId))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+    } finally {
+      await runtime.execute('kernel.member.permission.set', { userId: users.reader, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+    }
+    const engaged = await runtime.execute<{ killSwitchId: string }>('kernel.agent.kill_switch.engage', { scope: 'module', target: 'meetings' }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(facts('reader', meetingId))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+    } finally {
+      await runtime.execute('kernel.agent.kill_switch.release', { id: engaged.killSwitchId }, { actor: asMfa('owner'), orgId });
+    }
+
+    // Two starts at once by the same caller serialize under the per-(org, user) advisory lock and
+    // kernel.member_vy.run.live check: strictly 1 opens a run and strictly 1 is refused with VY_RUN_BUSY (409).
+    const both = await Promise.all(
+      [0, 1].map(() =>
+        exec<{ runId: string }>('reader', 'meetings.chat_recap.start', { meetingId }).then(
+          (r) => ({ ok: true as const, runId: r.runId }),
+          (e: unknown) => ({ ok: false as const, error: e as { code?: string; status?: number } }),
+        ),
+      ),
+    );
+    const started = both.filter((r) => r.ok);
+    const refused = both.filter((r) => !r.ok);
+    expect(started).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(typeof started[0]?.runId).toBe('string');
+    expect(refused[0]?.error).toMatchObject({ code: 'VY_RUN_BUSY', status: 409 });
+    // Close the single live run cleanly (proving it was not superseded) so the next test starts fresh.
+    await exec('reader', 'kernel.member_vy.result.store', {
+      runId: started[0]!.runId,
+      outcome: { status: 'failed', errorCode: 'TEST_CLOSED' },
+    });
+
+    // Bounded read + overflow scan: > CHAT_RECAP_ACTION_ITEMS_LIMIT (200) published items still catch a
+    // redaction mark on an overflow item past row 200 with 0 model calls.
+    const big = await seedMeeting();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, flags)
+       SELECT $1, gen_random_uuid(), $2,
+              CASE WHEN n = 205 THEN 'Liên hệ ' || $3 ELSE 'Việc phụ số ' || n END,
+              'Lan', null, 'tuần tới', 'published', 'suggested', null, false, 100 + n, '[]'::jsonb
+       FROM generate_series(1, 210) AS n`,
+      [orgId, big.meetingId, REDACTION_MARK_BY_KIND.phone.normalize('NFD')],
+    );
+    expect(await chatRecapStatusOf(deps(), orgId, asUser('reader'), big.meetingId)).toMatchObject({ ready: false, notReadyReason: 'redacted', lines: [] });
+    expect(await refuses(exec('reader', 'meetings.chat_recap.start', { meetingId: big.meetingId }))).toMatchObject({ code: 'CHAT_RECAP_REDACTED', status: 422 });
     expect(modelCalls).toBe(0);
   });
 

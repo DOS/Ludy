@@ -17,6 +17,7 @@ import {
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
+import { RouteTabStrip } from '../components/route-tab-strip.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
@@ -77,7 +78,7 @@ import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortc
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
-import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
+import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
@@ -122,8 +123,10 @@ export function OrgLayout() {
     refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
   });
   useEffect(() => {
-    if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
-  }, [orgApps.data]);
+    if (orgApps.data && !orgApps.isError) {
+      setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
+    }
+  }, [orgApps.data, orgApps.isError]);
   const modulesVersion = useModulesVersion();
   const allNav = useMemo(() => installedItems(installedModules(), ALL_NAV), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
   const allApps = useMemo(() => installedApps(installedModules()), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
@@ -202,6 +205,22 @@ export function OrgLayout() {
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
   const hrMemberHere = managerHere || roleHere === 'member';
+  // Strict fail-closed org verification: evaluates to false while orgDetail is pending/missing or
+  // belongs to another org, so tenant-scoped controls never rely on unverified org state.
+  const orgMatchesSlug =
+    Boolean(org && org.slug === slug) &&
+    orgDetail.data !== undefined &&
+    orgDetail.data.slug === slug;
+  // Frame-1 zero-CLS shell chrome hydration key: allows the URL slug only while membership/org
+  // queries are still pending and neither contradicts the slug; fails closed on error or mismatch.
+  const shellOrgMatchesSlug =
+    orgDetail.data !== undefined
+      ? orgMatchesSlug
+      : me.isPending
+        ? true
+        : Boolean(org && org.slug === slug) && orgDetail.isPending;
+  const verifiedRailOrgKey = shellOrgMatchesSlug ? slug : null;
+  const canManageOrgApps = orgMatchesSlug && managerHere;
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
   const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg };
   // Items left out of the menu and the palette for a member/viewer who cannot use them (#3225): the AI budgets are for owners and admins, and the AI connections
@@ -420,7 +439,8 @@ export function OrgLayout() {
       })),
     };
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
-  const fullBleed = isFullBleedWorkspacePath(contentPathname);
+  const shellWidthMode = resolveShellWidthMode(contentPathname);
+  const fullBleed = shellWidthMode === 'full-bleed';
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -964,6 +984,7 @@ export function OrgLayout() {
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
+      manager={managerHere}
       isGlobalPack={isGlobalOrg}
       pinnedPaths={pinnedPathSet}
       onTogglePin={pinScope ? handleTogglePin : undefined}
@@ -1005,7 +1026,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-12 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-10 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -1026,10 +1047,7 @@ export function OrgLayout() {
           }}
           canUseVy={canUseVy}
           gmName={gmName}
-          unreadNotices={workUnread}
           aiMeter={aiMeter.data}
-          orgs={me.data?.orgs ?? []}
-          email={me.data?.email}
           identityPending={me.isPending && !me.data}
         />
         <PhoneHeader
@@ -1057,15 +1075,23 @@ export function OrgLayout() {
         <AppRail
           variant="desktop"
           slug={slug}
+          prefOrgKey={verifiedRailOrgKey}
           apps={apps}
           pinnedItems={pinnedNavItems}
+          pinnedPaths={pinnedPathSet}
           currentAppId={screenApp ?? null}
           badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
+          onTogglePin={pinScope ? handleTogglePin : undefined}
           onUnpinItem={pinScope ? handleUnpinItem : undefined}
           onReorderPin={pinScope ? handleReorderPin : undefined}
           canUseVy={canUseVy}
+          canManageOrgApps={canManageOrgApps}
           gmName={gmName}
+          unreadNotices={workUnread}
+          orgs={me.data?.orgs ?? []}
+          email={me.data?.email}
+          identityPending={me.isPending && !me.data}
         />
         {hasSecondary && (
           <aside
@@ -1074,7 +1100,7 @@ export function OrgLayout() {
             data-collapsed={sidebarCollapsed ? 'true' : 'false'}
             inert={sidebarCollapsed ? true : undefined}
             className={cn(
-              'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+              'app-shell-sidebar sticky top-10 hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
               sidebarCollapsed
                 ? 'pointer-events-none w-0 border-r-0 opacity-0'
                 : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
@@ -1091,13 +1117,17 @@ export function OrgLayout() {
               <AppRail
                 variant="drawer"
                 slug={slug}
+                prefOrgKey={verifiedRailOrgKey}
                 apps={apps}
                 pinnedItems={pinnedNavItems}
+                pinnedPaths={pinnedPathSet}
                 currentAppId={screenApp ?? null}
                 badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 onNavigate={() => setMenuOpen(false)}
+                onTogglePin={pinScope ? handleTogglePin : undefined}
                 canUseVy={canUseVy}
+                canManageOrgApps={canManageOrgApps}
                 gmName={gmName}
               />
               {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
@@ -1109,10 +1139,15 @@ export function OrgLayout() {
             id="main-content"
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
+            data-width-mode={shellWidthMode}
             data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
             className={cn(
               'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
-              fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
+              shellWidthMode === 'full-bleed'
+                ? 'max-w-none px-0 py-0'
+                : shellWidthMode === 'readable'
+                  ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
+                  : 'max-w-none px-4 py-4 md:px-6 md:py-4',
               showVyDock && !fullBleed && 'md:pb-20',
               vyDockCompactGutter && 'md:pb-16 xl:pb-0',
             )}
@@ -1137,6 +1172,14 @@ export function OrgLayout() {
               <p className="text-sm text-destructive">{t('notMember')}</p>
             ) : (
               <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
+                <RouteTabStrip
+                  slug={slug}
+                  pathname={pathname}
+                  modules={installedModules()}
+                  visibility={{ manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg }}
+                  badges={{ documents: menuBadges.inbox, socialNotifications: socialOn ? (notifications.data?.unread ?? null) : null }}
+                  fullBleed={fullBleed}
+                />
                 <Outlet key={slug} />
               </AppRailPinProvider>
             )}

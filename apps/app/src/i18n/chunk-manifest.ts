@@ -113,6 +113,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'interviewBookingPublic',
       'preboardingPublic',
       'hrKiosk',
+      'publicHelp',
     ],
     partials: {
       nav: { keys: ['support'] },
@@ -228,6 +229,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'affiliates',
       'leadScoring',
       'repMailbox',
+      'helpCenter',
     ],
   },
 
@@ -416,6 +418,7 @@ export function initialChunksForPath(pathname: string): readonly LocaleChunkId[]
     isPathOrPrefix(p, '/-/balance-confirm') ||
     isPathOrPrefix(p, '/-/note') ||
     isPathOrPrefix(p, '/-/wiki') ||
+    isPathOrPrefix(p, '/-/help') ||
     isPathOrPrefix(p, '/careers') ||
     isPathOrPrefix(p, '/-/interview') ||
     isPathOrPrefix(p, '/kiosk')

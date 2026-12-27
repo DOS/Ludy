@@ -11,6 +11,8 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
+  HELP_CENTER_ARTICLE_SLUG_MAX,
+  HELP_CENTER_ORG_SLUG_MAX,
   HR_KIOSK_TOKEN_HEADER,
   brandSlug,
   ACCEPTED_ARCHIVE_TYPES,
@@ -429,6 +431,16 @@ import {
   FEEDBACK_SUBMITS_PER_MINUTE,
   FEEDBACK_VIEWS_PER_MINUTE,
 } from './feedback-link.ts';
+import {
+  HELP_CENTER_ARTICLE_PER_MINUTE,
+  HELP_CENTER_LIST_PER_MINUTE,
+  HELP_CENTER_VOTE_PER_MINUTE,
+  HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE,
+  helpCenterPublicArticle,
+  helpCenterPublicList,
+  helpCenterPublicVote,
+  normalizeHelpCenterSlug,
+} from './help-center-public.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -746,6 +758,7 @@ import {
 import {
   ChallengeStore,
   ConcurrencySemaphore,
+  PUBLIC_PAGE_CSP,
   WindowRateLimiter,
   deriveEdgeChallengeSecret,
   formError,
@@ -1125,6 +1138,11 @@ export interface HttpDeps {
   // The public Digital Gift Card / Store Credit balance viewer's budgets per client and per token hash (#12629, Wave H3).
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
+  // The public Customer Support Help Center portal's budgets per client and per article target (#13306, Slice 1).
+  helpCenterListLimit?: RateLimiter;
+  helpCenterArticleLimit?: RateLimiter;
+  helpCenterVoteLimit?: RateLimiter;
+  helpCenterVoteTargetLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -4478,6 +4496,95 @@ export function createHttpApp(deps: HttpDeps) {
           return submitted
             ? c.json(submitted)
             : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Public Customer Support Help Center portal (/-/help/:orgSlug, /-/help/:orgSlug/:articleSlug, #13306 Slice 1):
+    // strict per-IP and per-target rate limits, PUBLIC_PAGE_CSP + no-store/no-referrer/nosniff/noindex headers,
+    // 1 KB JSON body cap on vote, bot drop via isAutomated, and uniform opaque 404 when disabled/unentitled/missing.
+    const helpCenterListLimit = deps.helpCenterListLimit ?? new RateLimiter({ perMinute: HELP_CENTER_LIST_PER_MINUTE });
+    const helpCenterArticleLimit = deps.helpCenterArticleLimit ?? new RateLimiter({ perMinute: HELP_CENTER_ARTICLE_PER_MINUTE });
+    const helpCenterVoteLimit = deps.helpCenterVoteLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_MINUTE });
+    const helpCenterVoteTargetLimit = deps.helpCenterVoteTargetLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE });
+    const setHelpCenterPublicHeaders = (c: Context) => {
+      c.header('content-security-policy', PUBLIC_PAGE_CSP);
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex');
+    };
+    const helpCenterNotFound = (c: Context) =>
+      c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy trung tâm trợ giúp hoặc bài viết này' }, 404);
+    app.get('/api/help-center/:orgSlug', async (c) => {
+      setHelpCenterPublicHeaders(c);
+      const decision = helpCenterListLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const result = await helpCenterPublicList(runtime, c.req.param('orgSlug'), c.req.query('q'));
+        return result ? c.json(result) : helpCenterNotFound(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.get('/api/help-center/:orgSlug/articles/:articleSlug', async (c) => {
+      setHelpCenterPublicHeaders(c);
+      const decision = helpCenterArticleLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const result = await helpCenterPublicArticle(runtime, c.req.param('orgSlug'), c.req.param('articleSlug'));
+        return result ? c.json(result) : helpCenterNotFound(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/api/help-center/:orgSlug/articles/:articleSlug/vote',
+      async (c, next) => {
+        setHelpCenterPublicHeaders(c);
+        const decision = helpCenterVoteLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        const normOrg = normalizeHelpCenterSlug(c.req.param('orgSlug'), HELP_CENTER_ORG_SLUG_MAX);
+        const normArticle = normalizeHelpCenterSlug(c.req.param('articleSlug'), HELP_CENTER_ARTICLE_SLUG_MAX);
+        if (!normOrg || !normArticle) {
+          return helpCenterNotFound(c);
+        }
+        const targetKey = `${normOrg}/${normArticle}`;
+        const targetDecision = helpCenterVoteTargetLimit.take(targetKey);
+        if (!targetDecision.allowed) {
+          c.header('retry-after', String(targetDecision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: targetDecision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const result = await helpCenterPublicVote(
+            runtime,
+            c.req.param('orgSlug'),
+            c.req.param('articleSlug'),
+            rawBody,
+            c.req.header('user-agent'),
+          );
+          return result ? c.json(result) : helpCenterNotFound(c);
         } catch (error) {
           return problem(c, error);
         }

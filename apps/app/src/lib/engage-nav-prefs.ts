@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-user Engage secondary sidebar expand/collapse preferences and active sub-item helpers.
-import { useCallback, useSyncExternalStore } from 'react';
 
 export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads' | 'email';
 export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
 export type EngageSocialSubItem = 'calendar' | 'campaigns' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
-export type EngageAdsSubItem = 'figures' | 'campaigns';
 export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages' | 'api';
 
 export const ENGAGE_SIDEBAR_EXPANDED_KEYS: Record<EngageSidebarGroup, string> = {
@@ -18,26 +16,10 @@ export const ENGAGE_SIDEBAR_EXPANDED_KEYS: Record<EngageSidebarGroup, string> = 
 };
 
 const PREFS_EVENT = 'ludy:engage-nav-prefs';
-const ALL_KEYS = new Set<string>(Object.values(ENGAGE_SIDEBAR_EXPANDED_KEYS));
 
 function emitPrefsChange(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(PREFS_EVENT));
-}
-
-function subscribePrefs(onStoreChange: () => void): () => void {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || ALL_KEYS.has(event.key)) {
-      onStoreChange();
-    }
-  };
-  window.addEventListener(PREFS_EVENT, onStoreChange);
-  window.addEventListener('storage', onStorage);
-  return () => {
-    window.removeEventListener(PREFS_EVENT, onStoreChange);
-    window.removeEventListener('storage', onStorage);
-  };
 }
 
 export function getEngageSidebarGroupExpanded(group: EngageSidebarGroup): boolean {
@@ -58,20 +40,6 @@ export function setEngageSidebarGroupExpanded(group: EngageSidebarGroup, expande
     // Private browsing or storage quota disabled: keep in-memory fallback silent.
   }
   emitPrefsChange();
-}
-
-export function useEngageSidebarGroupExpanded(
-  group: EngageSidebarGroup,
-): readonly [boolean, (expanded: boolean) => void] {
-  const getSnapshot = useCallback(() => getEngageSidebarGroupExpanded(group), [group]);
-  const expanded = useSyncExternalStore(subscribePrefs, getSnapshot, () => true);
-  const update = useCallback(
-    (next: boolean) => {
-      setEngageSidebarGroupExpanded(group, next);
-    },
-    [group],
-  );
-  return [expanded, update] as const;
 }
 
 function orgRelativePath(pathname: string): string | null {
@@ -118,14 +86,6 @@ export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | 
     if (rel === 'social/inbox' || rel.startsWith('social/inbox/')) return null;
     return 'calendar';
   }
-  return null;
-}
-
-export function activeEngageAdsItem(pathname: string): EngageAdsSubItem | null {
-  const rel = orgRelativePath(pathname);
-  if (!rel) return null;
-  if (rel === 'ads/campaigns' || rel.startsWith('ads/campaigns/')) return 'campaigns';
-  if (rel === 'ads' || rel.startsWith('ads/')) return 'figures';
   return null;
 }
 

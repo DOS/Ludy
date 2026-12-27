@@ -117,9 +117,12 @@ suite("This week's decisions and open items (#3949)", () => {
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4', 'solo5']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
+    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4', 'solo5', 'solo6', 'solo7', 'solo8', 'solo9']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member')`, [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4, users.solo5]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member'), ($1, $10, 'member'), ($1, $11, 'member'), ($1, $12, 'member'), ($1, $13, 'member')`,
+      [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4, users.solo5, users.solo6, users.solo7, users.solo8, users.solo9],
+    );
   }, 300_000);
 
   afterAll(async () => {
@@ -354,5 +357,203 @@ suite("This week's decisions and open items (#3949)", () => {
     expect(await digestStatusOf(deps(), orgId, asUser('rec'))).toMatchObject({ enabled: true, reason: null, estimate: { inputTokens: 3500 } });
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runs);
+  });
+
+  it('includes meetings with NULL started_at using created_at within the Vietnam window (#10502)', async () => {
+    const recentId = randomUUID();
+    const olderId = randomUUID();
+    const recentCreated = await sqlAdmin<{ created_at: Date }>(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, 'Ghi chú nhập tay tuần này', 'vi', NULL, NULL, NULL, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365, now() - interval '2 days')
+       RETURNING created_at`,
+      [orgId, recentId, users.solo6],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, 'Ghi chú nhập tay tuần trước', 'vi', NULL, NULL, NULL, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365, now() - interval '10 days')`,
+      [orgId, olderId, users.solo6],
+    );
+    await result(recentId, ['Chốt điều khoản giao hàng'], 'published');
+    await result(olderId, ['Chốt báo giá tháng trước'], 'published');
+
+    const week = await facts('solo6', 7);
+    expect(week.empty).toBe(false);
+    expect(week.cut).toBe(false);
+    expect(week.meetings.map((m) => m.title)).toEqual(['Ghi chú nhập tay tuần này']);
+    expect(week.meetings[0]?.startedAt).toBe(recentCreated.rows[0]?.created_at.toISOString());
+    expect(week.meetings[0]?.decisions).toEqual(['Chốt điều khoản giao hàng']);
+
+    const fortnight = await facts('solo6', 14);
+    expect(fortnight.meetings.map((m) => m.title)).toEqual(['Ghi chú nhập tay tuần này', 'Ghi chú nhập tay tuần trước']);
+  });
+
+  it('skips empty and whitespace-only decisions arrays without DDL and verifies the guarded CASE predicate on non-array/non-string JSONB without Postgres 22023 (#10502, #13330)', async () => {
+    const emptyId = await meeting('Họp mảng quyết định rỗng', 1, 'solo7', []);
+    const blankId = await meeting('Họp chuỗi rỗng và tab', 1, 'solo7', []);
+    const whitespaceId = await meeting('Họp chỉ khoảng trắng', 1, 'solo7', []);
+    const goodId = await meeting('Họp hợp lệ cùng kỳ', 2, 'solo7', []);
+    await result(goodId, ['Chốt kế hoạch triển khai'], 'published');
+
+    // Schema-valid JSONB string arrays satisfy both decisions CHECK constraints and the partial index without DDL.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+       VALUES
+         ($1, $2, 'Tóm tắt', '[]'::jsonb, 'manual', 'published'),
+         ($1, $3, 'Tóm tắt', '["", "\\t\\n"]'::jsonb, 'manual', 'published'),
+         ($1, $4, 'Tóm tắt', '["   "]'::jsonb, 'manual', 'published')`,
+      [orgId, emptyId, blankId, whitespaceId],
+    );
+
+    const out = await facts('solo7', 7);
+    expect(out).toMatchObject({ days: 7, cut: false, empty: false });
+    expect(out.meetings.map((m) => m.title)).toEqual(['Họp hợp lệ cùng kỳ']);
+    expect(out.meetings[0]?.decisions).toEqual(['Chốt kế hoạch triển khai']);
+
+    // Table CHECK constraints (jsonb_typeof = 'array' and meeting_result_decisions_strings) reject non-array and
+    // non-string writes on ludy_meetings.meeting_result; dropping and recreating meeting_result_published_decisions_idx
+    // in a test crashes with Postgres 22023 when CREATE INDEX scans recently-dead MVCC tuples (#13330).
+    // Verify Postgres evaluates the exact guarded predicate from modules/meetings/src/digest.ts (both full and
+    // EXISTS-only to prove plan-order safety) across all JSONB shapes via a read-only VALUES CTE; the compiled
+    // production SQL shape is pinned in modules/meetings/test/digest.test.ts.
+    const { rows: predicateRows } = await sqlAdmin<{ label: string; matched: boolean; exists_only: boolean }>(
+      `WITH samples(ord, label, decisions) AS (
+         VALUES
+           (1, 'object', '{"malformed":true}'::jsonb),
+           (2, 'null', 'null'::jsonb),
+           (3, 'number', '42'::jsonb),
+           (4, 'string', '"not-an-array"'::jsonb),
+           (5, 'boolean', 'true'::jsonb),
+           (6, 'empty_array', '[]'::jsonb),
+           (7, 'non_string_array', '[123, null]'::jsonb),
+           (8, 'mixed_non_string_and_whitespace', '[123, null, {}, "   "]'::jsonb),
+           (9, 'whitespace_array', '["   ", "\\t\\n"]'::jsonb),
+           (10, 'mixed_with_valid_string', '[123, null, "Chốt kế hoạch triển khai"]'::jsonb),
+           (11, 'valid_array', '["Chốt kế hoạch triển khai"]'::jsonb)
+       )
+       SELECT
+         label,
+         (
+           pg_catalog.jsonb_typeof(decisions) = 'array'
+           AND EXISTS (
+             SELECT 1
+             FROM pg_catalog.jsonb_array_elements(
+               CASE WHEN pg_catalog.jsonb_typeof(decisions) = 'array' THEN decisions ELSE '[]'::jsonb END
+             ) AS d(v)
+             WHERE pg_catalog.jsonb_typeof(d.v) = 'string'
+               AND (d.v #>> '{}') ~ '[^[:space:]]'
+           )
+         ) AS matched,
+         EXISTS (
+           SELECT 1
+           FROM pg_catalog.jsonb_array_elements(
+             CASE WHEN pg_catalog.jsonb_typeof(decisions) = 'array' THEN decisions ELSE '[]'::jsonb END
+           ) AS d(v)
+           WHERE pg_catalog.jsonb_typeof(d.v) = 'string'
+             AND (d.v #>> '{}') ~ '[^[:space:]]'
+         ) AS exists_only
+       FROM samples
+       ORDER BY ord`,
+    );
+    expect(predicateRows).toEqual([
+      { label: 'object', matched: false, exists_only: false },
+      { label: 'null', matched: false, exists_only: false },
+      { label: 'number', matched: false, exists_only: false },
+      { label: 'string', matched: false, exists_only: false },
+      { label: 'boolean', matched: false, exists_only: false },
+      { label: 'empty_array', matched: false, exists_only: false },
+      { label: 'non_string_array', matched: false, exists_only: false },
+      { label: 'mixed_non_string_and_whitespace', matched: false, exists_only: false },
+      { label: 'whitespace_array', matched: false, exists_only: false },
+      { label: 'mixed_with_valid_string', matched: true, exists_only: true },
+      { label: 'valid_array', matched: true, exists_only: true },
+    ]);
+  });
+
+  it('paginates past 55 invisible/BOM/NBSP-only decision meetings without starving real meetings or falsely setting cut (#10502)', async () => {
+    const invisiblePayloads = [['\uFEFF'], ['\u00A0'], ['\u200B'], ['\u202E\u202C']];
+    await admin(async (c) => {
+      for (let i = 0; i < 55; i += 1) {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, $4, 'vi', now() - interval '1 day' - ($5 || ' seconds')::interval, now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
+          [orgId, id, users.solo8, `Họp ký tự ẩn ${i}`, String(i)],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+           VALUES ($1, $2, 'Tóm tắt', $3::jsonb, 'manual', 'published')`,
+          [orgId, id, JSON.stringify(invisiblePayloads[i % invisiblePayloads.length])],
+        );
+      }
+      for (let i = 0; i < 51; i += 1) {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, $4, 'vi', now() - interval '1 day' - ($5 || ' seconds')::interval, now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
+          [orgId, id, users.solo9, `Họp toàn BOM ${i}`, String(i)],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+           VALUES ($1, $2, 'Tóm tắt', $3::jsonb, 'manual', 'published')`,
+          [orgId, id, JSON.stringify(['\uFEFF\u00A0'])],
+        );
+      }
+    });
+    const realId = await meeting('Họp cũ có quyết định thật sau 55 họp rỗng', 5, 'solo8', []);
+    await result(realId, ['Quyết định không bị đói slot'], 'published');
+
+    const shown = await facts('solo8', 7);
+    expect(shown).toMatchObject({ days: 7, cut: false, empty: false });
+    expect(shown.meetings.map((m) => m.title)).toEqual(['Họp cũ có quyết định thật sau 55 họp rỗng']);
+    expect(shown.meetings[0]?.decisions).toEqual(['Quyết định không bị đói slot']);
+
+    // 51 invisible-only meetings with no real meeting must report empty=true and cut=false.
+    expect(await facts('solo9', 7)).toEqual({ days: 7, meetings: [], cut: false, empty: true });
+  });
+
+  it('rejects concurrent meetings.digest.start with 409 VY_RUN_BUSY while a digest run is live (#10502)', async () => {
+    const first = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo6'), orgId });
+    try {
+      await expect(runtime.execute('meetings.digest.start', {}, { actor: asUser('solo6'), orgId })).rejects.toMatchObject({
+        code: 'VY_RUN_BUSY',
+        status: 409,
+      });
+
+      // runMeetingDigest maps VY_RUN_BUSY to DIGEST_BUSY without invoking the paid model.
+      expect(await recap('solo6', 7)).toMatchObject({ state: 'failed', errorCode: 'DIGEST_BUSY', sentences: [], dropped: 0 });
+      expect(modelCalls).toBe(0);
+
+      // The original live run must still be running (never superseded by RUN_SUPERSEDED).
+      const liveRow = (
+        await sqlAdmin<{ status: string; error_code: string | null }>(
+          `SELECT status, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND run_id = $2`,
+          [orgId, first.runId],
+        )
+      ).rows[0];
+      expect(liveRow).toEqual({ status: 'running', error_code: null });
+
+      // Another member in the same org is not blocked by solo6's live run.
+      const otherMemberRun = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo7'), orgId });
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId: otherMemberRun.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+        { actor: asUser('solo7'), orgId },
+      );
+    } finally {
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId: first.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+        { actor: asUser('solo6'), orgId },
+      );
+    }
+
+    // Once the live run closes, the member can start a fresh digest run again.
+    const next = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo6'), orgId });
+    expect(next.runId).not.toBe(first.runId);
+    await runtime.execute(
+      'kernel.member_vy.result.store',
+      { runId: next.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+      { actor: asUser('solo6'), orgId },
+    );
   });
 });

@@ -443,7 +443,7 @@ export function CalendarPage() {
 
   return (
     <div
-      className="flex min-h-[calc(100dvh-3.75rem)] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-3rem)]"
+      className="flex min-h-[calc(100dvh-var(--shell-topbar-h))] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-var(--shell-topbar-h))]"
       data-testid="calendar-page"
     >
       <ScreenTitle name={t('title')} />
@@ -597,7 +597,7 @@ export function CalendarPage() {
         {sidebarOpen && (
           <aside
             data-testid="calendar-desktop-sidebar"
-            className="hidden w-60 shrink-0 overflow-y-auto border-r border-border bg-background md:block"
+            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-background md:flex"
           >
             {sidebarNode}
           </aside>

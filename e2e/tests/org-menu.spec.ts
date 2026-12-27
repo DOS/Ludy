@@ -18,21 +18,21 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   await page.goto('/onboarding');
   const second = await createOrg(page, 'Công ty Hướng Dương');
   await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
-  const topBar = page.getByRole('banner');
-  const trigger = accountButton(topBar);
+  const appRail = page.getByRole('navigation', { name: /^(Ứng dụng|Apps)$/ });
+  const trigger = accountButton(appRail);
 
-  await test.step('active org context sits on the top-right account trigger, not an inline org dropdown', async () => {
+  await test.step('active org context sits on the bottom-left rail account trigger, not an inline org dropdown', async () => {
     await expect(trigger).toHaveAccessibleName(new RegExp(String.raw`^Tài khoản: .*Công ty Hướng Dương`));
     await expect(trigger).toHaveAttribute('title', /Công ty Hướng Dương/);
-    await expect(topBar.getByRole('combobox')).toHaveCount(0);
-    await expect(orgButton(topBar)).toHaveCount(0);
-    await expect(topBar.getByRole('link', { name: 'Thêm tổ chức' })).toHaveCount(0);
+    await expect(appRail.getByRole('combobox')).toHaveCount(0);
+    await expect(orgButton(appRail)).toHaveCount(0);
+    await expect(appRail.getByRole('link', { name: 'Thêm tổ chức' })).toHaveCount(0);
   });
 
   await test.step('opening the account popover shows OrgMenu without the retired /clients link', async () => {
     await trigger.click();
-    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
-    const button = orgButton(topBar);
+    await expect(appRail.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
+    const button = orgButton(appRail);
     await expect(button).toHaveAccessibleName('Tổ chức: Công ty Hướng Dương');
     await button.click();
     const menu = page.getByRole('menu', { name: /^Tổ chức:/ });
@@ -47,15 +47,15 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   await test.step('Escape closes OrgMenu first, then AccountPopover, returning focus at each layer', async () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toHaveCount(0);
-    await expect(orgButton(topBar)).toBeFocused();
+    await expect(orgButton(appRail)).toBeFocused();
     await page.keyboard.press('Escape');
-    await expect(topBar.getByTestId('account-popover')).toHaveCount(0);
+    await expect(appRail.getByTestId('account-popover')).toHaveCount(0);
     await expect(trigger).toBeFocused();
   });
 
   await test.step('the theme and language segmented toggles stay in sync with DOM and reload', async () => {
     await trigger.click();
-    const themeGroup = topBar.getByRole('radiogroup', { name: 'Giao diện' });
+    const themeGroup = appRail.getByRole('radiogroup', { name: 'Giao diện' });
     await expect(themeGroup.getByRole('radio', { name: 'Sáng' })).toHaveAttribute('aria-checked', 'true');
     await themeGroup.getByRole('radio', { name: 'Tối' }).click();
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
@@ -64,22 +64,22 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
     await trigger.click();
-    await expect(topBar.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Tối' })).toHaveAttribute('aria-checked', 'true');
-    await topBar.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Sáng' }).click();
+    await expect(appRail.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Tối' })).toHaveAttribute('aria-checked', 'true');
+    await appRail.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Sáng' }).click();
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
-    const langGroup = topBar.getByRole('radiogroup', { name: 'Ngôn ngữ' });
+    const langGroup = appRail.getByRole('radiogroup', { name: 'Ngôn ngữ' });
     await langGroup.getByRole('radio', { name: /English/ }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(topBar.getByRole('radiogroup', { name: 'Language' }).getByRole('radio', { name: /English/ })).toHaveAttribute('aria-checked', 'true');
-    await topBar.getByRole('radiogroup', { name: 'Language' }).getByRole('radio', { name: /Tiếng Việt/ }).click();
+    await expect(appRail.getByRole('radiogroup', { name: 'Language' }).getByRole('radio', { name: /English/ })).toHaveAttribute('aria-checked', 'true');
+    await appRail.getByRole('radiogroup', { name: 'Language' }).getByRole('radio', { name: /Tiếng Việt/ }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'vi');
     await page.keyboard.press('Escape');
   });
 
   await test.step('the arrow keys and Enter switch to the other org', async () => {
     await trigger.click();
-    const button = orgButton(topBar);
+    const button = orgButton(appRail);
     await button.focus();
     await page.keyboard.press('Enter');
     const menu = page.getByRole('menu', { name: /^Tổ chức:/ });
@@ -94,7 +94,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await expect(trigger).toHaveAttribute('title', /Công ty Hoa Sen/);
   });
 
-  await test.step('on an App screen, the top-bar trigger visibly displays the active org name', async () => {
+  await test.step('on an App screen, the rail account trigger keeps the active org context', async () => {
     await openApp(page, 'Tài chính');
     await expect(page).toHaveURL(new RegExp(`/${first}/accounting$`));
     await expect(trigger).toContainText('Công ty Hoa Sen');
@@ -121,8 +121,8 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await page.keyboard.press('Enter');
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
     await trigger.click();
-    await expect(topBar.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Tối' })).toHaveAttribute('aria-checked', 'true');
-    await topBar.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Sáng' }).click();
+    await expect(appRail.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Tối' })).toHaveAttribute('aria-checked', 'true');
+    await appRail.getByRole('radiogroup', { name: 'Giao diện' }).getByRole('radio', { name: 'Sáng' }).click();
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
     await page.keyboard.press('Escape');
 
@@ -153,7 +153,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
 
   await test.step('"Thêm tổ chức" opens the form for the next org', async () => {
     await trigger.click();
-    await orgButton(topBar).click();
+    await orgButton(appRail).click();
     await page.getByRole('menuitem', { name: 'Thêm tổ chức' }).click();
     await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByRole('heading', { name: 'Thêm tổ chức' })).toBeVisible();

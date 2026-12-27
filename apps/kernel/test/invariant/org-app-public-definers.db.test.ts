@@ -108,40 +108,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
-  // #13306 (Help Center Slice 1 Step 0): public FAQ portal list/search, article view, and helpfulness vote definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
-  {
-    fn: 'ludy_crm.help_center_public_list(text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ list/search definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_center_public_article(text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ published article view definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_article_public_vote(text,text,boolean)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: rate-limited public FAQ helpful/unhelpful vote definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
+  // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -226,6 +193,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0b #13288): ludy_hr.managed_interview_event_ids(uuid[]) graduated to EXEMPT below.
+  [
+    'ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)',
+    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)",
+    { reason: '#13333 (Unified Calendar Slice 3 Step 0: pre-register privacy-preserving teammate free/busy overlay definer; Step 1 PR graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -271,6 +243,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.order_return_claim_submit(text,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.customer_portal_return_claim_submit(text,uuid,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.gift_card_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'gift-card-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_list(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_article(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_article_public_vote(text,text,boolean)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

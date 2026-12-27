@@ -6,9 +6,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRail } from '../src/components/app-rail.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { resetAppRailOrder } from '../src/lib/app-rail-prefs.ts';
+import { resetAppRailHidden, resetAppRailOrder, setAppRailHidden, setAppRailOrder } from '../src/lib/app-rail-prefs.ts';
 import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
 import { createScopedDomHarness } from './fake-dom.ts';
+
+vi.mock('../src/lib/api-base.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/api-base.ts')>();
+  return {
+    ...actual,
+    serverOrigin: () => 'https://app.ludy.vn',
+  };
+});
 
 vi.mock('use-intl', () => ({
   useTranslations: () => (key: string, values?: Record<string, string>) =>
@@ -113,7 +121,108 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
         children,
       );
     },
+    DropdownMenuLinkItem: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      h('a', { role: 'menuitem', ...rest }, children),
+    DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) => h('div', { role: 'group' }, children),
+    DropdownMenuRadioItem: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      h('button', { type: 'button', role: 'menuitemradio', ...rest }, children),
     DropdownMenuSeparator: () => h('hr'),
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const PopoverContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+    open: false,
+  });
+  return {
+    Popover: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => h(PopoverContext.Provider, { value: { open, onOpenChange } }, children),
+    PopoverTrigger: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(!ctx.open);
+          },
+        },
+        children,
+      );
+    },
+    PopoverContent: ({ children, side, align, ...rest }: { children?: ReactNode; side?: string; align?: string; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverContext);
+      if (!ctx.open) return null;
+      return h('div', { 'data-slot': 'popover-content', 'data-side': side, 'data-align': align, ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const SheetContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+    open: false,
+  });
+  return {
+    Sheet: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => h(SheetContext.Provider, { value: { open, onOpenChange } }, children),
+    SheetTrigger: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(!ctx.open);
+          },
+        },
+        children,
+      );
+    },
+    SheetClose: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(false);
+          },
+        },
+        children,
+      );
+    },
+    SheetContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      if (!ctx.open) return null;
+      return h('div', { role: 'dialog', 'data-slot': 'sheet-content', ...rest }, children);
+    },
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', rest, children),
   };
 });
 
@@ -131,11 +240,13 @@ const domHarness = createScopedDomHarness();
 beforeEach(() => {
   mockNavigate.mockReset();
   resetAppRailOrder();
+  resetAppRailHidden();
 });
 
 afterEach(async () => {
   await domHarness.teardownScopedDom();
   resetAppRailOrder();
+  resetAppRailHidden();
   vi.unstubAllGlobals();
 });
 
@@ -296,7 +407,7 @@ describe('AppRail', () => {
     expect(html).toContain('stroke-width="2"');
     expect(html).toContain('stroke-width="1.85"');
 
-    for (const label of ['Vy', 'apps.teamwork', 'apps.finance', 'settings', 'expandAppRailShort']) {
+    for (const label of ['Vy', 'apps.teamwork', 'apps.finance']) {
       expect(html, label).toMatch(
         new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*tracking-\\[-0\\.01em\\][^"]*">${label}</span>`),
       );
@@ -307,11 +418,21 @@ describe('AppRail', () => {
     expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
 
-    // Stacked items with visible text labels suppress redundant tooltips; the shortened Expand toggle keeps its full tooltip.
+    // Primary stacked app items with visible text labels suppress redundant tooltips;
+    // compact icon-only footer utility rows (Bell, Settings, Account, Expand) use min-h-[42px] with right-side tooltips (#13300).
+    expect(html).toContain('md:top-10');
+    expect(html).toContain('md:h-[calc(100dvh-var(--shell-topbar-h))]');
+    expect(html).toContain('data-testid="rail-footer-utilities"');
+    expect(html).toContain('data-testid="rail-notifications-link"');
+    expect(html).toContain('data-testid="rail-settings-link"');
+    expect(html).toContain('data-testid="account-menu-trigger"');
+    expect(html).toContain('min-h-[42px]');
     expect(html).not.toContain('<div data-testid="tooltip-content">Vy</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.teamwork</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.finance</div>');
-    expect(html).not.toContain('<div data-testid="tooltip-content">settings</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">bell</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">settings</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">acme</div>');
     expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
 
     // Vy is pinned (not draggable) while apps below Vy are draggable when multiple apps exist.
@@ -480,7 +601,9 @@ describe('AppRail', () => {
       />
     );
     expect(desktopHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(desktopHtml).toContain('data-testid="rail-notifications-link"');
     expect(desktopHtml).toContain('data-testid="rail-settings-link"');
+    expect(desktopHtml).toContain('data-testid="account-menu-trigger"');
     expect(desktopHtml).toContain('href="/acme/settings"');
 
     const drawerHtml = renderToStaticMarkup(
@@ -498,7 +621,78 @@ describe('AppRail', () => {
       />
     );
     expect(drawerHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(drawerHtml).not.toContain('data-testid="rail-footer-utilities"');
+    expect(drawerHtml).not.toContain('data-testid="rail-notifications-link"');
     expect(drawerHtml).not.toContain('data-testid="rail-settings-link"');
+    expect(drawerHtml).not.toContain('data-testid="account-menu-trigger"');
+  });
+
+  it('renders Notifications badge, active state, AccountPopover, and zero-CLS skeleton in desktop AppRail footer (#13280, #13300)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/notifications';
+    const collapsedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        unreadNotices="3"
+        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
+        email="owner@example.com"
+      />,
+    );
+    expect(collapsedHtml).toMatch(/aria-current="page"[^>]*data-testid="rail-notifications-link"|data-testid="rail-notifications-link"[^>]*aria-current="page"/);
+    expect(collapsedHtml).toContain('data-testid="rail-notifications-badge"');
+    expect(collapsedHtml).toContain('<span class="sr-only">bell (3)</span>');
+    expect(collapsedHtml).toContain('<div data-testid="tooltip-content">bell (3)</div>');
+    expect(collapsedHtml).toContain('data-testid="account-menu-trigger"');
+    expect(collapsedHtml).toContain('title="owner@example.com · Acme Co"');
+    expect(collapsedHtml).toContain('<span class="sr-only">account: owner@example.com · Acme Co</span>');
+    expect(collapsedHtml).toContain('<div data-testid="tooltip-content">owner@example.com · Acme Co</div>');
+
+    mockCollapsed = false;
+    const expandedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        unreadNotices="3"
+        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme Co' }]}
+        email="owner@example.com"
+      />,
+    );
+    expect(expandedHtml).toContain('data-testid="rail-notifications-badge"');
+    expect(expandedHtml).toContain('>bell</span>');
+    expect(expandedHtml).toContain('>Acme Co</span>');
+    expect(expandedHtml).toContain('>owner@example.com</span>');
+
+    mockCollapsed = true;
+    mockPathname = '/dos/vy';
+    const pendingHtml = renderToStaticMarkup(
+      <AppRail
+        slug="dos"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+        orgs={[]}
+        email={undefined}
+        identityPending={true}
+      />,
+    );
+    expect(pendingHtml).toContain('data-testid="account-menu-skeleton"');
+    expect(pendingHtml).toContain('aria-busy="true"');
+    expect(pendingHtml).not.toContain('>dos<');
+    expect(pendingHtml).not.toContain('title="dos"');
   });
 
   it('renders Vy as a router Link to /$slug/vy with aria-current="page" on /vy routes (#10720)', () => {
@@ -898,5 +1092,305 @@ describe('AppRail', () => {
     expect(body.querySelector('[data-testid="rail-order-announcement"]')?.textContent).toBe(
       'appOrderMenu.resetAnnouncement',
     );
+  });
+
+  it('unpins apps via right-click menu, preserves relative saved order across drag/reorder, shows transient active unpinned slot, and pins back (#13302)', async () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/accounting';
+    const threeApps: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'crm' as AppId,
+        home: '/$slug/deals' as NavItem['to'],
+        groups: [{ id: 'crm' as AppGroupId, items: [{ to: '/$slug/deals', label: 'deals' as any, module: 'crm' } as NavItem] }],
+      },
+    ];
+
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    // Seed a custom order: crm, finance, teamwork.
+    setAppRailOrder('acme', ['crm', 'finance', 'teamwork']);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={threeApps}
+          currentAppId={'finance' as AppId}
+          badges={{}}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+
+    const appIdsInDom = () =>
+      Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
+    expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
+    expect(body.querySelector('[data-testid="rail-workplace-trigger"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
+
+    // Right-click Finance -> "Bỏ ghim khỏi thanh trái".
+    await act(async () => {
+      body
+        .querySelector('[data-testid="rail-app-link-finance"]')!
+        .dispatchEvent({ type: 'contextmenu', bubbles: true, cancelable: true });
+    });
+    const unpinBtn = body.querySelector('[data-testid="rail-app-unpin-finance"]')!;
+    expect(unpinBtn).not.toBeNull();
+    await act(async () => {
+      unpinBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // Finance leaves rail-apps-list, persists in ludy-app-rail-hidden:acme, and appears in the transient active slot above Workplace.
+    expect(appIdsInDom()).toEqual(['crm', 'teamwork']);
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['finance']));
+    const transientSlot = body.querySelector('[data-testid="rail-app-transient-finance"]')!;
+    expect(transientSlot).not.toBeNull();
+    const transientLink = body.querySelector('[data-testid="rail-app-transient-link-finance"]')!;
+    expect(transientLink.getAttribute('aria-current')).toBe('page');
+    expect(body.querySelectorAll('[aria-current="page"]').length).toBe(1);
+
+    // Move teamwork up while finance is hidden -> merged order matches default ['teamwork', 'finance', 'crm'],
+    // cleaning up the redundant custom-order storage key while keeping finance at slot 1 on re-pin.
+    await act(async () => {
+      body
+        .querySelector('[data-testid="rail-app-link-teamwork"]')!
+        .dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
+    expect(store.has('ludy-app-rail-order:acme')).toBe(false);
+
+    // Right-click the transient active slot -> "Ghim lên thanh trái" re-pins Finance in its preserved relative slot (index 1).
+    await act(async () => {
+      transientLink.dispatchEvent({ type: 'contextmenu', bubbles: true, cancelable: true });
+    });
+    const pinBackBtn = body.querySelector('[data-testid="rail-app-pin-finance"]')!;
+    expect(pinBackBtn).not.toBeNull();
+    await act(async () => {
+      pinBackBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
+    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
+
+    // Leaving an unpinned app removes the transient slot cleanly.
+    await act(async () => {
+      setAppRailHidden('acme', ['finance']);
+    });
+    expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).not.toBeNull();
+    mockPathname = '/acme/vy';
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={threeApps}
+          currentAppId={null}
+          badges={{}}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
+  });
+
+  it('fails closed when prefOrgKey is null (unverified org tenancy never applies stored rail prefs, #13302)', () => {
+    mockCollapsed = true;
+    mockPathname = '/other-org/accounting';
+    const store = new Map<string, string>([
+      ['ludy-app-rail-hidden:other-org', JSON.stringify(['finance'])],
+      ['ludy-app-rail-order:other-org', JSON.stringify(['finance', 'teamwork'])],
+    ]);
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="other-org"
+        prefOrgKey={null}
+        apps={mockApps}
+        currentAppId={'finance' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+
+    // Both apps render in default order without hiding finance, enabling drag, or rendering context menus.
+    expect(html).toContain('data-testid="rail-app-link-teamwork"');
+    expect(html).toContain('data-testid="rail-app-link-finance"');
+    expect(html).not.toContain('data-testid="rail-app-transient-finance"');
+    expect(html).not.toContain('data-testid="rail-app-move-up-teamwork"');
+    expect(html).not.toContain('data-testid="rail-app-unpin-teamwork"');
+    expect(html.indexOf('rail-app-link-teamwork')).toBeLessThan(html.indexOf('rail-app-link-finance'));
+    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-teamwork"[^>]*draggable="false"/);
+  });
+
+  it('keeps ArrowUp/ArrowDown/Home/End keyboard navigation working when mounted inside an outer NavDrawer SheetContent (#13302)', async () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/tasks';
+    const body = domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <div role="dialog" data-slot="sheet-content">
+          <AppRail
+            variant="drawer"
+            slug="acme"
+            apps={mockApps}
+            currentAppId={'teamwork' as AppId}
+            badges={{}}
+            appDots={{}}
+            canUseVy={true}
+            gmName="Vy"
+          />
+        </div>,
+      );
+    });
+
+    const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]')!;
+    const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
+    const workplaceTrigger = body.querySelector('[data-testid="rail-workplace-trigger"]')!;
+    expect(teamworkLink).not.toBeNull();
+    expect(financeLink).not.toBeNull();
+    expect(workplaceTrigger).not.toBeNull();
+
+    // Pressing ArrowDown from Teamwork moves focus to Finance, then Workplace trigger even inside outer SheetContent.
+    teamworkLink.focus();
+    await act(async () => {
+      teamworkLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(financeLink);
+
+    await act(async () => {
+      financeLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(workplaceTrigger);
+
+    // Pressing ArrowUp returns focus to Finance; Home jumps to first focusable rail item.
+    await act(async () => {
+      workplaceTrigger.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(financeLink);
+
+    await act(async () => {
+      financeLink.dispatchEvent({ type: 'keydown', key: 'Home', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).not.toBe(financeLink);
+
+    // Opening the nested Workplace Sheet inside the drawer excludes nested sheet controls from rail roving focus.
+    await act(async () => {
+      workplaceTrigger.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    const nestedAppLink = body.querySelector('[data-testid="workplace-app-launch-teamwork"]')!;
+    expect(nestedAppLink).not.toBeNull();
+    nestedAppLink.focus();
+    await act(async () => {
+      nestedAppLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(nestedAppLink);
+  });
+
+  it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/tasks';
+    const threeApps: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'crm' as AppId,
+        home: '/$slug/deals' as NavItem['to'],
+        groups: [{ id: 'crm' as AppGroupId, items: [{ to: '/$slug/deals', label: 'deals' as any, module: 'crm' } as NavItem] }],
+      },
+    ];
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={threeApps}
+          currentAppId={'teamwork' as AppId}
+          badges={{}}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+
+    const appIdsInDom = () =>
+      Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
+    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+
+    // Unpin middle app (finance) before any custom order exists, then move crm up before teamwork.
+    await act(async () => {
+      setAppRailHidden('acme', ['finance']);
+    });
+    expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
+
+    const crmLink = body.querySelector('[data-testid="rail-app-link-crm"]')!;
+    crmLink.focus();
+    await act(async () => {
+      crmLink.dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
+    });
+    expect(appIdsInDom()).toEqual(['crm', 'teamwork']);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'finance', 'teamwork']));
+
+    // Re-pinning finance restores it in its preserved middle slot between crm and teamwork.
+    await act(async () => {
+      setAppRailHidden('acme', []);
+    });
+    expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
   });
 });

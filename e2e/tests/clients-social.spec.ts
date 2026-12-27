@@ -41,9 +41,9 @@ test('a multi-org user lands directly on their org and keeps Social review posts
   });
 
   await test.step('switching to the second company via the org switcher keeps Social review posts isolated', async () => {
-    const topBar = page.getByRole('banner');
-    await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    await topBar.getByRole('button', { name: /^Tổ chức:/ }).click();
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+    await appRail.getByRole('button', { name: /^Tổ chức:/ }).click();
     await page.getByRole('menuitemradio', { name: 'Công ty Bình Minh' }).click();
     await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
 

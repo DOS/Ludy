@@ -45,7 +45,9 @@ import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, inser
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { ConversationHelpInsert } from './conversation-help-insert.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
+import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -3836,6 +3838,18 @@ export function ReplyBox({
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
+              {!masked && activeMode === 'reply' && detail.reply.allowed && installedModules()?.includes('crm') && (
+                <ConversationHelpInsert
+                  onInsert={(snippet) => {
+                    const next = appendQuoteMessage(textNow.current, snippet, replyMax);
+                    setInsertTooLong(!next.fits);
+                    if (!next.fits) return false;
+                    setText(next.text);
+                    replyInputRef.current?.focus();
+                    return true;
+                  }}
+                />
+              )}
               {!masked && activeMode === 'reply' && detail.shareInfoAllowed === true && (
                 <Button
                   type="button"

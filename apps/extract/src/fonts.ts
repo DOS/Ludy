@@ -169,6 +169,8 @@ const NO_LINE_START_PUNCTUATION = new Set([
   '}',
 ]);
 
+const ASCII_OPEN_PUNCTUATION = new Set(['(', '[', '{']);
+
 const NO_LINE_END_PUNCTUATION = new Set([
   '\uff08', // （
   '\u300a', // 《
@@ -224,6 +226,10 @@ export function isNoLineEndPunctuation(ch: string): boolean {
   return NO_LINE_END_PUNCTUATION.has(ch);
 }
 
+export function isAsciiOpenPunctuation(ch: string): boolean {
+  return ASCII_OPEN_PUNCTUATION.has(ch);
+}
+
 function candidateCjkSubsetsForCodePoint(cp: number): readonly CjkFontSubset[] {
   if (isPrivateUseCodePoint(cp)) return [];
   if (isHangulCodePoint(cp)) return ['cjk-kr'];
@@ -232,12 +238,13 @@ function candidateCjkSubsetsForCodePoint(cp: number): readonly CjkFontSubset[] {
   return [];
 }
 
-export function tokenizeBreakableText(raw: string): string[] {
-  const chars = Array.from(raw);
-  if (chars.length === 0) return [];
+export function tokenizeBreakableText(raw: string, trailingNextIsCjk = false): string[] {
+  if (raw.length === 0) return [];
   const tokens: string[] = [];
   let pendingPrefix = '';
   let current = '';
+  let cachedOpenScanEnd = -1;
+  let cachedOpenScanResult = false;
 
   const flushCurrent = (): void => {
     if (current.length > 0) {
@@ -246,10 +253,36 @@ export function tokenizeBreakableText(raw: string): string[] {
     }
   };
 
-  for (const ch of chars) {
-    const cp = ch.codePointAt(0) ?? 0;
+  // Memoize forward opener scans so long runs of ASCII openers stay O(n).
+  const openLeadsToCjk = (afterIdx: number): boolean => {
+    if (afterIdx <= cachedOpenScanEnd) return cachedOpenScanResult;
+    let pos = afterIdx;
+    while (pos < raw.length) {
+      const nextCp = raw.codePointAt(pos)!;
+      const nextCh = String.fromCodePoint(nextCp);
+      if (isNoLineEndPunctuation(nextCh) || ASCII_OPEN_PUNCTUATION.has(nextCh)) {
+        pos += nextCh.length;
+        continue;
+      }
+      cachedOpenScanEnd = pos;
+      cachedOpenScanResult = isCjkBreakableCodePoint(nextCp);
+      return cachedOpenScanResult;
+    }
+    cachedOpenScanEnd = raw.length;
+    cachedOpenScanResult = trailingNextIsCjk;
+    return cachedOpenScanResult;
+  };
 
-    if (isNoLineEndPunctuation(ch)) {
+  let idx = 0;
+  while (idx < raw.length) {
+    const cp = raw.codePointAt(idx)!;
+    const ch = String.fromCodePoint(cp);
+    idx += ch.length;
+
+    if (
+      isNoLineEndPunctuation(ch) ||
+      (ASCII_OPEN_PUNCTUATION.has(ch) && openLeadsToCjk(idx))
+    ) {
       flushCurrent();
       pendingPrefix += ch;
       continue;
@@ -680,8 +713,7 @@ export class PdfFontContext {
     return out;
   }
 
-  async segment(raw: string, weight: FontWeight): Promise<FontRun[]> {
-    const text = await this.sanitize(raw, weight, false);
+  private segmentSanitized(text: string, weight: FontWeight): FontRun[] {
     if (text.length === 0) return [];
 
     const fallback = this.defaultFont(weight);
@@ -706,6 +738,21 @@ export class PdfFontContext {
       runs.push({ text: currentText, font: currentFont });
     }
     return runs;
+  }
+
+  async segment(raw: string, weight: FontWeight): Promise<FontRun[]> {
+    const text = await this.sanitize(raw, weight, false);
+    return this.segmentSanitized(text, weight);
+  }
+
+  // Callers must pass text already returned by sanitize() so required subsets are embedded and ? fallbacks are recorded.
+  measureSanitizedWidth(text: string, weight: FontWeight, sizePt: number): number {
+    const runs = this.segmentSanitized(text, weight);
+    let width = 0;
+    for (const run of runs) {
+      width += run.font.widthOfTextAtSize(run.text, sizePt);
+    }
+    return width;
   }
 
   async measureWidth(raw: string, weight: FontWeight, sizePt: number): Promise<number> {
@@ -778,7 +825,7 @@ export class PdfFontContext {
           const token = tokens[tIdx]!;
           const needsSpace = current.length > 0 && tIdx === 0;
           const candidate = needsSpace ? `${current} ${token}` : current + token;
-          if ((await this.measureWidth(candidate, weight, sizePt)) <= safeMax) {
+          if (this.measureSanitizedWidth(candidate, weight, sizePt) <= safeMax) {
             current = candidate;
             continue;
           }
@@ -786,7 +833,7 @@ export class PdfFontContext {
             lines.push(current);
             current = '';
           }
-          if ((await this.measureWidth(token, weight, sizePt)) <= safeMax) {
+          if (this.measureSanitizedWidth(token, weight, sizePt) <= safeMax) {
             current = token;
             continue;
           }
@@ -794,7 +841,7 @@ export class PdfFontContext {
           let chunk = '';
           for (const ch of token) {
             const next = chunk + ch;
-            if (chunk.length > 0 && (await this.measureWidth(next, weight, sizePt)) > safeMax) {
+            if (chunk.length > 0 && this.measureSanitizedWidth(next, weight, sizePt) > safeMax) {
               const chunkChars = Array.from(chunk);
               if (
                 isNoLineStartPunctuation(ch) &&

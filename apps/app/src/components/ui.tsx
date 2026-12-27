@@ -22,6 +22,7 @@ import { useScreenTitle } from '../lib/screen-title.ts';
 const PAGE_CANVAS_VARIANTS = {
   default: 'w-full space-y-6',
   narrow: 'w-full max-w-3xl space-y-6',
+  readable: 'w-full max-w-5xl space-y-6',
   wide: 'w-full max-w-7xl space-y-6',
   full: 'h-full w-full',
 } as const;

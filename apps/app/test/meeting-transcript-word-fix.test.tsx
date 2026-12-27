@@ -1073,14 +1073,15 @@ describe('WordFixOffer & WordLookalikeCard hardening (#11189)', () => {
     });
     expect(mockApi.replaceWordCalls).toHaveLength(1);
 
-    // Reject apply -> triggers error-path wordMatches refetch #1 (still pending).
+    // Reject apply -> triggers error-path wordMatches refetch #1 (still pending); stale rows hide while refetching.
     await act(async () => {
       failApply.reject(new Error('stale version'));
     });
     await flushAsync();
     expect(mockApi.wordMatchesCalls).toBe(1);
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).toBeNull();
 
-    // Advance refreshEpoch -> triggers refetch #2; resolve #2 with s2, then resolve stale #1 with s1.
+    // Advance refreshEpoch -> triggers refetch #2; stale rows stay hidden until #2 settles.
     await render(
       <WordLookalikeCard
         meetingId="m1"
@@ -1094,6 +1095,7 @@ describe('WordFixOffer & WordLookalikeCard hardening (#11189)', () => {
       />,
     );
     expect(mockApi.wordMatchesCalls).toBe(2);
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).toBeNull();
 
     await act(async () => {
       epochRefetchDeferred.resolve({
@@ -1159,6 +1161,130 @@ describe('WordFixOffer & WordLookalikeCard hardening (#11189)', () => {
       unmountRefetch.resolve({ matches: [{ segmentId: 's2', occurrences: 2, version: 'v-after-unmount' }], capped: false });
     });
     await flushAsync();
+  });
+
+  it('hides stale WordLookalikeCard rows while refreshEpoch or error refetch is in flight and clears refetching on early return (#10050)', async () => {
+    const suggestion: TranscriptWordLookalike = {
+      token: 'Cờ rốp',
+      matches: [{ segmentId: 's1', occurrences: 1, version: 'v1' }],
+      capped: false,
+    };
+    const epoch1Deferred = createDeferred<WordMatchesPayload>();
+    const epoch2Deferred = createDeferred<WordMatchesPayload>();
+    const errorDeferred = createDeferred<WordMatchesPayload>();
+    let callIdx = 0;
+    mockApi.wordMatchesHandler = () => {
+      callIdx += 1;
+      if (callIdx === 1) return epoch1Deferred.promise;
+      if (callIdx === 2) return epoch2Deferred.promise;
+      return errorDeferred.promise;
+    };
+    mockApi.replaceWordHandler = async () => {
+      throw new Error('version drift');
+    };
+
+    const { container, render } = createMountedRoot();
+    await render(
+      <WordLookalikeCard
+        meetingId="m1"
+        orgScope="org-1"
+        suggestion={suggestion}
+        to="Crove"
+        segments={SEGMENTS}
+        refreshEpoch={0}
+        onReplaced={NOOP}
+        onDismiss={NOOP}
+      />,
+    );
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).not.toBeNull();
+
+    // Advancing refreshEpoch hides stale rows immediately while wordMatches is in flight.
+    await render(
+      <WordLookalikeCard
+        meetingId="m1"
+        orgScope="org-1"
+        suggestion={suggestion}
+        to="Crove"
+        segments={SEGMENTS}
+        refreshEpoch={1}
+        onReplaced={NOOP}
+        onDismiss={NOOP}
+      />,
+    );
+    expect(mockApi.wordMatchesCalls).toBe(1);
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).toBeNull();
+
+    // Advancing refreshEpoch again supersedes epoch1; resolving stale epoch1 must NOT reveal stale rows early.
+    await render(
+      <WordLookalikeCard
+        meetingId="m1"
+        orgScope="org-1"
+        suggestion={suggestion}
+        to="Crove"
+        segments={SEGMENTS}
+        refreshEpoch={2}
+        onReplaced={NOOP}
+        onDismiss={NOOP}
+      />,
+    );
+    expect(mockApi.wordMatchesCalls).toBe(2);
+    await act(async () => {
+      epoch1Deferred.resolve({
+        matches: [{ segmentId: 's1', occurrences: 1, version: 'v1-stale' }],
+        capped: false,
+      });
+    });
+    await flushAsync();
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).toBeNull();
+
+    // Resolving the latest epoch2 reveals fresh rows.
+    await act(async () => {
+      epoch2Deferred.resolve({
+        matches: [{ segmentId: 's2', occurrences: 2, version: 'v2-fresh' }],
+        capped: false,
+      });
+    });
+    await flushAsync();
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).not.toBeNull();
+    expect(container.textContent).toContain('Anh Thanh nói về Crôp, Crôp tốt');
+
+    // Trigger apply.onError while refreshEpoch is 2 -> hides stale rows during error-recovery refetch.
+    await act(async () => {
+      clickNode(container.querySelector('[role="checkbox"]'));
+    });
+    await act(async () => {
+      clickNode(container.querySelectorAll('button').find((b) => b.textContent === 'Fix 1 chosen line'));
+    });
+    await flushAsync();
+    expect(mockApi.wordMatchesCalls).toBe(3);
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).toBeNull();
+
+    // Resetting refreshEpoch to 0 hits the early-return path and clears refetching so the card cannot stick hidden.
+    await render(
+      <WordLookalikeCard
+        meetingId="m1"
+        orgScope="org-1"
+        suggestion={suggestion}
+        to="Crove"
+        segments={SEGMENTS}
+        refreshEpoch={0}
+        onReplaced={NOOP}
+        onDismiss={NOOP}
+      />,
+    );
+    expect(container.querySelector('[data-testid="word-fix-lookalike"]')).not.toBeNull();
+    expect(container.textContent).toContain('Anh Thanh nói về Crôp, Crôp tốt');
+
+    // Late errorDeferred settlement after reset must be ignored.
+    await act(async () => {
+      errorDeferred.resolve({
+        matches: [{ segmentId: 's1', occurrences: 1, version: 'v1-late' }],
+        capped: false,
+      });
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Anh Thanh nói về Crôp, Crôp tốt');
+    expect(container.textContent).not.toContain('Crôp ra mắt hôm nay');
   });
 
   it('deduplicates Vietnamese NFD vs NFC glossary terms accurately and renders unique useId title IDs with type=button across all cards', async () => {

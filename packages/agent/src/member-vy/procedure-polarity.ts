@@ -161,6 +161,28 @@ const MAX_CLAUSE_CHARS = 600;
 
 // A word that points back at what the clause before it said.
 const ANAPHOR = new RegExp(`${NO_LETTER_BEFORE}(?:đó|ấy|kia|còn\\s+lại|ngoài\\s+ra|ngược\\s+lại|that|those|otherwise|the\\s+rest|else)${NO_LETTER_AFTER}`, 'iu');
+// (#12100) An anaphoric clause is ELLIPTICAL: it says only that the other case is waived or required and leaves the object to the clause it points back at ("dưới mức đó thì không cần", "còn lại thì không cần đâu", "below that it is optional", "otherwise it is compulsory"). An unrelated clause that merely starts with an anaphor names an object of its own ("Còn lại hôm nay không cần mang laptop.", "Otherwise parking is optional.") and backs nothing. So an anaphor backs the step only when every content word left after blanking its closed polarity markers is a word of the anaphor itself, a word of comparison, a spoken particle or pro-verb, or a word the clause before it or the step already has (it restates the object it points back at).
+// The words are the ones of `contentWords` (lower case, plural cut: "less" is read as "les").
+const ANAPHOR_WORDS: ReadonlySet<string> = new Set(['lại', 'ngoài', 'ra', 'ngược', 'phần', 'kia', 'rest', 'else', 'otherwise', 'those', 'anything', 'everything', 'them', 'cái', 'thứ', 'khoản', 'mấy', 'thôi', 'trừ', 'except', 'other', 'apart', 'remaining', 'all', 'case']);
+const COMPARISON_WORDS: ReadonlySet<string> = new Set(['dưới', 'trên', 'mức', 'quá', 'vượt', 'thấp', 'cao', 'nhỏ', 'lớn', 'ít', 'nhiều', 'hơn', 'trường', 'hợp', 'below', 'above', 'under', 'over', 'les', 'more', 'than', 'threshold', 'limit', 'số', 'ngưỡng', 'hạn', 'beyond', 'amount', 'figure', 'value']);
+const PARTICLE_WORDS: ReadonlySet<string> = new Set(['đâu', 'nhé', 'nha', 'nhá', 'nữa', 'hết', 'cả', 'làm', 'really', 'actually', 'anymore', 'done']);
+// Closed-phrase polarity patterns (no arbitrary-word gap, so NEGATED_SKIP is omitted on purpose): blanking them stops polarity wording itself ("tùy chọn", "isn't required", "compulsory") from looking like a new object.
+const CLOSED_POLARITY_MARKERS: readonly RegExp[] = [DOUBLE_NEGATION, COPULA_NEGATION, WAIVER, BARE_SKIP, REQUIREMENT];
+function stripClosedPolarity(clause: string): string {
+  let rest = foldQuotes(safeNormalize(clause, 'NFC').toLowerCase());
+  for (const pattern of CLOSED_POLARITY_MARKERS) {
+    pattern.lastIndex = 0;
+    rest = rest.replace(pattern, ' ');
+    pattern.lastIndex = 0;
+  }
+  return rest;
+}
+function onlyAnaphor(clauseText: string, previous: ReadonlySet<string>, step: ReadonlySet<string>): boolean {
+  for (const word of contentWords(stripClosedPolarity(clauseText))) {
+    if (!ANAPHOR_WORDS.has(word) && !COMPARISON_WORDS.has(word) && !PARTICLE_WORDS.has(word) && !previous.has(word) && !step.has(word)) return false;
+  }
+  return true;
+}
 interface CitedClause {
   readonly text: string;
   readonly polarity: Polarity | null;
@@ -207,7 +229,7 @@ export function obligationInverted(citedText: string, stepText: string, segments
     const matchingIn = new Map<number, number>();
     for (const m of matching) matchingIn.set(m.seg, (matchingIn.get(m.seg) ?? 0) + 1);
     const sameSegmentAnchor = cited.some((clause) => clause.polarity === polarity && sharedWords(clause.words, stepWords) >= 1 && (matchingIn.get(clause.seg) ?? 0) - (matchingSet.has(clause) ? 1 : 0) > 0);
-    if (sameSegmentAnchor || cited.some((clause, at) => clause.polarity === polarity && (sharedWords(clause.words, stepWords) >= MIN_SHARED || (ANAPHOR.test(safeNormalize(clause.text, 'NFC')) && at > 0 && sharedWords((cited[at - 1] as CitedClause).words, stepWords) >= MIN_SHARED)))) continue;
+    if (sameSegmentAnchor || cited.some((clause, at) => clause.polarity === polarity && (sharedWords(clause.words, stepWords) >= MIN_SHARED || (ANAPHOR.test(safeNormalize(clause.text, 'NFC')) && at > 0 && sharedWords((cited[at - 1] as CitedClause).words, stepWords) >= MIN_SHARED && onlyAnaphor(clause.text, (cited[at - 1] as CitedClause).words, stepWords))))) continue;
     const opposite: Polarity = polarity === 'oblige' ? 'waive' : 'oblige';
     // Silent when a matching cited clause carries the other member of a contrast pair (old and new, last and this month).
     if (matching.some((clause) => contrastDiffers(clause.text, part))) continue;

@@ -524,22 +524,31 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
       expect(html, singleTab).not.toContain('data-slot="tabs-list"');
     }
 
+    const stripTopNav = (html: string) =>
+      html.replace(/<nav[^>]*data-testid="email-top-tabs"[^>]*>[\s\S]*?<\/nav>/, '');
+
     harness.search = { tab: 'campaigns' };
     const campaignsHtml = renderStatic('vi', <EmailPage />);
-    expect(campaignsHtml).toContain('role="tablist"');
-    expect(campaignsHtml).toContain(`>${viMessages.email.tabs.campaigns}<`);
-    expect(campaignsHtml).toContain(`>${viMessages.email.tabs.sequences}<`);
-    expect(campaignsHtml).not.toContain(`>${viMessages.email.tabs.templates}<`);
-    expect(campaignsHtml).not.toContain(`>${viMessages.email.tabs.domains}<`);
+    expect(campaignsHtml).toContain('data-testid="email-top-tabs"');
+    expect(campaignsHtml).toContain('data-testid="email-top-tab-campaigns"');
+    expect(campaignsHtml).toContain('data-testid="email-top-tab-audiences"');
+    const campaignsBody = stripTopNav(campaignsHtml);
+    expect(campaignsBody).toContain('role="tablist"');
+    expect(campaignsBody).toContain(`>${viMessages.email.tabs.campaigns}<`);
+    expect(campaignsBody).toContain(`>${viMessages.email.tabs.sequences}<`);
+    expect(campaignsBody).not.toContain(`>${viMessages.email.tabs.templates}<`);
+    expect(campaignsBody).not.toContain(`>${viMessages.email.tabs.domains}<`);
 
     harness.search = { tab: 'audiences' };
     const audiencesHtml = renderStatic('vi', <EmailPage />);
-    expect(audiencesHtml).toContain('role="tablist"');
-    expect(audiencesHtml).toContain(`>${viMessages.email.tabs.audiences}<`);
-    expect(audiencesHtml).toContain(`>${viMessages.email.tabs.contacts.replaceAll('&', '&amp;')}<`);
-    expect(audiencesHtml).toContain(`>${viMessages.email.tabs.import}<`);
-    expect(audiencesHtml).not.toContain(`>${viMessages.email.tabs.campaigns}<`);
-    expect(audiencesHtml).not.toContain(`>${viMessages.email.tabs.messages}<`);
+    expect(audiencesHtml).toContain('data-testid="email-top-tabs"');
+    const audiencesBody = stripTopNav(audiencesHtml);
+    expect(audiencesBody).toContain('role="tablist"');
+    expect(audiencesBody).toContain(`>${viMessages.email.tabs.audiences}<`);
+    expect(audiencesBody).toContain(`>${viMessages.email.tabs.contacts.replaceAll('&', '&amp;')}<`);
+    expect(audiencesBody).toContain(`>${viMessages.email.tabs.import}<`);
+    expect(audiencesBody).not.toContain(`>${viMessages.email.tabs.campaigns}<`);
+    expect(audiencesBody).not.toContain(`>${viMessages.email.tabs.messages}<`);
   });
 
   it('renders TableSkeleton on contacts loading, StatCard campaign analytics, and optimistic guard toggle rollback', async () => {

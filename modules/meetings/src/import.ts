@@ -5,7 +5,8 @@
 //   consent policy is standard, or a written method `in_invite` / `in_writing` confirmed by the importer under strict or standard policy, #3289) through the same core as meetings.meeting.create,
 //   then links the recording and queues the download (ludy_kernel.meeting_platform_recording_begin).
 //   A retry of a failed recording first removes the meeting its earlier try made, when that meeting is the importer's own, was never edited since the import made it, and nothing of Meetings' own
-//   hangs off it (#3288): no audio, video, transcript, minutes, items, note, link or calendar link (a translation needs a transcript or minutes, so it is covered). One that holds anything, or was
+//   hangs off it (#3288, #10422): no audio, video, transcript, minutes, items, note, link, calendar link, live line or chunk, label, highlight, chapter, capture, chat post or next-meeting
+//   block (a translation needs a transcript or minutes, so it is covered). One that holds anything, or was
 //   edited (a title, readers, a series), is kept. The meeting row is locked first, so a note or a link another tab adds meanwhile waits for the retry and is seen, never lost to the delete's cascade.
 //   A note of the Notes module or a task of Projects that points at the meeting has no foreign key to it and survives the delete (the meeting is gone, its pointer stays).
 // - It does no network I/O itself. The queued download is made by the worker's import job, which is why the command declares an external effect, like meetings.hook.set: the job
@@ -175,6 +176,26 @@ const hasTranscriptPath = (provider: string): provider is MeetingPlatformTranscr
 
 type Trx = CommandContext['trx'];
 
+// Nothing of Meetings' own hangs off the meeting `m` (#3288, #10422). One list for both the retry's test and the batch pre-filter of discard_empty, so the two can never disagree.
+const NOTHING_HANGS_OFF_M = sql<boolean>`(
+  NOT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_video x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_result x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.action_item x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_note x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_link x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.calendar_agenda x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_line x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_chunk x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_label x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_highlight x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_chapter x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.capture_session x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.chat_post x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.next_meeting_block x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+)`;
+
 async function readOwnRecording(trx: Trx, orgId: string, userId: string, recordingId: string) {
   return trx
     .selectFrom('ludy_kernel.meeting_platform_recording as r')
@@ -267,15 +288,7 @@ async function isEmptyOwnMeeting(trx: Trx, orgId: string, userId: string, meetin
     SELECT EXISTS (
       SELECT 1 FROM ludy_meetings.meeting m
       WHERE m.org_id = ${orgId}::uuid AND m.id = ${meetingId}::uuid AND m.recorder_user_id = ${userId}::uuid
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_video x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_result x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.action_item x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_note x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_link x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.calendar_agenda x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_line x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+        AND ${NOTHING_HANGS_OFF_M}
     ) AS empty`.execute(trx);
   return rows[0]?.empty === true;
 }
@@ -386,15 +399,21 @@ export const meetingImportDiscardEmpty = defineCommand({
       .where('r.user_id', '=', userId)
       .where('r.status', 'in', ['failed', 'dismissed'])
       .where('r.meeting_id', 'is not', null)
+      // Only meetings that can pass the retry's test count toward the batch (#10422): the member's own, never edited and with nothing hanging off them, so a run of kept meetings can never
+      // fill the batch and starve the empty ones behind them. Each is still checked again under its row lock below.
       .where((eb) =>
         eb.exists(
           eb
             .selectFrom('ludy_meetings.meeting as m')
             .select('m.id')
             .whereRef('m.org_id', '=', 'r.org_id')
-            .whereRef('m.id', '=', 'r.meeting_id'),
+            .whereRef('m.id', '=', 'r.meeting_id')
+            .where('m.recorder_user_id', '=', userId)
+            .whereRef('m.updated_at', '=', 'm.created_at')
+            .where(NOTHING_HANGS_OFF_M),
         ),
       )
+      .orderBy('r.meeting_id')
       .orderBy('r.id');
     q =
       input.recordingId !== undefined
@@ -407,7 +426,7 @@ export const meetingImportDiscardEmpty = defineCommand({
       if (!own) throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy bản ghi này');
     }
     // Lock meetings in deterministic lexicographic order to avoid Postgres 40P01 deadlocks on overlapping discard/delete batches.
-    const meetingIds = [...new Set(rows.flatMap((r) => (r.meeting_id === null ? [] : [r.meeting_id])))].sort();
+    const meetingIds = [...new Set(rows.flatMap((r) => (r.meeting_id === null ? [] : [r.meeting_id.toLowerCase()])))].sort();
     let removed = 0;
     for (const meetingId of meetingIds) {
       if (!(await isEmptyOwnMeeting(ctx.trx, ctx.orgId, userId, meetingId))) continue;

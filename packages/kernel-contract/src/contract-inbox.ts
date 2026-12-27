@@ -796,6 +796,9 @@ export const inboxContractParts = {
           assigneePositionId: zId.nullable(),
           due: z.iso.datetime().optional(),
           checklist: zTaskChecklist.optional(),
+          // Optional proposal link verified server-side under RLS so Reply-to-task on a standalone proposal
+          // creates a deterministic review task when AI is off (#13279).
+          proposalId: zId.optional(),
           idempotencyKey: zId,
         }),
       )

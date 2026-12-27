@@ -38,9 +38,9 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('the empty Inbox links the quick guide, and the shell the support channel (#310)', async () => {
-    const topBar = page.getByRole('banner');
-    await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    const support = topBar.getByRole('link', { name: 'Góp ý / Hỗ trợ' });
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+    const support = appRail.getByRole('link', { name: 'Góp ý / Hỗ trợ' });
     await expect(support).toHaveAttribute('href', 'mailto:support@e2e.test');
     await page.keyboard.press('Escape');
     await page.getByRole('link', { name: 'Xem hướng dẫn nhanh: tải lên, duyệt, khai thuế, xuất Excel' }).click();

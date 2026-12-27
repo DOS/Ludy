@@ -45,6 +45,7 @@ import {
   recapSource,
   scrubRecapText,
 } from '../src/chat-recap.ts';
+import { dyBundleMeetingAdvisoryKey } from '../src/followup-erase.ts';
 import { setSummaryEnabled } from '../src/summary-run.ts';
 
 const ORG_ID = '00000000-0000-7000-8000-000000000001';
@@ -69,6 +70,7 @@ interface MockActionItemRow {
   title: string;
   who_drafted: string;
   when_drafted: string;
+  status: 'suggested' | 'accepted' | 'dismissed';
   contact_in_title: boolean;
 }
 
@@ -79,6 +81,8 @@ interface MockDbState {
   vyUse?: boolean;
   killSwitch?: boolean;
   budgetExhausted?: boolean;
+  liveRun?: boolean;
+  liveRunError?: boolean;
 }
 
 const makeItemId = (n: number): string => `0198a0b4-3c5d-7e6f-8a9b-${String(n).padStart(12, '0')}`;
@@ -88,6 +92,7 @@ const makeDbItem = (n: number, over: Partial<MockActionItemRow> = {}): MockActio
   title: `Việc số ${n}`,
   who_drafted: 'Lan',
   when_drafted: 'thứ Sáu',
+  status: 'suggested',
   contact_in_title: false,
   ...over,
 });
@@ -112,6 +117,11 @@ function createHarness(
     executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
       queries.push(compiled);
       const lower = compiled.sql.toLowerCase();
+
+      if (lower.includes('pg_advisory_xact_lock_shared')) {
+        events.push('meeting_shared_lock');
+        return { rows: [{ pg_advisory_xact_lock_shared: '' }] as R[] };
+      }
 
       if (lower.includes('pg_advisory_xact_lock')) {
         events.push('advisory_lock');
@@ -194,6 +204,16 @@ function createHarness(
     },
   });
 
+  const query = vi.fn(async (name: string, payload: unknown) => {
+    events.push(`query:${name}`);
+    if (name === 'kernel.member_vy.run.live') {
+      if (state.liveRunError) {
+        return { status: 'not_installed' as const, module: 'kernel' };
+      }
+      return { status: 'ok' as const, value: { live: state.liveRun ?? false }, payload };
+    }
+    return { status: 'not_installed' as const, module: 'unknown' };
+  });
   const run = vi.fn(async (name: string, payload: unknown) => {
     events.push(`run:${name}`);
     return { runId: RUN_ID, name, payload };
@@ -213,6 +233,7 @@ function createHarness(
     actor,
     trx: db as unknown as Transaction<Database>,
     now: opts.now ?? new Date('2026-12-20T10:00:00.000Z'),
+    query,
     run,
     audit,
   };
@@ -221,6 +242,7 @@ function createHarness(
     state,
     queries,
     events,
+    query,
     run,
     audit,
     queryCtx: baseCtx as unknown as QueryContext,
@@ -515,6 +537,46 @@ describe('meetings chat-recap hardening (#11130)', () => {
       expect(facts.items).toHaveLength(1);
       expect(facts.items[0]?.title).toBe('Chốt báo cáo tuần');
     });
+
+    it('excludes clean dismissed items from status and facts while still catching redaction marks on dismissed items (#10451)', async () => {
+      const hClean = createHarness({
+        meeting: defaultMeeting(),
+        result: defaultResult({ decisions: [] }),
+        actionItems: [
+          makeDbItem(1, { title: 'Việc đã bỏ qua', status: 'dismissed' }),
+          makeDbItem(2, { title: 'Việc đang mở', status: 'suggested' }),
+        ],
+      });
+      const status = await chatRecapStatus.handler(hClean.queryCtx, { meetingId: MEETING_ID });
+      expect(status.ready).toBe(true);
+      expect(status.lines).toEqual(['• Việc đang mở (Lan, thứ Sáu)']);
+      const facts = await chatRecapFacts.handler(hClean.queryCtx, { meetingId: MEETING_ID });
+      expect(facts.items.map((i) => i.title)).toEqual(['Việc đang mở']);
+
+      const hRedacted = createHarness({
+        meeting: defaultMeeting(),
+        result: defaultResult(),
+        actionItems: [
+          makeDbItem(1, { title: 'Liên hệ [đ\u200bã ẩn: email]', status: 'dismissed' }),
+          makeDbItem(2, { title: 'Việc đang mở', status: 'suggested' }),
+        ],
+      });
+      expect(await chatRecapStatus.handler(hRedacted.queryCtx, { meetingId: MEETING_ID })).toMatchObject({
+        ready: false,
+        notReadyReason: 'redacted',
+        lines: [],
+        available: false,
+      });
+      expect(await catchDomainError(() => chatRecapFacts.handler(hRedacted.queryCtx, { meetingId: MEETING_ID }))).toMatchObject({
+        code: 'CHAT_RECAP_REDACTED',
+        status: 422,
+      });
+      expect(await catchDomainError(() => chatRecapStart.handler(hRedacted.commandCtx, { meetingId: MEETING_ID }))).toMatchObject({
+        code: 'CHAT_RECAP_REDACTED',
+        status: 422,
+      });
+      expect(hRedacted.run).not.toHaveBeenCalled();
+    });
   });
 
   describe('single unlocked meeting read, clockNow(ctx), and no 500 NoResultError', () => {
@@ -578,7 +640,7 @@ describe('meetings chat-recap hardening (#11130)', () => {
       expect(chatRecapStartLockKey('ORG-ABC', 'USER-XYZ')).toBe(`${CHAT_RECAP_START_LOCK_PREFIX}:org-abc:user-xyz`);
     });
 
-    it('chatRecapStart acquires pg_advisory_xact_lock per (orgId, userId) before reading, checking vyReason, and starting the run', async () => {
+    it('chatRecapStart acquires shared meeting lock then per-(org, user) lock before reading, checking vyReason/run.live, and starting the run (#10451)', async () => {
       const h = createHarness(
         {
           meeting: defaultMeeting(),
@@ -591,22 +653,59 @@ describe('meetings chat-recap hardening (#11130)', () => {
       const started = await chatRecapStart.handler(h.commandCtx, { meetingId: MEETING_ID });
       expect(started).toEqual({ meetingId: MEETING_ID, runId: RUN_ID });
 
-      const lockQuery = h.queries.find((q) => q.sql.toLowerCase().includes('pg_advisory_xact_lock'));
+      const sharedLockQuery = h.queries.find((q) => q.sql.toLowerCase().includes('pg_advisory_xact_lock_shared'));
+      expect(sharedLockQuery).toBeDefined();
+      expect(sharedLockQuery?.sql).toContain('pg_catalog.pg_advisory_xact_lock_shared');
+      expect(sharedLockQuery?.sql).toContain('pg_catalog.hashtextextended');
+      expect(sharedLockQuery?.parameters).toContain(dyBundleMeetingAdvisoryKey(ORG_ID, MEETING_ID));
+
+      const lockQuery = h.queries.find(
+        (q) => q.sql.toLowerCase().includes('pg_advisory_xact_lock(') && !q.sql.toLowerCase().includes('pg_advisory_xact_lock_shared'),
+      );
       expect(lockQuery).toBeDefined();
       expect(lockQuery?.sql).toContain('pg_catalog.pg_advisory_xact_lock');
       expect(lockQuery?.sql).toContain('pg_catalog.hashtextextended');
       expect(lockQuery?.parameters).toContain(chatRecapStartLockKey(ORG_ID, READER_ID));
 
-      // Lock must happen strictly before meeting/result/action_item reads, vyReason checks, and run.start
-      expect(h.events[0]).toBe('advisory_lock');
+      // Lock DAG: lockDyBundleMeeting('read') -> lockChatRecapStart(org, user) -> reads -> vyReason -> run.live -> run.start
+      expect(h.events[0]).toBe('meeting_shared_lock');
+      expect(h.events[1]).toBe('advisory_lock');
       expect(h.events.indexOf('advisory_lock')).toBeLessThan(h.events.indexOf('read_meeting'));
       expect(h.events.indexOf('read_meeting')).toBeLessThan(h.events.indexOf('read_result'));
       expect(h.events.indexOf('read_action_items')).toBeLessThan(h.events.indexOf('vy_use'));
-      expect(h.events.indexOf('vy_budget')).toBeLessThan(h.events.indexOf('run:kernel.member_vy.run.start'));
+      expect(h.events.indexOf('vy_budget')).toBeLessThan(h.events.indexOf('query:kernel.member_vy.run.live'));
+      expect(h.events.indexOf('query:kernel.member_vy.run.live')).toBeLessThan(h.events.indexOf('run:kernel.member_vy.run.start'));
+      expect(h.query).toHaveBeenCalledWith('kernel.member_vy.run.live', { feature: 'meetings.chat_recap' });
 
       // Audit contains IDs only, zero user text
       expect(h.audit).toHaveBeenCalledTimes(1);
       expect(h.audit).toHaveBeenCalledWith({ meetingId: MEETING_ID, runId: RUN_ID });
+    });
+
+    it('chatRecapStart throws 409 VY_RUN_BUSY when a chat-recap run is already live or run.live fails (#10451)', async () => {
+      const hBusy = createHarness({
+        meeting: defaultMeeting(),
+        result: defaultResult(),
+        actionItems: [makeDbItem(1)],
+        liveRun: true,
+      });
+      expect(await catchDomainError(() => chatRecapStart.handler(hBusy.commandCtx, { meetingId: MEETING_ID }))).toMatchObject({
+        code: 'VY_RUN_BUSY',
+        status: 409,
+      });
+      expect(hBusy.run).not.toHaveBeenCalled();
+
+      const hErr = createHarness({
+        meeting: defaultMeeting(),
+        result: defaultResult(),
+        actionItems: [makeDbItem(1)],
+        liveRunError: true,
+      });
+      expect(await catchDomainError(() => chatRecapStart.handler(hErr.commandCtx, { meetingId: MEETING_ID }))).toMatchObject({
+        code: 'VY_RUN_BUSY',
+        status: 409,
+      });
+      expect(hErr.run).not.toHaveBeenCalled();
     });
 
     it('chatRecapVyAvailability and assertChatRecapVyAllowed fail closed on unknown non-null vyReason values', () => {

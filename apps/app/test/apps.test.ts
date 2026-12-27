@@ -26,7 +26,7 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(appOfPath('/acme/social/channels')).toBe('marketing');
     expect(appOfPath('/acme/social/inbox')).toBe('crm');
     expect(appOfPath('/acme/social/comments')).toBe('crm');
-    for (const path of ['bookings', 'deals', 'contacts', 'contacts/import', 'companies']) expect(appOfPath(`/acme/${path}`), path).toBe('crm');
+    for (const path of ['help-center', 'bookings', 'deals', 'contacts', 'contacts/import', 'companies']) expect(appOfPath(`/acme/${path}`), path).toBe('crm');
     for (const path of ['reports', 'ads', 'ads/campaigns', 'email', 'social/notifications']) expect(appOfPath(`/acme/${path}`), path).toBe('marketing');
   });
 
@@ -47,13 +47,13 @@ describe('apps of the shell (#1528, #3225)', () => {
     // The kernel alone runs Cộng tác (the team's tasks) and Ludy AI; the overview, the bell and Settings are not apps.
     expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
     const all = installedApps(['kernel', 'finance', 'social', 'crm']);
-    // CRM opens on Inbox when social is on, or Contacts when only crm is on; Marketing opens on Posts (#8777).
+    // CRM opens on Inbox when social is on, or Help Center when only crm is on (#13306); Marketing opens on Posts (#8777).
     expect(all.map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'ai']);
     expect(all.find((a) => a.id === 'finance')?.home).toBe('/$slug/accounting');
     expect(all.find((a) => a.id === 'teamwork')?.home).toBe('/$slug/tasks');
     expect(all.find((a) => a.id === 'crm')?.home).toBe('/$slug/social/inbox');
     expect(all.find((a) => a.id === 'marketing')?.home).toBe('/$slug/social');
-    expect(installedApps(['kernel', 'crm']).find((a) => a.id === 'crm')?.home).toBe('/$slug/contacts');
+    expect(installedApps(['kernel', 'crm']).find((a) => a.id === 'crm')?.home).toBe('/$slug/help-center');
   });
 
   it('puts the apps in the order of the switcher, and the overview, the bell and Settings around them', () => {
@@ -202,9 +202,9 @@ describe('apps of the shell (#1528, #3225)', () => {
       ]);
     const none = buildApps(flagged([]));
     expect(none.flatMap((a) => a.groups.map((g) => g.id))).not.toContain('more');
-    // Tài chính and Nhân sự flag items for real (lean nav F2 and F6); the apps no manifest flags are the same with or without the flags.
-    expect(none.filter((a) => a.id !== 'finance' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
-      APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
+    // Only Tài chính flags items for real (lean nav F2, #13301); the apps no manifest flags are the same with or without the flags.
+    expect(none.filter((a) => a.id !== 'finance').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
+      APPS.filter((a) => a.id !== 'finance').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
     );
     // Two items of Tài chính flagged: they leave the group for the last one, in the order ITEM_ORDER gives (the VAT screen before the journal).
     const finance = buildApps(flagged(['vat', 'journal'])).find((a) => a.id === 'finance');
