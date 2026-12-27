@@ -708,6 +708,14 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
       windowEvents.dispatchEvent(switchUnload);
       expect(switchUnload.defaultPrevented).toBe(false);
 
+      // Let FakeRecorder.stop() enqueue the final chunk write into delayedStore.append (appendCount === 2),
+      // verify beforeunload stays detached while onStopped() is draining it, then release the write.
+      await flush();
+      expect(appendCount).toBe(2);
+      const pendingUnload = new Event('beforeunload', { cancelable: true });
+      windowEvents.dispatchEvent(pendingUnload);
+      expect(pendingUnload.defaultPrevented).toBe(false);
+
       releaseFinalWrite();
       await settle();
       await saveDone;
