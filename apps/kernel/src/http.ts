@@ -18,6 +18,7 @@ import {
   AGREEMENT_TYPES,
   CAREERS_PAGE_PREFIX,
   DIRECT_UPLOAD_MAX_BYTES,
+  EXPENSE_RECEIPT_TYPES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
   HR_INTERVIEW_BOOKING_PAGE_PATH,
@@ -11288,6 +11289,12 @@ export function createHttpApp(deps: HttpDeps) {
       // The signed agreement of an invoice correction (#2504): a PDF, or the photo or scan of the signed paper.
       if (!type || !AGREEMENT_TYPES.includes(type)) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: biên bản thỏa thuận chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
       if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
+    } else if (purpose === 'expense_receipt') {
+      // A standalone TK 141 expense-claim receipt (#13193): a PDF, or the photo or scan of a receipt, never sent to Finance extraction.
+      if (!type || !EXPENSE_RECEIPT_TYPES.includes(type)) {
+        throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: chứng từ chi phí chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
+      }
+      if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
     } else if (purpose === 'sign_document') {
       if (type !== 'application/pdf') {
         throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: tài liệu ký điện tử chỉ nhận tệp PDF`);
@@ -11327,7 +11334,18 @@ export function createHttpApp(deps: HttpDeps) {
         sha256,
         storageKey,
         generation,
-        source: purpose === 'social' ? 'social' : purpose === 'import' ? 'import' : purpose === 'sign_document' ? 'sign_document' : purpose === 'agreement' ? 'agreement' : 'upload',
+        source:
+          purpose === 'social'
+            ? 'social'
+            : purpose === 'import'
+              ? 'import'
+              : purpose === 'sign_document'
+                ? 'sign_document'
+                : purpose === 'agreement'
+                  ? 'agreement'
+                  : purpose === 'expense_receipt'
+                    ? 'expense_receipt'
+                    : 'upload',
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(size ? { imageWidth: size.width, imageHeight: size.height } : {}),
         // A document only: the entity it is booked in (#1764), which the command checks the uploader sees.
@@ -11495,6 +11513,7 @@ export function createHttpApp(deps: HttpDeps) {
     if (value === 'social') return 'social';
     if (value === 'import') return 'import';
     if (value === 'agreement') return 'agreement';
+    if (value === 'expense_receipt') return 'expense_receipt';
     if (value === 'meeting_audio' || value === 'meeting_video') {
       if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
       return value;

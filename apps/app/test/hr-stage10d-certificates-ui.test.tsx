@@ -52,6 +52,8 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: cache.current,
     errorMessage: (e: unknown) => String(e),
+    uploadFiles: vi.fn(),
+    fetchFile: vi.fn(),
   };
 });
 
