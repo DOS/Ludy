@@ -33822,6 +33822,8 @@ export const en = {
       pendingBanner: 'Pending approval: weekly cap {weeklyCap}, monthly cap {monthlyCap}.',
       openInboxProposal: 'Open Inbox proposal',
       activeSummary: 'Autopilot is active with weekly cap {weeklyCap} and monthly cap {monthlyCap}.',
+      needsReapprovalSummary: 'Autopilot is inactive and needs re-approval (weekly cap {weeklyCap}, monthly cap {monthlyCap}).',
+      needsReapprovalBanner: 'This policy is no longer standing (approver changed, result metric changed, or expired). Submit a new proposal to re-activate.',
       pausedSummary: 'Autopilot is paused (weekly cap {weeklyCap}, monthly cap {monthlyCap}).',
       lowerFirstGuarantee: 'Lower-first guardrail is enforced: autonomous actions never increase total net spend.',
       pauseButton: 'Pause now',
@@ -33841,6 +33843,7 @@ export const en = {
       status: {
         draft: 'Draft',
         active: 'Active',
+        needs_reapproval: 'Needs re-approval',
         paused: 'Paused',
         revoked: 'Revoked',
         expired: 'Expired',

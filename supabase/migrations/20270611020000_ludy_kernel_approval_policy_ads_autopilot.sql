@@ -76,7 +76,7 @@ REVOKE ALL ON FUNCTION ludy_kernel.approval_command_live(text) FROM PUBLIC, ludy
 
 INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
   ('ads.autopilot_paused', 'ludy.ads.draft',
-   '{"policy_id": "id", "ad_account_id": "id", "action_id": "id", "reason_code": ["zero_result_bleeder", "cpa_stop_loss", "roas_stop_loss", "kill_switch_halt"], "paused_on": "date"}'::jsonb, 'ADR-0051'),
+   '{"policy_id": "id", "ad_account_id": "id", "action_id": "id", "reason_code": ["budget_cap_reached", "zero_result_bleeder", "cpa_stop_loss", "roas_stop_loss", "kill_switch_halt"], "paused_on": "date"}'::jsonb, 'ADR-0051'),
   ('ads.autopilot_escalation', 'ludy.ads.draft',
    '{"policy_id": "id", "ad_account_id": "id", "action_id": "id", "kind": ["escalate_cap_raise", "escalate_fatigue"], "escalated_on": "date"}'::jsonb, 'ADR-0051')
 ON CONFLICT (type) DO NOTHING;

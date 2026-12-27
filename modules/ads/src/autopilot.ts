@@ -212,11 +212,11 @@ export const adsAutopilotPolicyPropose = defineCommand({
     });
     const existing = await ctx.trx
       .selectFrom('ludy_ads.ad_autopilot_policy')
-      .select(['status', 'policy_hash', sql<boolean>`(expires_at IS NULL OR expires_at > pg_catalog.now())`.as('live')])
+      .select(['status', 'policy_hash', sql<boolean>`ludy_ads.autopilot_standing_now(id)`.as('standing')])
       .where('org_id', '=', ctx.orgId)
       .where('ad_account_id', '=', adAccountId)
       .executeTakeFirst();
-    if (existing?.status === 'active' && existing.live && existing.policy_hash === policyHash) {
+    if (existing?.status === 'active' && existing.standing === true && existing.policy_hash === policyHash) {
       throw new DomainError('ADS_AUTOPILOT_UNCHANGED', 409, 'Chính sách Uy Autopilot này đang hoạt động với đúng cấu hình như vậy');
     }
     return {
@@ -1283,6 +1283,7 @@ export const adsAutopilotState = defineQuery({
         'ap.auto_rebalance_enabled',
         sql<string>`ap.max_shift_pct::text`.as('max_shift_pct'),
         'ap.status',
+        sql<boolean>`ludy_ads.autopilot_standing_now(ap.id)`.as('standing'),
         'ap.paused_reason',
         'ap.policy_hash',
         'ap.proposal_id',
@@ -1310,6 +1311,7 @@ export const adsAutopilotState = defineQuery({
       autoRebalanceEnabled: r.auto_rebalance_enabled,
       maxShiftPct: r.max_shift_pct,
       status: r.status as AdsAutopilotPolicyStatus,
+      standing: r.standing === true,
       pausedReason: r.paused_reason as AdsAutopilotPausedReason | null,
       policyHash: r.policy_hash,
       proposalId: r.proposal_id,

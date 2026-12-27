@@ -247,6 +247,7 @@ export function AdsAutopilotCard({
   };
 
   const actions = actionsQuery.data ?? [];
+  const needsReapproval = currentPolicy !== null && currentPolicy.status === 'active' && !currentPolicy.standing;
   const showControls = currentPolicy !== null && (currentPolicy.status === 'active' || currentPolicy.status === 'paused');
 
   return (
@@ -256,8 +257,11 @@ export function AdsAutopilotCard({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
             {currentPolicy && (
-              <Badge variant={policyBadgeVariant(currentPolicy.status)} data-testid="ads-autopilot-status">
-                {t(`status.${currentPolicy.status}`)}
+              <Badge
+                variant={needsReapproval ? 'warning' : policyBadgeVariant(currentPolicy.status)}
+                data-testid="ads-autopilot-status"
+              >
+                {needsReapproval ? t('status.needs_reapproval') : t(`status.${currentPolicy.status}`)}
               </Badge>
             )}
           </div>
@@ -294,6 +298,16 @@ export function AdsAutopilotCard({
         </p>
       )}
 
+      {accountReady && needsReapproval && (
+        <p
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          role="status"
+          data-testid="ads-autopilot-needs-reapproval"
+        >
+          {t('needsReapprovalBanner')}
+        </p>
+      )}
+
       {currentPending && (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/40 p-3 text-sm"
@@ -320,15 +334,20 @@ export function AdsAutopilotCard({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm">
           <div className="space-y-0.5">
             <p className="font-medium text-foreground">
-              {currentPolicy.status === 'active'
+              {currentPolicy.status === 'active' && currentPolicy.standing
                 ? t('activeSummary', {
                     weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
                     monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
                   })
-                : t('pausedSummary', {
-                    weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
-                    monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
-                  })}
+                : currentPolicy.status === 'active'
+                  ? t('needsReapprovalSummary', {
+                      weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                      monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                    })
+                  : t('pausedSummary', {
+                      weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                      monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                    })}
             </p>
             <p className="text-xs text-muted-foreground">{t('lowerFirstGuarantee')}</p>
           </div>

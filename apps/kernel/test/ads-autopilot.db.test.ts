@@ -871,4 +871,96 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       purgeClient.release();
     }
   });
+
+  it('surfaces lost standing on approver demotion or result_kind change, allows identical re-propose, and validates budget_cap_reached wake payload', async () => {
+    // 1. Wake event catalog accepts reason_code = 'budget_cap_reached' for 'ads.autopilot_paused'.
+    const wakeCheck = await rows<{ ok: boolean }>(
+      `SELECT ludy_kernel.mcp_wake_body_ok(
+         'ads.autopilot_paused',
+         jsonb_build_object(
+           'policy_id', $1::text,
+           'ad_account_id', $2::text,
+           'action_id', $3::text,
+           'reason_code', 'budget_cap_reached',
+           'paused_on', $4::text
+         )
+       ) AS ok`,
+      [randomUUID(), randomUUID(), randomUUID(), new Date().toISOString().slice(0, 10)],
+    );
+    expect(wakeCheck[0]?.ok).toBe(true);
+
+    // 2. Approver demotion drops standing to false, stops sweeps, and allows owner to re-propose identical settings without 409.
+    const o = await createTestOrg();
+    const identicalInput: AdsAutopilotPolicyProposeInput = {
+      adAccountId: o.accountId,
+      weeklyCap: '2000000',
+      monthlyCap: '8000000',
+      targetCpa: '100000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+      maxShiftPct: '20',
+      expiresAt: null,
+    };
+    const policyId = await activatePolicy(o, identicalInput);
+    const beforeDemote = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(beforeDemote.policies[0]?.status).toBe('active');
+    expect(beforeDemote.policies[0]?.standing).toBe(true);
+
+    // While standing holds, re-proposing the exact same config is refused with 409 ADS_AUTOPILOT_UNCHANGED.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        { command: 'ads.autopilot.policy_activate', input: identicalInput },
+        { actor: asMfa(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_AUTOPILOT_UNCHANGED' });
+
+    await seedLiveLaunch(o, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_standing_1',
+      adSetExtId: 'adset_standing_1',
+      campaignName: 'Standing Check Campaign',
+    });
+    await seedSpendDay(o, { externalObjectId: 'camp_standing_1', objectName: 'Standing Check Campaign', spend: '450000', purchases: null });
+
+    // Demote the admin who approved the standing policy to 'member'.
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [o.orgId, o.admin]);
+    const afterDemote = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterDemote.policies[0]?.id).toBe(policyId);
+    expect(afterDemote.policies[0]?.status).toBe('active');
+    expect(afterDemote.policies[0]?.standing).toBe(false);
+
+    // Sweep skips the non-standing policy.
+    const demotedSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(demotedSweep.actionsCreated).toBe(0);
+
+    // Owner can immediately re-propose the exact same configuration without hitting 409 ADS_AUTOPILOT_UNCHANGED.
+    const reproposed = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'ads.autopilot.policy_activate', input: identicalInput },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    expect(reproposed.proposalId).toMatch(/^[0-9a-f-]{36}$/);
+
+    // 3. Account result_kind change also drops standing to false and stops sweeps.
+    const oKind = await createTestOrg();
+    await activatePolicy(oKind, { autoRebalanceEnabled: false, maxZeroResultSpend: '300000' });
+    await seedLiveLaunch(oKind, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_kind_1',
+      adSetExtId: 'adset_kind_1',
+      campaignName: 'Result Kind Campaign',
+    });
+    await seedSpendDay(oKind, { externalObjectId: 'camp_kind_1', objectName: 'Result Kind Campaign', spend: '450000', purchases: null });
+
+    await rows("UPDATE ludy_ads.ad_account SET result_kind = 'lead' WHERE org_id = $1 AND id = $2", [oKind.orgId, oKind.accountId]);
+    const afterKindChange = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(oKind.owner), orgId: oKind.orgId });
+    expect(afterKindChange.policies[0]?.status).toBe('active');
+    expect(afterKindChange.policies[0]?.standing).toBe(false);
+
+    const kindSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oKind.orgId);
+    expect(kindSweep.actionsCreated).toBe(0);
+  });
 });

@@ -155,6 +155,7 @@ export const zAdsAutopilotPolicyView = z.object({
   autoRebalanceEnabled: z.boolean(),
   maxShiftPct: z.string(),
   status: z.enum(ADS_AUTOPILOT_POLICY_STATUSES),
+  standing: z.boolean(),
   pausedReason: z.enum(ADS_AUTOPILOT_PAUSED_REASONS).nullable(),
   policyHash: z.string(),
   proposalId: zId.nullable(),

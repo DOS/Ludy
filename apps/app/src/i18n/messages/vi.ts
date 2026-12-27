@@ -33849,6 +33849,8 @@ export const vi = {
       pendingBanner: 'Đang có đề xuất chờ duyệt: trần tuần {weeklyCap}, trần tháng {monthlyCap}.',
       openInboxProposal: 'Mở Hộp thư duyệt',
       activeSummary: 'Autopilot đang hoạt động với trần tuần {weeklyCap} và trần tháng {monthlyCap}.',
+      needsReapprovalSummary: 'Autopilot đang ngừng chạy tự động và cần duyệt lại (trần tuần {weeklyCap}, trần tháng {monthlyCap}).',
+      needsReapprovalBanner: 'Chính sách này không còn hiệu lực tự động (người duyệt đổi quyền, đổi loại kết quả hoặc đã hết hạn). Hãy gửi đề xuất duyệt lại.',
       pausedSummary: 'Autopilot đang tạm dừng (trần tuần {weeklyCap}, trần tháng {monthlyCap}).',
       lowerFirstGuarantee: 'Cơ chế an toàn hạ trước tăng sau đang bật: mọi thay đổi tự động đều giữ tổng chi tiêu ròng không tăng.',
       pauseButton: 'Tạm dừng ngay',
@@ -33868,6 +33870,7 @@ export const vi = {
       status: {
         draft: 'Nháp',
         active: 'Đang hoạt động',
+        needs_reapproval: 'Cần duyệt lại',
         paused: 'Đã tạm dừng',
         revoked: 'Đã thu hồi',
         expired: 'Đã hết hạn',
