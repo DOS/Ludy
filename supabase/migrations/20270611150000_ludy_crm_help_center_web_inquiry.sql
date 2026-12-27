@@ -448,6 +448,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module #13308 restated conversation_draft_due EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_draft_due(integer) FROM %I', v_role);
   END LOOP;
 END $$;
