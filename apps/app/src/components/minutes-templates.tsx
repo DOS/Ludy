@@ -457,7 +457,8 @@ function TemplateForm({
           onClick={() => {
             if (sections.length >= SECTIONS_MAX) return;
             const nextIndex = sections.length;
-            setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, draftSection({ title: '', hint: '' })]));
+            const nextSection = draftSection({ title: '', hint: '' });
+            setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, nextSection]));
             focusLater(`${idPrefix}-title-${nextIndex}`);
           }}
         >
