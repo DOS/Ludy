@@ -24,7 +24,7 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
-import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
 import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
@@ -52,7 +52,8 @@ import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
-import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -927,13 +928,30 @@ const onboardingRoute = createRoute({
 // Signed in, and the org in the address is the one API calls name.
 async function enterOrg(slug: string) {
   await requireAuth();
-  if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+  const currentOrg = getCurrentOrg();
+  if (currentOrg !== slug) {
+    if (currentOrg === null) {
+      const bootMatch = consumeBootHydratedOrg(slug);
+      if (bootMatch === 'matched_org') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        return;
+      }
+      if (bootMatch === 'user_only') {
+        setCurrentOrg(slug);
+        appsLoadedFor = null;
+        await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+        return;
+      }
+    }
+    // Cached data belongs to one org; cancel any late IDB hydration, bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    cancelPendingHydration();
     bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
+    await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
   }
 }
 
@@ -984,8 +1002,18 @@ async function readOrgApps(slug: string) {
   }
 }
 async function loadOrgApps(slug: string) {
-  if (appsLoadedFor === slug) void readOrgApps(slug);
-  else await readOrgApps(slug);
+  if (appsLoadedFor === slug) {
+    void readOrgApps(slug);
+    return;
+  }
+  const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
+  if (cached && Array.isArray(cached.apps)) {
+    setOrgModules(effectiveModules(getConfig().modules, cached.apps));
+    appsLoadedFor = slug;
+    void readOrgApps(slug);
+    return;
+  }
+  await readOrgApps(slug);
 }
 
 // A screen of a module this deployment leaves out (LUDY_MODULES) sends you to the overview (ADR-0031 §3, #3225). The module of
@@ -2096,7 +2124,8 @@ export const router = createRouter({
   defaultPendingMinMs: 0,
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
-  defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  // Let TanStack Query own cache freshness cleanly without double-caching stale loader results (#13280).
+  defaultPreloadStaleTime: 0,
   defaultViewTransition: buildDefaultViewTransitionOption(),
 });
 

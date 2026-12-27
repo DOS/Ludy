@@ -304,7 +304,7 @@ export function VyWorkspacePage() {
               aiOn={aiOn}
               todayItems={todayItems}
               coworkers={coworkers}
-              todayPending={Boolean(orgId) && todayQuery.isPending}
+              todayPending={(!orgId && me.isPending) || (Boolean(orgId) && todayQuery.isPending)}
               todayError={todayQuery.isError ? todayQuery.error : undefined}
               openTaskCount={realTasks.length}
               financeOn={financeOn}

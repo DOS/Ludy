@@ -164,10 +164,11 @@ export function VyTodayBriefCard({
       {!hasLoadError && (
         <div id={contentId} hidden={collapsed} className="mt-2 min-h-10 space-y-2">
           {todayPending ? (
-            <div aria-busy="true" className="space-y-2">
+            <div aria-busy="true" data-testid="vy-brief-skeleton" className="min-h-28 space-y-2">
               <span className="sr-only">{t('loading')}</span>
               <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
               <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-muted/35 motion-reduce:animate-none" />
             </div>
           ) : isDay1Empty ? (
           <div

@@ -30,6 +30,7 @@ import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { wipeQueryCache } from '../lib/query-cache-idb.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
@@ -158,13 +159,15 @@ export function OrgLayout() {
   useEffect(() => {
     if (me.data?.userId) {
       reconcileShellCacheUser(me.data.userId, {
+        skipQueryCacheWipe: true,
         onUserSwitch: () => {
           clearRecentItems();
           clearAppRailPins();
+          void wipeQueryCache({ reason: 'user_switch', queryClient: activeQueryClient });
         },
       });
     }
-  }, [me.data?.userId]);
+  }, [me.data?.userId, activeQueryClient]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();
@@ -1013,6 +1016,7 @@ export function OrgLayout() {
           aiMeter={aiMeter.data}
           orgs={me.data?.orgs ?? []}
           email={me.data?.email}
+          identityPending={me.isPending && !me.data}
         />
         <PhoneHeader
           slug={slug}

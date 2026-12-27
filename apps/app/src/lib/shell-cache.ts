@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { APP_RAIL_COLLAPSED_STORAGE_KEY, resetAppRailCollapsed, resetAppRailOrder } from './app-rail-prefs.ts';
 import { parseOrgPathname } from './org-path.ts';
+import { wipeQueryCache } from './query-cache-idb.ts';
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY, resetVyDockMinimized } from './vy-floating-dock.ts';
 
@@ -167,7 +168,10 @@ export function writeShellChromeCache(
  * Wipes all non-PII shell chrome preferences and resets in-memory shell stores to defaults.
  * Must be called on logout and when a different authenticated user signs in on the same browser.
  */
-export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
+export function clearShellChromeCache(
+  storage?: ShellStorageLike | null,
+  options: { skipQueryCacheWipe?: boolean | undefined } = {},
+): void {
   const store = storage !== undefined ? storage : localStorageOrNull();
   if (store) {
     try {
@@ -185,6 +189,9 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     resetAppRailCollapsed();
     resetAppRailOrder();
     resetVyDockMinimized();
+    if (!options.skipQueryCacheWipe) {
+      void wipeQueryCache({ reason: 'logout' });
+    }
     if (hadChanges) notify();
   } else {
     // Also wipe companion shell chrome keys when an explicit storage handle is passed (unit tests).
@@ -205,7 +212,11 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
  */
 export function reconcileShellCacheUser(
   userId: string | null | undefined,
-  options: { storage?: ShellStorageLike | null; onUserSwitch?: () => void } = {},
+  options: {
+    storage?: ShellStorageLike | null;
+    onUserSwitch?: () => void;
+    skipQueryCacheWipe?: boolean | undefined;
+  } = {},
 ): boolean {
   const trimmed = typeof userId === 'string' ? userId.trim() : '';
   if (!trimmed) return false;
@@ -221,7 +232,10 @@ export function reconcileShellCacheUser(
   }
   const switched = previousFingerprint !== null && previousFingerprint !== nextFingerprint;
   if (switched) {
-    clearShellChromeCache(options.storage);
+    clearShellChromeCache(options.storage, { skipQueryCacheWipe: true });
+    if (options.storage === undefined && !options.skipQueryCacheWipe) {
+      void wipeQueryCache({ reason: 'user_switch' });
+    }
     options.onUserSwitch?.();
   }
   if (store && previousFingerprint !== nextFingerprint) {

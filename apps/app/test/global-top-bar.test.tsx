@@ -427,4 +427,34 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     );
     expect(visiblePhoneHtml).toContain('data-testid="phone-vy-btn"');
   });
+
+  it('reserves fixed topbar slots and neutral account skeleton while identityPending is true (#13280)', () => {
+    const pendingHtml = render(
+      'vi',
+      <GlobalTopBar
+        canViewAiBudgets={false}
+        slug="dos"
+        pathname="/dos/vy"
+        hasSecondary={false}
+        secondaryCollapsed={true}
+        onOpenPalette={() => undefined}
+        paletteKeys="Ctrl K"
+        quickCreateItems={[]}
+        vyOpen={false}
+        onOpenVy={() => undefined}
+        canUseVy={false}
+        gmName="Vy"
+        unreadNotices={null}
+        orgs={[]}
+        email={undefined}
+        identityPending={true}
+      />,
+    );
+    expect(pendingHtml).toContain('data-testid="topbar-quick-create-slot"');
+    expect(pendingHtml).toContain('size-8');
+    expect(pendingHtml).toContain('data-testid="account-menu-skeleton"');
+    expect(pendingHtml).toContain('lg:min-w-28');
+    // Must not flash the raw slug fallback while identity is still loading.
+    expect(pendingHtml).not.toContain('>dos<');
+  });
 });

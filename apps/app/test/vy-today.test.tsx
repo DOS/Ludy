@@ -347,4 +347,26 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     expect(expandedHtml).not.toContain('lg:max-h-none');
     expect(expandedHtml).toContain('data-testid="vy-brief-ai-host"');
   });
+
+  it('renders a reserved-height skeleton while todayPending is true instead of Day-1 empty flash (#13280)', () => {
+    const html = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={false}
+        todayItems={[]}
+        coworkers={COWORKERS}
+        todayPending={true}
+        openTaskCount={0}
+        financeOn={true}
+        resolveTodayTitle={(i) => i.id}
+        now={new Date(2026, 11, 20, 9, 0)}
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="vy-brief-skeleton"');
+    expect(html).toContain('min-h-28');
+    expect(html).not.toContain('data-testid="vy-brief-day1"');
+  });
 });

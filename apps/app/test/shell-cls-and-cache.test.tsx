@@ -193,13 +193,29 @@ describe('matched route skeletons & zero-CLS geometry (#11741)', () => {
     expect(html).not.toContain('lg:grid-cols-2');
   });
 
-  it('renders VyTasksRail skeleton while pending instead of flashing empty state', () => {
-    const pendingHtml = renderWithI18n(
+  it('renders VyTasksRail skeleton while pending even when partial items arrived (prevents 2 -> 9 jump, #13280)', () => {
+    const pendingEmptyHtml = renderWithI18n(
       <VyTasksRail filter="all" onFilterChange={() => {}} items={[]} isPending={true} />,
     );
-    expect(pendingHtml).toContain('data-testid="vy-rail-skeleton"');
-    expect(pendingHtml).not.toContain('data-testid="vy-rail-empty"');
-    expect(pendingHtml).toContain('app-shell-scroll');
+    expect(pendingEmptyHtml).toContain('data-testid="vy-rail-skeleton"');
+    expect(pendingEmptyHtml).not.toContain('data-testid="vy-rail-empty"');
+    expect(pendingEmptyHtml).not.toContain('data-testid="vy-rail-count"');
+    expect(pendingEmptyHtml).toContain('app-shell-scroll');
+
+    const pendingPartialHtml = renderWithI18n(
+      <VyTasksRail
+        filter="all"
+        onFilterChange={() => {}}
+        tasks={[
+          { id: 't1', title: 'Task 1', status: 'inProgress', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+          { id: 't2', title: 'Task 2', status: 'needsInput', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+        ]}
+        isPending={true}
+      />,
+    );
+    expect(pendingPartialHtml).toContain('data-testid="vy-rail-skeleton"');
+    expect(pendingPartialHtml).not.toContain('data-testid="vy-rail-count"');
+    expect(pendingPartialHtml).not.toContain('Task 1');
 
     const emptyHtml = renderWithI18n(
       <VyTasksRail filter="all" onFilterChange={() => {}} items={[]} isPending={false} />,

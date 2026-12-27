@@ -28,6 +28,7 @@ import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
+import { applyPersistedQueryDefaults, wipeQueryCache } from './query-cache-idb.ts';
 
 export { apiFetch, getCurrentOrg, setCurrentOrg };
 
@@ -63,14 +64,32 @@ const lastMfaRetry = { at: -Infinity };
 const onError = createSessionErrorHandler({
   currentOrg: getCurrentOrg,
   leaveOrg: (slug) => {
-    const me = queryClient.getQueryData<{ orgs: Array<{ slug: string; name: string }> }>(orpc.me.get.queryKey());
-    rememberOrgLeft(sessionStore(), { name: me?.orgs.find((o) => o.slug === slug)?.name ?? slug });
+    const me = queryClient.getQueryData<{ orgs: Array<{ orgId?: string; slug: string; name: string }> }>(orpc.me.get.queryKey());
+    const revokedOrg = me?.orgs.find((o) => o.slug === slug);
+    rememberOrgLeft(sessionStore(), { name: revokedOrg?.name ?? slug });
     clearCustomerPortalLinks();
     setCurrentOrg(null);
-    queryClient.clear();
-    window.location.assign('/');
+    // Wait briefly for the IndexedDB org+membership wipe to commit before navigating away (#13280).
+    let navigated = false;
+    const goHome = () => {
+      if (navigated) return;
+      navigated = true;
+      window.location.assign('/');
+    };
+    const fallbackTimer = setTimeout(goHome, 150);
+    void wipeQueryCache({
+      reason: 'org_revoked',
+      queryClient,
+      ...(revokedOrg?.orgId ? { orgId: revokedOrg.orgId } : {}),
+    }).finally(() => {
+      clearTimeout(fallbackTimer);
+      goHome();
+    });
   },
-  signOut: () => void auth().signOut({ scope: 'local' }),
+  signOut: () => {
+    void wipeQueryCache({ reason: 'session_expired', queryClient });
+    void auth().signOut({ scope: 'local' });
+  },
   openMfa: () => {
     if (window.location.pathname === '/mfa' || checkingMfa) return;
     // A request sent just before this tab verified a second factor is refused too (#1611): loading /mfa then would drop
@@ -99,6 +118,8 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+applyPersistedQueryDefaults(queryClient);
 
 // An error in words, in the active locale. Call it while rendering, never when the error is caught, so the text
 // follows a language switch (the components that show it re-render through I18nProvider).
