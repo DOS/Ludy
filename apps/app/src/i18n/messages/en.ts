@@ -60202,6 +60202,7 @@ export const en = {
       LABEL_NOT_FOUND: 'This label was not found; it may have been deleted',
       BIO_SLUG_TAKEN: 'Another page uses this address; choose another one',
       BIO_INQUIRY_CONNECTION: 'Could not open the bio inquiry channel',
+      WEB_INQUIRY_CONNECTION: 'Could not open the Help Center inquiry channel',
       WEB_CHAT_CONNECTION: 'Could not open the website live chat channel',
       WEB_CHAT_WIDGET_NOT_FOUND: 'The website live chat widget has not been created for this organization yet',
       WEB_CHAT_DISABLED: 'The website live chat widget is turned off',

@@ -60235,6 +60235,7 @@ export const vi = {
       LABEL_NOT_FOUND: 'Không tìm thấy nhãn này, có thể nhãn đã bị xóa',
       BIO_SLUG_TAKEN: 'Địa chỉ này đã có trang khác dùng, hãy chọn địa chỉ khác',
       BIO_INQUIRY_CONNECTION: 'Không mở được kênh liên hệ từ trang bio',
+      WEB_INQUIRY_CONNECTION: 'Không mở được kênh liên hệ từ Trung tâm trợ giúp',
       WEB_CHAT_CONNECTION: 'Không mở được kênh chat trực tuyến website',
       WEB_CHAT_WIDGET_NOT_FOUND: 'Chưa khởi tạo khung chat trực tuyến cho tổ chức này',
       WEB_CHAT_DISABLED: 'Khung chat trực tuyến website đang tắt',
