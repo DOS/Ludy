@@ -1456,7 +1456,7 @@ describe('pilot-check MISA (#3854)', () => {
 });
 
 describe('Meta Ads OAuth callback audit in pilot-check (#13206)', () => {
-  const metaItems = (env: Env) => checkIntegrations(env).filter((r) => r.item.startsWith('Meta Ads OAuth ('));
+  const metaItems = (env: Env) => checkEnv(env).filter((r) => r.item.startsWith('Meta Ads OAuth ('));
 
   it('emits nothing when neither meta_ads nor metawrite_ads is configured', () => {
     expect(metaItems(READY)).toEqual([]);

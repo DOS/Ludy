@@ -309,7 +309,7 @@ export const adsLaunchBegin = defineCommand({
             ? 'link_url_invalid'
             : !writer.objectives.includes(plan.objective)
               ? 'objective_unsupported'
-              : connection.provider === 'metawrite_ads' &&
+              : (connection.provider === 'metawrite_ads' || connection.provider === 'meta_ads') &&
                   plan.objective === 'messenger' &&
                   plan.variants.some((v) => v.callToAction !== 'send_message')
                 ? 'call_to_action_unsupported'
