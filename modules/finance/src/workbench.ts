@@ -36,25 +36,7 @@ export const financeWorkbenchSummaryQuery = defineQuery({
         AND i.status IN ('pending', 'classified')
         AND (
           f.source = ANY(${[...INTAKE_ALLOWED_FILE_SOURCES]}::text[])
-          OR (
-            f.source = 'expense_receipt'
-            AND (
-              EXISTS (
-                SELECT 1
-                FROM ludy_kernel.extraction x
-                WHERE x.org_id = f.org_id
-                  AND x.file_id = f.id
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM ludy_kernel.activity a
-                WHERE a.org_id = f.org_id
-                  AND a.record_type = 'kernel.file'
-                  AND a.record_id = f.id
-                  AND a.kind = 'file.received'
-              )
-            )
-          )
+          OR (f.source = 'expense_receipt' AND f.promoted_at IS NOT NULL)
         )
         AND f.created_by IS NOT NULL
         AND f.created_by = i.created_by

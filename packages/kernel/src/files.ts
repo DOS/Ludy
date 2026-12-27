@@ -117,7 +117,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'original_deleted_at', 'upload_entity_id'])
+      .select(['id', 'source', 'original_deleted_at', 'upload_entity_id', 'promoted_at'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
@@ -156,34 +156,40 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
     }
     // A document whose bytes were first uploaded as a post image or standalone expense receipt is still read as a document, once.
-    if (isDocumentSource(input.source) && (existing.source === 'social' || existing.source === 'expense_receipt')) {
-      const read = await ctx.trx.selectFrom('ludy_kernel.extraction').select('id').where('org_id', '=', ctx.orgId).where('file_id', '=', existing.id).limit(1).executeTakeFirst();
-      const received = read
-        ? read
-        : await ctx.trx
-            .selectFrom('ludy_kernel.activity')
+    // Gated atomically by the org-wide monotonic promoted_at column (never le_scope-filtered extraction/activity) so an
+    // entity-scoped member cannot double-emit or hijack upload_entity_id after another entity promoted the file (#13193).
+    if (isDocumentSource(input.source) && (existing.source === 'social' || existing.source === 'expense_receipt') && existing.promoted_at === null) {
+      let canPromote = true;
+      if (existing.upload_entity_id !== null) {
+        if (input.legalEntityId !== undefined && existing.upload_entity_id !== input.legalEntityId) {
+          canPromote = false;
+        } else {
+          const visibleExistingEntity = await ctx.trx
+            .selectFrom('ludy_kernel.legal_entity')
             .select('id')
             .where('org_id', '=', ctx.orgId)
-            .where('record_type', '=', 'kernel.file')
-            .where('record_id', '=', existing.id)
-            .where('kind', '=', 'file.received')
-            .limit(1)
+            .where('id', '=', existing.upload_entity_id)
             .executeTakeFirst();
-      if (!received) {
-        if (input.legalEntityId !== undefined && existing.upload_entity_id === null) {
-          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`.execute(ctx.trx);
-          await sql`
-            UPDATE ludy_kernel.file
-               SET upload_entity_id = ${input.legalEntityId}::uuid
-             WHERE org_id = ${ctx.orgId}::uuid
-               AND id = ${existing.id}::uuid
-               AND upload_entity_id IS NULL
-          `.execute(ctx.trx);
-          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '', true)`.execute(ctx.trx);
+          if (!visibleExistingEntity) canPromote = false;
         }
-        await ctx.activity('kernel.file', existing.id, 'file.received', 'Nhận chứng từ');
-        await ctx.emit('kernel.file.ingested', { fileId: existing.id });
-        return { fileId: existing.id, duplicate: false };
+      }
+      if (canPromote) {
+        await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`.execute(ctx.trx);
+        const promoted = await sql<{ id: string }>`
+          UPDATE ludy_kernel.file
+             SET promoted_at = pg_catalog.now(),
+                 upload_entity_id = COALESCE(upload_entity_id, ${input.legalEntityId ?? null}::uuid)
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND id = ${existing.id}::uuid
+             AND promoted_at IS NULL
+          RETURNING id
+        `.execute(ctx.trx);
+        await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '', true)`.execute(ctx.trx);
+        if (promoted.rows.length > 0) {
+          await ctx.activity('kernel.file', existing.id, 'file.received', 'Nhận chứng từ');
+          await ctx.emit('kernel.file.ingested', { fileId: existing.id });
+          return { fileId: existing.id, duplicate: false };
+        }
       }
     }
     return { fileId: existing.id, duplicate: true };

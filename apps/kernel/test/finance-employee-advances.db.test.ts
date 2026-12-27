@@ -20,6 +20,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -1878,6 +1879,180 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
         )).rows[0]?.legal_entity_id,
       );
       expect(publicExtractionEntity).toBe(branchEntity);
+
+      // 9. Cross-entity le_scope RLS regression guards (#13193):
+      // An Entity-B-scoped member sees 0 extraction/activity rows belonging to Entity A (branchEntity / o.entity).
+      // Monotonic promoted_at on org-wide ludy_kernel.file prevents both cross-entity double-emission and
+      // cross-entity upload_entity_id hijacking past promotion.
+      const entityB = await admin(async (c) =>
+        (await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+           VALUES ($1, 'Chi nhánh Hà Nội', 'branch', $2)
+           RETURNING id`,
+          [o.orgId, o.owner],
+        )).rows[0]!.id,
+      );
+      const memberB = await identity('entity-b-member');
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+          [o.orgId, memberB],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+           VALUES ($1, $2, 'external_accountant', $3, $4)`,
+          [o.orgId, memberB, entityB, o.owner],
+        );
+      });
+
+      const asEntityB = async <T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> => {
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(memberB, o.orgId)]);
+          const res = await fn(c);
+          await c.query('COMMIT');
+          return res;
+        } catch (err) {
+          await c.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          c.release();
+        }
+      };
+
+      const fileReceivedActivityCount = (fileId: string) =>
+        admin(async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n
+                 FROM ludy_kernel.activity
+                 WHERE org_id = $1 AND record_type = 'kernel.file' AND record_id = $2 AND kind = 'file.received'`,
+                [o.orgId, fileId],
+              )
+            ).rows[0]?.n ?? '0',
+          ),
+        );
+
+      // 9a. Entity B sees 0 extraction/activity rows for Entity A's publicReceipt, yet re-uploading the same bytes
+      // as a document returns duplicate=true, emits 0 additional kernel.file.ingested events, and inserts 0 file.received rows.
+      const hiddenVisibilityCheck = await asEntityB(async (c) => {
+        const ext = await c.query<{ n: string }>(
+          'SELECT count(*)::text AS n FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2',
+          [o.orgId, publicReceipt.fileId],
+        );
+        const act = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n
+           FROM ludy_kernel.activity
+           WHERE org_id = $1 AND record_type = 'kernel.file' AND record_id = $2 AND kind = 'file.received'`,
+          [o.orgId, publicReceipt.fileId],
+        );
+        return { ext: Number(ext.rows[0]?.n ?? '0'), act: Number(act.rows[0]?.n ?? '0') };
+      });
+      expect(hiddenVisibilityCheck).toEqual({ ext: 0, act: 0 });
+      expect(await fileReceivedActivityCount(publicReceipt.fileId)).toBe(1);
+
+      const entityBReuploadOmitted = await ingest(o.orgId, memberB, publicBytes, 'upload', 'application/pdf');
+      expect(entityBReuploadOmitted).toEqual({ fileId: publicReceipt.fileId, duplicate: true });
+      const entityBReuploadScoped = await ingest(o.orgId, memberB, publicBytes, 'upload', 'application/pdf', entityB);
+      expect(entityBReuploadScoped).toEqual({ fileId: publicReceipt.fileId, duplicate: true });
+      expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(1);
+      expect(await fileReceivedActivityCount(publicReceipt.fileId)).toBe(1);
+
+      // 9b. Entity B attempting to set upload_entity_id = entityB (with ludy.file_promotion_entity_set = '1') on an
+      // expense_receipt or social file already promoted & extracted in Entity A (with upload_entity_id IS NULL) is
+      // rejected with LEGAL_ENTITY_IMMUTABLE, and clearing promoted_at is rejected with FILE_PROMOTION_IMMUTABLE.
+      for (const [label, source, mime] of [
+        ['expense_receipt', 'expense_receipt', 'application/pdf'],
+        ['social', 'social', 'image/png'],
+      ] as const) {
+        const rawBytes = new TextEncoder().encode(`%PDF-1.4 null-entity-promoted-${label}-${randomUUID()}`);
+        const initial = await ingest(o.orgId, o.member, rawBytes, source, mime);
+        const firstPromo = await ingest(o.orgId, o.member, rawBytes, 'upload', mime);
+        expect(firstPromo).toEqual({ fileId: initial.fileId, duplicate: false });
+
+        await workerRt.execute<{ extractionId: string }>(
+          'kernel.extraction.record',
+          {
+            fileId: initial.fileId,
+            method: 'pdf_text_ai',
+            status: 'done',
+            result: { kind: 'invoice' },
+            checks: [],
+            error: null,
+            proposal: null,
+          },
+          { actor: WORKER, orgId: o.orgId, idempotencyKey: randomUUID() },
+        );
+
+        // Confirm Entity B cannot see the extraction under le_scope, and upload_entity_id is NULL while promoted_at is set.
+        const extSeenByB = await asEntityB(async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                'SELECT count(*)::text AS n FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2',
+                [o.orgId, initial.fileId],
+              )
+            ).rows[0]?.n ?? '0',
+          ),
+        );
+        expect(extSeenByB).toBe(0);
+
+        await expect(
+          asEntityB(async (c) => {
+            await c.query(`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`);
+            await c.query('UPDATE ludy_kernel.file SET upload_entity_id = $2 WHERE org_id = $1 AND id = $3', [
+              o.orgId,
+              entityB,
+              initial.fileId,
+            ]);
+          }),
+        ).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+
+        await expect(
+          asEntityB(async (c) => {
+            await c.query(`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`);
+            await c.query(
+              'UPDATE ludy_kernel.file SET upload_entity_id = $2, promoted_at = pg_catalog.now() WHERE org_id = $1 AND id = $3',
+              [o.orgId, entityB, initial.fileId],
+            );
+          }),
+        ).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+
+        await expect(
+          asEntityB(async (c) => {
+            await c.query(`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`);
+            await c.query('UPDATE ludy_kernel.file SET promoted_at = NULL WHERE org_id = $1 AND id = $2', [
+              o.orgId,
+              initial.fileId,
+            ]);
+          }),
+        ).rejects.toThrow(/FILE_PROMOTION_IMMUTABLE/);
+
+        const rowAfter = await admin(async (c) =>
+          (
+            await c.query<{ upload_entity_id: string | null; promoted_at: Date | null }>(
+              'SELECT upload_entity_id, promoted_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2',
+              [o.orgId, initial.fileId],
+            )
+          ).rows[0],
+        );
+        expect(rowAfter?.upload_entity_id).toBeNull();
+        expect(rowAfter?.promoted_at).toBeInstanceOf(Date);
+      }
+
+      // Direct INSERT with a pre-set promoted_at is also refused by the trigger.
+      const prePromotedSha = sha256Hex(new TextEncoder().encode(`pre-promoted-${randomUUID()}`));
+      await expect(
+        admin((c) =>
+          c.query(
+            `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, promoted_at)
+             VALUES ($1, $2, $3, $4, 'fake.pdf', 'application/pdf', 100, 'expense_receipt', pg_catalog.now())`,
+            [o.orgId, prePromotedSha, `org/${o.orgId}/${prePromotedSha}`, `content:${prePromotedSha}`],
+          ),
+        ),
+      ).rejects.toThrow(/FILE_PROMOTION_IMMUTABLE/);
     } finally {
       await workerPool.end();
     }

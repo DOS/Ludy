@@ -425,7 +425,7 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
 
     const file = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'upload_entity_id', 'original_deleted_at'])
+      .select(['id', 'source', 'upload_entity_id', 'original_deleted_at', 'promoted_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .executeTakeFirst();
@@ -434,33 +434,10 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
       !file ||
       file.original_deleted_at !== null ||
       !['upload', 'email', 'social', 'expense_receipt'].includes(file.source) ||
+      (file.source === 'expense_receipt' && file.promoted_at === null) ||
       (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId)
     ) {
       throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp chứng từ hợp lệ trong pháp nhân đang chọn');
-    }
-
-    if (file.source === 'expense_receipt') {
-      const promotedExtraction = await ctx.trx
-        .selectFrom('ludy_kernel.extraction')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('file_id', '=', file.id)
-        .limit(1)
-        .executeTakeFirst();
-      const promotedActivity = promotedExtraction
-        ? promotedExtraction
-        : await ctx.trx
-            .selectFrom('ludy_kernel.activity')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('record_type', '=', 'kernel.file')
-            .where('record_id', '=', file.id)
-            .where('kind', '=', 'file.received')
-            .limit(1)
-            .executeTakeFirst();
-      if (!promotedActivity) {
-        throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp chứng từ hợp lệ trong pháp nhân đang chọn');
-      }
     }
 
     const now = ctx.now;

@@ -2,11 +2,11 @@
 -- Dedicated file source and staged upload purpose 'expense_receipt' for standalone TK 141 expense-claim receipts (#13193; Refs #13186).
 -- Stored on ludy_kernel.file without Finance extraction (never emits kernel.file.ingested, never appears in the Inbox)
 -- while allowing reuse of existing upload/email invoice files and preserving agreement/eSign isolation.
--- Also updates ludy_kernel.file_upload_entity() so a one-time promotion of a social or expense_receipt file into a
--- Finance document may backfill upload_entity_id from NULL to a visible legal entity, and updates
--- ludy_finance.document_request_public_record_upload from 20270601200000_ludy_finance_audit_r7_hardening.sql
--- so a partner uploading the same bytes via a public document-request link promotes an existing expense_receipt once
--- and persists the request's legal_entity_id on upload_entity_id.
+-- Also adds a monotonic promoted_at column on ludy_kernel.file (backfilled for already-promoted social/expense_receipt
+-- rows) and updates ludy_kernel.file_upload_entity() so a one-time atomic promotion of a social or expense_receipt file
+-- into a Finance document sets promoted_at and may backfill upload_entity_id from NULL to a visible legal entity without
+-- le_scope RLS blind spots or concurrent double-promotion races. Updates ludy_finance.document_request_public_record_upload
+-- from 20270601200000_ludy_finance_audit_r7_hardening.sql to promote atomically via promoted_at and persist legal_entity_id.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -48,8 +48,12 @@ ALTER TABLE ludy_kernel.file_upload
   ) NOT VALID;
 ALTER TABLE ludy_kernel.file_upload VALIDATE CONSTRAINT file_upload_purpose_check;
 
--- Allow one-time NULL -> visible legal_entity backfill of upload_entity_id when promoting a social or expense_receipt
--- file into a Finance document before its first extraction (#13193). Every other change remains immutable.
+ALTER TABLE ludy_kernel.file ADD COLUMN IF NOT EXISTS promoted_at timestamptz;
+
+-- Enforce monotonic promoted_at and allow one-time NULL -> visible legal_entity backfill of upload_entity_id
+-- ONLY during the atomic one-shot promotion of a social or expense_receipt file into a Finance document (#13193).
+-- Using an org-wide monotonic promoted_at column avoids le_scope RLS blind spots on extraction/activity
+-- and closes concurrent double-promotion races without introducing a SECURITY DEFINER helper.
 CREATE OR REPLACE FUNCTION ludy_kernel.file_upload_entity() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -58,13 +62,9 @@ BEGIN
       IF OLD.upload_entity_id IS NULL
          AND NEW.upload_entity_id IS NOT NULL
          AND OLD.source IN ('social', 'expense_receipt')
-         AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1'
-         AND NOT EXISTS (
-           SELECT 1
-           FROM ludy_kernel.extraction x
-           WHERE x.org_id = NEW.org_id
-             AND x.file_id = NEW.id
-         ) THEN
+         AND OLD.promoted_at IS NULL
+         AND NEW.promoted_at IS NOT NULL
+         AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1' THEN
         IF NOT EXISTS (
           SELECT 1
           FROM ludy_kernel.legal_entity e
@@ -73,12 +73,27 @@ BEGIN
         ) THEN
           RAISE EXCEPTION 'LEGAL_ENTITY_NOT_ALLOWED' USING ERRCODE = '42501';
         END IF;
-        RETURN NEW;
+      ELSE
+        RAISE EXCEPTION 'LEGAL_ENTITY_IMMUTABLE' USING ERRCODE = '23514',
+          DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
       END IF;
-      RAISE EXCEPTION 'LEGAL_ENTITY_IMMUTABLE' USING ERRCODE = '23514',
-        DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
+    END IF;
+    IF NEW.promoted_at IS DISTINCT FROM OLD.promoted_at THEN
+      IF NOT (
+        OLD.promoted_at IS NULL
+        AND NEW.promoted_at IS NOT NULL
+        AND OLD.source IN ('social', 'expense_receipt')
+        AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1'
+      ) THEN
+        RAISE EXCEPTION 'FILE_PROMOTION_IMMUTABLE' USING ERRCODE = '42501',
+          DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
+      END IF;
     END IF;
     RETURN NEW;
+  END IF;
+  IF NEW.promoted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'FILE_PROMOTION_IMMUTABLE' USING ERRCODE = '42501',
+      DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
   END IF;
   IF NEW.upload_entity_id IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM ludy_kernel.legal_entity e WHERE e.org_id = NEW.org_id AND e.id = NEW.upload_entity_id) THEN
@@ -87,6 +102,55 @@ BEGIN
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.file_upload_entity() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS file_upload_entity ON ludy_kernel.file;
+CREATE TRIGGER file_upload_entity BEFORE INSERT OR UPDATE OF upload_entity_id, promoted_at ON ludy_kernel.file
+  FOR EACH ROW EXECUTE FUNCTION ludy_kernel.file_upload_entity();
+ALTER TABLE ludy_kernel.file ENABLE ALWAYS TRIGGER file_upload_entity;
+
+-- Backfill promoted_at for any pre-existing social or expense_receipt file that was already promoted
+-- (has an extraction row or a file.received activity row). Idempotent on re-run.
+DO $$
+BEGIN
+  PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true);
+  UPDATE ludy_kernel.file f
+  SET promoted_at = COALESCE(
+    (
+      SELECT pg_catalog.min(x.created_at)
+      FROM ludy_kernel.extraction x
+      WHERE x.org_id = f.org_id
+        AND x.file_id = f.id
+    ),
+    (
+      SELECT pg_catalog.min(a.created_at)
+      FROM ludy_kernel.activity a
+      WHERE a.org_id = f.org_id
+        AND a.record_type = 'kernel.file'
+        AND a.record_id = f.id
+        AND a.kind = 'file.received'
+    ),
+    f.created_at
+  )
+  WHERE f.source IN ('social', 'expense_receipt')
+    AND f.promoted_at IS NULL
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.extraction x
+        WHERE x.org_id = f.org_id
+          AND x.file_id = f.id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_kernel.activity a
+        WHERE a.org_id = f.org_id
+          AND a.record_type = 'kernel.file'
+          AND a.record_id = f.id
+          AND a.kind = 'file.received'
+      )
+    );
+  PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '', true);
+END $$;
 
 -- migration-lint: cross-module update ludy_finance.document_request_public_record_upload to allow promoting an existing expense_receipt file on public document-request upload (#13193).
 CREATE OR REPLACE FUNCTION ludy_finance.document_request_public_record_upload(
@@ -111,6 +175,7 @@ DECLARE
   v_clean_filename text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_filename, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 255);
   v_expected_key text;
   v_file_id uuid;
+  v_promoted_id uuid;
   v_existing_file record;
   v_duplicate boolean := false;
   v_already_attached boolean := false;
@@ -250,7 +315,7 @@ BEGIN
   IF v_file_id IS NOT NULL THEN
     v_emit_ingested := true;
   ELSE
-    SELECT f.id, f.source, f.upload_entity_id, f.original_deleted_at
+    SELECT f.id, f.source, f.upload_entity_id, f.original_deleted_at, f.promoted_at
     INTO v_existing_file
     FROM ludy_kernel.file f
     WHERE f.org_id = v_req.org_id
@@ -285,27 +350,21 @@ BEGIN
       END IF;
 
       IF v_existing_file.source IN ('social', 'expense_receipt')
-         AND NOT EXISTS (
-           SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = v_req.org_id AND x.file_id = v_file_id
-         )
-         AND NOT EXISTS (
-           SELECT 1
-           FROM ludy_kernel.activity a
-           WHERE a.org_id = v_req.org_id
-             AND a.record_type = 'kernel.file'
-             AND a.record_id = v_file_id
-             AND a.kind = 'file.received'
-         ) THEN
-        IF v_existing_file.upload_entity_id IS NULL AND v_req.legal_entity_id IS NOT NULL THEN
-          PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true);
-          UPDATE ludy_kernel.file
-          SET upload_entity_id = v_req.legal_entity_id
-          WHERE org_id = v_req.org_id
-            AND id = v_file_id
-            AND upload_entity_id IS NULL;
-          PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '', true);
+         AND v_existing_file.promoted_at IS NULL THEN
+        PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true);
+        UPDATE ludy_kernel.file
+        SET promoted_at = v_now,
+            upload_entity_id = COALESCE(upload_entity_id, v_req.legal_entity_id)
+        WHERE org_id = v_req.org_id
+          AND id = v_file_id
+          AND promoted_at IS NULL
+        RETURNING id INTO v_promoted_id;
+        PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '', true);
+        IF v_promoted_id IS NOT NULL THEN
+          v_emit_ingested := true;
+        ELSE
+          v_duplicate := true;
         END IF;
-        v_emit_ingested := true;
       ELSE
         v_duplicate := true;
       END IF;
