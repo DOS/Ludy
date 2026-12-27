@@ -467,9 +467,15 @@ async function readAgendaAndInboundTodos(
     if (todoInboundOn) {
       const todoFrom = new Date(at.getTime() - TODO_INBOUND_BACK_MS);
       const todoTo = new Date(at.getTime() + TODO_INBOUND_AHEAD_MS);
+      // Events are sorted ascending by startTime: if truncation happened past todoTo (e.g. at +30d in the 52-day
+      // agenda read), the [-1d, +7d] to-do window was still read completely so deletion inference remains intact.
+      const lastStartMs =
+        answer.events.length > 0 ? Date.parse(answer.events[answer.events.length - 1]!.startsAt) : Number.NaN;
+      const todoWindowTruncated =
+        answer.truncated === true && (!Number.isFinite(lastStartMs) || lastStartMs < todoTo.getTime());
       try {
         await withConnectionLock(deps, job.connectionId, () =>
-          reconcileInboundTodoEvents(deps, job, state.provider, todoFrom, todoTo, answer.events, answer.truncated === true, outboundWriteBackOk, options),
+          reconcileInboundTodoEvents(deps, job, state.provider, todoFrom, todoTo, answer.events, todoWindowTruncated, outboundWriteBackOk, options),
         );
       } catch (error: unknown) {
         console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} inbound todo sync failed: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);

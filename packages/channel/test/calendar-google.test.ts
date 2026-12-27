@@ -395,8 +395,9 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     const fields = q?.get('fields') ?? '';
     for (const forbidden of ['displayName', 'description', 'attachments', 'location', 'organizer', 'creator', 'htmlLink']) expect(fields, forbidden).not.toContain(forbidden);
     expect(fields).toBe(
-      'nextPageToken,items(id,status,summary,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attendees(email,self,responseStatus,optional,resource))',
+      'nextPageToken,timeZone,items(id,status,eventType,summary,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attendees(email,self,responseStatus,optional,resource))',
     );
+    expect(q?.getAll('eventTypes')).toEqual(['default', 'focusTime', 'outOfOffice', 'fromGmail']);
   });
 
   it('keeps a timed event, extracts case-folded non-self attendee emails, counts invitees, and keeps Meet, Zoom or Teams address only', async () => {
@@ -440,6 +441,9 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     expect(agendaEventOf({ ...timed('f'), start: { dateTime: 'not a time' } })).toBeNull();
     expect(agendaEventOf({ ...timed('g'), end: { dateTime: '2026-12-31T10:00:00+07:00' } })).toBeNull();
     expect(agendaEventOf(timed('h', { summary: 'x'.repeat(500) }))?.title).toHaveLength(200);
+    expect(agendaEventOf(timed('wl', { eventType: 'workingLocation', start: { date: '2026-11-14' }, end: { date: '2026-11-15' } }))).toBeNull();
+    expect(agendaEventOf(timed('bd', { eventType: 'birthday', start: { date: '2026-11-14' }, end: { date: '2026-11-15' } }))).toBeNull();
+    expect(agendaEventOf({ id: 'ad-tz', status: 'confirmed', summary: 'Offsite', start: { date: '2026-11-14' }, end: { date: '2026-11-15' } }, 'Asia/Ho_Chi_Minh')?.timeZone).toBe('Asia/Ho_Chi_Minh');
     expect(agendaEventOf(timed('i', { summary: undefined }))?.title).toBe('');
   });
 

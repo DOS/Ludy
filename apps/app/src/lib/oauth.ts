@@ -10,7 +10,11 @@ const PREFIX = 'ludy.oauth.';
 const LEGACY_PREFIX = 'crove.oauth.';
 const MAX_AGE_MS = 15 * 60 * 1000;
 
-export type OAuthAttemptOrigin = 'facebook_page';
+export type OAuthAttemptOrigin = 'facebook_page' | 'unified_calendar';
+
+function isValidOAuthOrigin(value: unknown): value is OAuthAttemptOrigin {
+  return value === 'facebook_page' || value === 'unified_calendar';
+}
 
 export interface OAuthAttemptDetails {
   slug: string;
@@ -38,7 +42,7 @@ export function rememberOAuthAttempt(state: string, slug: string, options?: { or
     const pending: Pending = {
       slug,
       at: Date.now(),
-      ...(options?.origin === 'facebook_page' ? { origin: options.origin } : {}),
+      ...(isValidOAuthOrigin(options?.origin) ? { origin: options.origin } : {}),
     };
     writeMigratedItem(sessionStorage, PREFIX + state, LEGACY_PREFIX + state, JSON.stringify(pending));
   } catch {
@@ -80,7 +84,7 @@ export function takeOAuthAttemptDetails(state: string): OAuthAttemptDetails | nu
     ) {
       return null;
     }
-    const origin = pending.origin === 'facebook_page' ? pending.origin : undefined;
+    const origin = isValidOAuthOrigin(pending.origin) ? pending.origin : undefined;
     return origin ? { slug: pending.slug, origin } : { slug: pending.slug };
   } catch {
     return null;

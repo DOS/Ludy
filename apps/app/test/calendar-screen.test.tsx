@@ -401,4 +401,47 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     const fullText = container.textContent ?? '';
     expect(fullText).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
   });
+
+  it('preserves writeBack capability when reconnecting an expired Google Calendar connection', async () => {
+    state.connections = [
+      {
+        id: '00000000-0000-4000-8000-0000000000c9',
+        provider: 'google',
+        displayName: 'lan@gmail.test',
+        status: 'expired',
+        statusReason: 'invalid_grant',
+        lastSyncedAt: '2026-06-09T01:00:00.000Z',
+        writeBack: true,
+        canWriteBack: true,
+        writeBackTodos: true,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-05-01T00:00:00.000Z',
+      },
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const reconnectBtn = container.querySelector('[data-testid="calendar-connect-google-cta"]');
+    expect(reconnectBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(reconnectBtn!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.connectStartCalls).toEqual([
+      { provider: 'google_calendar', writeBack: true, readEvents: true },
+    ]);
+  });
 });

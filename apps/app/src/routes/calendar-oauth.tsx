@@ -10,26 +10,31 @@ import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
 import { needsAdminConsent, takeAdminLink } from '../lib/calendar-oauth.ts';
-import { takeOAuthAttempt } from '../lib/oauth.ts';
+import { takeOAuthAttemptDetails, type OAuthAttemptOrigin } from '../lib/oauth.ts';
 
-type Callback = { kind: 'finish'; slug: string; state: string; code: string; adminLink: string | null } | { kind: 'cancelled'; slug: string | null; adminConsent: boolean; adminLink: string | null } | { kind: 'lost' };
+type Callback =
+  | { kind: 'finish'; slug: string; state: string; code: string; adminLink: string | null; origin?: OAuthAttemptOrigin }
+  | { kind: 'cancelled'; slug: string | null; adminConsent: boolean; adminLink: string | null; origin?: OAuthAttemptOrigin }
+  | { kind: 'lost' };
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
 function readCallback(provider: string): Callback {
   const params = new URLSearchParams(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
   const state = params.get('state') ?? '';
-  const slug = state ? takeOAuthAttempt(state) : null;
+  const attempt = state ? takeOAuthAttemptDetails(state) : null;
+  const slug = attempt?.slug ?? null;
+  const origin = attempt?.origin;
   // Kept for either way an administrator's consent can turn up: Microsoft's redirect with an error, or its refusal of the code a moment later.
   const adminLink = state ? takeAdminLink(state) : null;
   // A refusal that a Microsoft tenant's administrator has to lift is told apart from the member's own "no".
   if (params.get('error')) {
     const adminConsent = needsAdminConsent(provider, params);
-    return { kind: 'cancelled', slug, adminConsent, adminLink: adminConsent ? adminLink : null };
+    return { kind: 'cancelled', slug, adminConsent, adminLink: adminConsent ? adminLink : null, ...(origin ? { origin } : {}) };
   }
   const code = params.get('code');
   if (!slug || !code) return { kind: 'lost' };
-  return { kind: 'finish', slug, state, code, adminLink };
+  return { kind: 'finish', slug, state, code, adminLink, ...(origin ? { origin } : {}) };
 }
 
 export function CalendarOAuthCallbackPage() {
@@ -45,10 +50,20 @@ export function CalendarOAuthCallbackPage() {
   }, [provider]);
   const started = useRef(false);
   const finish = useMutation({
-    mutationFn: (c: Extract<Callback, { kind: 'finish' }>) => {
+    mutationFn: async (c: Extract<Callback, { kind: 'finish' }>) => {
       setCurrentOrg(c.slug);
       // The OAuth providers are a fixed list in the contract; the server refuses any other.
-      return client.calendar.connectFinish({ provider: provider as CalendarOAuthProvider, state: c.state, code: c.code });
+      const done = await client.calendar.connectFinish({ provider: provider as CalendarOAuthProvider, state: c.state, code: c.code });
+      // When initiated from the 1-click Unified Calendar CTA (#13243), enable event-title reading right away if the
+      // granted scope allows it and Meetings is enabled; ignore benign errors (scope declined or Meetings off).
+      if (c.origin === 'unified_calendar') {
+        try {
+          await client.meetings.agenda.setReadEvents({ connectionId: done.connectionId, enabled: true });
+        } catch {
+          // Connection itself succeeded; member can still toggle event reading in settings.
+        }
+      }
+      return done;
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -59,12 +74,19 @@ export function CalendarOAuthCallbackPage() {
   }, [callback, finish]);
 
   const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
+  const fromUnifiedCalendar = callback && callback.kind !== 'lost' && callback.origin === 'unified_calendar';
   // Waiting for the first read or for the server.
   const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const back = slug ? (
-    <Link to="/$slug/settings/sales" params={{ slug }} hash="booking-settings" className="text-sm font-medium text-primary hover:underline">
-      {t('oauthBack')}
-    </Link>
+    fromUnifiedCalendar ? (
+      <Link to="/$slug/calendar" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
+        {t('oauthBack')}
+      </Link>
+    ) : (
+      <Link to="/$slug/settings/sales" params={{ slug }} hash="booking-settings" className="text-sm font-medium text-primary hover:underline">
+        {t('oauthBack')}
+      </Link>
+    )
   ) : (
     <Link to="/" className="text-sm font-medium text-primary hover:underline">
       {t('oauthBack')}

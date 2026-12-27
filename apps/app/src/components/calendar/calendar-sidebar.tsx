@@ -34,6 +34,7 @@ export interface CalendarSidebarProps {
   readonly layerMeta: Readonly<Partial<Record<CalendarLayerId, CalendarLayerMeta>>>;
   readonly providers: readonly CalendarOAuthProvider[];
   readonly connections: readonly CalendarConnectionView[];
+  readonly connectionsReady: boolean;
   readonly connectingGoogle: boolean;
   readonly canConnectCalendar: boolean;
   readonly onSelectDate: (ymd: string) => void;
@@ -52,6 +53,7 @@ export function CalendarSidebar({
   layerMeta,
   providers,
   connections,
+  connectionsReady,
   connectingGoogle,
   canConnectCalendar,
   onSelectDate,
@@ -257,7 +259,7 @@ export function CalendarSidebar({
                 variant="outline"
                 size="sm"
                 className="w-full max-md:min-h-11"
-                disabled={connectingGoogle}
+                disabled={connectingGoogle || !connectionsReady}
                 onClick={onConnectGoogle}
                 data-testid="calendar-connect-google-cta"
               >
@@ -272,7 +274,7 @@ export function CalendarSidebar({
             variant="outline"
             size="sm"
             className="w-full justify-start max-md:min-h-11"
-            disabled={connectingGoogle}
+            disabled={connectingGoogle || !connectionsReady}
             onClick={onConnectGoogle}
             data-testid="calendar-connect-google-cta"
           >

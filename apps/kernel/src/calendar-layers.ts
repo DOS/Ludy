@@ -809,11 +809,12 @@ export async function readUnifiedCalendarRange(
         break;
       }
       const bounds = localAllDayBounds(base.timeZone, entry.startOn, addDaysYmd(entry.endOn, 1));
+      const kindLabel = entry.source === 'trip' ? 'Công tác' : 'Nghỉ phép';
       leaveItems.push({
         id: `lv:${entry.id}`,
         layer: 'hr_events',
         source: 'hr_leave',
-        title: trimTitle(`${entry.employeeName} (Nghỉ phép)`, 'Nghỉ phép'),
+        title: trimTitle(`${entry.employeeName} (${kindLabel})`, kindLabel),
         startsAt: bounds.startsAt,
         endsAt: bounds.endsAt,
         allDay: true,

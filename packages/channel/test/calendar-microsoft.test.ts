@@ -382,12 +382,18 @@ describe('MicrosoftCalendarAdapter, events', () => {
     expect(agendaEventOfGraph(graphEvent({ start: { dateTime: '2026-11-14T09:00:00+07:00' }, end: { dateTime: '2026-11-14T10:00:00+07:00' } }))?.startsAt).toBe('2026-11-14T02:00:00.000Z');
   });
 
-  it('follows Graph\'s own next link for a second page and stops at two pages and at 300 events, and never follows another host', async () => {
+  it('follows Graph\'s own next link up to three pages and stops at 500 events, and never follows another host', async () => {
     const many = (n: number, from: number) => Array.from({ length: n }, (_, i) => graphEvent({ id: `e${from + i}` }));
     const next = 'https://graph.microsoft.com/v1.0/me/calendarView?%24skiptoken=abc';
-    const { calls, fetchImpl } = microsoft({ [VIEW]: [{ body: { value: many(250, 0), '@odata.nextLink': next } }, { body: { value: many(250, 250), '@odata.nextLink': next } }, { body: { value: [] } }] });
+    const { calls, fetchImpl } = microsoft({
+      [VIEW]: [
+        { body: { value: many(250, 0), '@odata.nextLink': next } },
+        { body: { value: many(250, 250), '@odata.nextLink': next } },
+        { body: { value: many(50, 500), '@odata.nextLink': next } },
+      ],
+    });
     const answer = await new MicrosoftCalendarAdapter(APP, fetchImpl).events(SECRET, new Date(), new Date());
-    expect('events' in answer && answer.events).toHaveLength(300);
+    expect('events' in answer && answer.events).toHaveLength(500);
     expect(calls).toHaveLength(2);
     const evil = microsoft({ [VIEW]: [{ body: { value: many(2, 0), '@odata.nextLink': 'https://evil.example/steal?x=1' } }] });
     const kept = await new MicrosoftCalendarAdapter(APP, evil.fetchImpl).events(SECRET, new Date(), new Date());

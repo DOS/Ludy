@@ -41,6 +41,7 @@ import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 import { toast } from '../lib/toast.ts';
+import { keepOf } from './calendar-connections.tsx';
 
 const CALENDAR_NAV_PATH = '/$slug/calendar' as const;
 
@@ -153,10 +154,14 @@ export function CalendarPage() {
   });
 
   const connectGoogleMutation = useMutation({
-    mutationFn: () => client.calendar.connectStart({ provider: 'google_calendar', readEvents: true }),
+    mutationFn: () => {
+      // Preserve existing Google capabilities (e.g. writeBack) when reconnecting an expired connection, while always requesting readEvents.
+      const keep = keepOf(connectionsQuery.data ?? [], 'google');
+      return client.calendar.connectStart({ provider: 'google_calendar', ...keep, readEvents: true });
+    },
     onSuccess: (attempt) => {
       const currentSlug = getCurrentOrg() ?? slug;
-      if (currentSlug) rememberOAuthAttempt(attempt.state, currentSlug);
+      if (currentSlug) rememberOAuthAttempt(attempt.state, currentSlug, { origin: 'unified_calendar' });
       window.location.assign(attempt.authorizeUrl);
     },
     onError: (err) => {
@@ -224,6 +229,7 @@ export function CalendarPage() {
       layerMeta={layerMeta}
       providers={providersQuery.data ?? []}
       connections={connectionsQuery.data ?? []}
+      connectionsReady={connectionsQuery.isSuccess}
       connectingGoogle={connectGoogleMutation.isPending}
       canConnectCalendar={canConnectCalendar}
       onSelectDate={(ymd) => {

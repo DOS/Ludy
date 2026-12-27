@@ -196,7 +196,7 @@ function ConnectionRow({
 }
 
 // Connecting again grants exactly what is asked, so the plain button asks for the capabilities the member's Google connection already has (it must not drop write-back or the read of meetings).
-function keepOf(rows: readonly CalendarConnectionView[], provider: 'google' | 'microsoft'): { writeBack?: boolean; readEvents?: boolean } {
+export function keepOf(rows: readonly CalendarConnectionView[], provider: 'google' | 'microsoft'): { writeBack?: boolean; readEvents?: boolean } {
   const own = rows.find((c) => c.provider === provider);
   return { ...(own?.canWriteBack ? { writeBack: true } : {}), ...(own?.canReadEvents ? { readEvents: true } : {}) };
 }
