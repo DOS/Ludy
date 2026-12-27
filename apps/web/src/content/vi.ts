@@ -115,7 +115,7 @@ export const vi = {
       approvedTitle: 'Đã ghi vào sổ cái',
       approvedMeta: 'Chị Lan duyệt 2FA lúc 16:05 · TK 152, 1331 / 331',
       paletteLabel: 'Bảng lệnh nhanh',
-      paletteHint: 'Gõ nhanh để duyệt, mở sổ hoặc xuất Excel',
+      paletteHint: 'Chọn nhanh để xem hóa đơn, đổi tài khoản hoặc duyệt 2FA',
       paletteClose: 'Đóng bảng lệnh',
       paletteCommands: [
         { id: 'receive' as const, label: 'Xem hóa đơn mới nhận #00001284', shortcut: '1' },

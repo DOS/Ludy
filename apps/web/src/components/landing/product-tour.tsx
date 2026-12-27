@@ -205,6 +205,7 @@ export function ProductTour({
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.repeat) return;
     if (key === '1') {
       event.preventDefault();
       dispatch({ type: 'select', step: 'receive' }, 'tab');
@@ -555,10 +556,12 @@ export function ProductTour({
                   ) : (
                     <div className="mt-3">
                       <p className="text-xs text-muted">{p.otpLabel}</p>
-                      <div className="mt-2 flex flex-wrap gap-1.5" aria-label={flow.approve.code}>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <span className="sr-only">{flow.approve.code}</span>
                         {otpDigits.map((digit, idx) => (
                           <span
                             key={`${digit}-${idx}`}
+                            aria-hidden="true"
                             className="num inline-flex size-9 items-center justify-center rounded-md border border-line-strong/60 bg-surface font-mono text-sm font-semibold text-fg"
                           >
                             {digit}

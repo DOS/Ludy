@@ -115,7 +115,7 @@ export const en: Dictionary = {
       approvedTitle: 'Posted to general ledger',
       approvedMeta: 'Lan approved with 2FA at 16:05 · Dr 152, 1331 / Cr 331',
       paletteLabel: 'Quick command bar',
-      paletteHint: 'Jump to approve, switch accounts, or export ledgers',
+      paletteHint: 'Jump to the invoice, switch accounts, or approve with 2FA',
       paletteClose: 'Close command bar',
       paletteCommands: [
         { id: 'receive' as const, label: 'Inspect incoming invoice #00001284', shortcut: '1' },
