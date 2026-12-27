@@ -13,6 +13,7 @@ import {
   ITEMS_PER_MEETING_MAX,
   REDACTION_MARK_BY_KIND,
   chatRecapLines,
+  heldInSentSequence,
   holdsContactDetail,
   raisesRedactionMarks,
   zChatRecapFacts,
@@ -25,6 +26,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockDyBundleMeeting } from './followup-erase.ts';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { dayText, vnDay } from './retention.ts';
 import { ROLES, clockNow, userOf } from './transcript.ts';
 
@@ -105,40 +107,232 @@ export function recapRedacted(texts: readonly string[]): boolean {
   });
 }
 
-/** The decisions and items the recap draws from: at most the cap of each, scrubbed of invisible/BiDi/control chars, and none that carries a contact detail in any of its texts. */
+/** Maximum JSONB decision entries scanned per meeting so pathological arrays stay bounded. */
+export const CHAT_RECAP_DECISIONS_SCAN_MAX = 200;
+const RECAP_EVICTION_ROUNDS_MAX = 6;
+
+/**
+ * The decisions and items the recap draws from: at most the cap of each, scrubbed of invisible/BiDi/control chars,
+ * and none that carries a contact detail alone or across neighbouring decisions, items, or sent fields (#9110).
+ * Neighbour holds are computed over all entries (including item owner/due fields) BEFORE applying the decision/item caps
+ * so a cap never cuts a contact in half, and whole-item evictions re-check newly adjacent survivors in a bounded loop.
+ */
 export function recapSource(
   decisions: readonly string[],
   items: ReadonlyArray<{ id: string; title: string; who: string; when: string }>,
 ): Pick<ChatRecapFacts, 'decisions' | 'items'> {
-  const keptDecisions: string[] = [];
-  for (const raw of decisions) {
-    if (keptDecisions.length >= CHAT_RECAP_DECISIONS_MAX) break;
+  const decisionScanLimit = Math.min(decisions.length, CHAT_RECAP_DECISIONS_SCAN_MAX);
+  const decisionFacts: MinuteFact[] = [];
+  for (let i = 0; i < decisionScanLimit; i += 1) {
+    const raw = decisions[i] as string;
     const cleaned = scrubRecapText(raw);
     const nfkc = nfkcScrubbed(cleaned);
-    if (cleaned === '' || nfkc === '') continue;
-    if (carriesContact(raw, cleaned, nfkc)) continue;
+    decisionFacts.push({
+      raw,
+      shown: cleaned,
+      alsoHeld: cleaned === '' || nfkc === '' || carriesContact(raw, cleaned, nfkc),
+    });
+  }
+  const decisionHeld = minuteFactsHeldBack(decisionFacts);
+  const keptDecisions: string[] = [];
+  for (let i = 0; i < decisionFacts.length && keptDecisions.length < CHAT_RECAP_DECISIONS_MAX; i += 1) {
+    if (decisionHeld[i] === true) continue;
+    const cleaned = decisionFacts[i]?.shown ?? '';
+    if (cleaned === '') continue;
     keptDecisions.push(cleaned);
   }
-  const keptItems: ChatRecapFacts['items'] = [];
+
+  // Judge all fetched items' sent fields (title, who, when) before capping so a contact split across the 60-item boundary
+  // (e.g. item 60's owner + item 61's title) is held back, re-checking newly adjacent survivors whenever a whole item is dropped.
+  type CandidateItem = {
+    id: string;
+    rawTitle: string;
+    rawWho: string;
+    rawWhen: string;
+    title: string;
+    who: string;
+    when: string;
+    titleBad: boolean;
+    whoBad: boolean;
+    whenBad: boolean;
+  };
+  let liveItems: CandidateItem[] = [];
   for (const item of items) {
-    if (keptItems.length >= CHAT_RECAP_ITEMS_MAX) break;
     const title = scrubRecapText(item.title);
     const titleNfkc = nfkcScrubbed(title);
-    if (title === '' || titleNfkc === '') continue;
     const who = scrubRecapText(item.who);
     const whoNfkc = nfkcScrubbed(who);
     const when = scrubRecapText(item.when);
     const whenNfkc = nfkcScrubbed(when);
-    if (
-      carriesContact(item.title, title, titleNfkc) ||
-      carriesContact(item.who, who, whoNfkc) ||
-      carriesContact(item.when, when, whenNfkc)
-    ) {
-      continue;
-    }
-    keptItems.push({ id: item.id, title, who, when });
+    const titleBad = title === '' || titleNfkc === '' || carriesContact(item.title, title, titleNfkc);
+    const whoBad = who !== '' && carriesContact(item.who, who, whoNfkc);
+    const whenBad = when !== '' && carriesContact(item.when, when, whenNfkc);
+    liveItems.push({
+      id: item.id,
+      rawTitle: item.title,
+      rawWho: item.who,
+      rawWhen: item.when,
+      title,
+      who,
+      when,
+      titleBad,
+      whoBad,
+      whenBad,
+    });
   }
-  return { decisions: keptDecisions, items: keptItems };
+
+  // Pass 1 (all items, titles directly adjacent): catches splits across consecutive item titles even when each item
+  // also carries non-empty `who`/`when` fields that would otherwise sit between the titles.
+  if (liveItems.length > 0) {
+    const titleHeld = minuteFactsHeldBack(
+      liveItems.map((item) => ({
+        raw: item.rawTitle,
+        shown: item.title,
+        alsoHeld: item.titleBad || item.whoBad || item.whenBad,
+      })),
+    );
+    liveItems = liveItems.filter((_, index) => titleHeld[index] !== true);
+  }
+
+  // Pass 2 (field-flattened + title-adjacent convergence before capping): catches splits involving `who`/`when`
+  // (including item 60's owner + item 61's title across the cap) and re-checks newly adjacent survivors on whole-item eviction.
+  const fieldWindow = Math.min(liveItems.length, CHAT_RECAP_ITEMS_MAX + 20);
+  let windowItems = liveItems.slice(0, fieldWindow);
+  let overflowItems = liveItems.slice(fieldWindow);
+  for (let round = 0; round < RECAP_EVICTION_ROUNDS_MAX; round += 1) {
+    if (windowItems.length === 0) break;
+    const titleHeld = minuteFactsHeldBack(
+      windowItems.map((item) => ({
+        raw: item.rawTitle,
+        shown: item.title,
+        alsoHeld: item.titleBad || item.whoBad || item.whenBad,
+      })),
+    );
+    const fieldFacts: MinuteFact[] = [];
+    const fieldSlots: Array<{ titleIdx: number; whoIdx: number; whenIdx: number }> = [];
+    for (const item of windowItems) {
+      const titleIdx = fieldFacts.length;
+      fieldFacts.push({ raw: item.rawTitle, shown: item.title, alsoHeld: item.titleBad });
+      let whoIdx = -1;
+      if (item.who !== '') {
+        whoIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWho, shown: item.who, alsoHeld: item.whoBad });
+      }
+      let whenIdx = -1;
+      if (item.when !== '') {
+        whenIdx = fieldFacts.length;
+        fieldFacts.push({ raw: item.rawWhen, shown: item.when, alsoHeld: item.whenBad });
+      }
+      fieldSlots.push({ titleIdx, whoIdx, whenIdx });
+    }
+    const fieldHeld = minuteFactsHeldBack(fieldFacts);
+    const nextItems: CandidateItem[] = [];
+    let needsRecheck = false;
+    for (let i = 0; i < windowItems.length; i += 1) {
+      const item = windowItems[i] as CandidateItem;
+      const slot = fieldSlots[i] as { titleIdx: number; whoIdx: number; whenIdx: number };
+      const byTitlePass = titleHeld[i] === true;
+      const titleFlag = fieldHeld[slot.titleIdx] === true;
+      const whoFlag = slot.whoIdx !== -1 && fieldHeld[slot.whoIdx] === true;
+      const whenFlag = slot.whenIdx !== -1 && fieldHeld[slot.whenIdx] === true;
+      const byFieldPass = titleFlag || whoFlag || whenFlag;
+      if (byTitlePass || byFieldPass) {
+        if (
+          byTitlePass !== byFieldPass ||
+          (!titleFlag && item.title !== '') ||
+          (slot.whoIdx !== -1 && !whoFlag) ||
+          (slot.whenIdx !== -1 && !whenFlag)
+        ) {
+          needsRecheck = true;
+        }
+        continue;
+      }
+      nextItems.push(item);
+    }
+    if (nextItems.length < CHAT_RECAP_ITEMS_MAX + 6 && overflowItems.length > 0) {
+      const refill = CHAT_RECAP_ITEMS_MAX + 6 - nextItems.length;
+      nextItems.push(...overflowItems.slice(0, refill));
+      overflowItems = overflowItems.slice(refill);
+      needsRecheck = true;
+    }
+    windowItems = nextItems;
+    if (!needsRecheck) break;
+    if (round === RECAP_EVICTION_ROUNDS_MAX - 1) {
+      // Fail closed if nested whole-item evictions still did not settle within the bounded round limit.
+      windowItems = [];
+    }
+  }
+
+  let curDecisions = keptDecisions;
+  let curItems: ChatRecapFacts['items'] = windowItems
+    .slice(0, CHAT_RECAP_ITEMS_MAX)
+    .map(({ id, title, who, when }) => ({ id, title, who, when }));
+
+  // Re-check the exact sent sequence across the capped decisions and items in BOTH title-adjacent and field-flattened views.
+  // Dropping an entire item evicts its unflagged sibling fields too, so loop up to RECAP_EVICTION_ROUNDS_MAX until settled (fail closed otherwise).
+  for (let round = 0; round < RECAP_EVICTION_ROUNDS_MAX; round += 1) {
+    if (curDecisions.length === 0 && curItems.length === 0) break;
+    const titleHeld = heldInSentSequence([...curDecisions, ...curItems.map((item) => item.title)]);
+    const fieldTexts: string[] = [...curDecisions];
+    const fieldSlots: Array<{ titleIdx: number; whoIdx: number; whenIdx: number }> = [];
+    for (const item of curItems) {
+      const titleIdx = fieldTexts.length;
+      fieldTexts.push(item.title);
+      let whoIdx = -1;
+      if (item.who !== '') {
+        whoIdx = fieldTexts.length;
+        fieldTexts.push(item.who);
+      }
+      let whenIdx = -1;
+      if (item.when !== '') {
+        whenIdx = fieldTexts.length;
+        fieldTexts.push(item.when);
+      }
+      fieldSlots.push({ titleIdx, whoIdx, whenIdx });
+    }
+    const fieldHeld = heldInSentSequence(fieldTexts);
+
+    let needsRecheck = false;
+    const nextDecisions: string[] = [];
+    for (let i = 0; i < curDecisions.length; i += 1) {
+      const tFlag = titleHeld[i] === true;
+      const fFlag = fieldHeld[i] === true;
+      if (tFlag || fFlag) {
+        if (tFlag !== fFlag) needsRecheck = true;
+        continue;
+      }
+      nextDecisions.push(curDecisions[i] as string);
+    }
+    const nextItems: ChatRecapFacts['items'] = [];
+    for (let i = 0; i < curItems.length; i += 1) {
+      const item = curItems[i] as ChatRecapFacts['items'][number];
+      const slot = fieldSlots[i] as { titleIdx: number; whoIdx: number; whenIdx: number };
+      const byTitlePass = titleHeld[curDecisions.length + i] === true;
+      const titleFlag = fieldHeld[slot.titleIdx] === true;
+      const whoFlag = slot.whoIdx !== -1 && fieldHeld[slot.whoIdx] === true;
+      const whenFlag = slot.whenIdx !== -1 && fieldHeld[slot.whenIdx] === true;
+      const byFieldPass = titleFlag || whoFlag || whenFlag;
+      if (byTitlePass || byFieldPass) {
+        if (
+          byTitlePass !== byFieldPass ||
+          (!titleFlag && item.title !== '') ||
+          (slot.whoIdx !== -1 && !whoFlag) ||
+          (slot.whenIdx !== -1 && !whenFlag)
+        ) {
+          needsRecheck = true;
+        }
+        continue;
+      }
+      nextItems.push(item);
+    }
+    curDecisions = nextDecisions;
+    curItems = nextItems;
+    if (!needsRecheck) break;
+    if (round === RECAP_EVICTION_ROUNDS_MAX - 1) {
+      return { decisions: [], items: [] };
+    }
+  }
+  return { decisions: curDecisions, items: curItems };
 }
 
 /** Maps a `vyReason(ctx)` result to `{ available, reason }` for status responses, failing closed on any unknown non-null reason. */

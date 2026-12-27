@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import { holdsContactDetail } from './contact-detail.ts';
 import { zAskStatus } from './meeting-ask.ts';
+import { factsHeldBack } from './meeting-fact-guard.ts';
 import { zOpenActionItemsInput, type OpenActionItemRow } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -266,28 +267,31 @@ const holdsContact = (value: string): boolean => {
 };
 
 // Reads and validates eligibility fields once so a stateful getter cannot return clean text on the check and PII on the emit.
-function readEligibleTitle(row: unknown): { ok: true; title: string } | { ok: false } {
+// Also returns the title (when readable as a string) even on an ineligible row so the neighbour guard can still see digit boundaries beside a held row (#9110).
+function inspectEligibleTitle(row: unknown): { ok: true; title: string } | { ok: false; rawTitle: string } {
+  const titleProp = readProp(row, 'title');
+  const rawTitle = titleProp.ok && typeof titleProp.value === 'string' ? titleProp.value : '';
+
   const flagsProp = readProp(row, 'flags');
-  if (!flagsProp.ok || !safeIsArray(flagsProp.value)) return { ok: false };
+  if (!flagsProp.ok || !safeIsArray(flagsProp.value)) return { ok: false, rawTitle };
   let flagsLen: number;
   try {
     flagsLen = flagsProp.value.length;
   } catch {
-    return { ok: false };
+    return { ok: false, rawTitle };
   }
-  if (typeof flagsLen !== 'number' || !Number.isFinite(flagsLen) || flagsLen < 0 || flagsLen > MAX_FLAGS_SCAN) return { ok: false };
+  if (typeof flagsLen !== 'number' || !Number.isFinite(flagsLen) || flagsLen < 0 || flagsLen > MAX_FLAGS_SCAN) return { ok: false, rawTitle };
   const limit = Math.floor(flagsLen);
   for (let i = 0; i < limit; i += 1) {
     let flag: unknown;
     try {
       flag = flagsProp.value[i];
     } catch {
-      return { ok: false };
+      return { ok: false, rawTitle };
     }
-    if (flag === 'contact_in_title') return { ok: false };
+    if (flag === 'contact_in_title') return { ok: false, rawTitle };
   }
 
-  const titleProp = readProp(row, 'title');
   const whoProp = readProp(row, 'who');
   const whenProp = readProp(row, 'when');
   if (
@@ -298,9 +302,9 @@ function readEligibleTitle(row: unknown): { ok: true; title: string } | { ok: fa
     typeof whoProp.value !== 'string' ||
     typeof whenProp.value !== 'string'
   ) {
-    return { ok: false };
+    return { ok: false, rawTitle };
   }
-  if (holdsContact(titleProp.value) || holdsContact(whoProp.value) || holdsContact(whenProp.value)) return { ok: false };
+  if (holdsContact(titleProp.value) || holdsContact(whoProp.value) || holdsContact(whenProp.value)) return { ok: false, rawTitle };
   return { ok: true, title: titleProp.value };
 }
 
@@ -309,7 +313,7 @@ function readEligibleTitle(row: unknown): { ok: true; title: string } | { ok: fa
  * so a no-break, zero-width or BiDi character inside a contact detail cannot hide it. Fails closed on malformed rows or throwing getters.
  */
 export function openFocusEligible(row: Pick<OpenActionItemRow, 'flags' | 'title' | 'who' | 'when'>): boolean {
-  return readEligibleTitle(row).ok;
+  return inspectEligibleTitle(row).ok;
 }
 
 export type OpenFocusDue = 'overdue' | 'this_week' | 'later' | 'none';
@@ -359,7 +363,8 @@ export interface OpenFocusLine {
 }
 
 /**
- * The rows Vy is given, numbered from 1 in the list's own order: of the first OPEN_FOCUS_ROWS_MAX rows, those that pass `openFocusEligible`. A pick names a number, and the route maps it back to the row it numbered, so a
+ * The rows Vy is given, numbered from 1 in the list's own order: of the first OPEN_FOCUS_ROWS_MAX rows, those that pass `openFocusEligible` and hold no contact detail across neighbouring titles
+ * (via `factsHeldBack`, with ineligible rows marked `alsoHeld` so dropped rows make their sides neighbours; #9110). A pick names a number, and the route maps it back to the row it numbered, so a
  * pick can only be a row the caller reads. Only the title, the day, where the row stands and whether anyone holds it are given: no owner or due text, no meeting, no link, no person.
  */
 export function openFocusLines(rows: readonly OpenActionItemRow[], today: string): OpenFocusLine[] {
@@ -373,16 +378,23 @@ export function openFocusLines(rows: readonly OpenActionItemRow[], today: string
   if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
 
   const limit = Math.min(Math.floor(len), OPEN_FOCUS_ROWS_MAX);
-  const lines: OpenFocusLine[] = [];
+  const inspected: Array<
+    | { eligible: true; rawTitle: string; id: string; title: string; due: string | null; state: OpenFocusDue; assigned: boolean }
+    | { eligible: false; rawTitle: string }
+  > = [];
   for (let i = 0; i < limit; i += 1) {
     let row: unknown;
     try {
       row = rows[i];
     } catch {
+      inspected.push({ eligible: false, rawTitle: '' });
       continue;
     }
-    const eligible = readEligibleTitle(row);
-    if (!eligible.ok) continue;
+    const check = inspectEligibleTitle(row);
+    if (!check.ok) {
+      inspected.push({ eligible: false, rawTitle: check.rawTitle });
+      continue;
+    }
 
     const idProp = readProp(row, 'id');
     const whenDateProp = readProp(row, 'whenDate');
@@ -398,18 +410,48 @@ export function openFocusLines(rows: readonly OpenActionItemRow[], today: string
       typeof overdueProp.value !== 'boolean' ||
       typeof assignedProp.value !== 'boolean'
     ) {
+      inspected.push({ eligible: false, rawTitle: check.title });
       continue;
     }
 
     const validDue = typeof whenDateProp.value === 'string' && parseGregorianDayNumber(whenDateProp.value) !== null ? whenDateProp.value : null;
     const state = openFocusDue({ overdue: overdueProp.value, whenDate: validDue }, today);
-    lines.push({
-      n: lines.length + 1,
+    inspected.push({
+      eligible: true,
+      rawTitle: check.title,
       id: idProp.value,
-      title: openFocusFlat(eligible.title),
+      title: openFocusFlat(check.title),
       due: validDue,
       state,
       assigned: assignedProp.value,
+    });
+  }
+
+  const held = factsHeldBack(
+    inspected.map((entry) => entry.rawTitle),
+    {},
+    {
+      alsoHeld: inspected.map((entry) => !entry.eligible),
+      separateSentences: true,
+      shown: (_text, index) => {
+        const entry = inspected[index];
+        if (!entry) return '';
+        return entry.eligible ? entry.title : openFocusFlat(entry.rawTitle);
+      },
+    },
+  );
+
+  const lines: OpenFocusLine[] = [];
+  for (let i = 0; i < inspected.length; i += 1) {
+    const entry = inspected[i];
+    if (!entry || !entry.eligible || held[i] === true) continue;
+    lines.push({
+      n: lines.length + 1,
+      id: entry.id,
+      title: entry.title,
+      due: entry.due,
+      state: entry.state,
+      assigned: entry.assigned,
     });
   }
   return lines;

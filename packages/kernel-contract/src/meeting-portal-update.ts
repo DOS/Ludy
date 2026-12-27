@@ -132,6 +132,8 @@ export interface DeterministicPortalUpdateDraftInput {
   summary: string;
   decisions: readonly string[];
   items: readonly { title: string; whenDate: string | null }[];
+  // Decisions already held back before the draft was built (for instance by the neighbour guard on the server): counted into `leftOut.lines` so the screen still says that lines were left out (#9110).
+  decisionsKeptOut?: number;
 }
 
 // A way to reach someone (an address, a link, a long run of digits such as a phone number) or an amount (a figure with a currency, a percent or a scale word): a line that holds one is not copied into text a customer
@@ -432,7 +434,8 @@ export function buildDeterministicPortalUpdateDraft(
   const sections: string[] = [];
   // The free-text summary is the team's own account of the talk and is not prefilled (#7194); only what the meeting decided and the accepted items go in, and only when they hold no contact or amount.
   const summaryLeftOut = plainText(readText(input, 'summary'), 2400).text !== '';
-  let linesLeftOut = 0;
+  const rawKeptOut = readField(input, 'decisionsKeptOut');
+  let linesLeftOut = typeof rawKeptOut === 'number' && Number.isFinite(rawKeptOut) ? Math.max(0, Math.floor(rawKeptOut)) : 0;
   const shareable = (raw: string, max: number): string => {
     const line = shareableLine(raw, max);
     if (line === null) linesLeftOut += 1;
@@ -469,5 +472,10 @@ export function buildDeterministicPortalUpdateDraft(
 
   const bodyMd = cutText(sections.join('\n\n').trim(), MEETING_PORTAL_UPDATE_BODY_MAX);
 
-  return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: linesLeftOut } };
+  const maxLinesLeftOut = MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX;
+  return {
+    title,
+    bodyMd,
+    leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: Math.min(linesLeftOut, maxLinesLeftOut) },
+  };
 }
