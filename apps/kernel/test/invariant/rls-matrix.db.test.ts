@@ -306,6 +306,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.calendar_event_attendee',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
@@ -10679,6 +10680,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   'ludy_kernel.usage_deferral': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'extraction_pages', subject_type: 'file', subject_id: randomUUID(), retry_at: '2099-01-01T00:00:00Z' } }),
+  },
+  // #13278 (Vy Workspace v2 Slice 2, Step 0 #13281 -> Step 1): structured activity timeline steps linked to task/proposal/external_mcp_action (PRIMARY KEY (org_id, id), apply_tenant_rls + restrictive parent-visibility policy).
+  'ludy_kernel.vy_activity_step': {
+    update: { set: 'status = status', blindSet: "status = 'done'" },
+    make: (o) => {
+      const taskId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.task', values: { org_id: o.id, id: taskId, title: 'RLS matrix task', source: 'human', created_by_type: 'user' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          subject_type: 'task',
+          subject_id: taskId,
+          step_order: 1,
+          kind: 'started',
+          status: 'done',
+          coworker_key: 'gm',
+          actor_type: 'user',
+          actor_id: o.owner,
+          summary: 'RLS matrix activity step',
+          detail: '{}',
+          occurred_at: '2026-12-27T00:00:00Z',
+        },
+      };
+    },
   },
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.web_chat_session': {

@@ -107,6 +107,7 @@ await bootstrapDom.teardownScopedDom();
 const {
   VY_DOCK_MINIMIZED_STORAGE_KEY,
   getVyDockSuggestions,
+  isVyDockCompactPath,
   isVyDockHiddenPath,
   isVyDockSuppressed,
   readVyDockMinimized,
@@ -212,8 +213,8 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-describe('vy-floating-dock pure helpers (#10345)', () => {
-  it('auto-hides on /messenger, /vy, /social/inbox, and /sign/ceremony (with or without /o prefix)', () => {
+describe('vy-floating-dock pure helpers (#10345, #13287)', () => {
+  it('auto-hides on /messenger, /vy, and /sign/ceremony while keeping /social/inbox visible in compact mode', () => {
     const hiddenPaths = [
       '/acme/messenger',
       '/acme/messenger/',
@@ -221,37 +222,54 @@ describe('vy-floating-dock pure helpers (#10345)', () => {
       '/o/acme/messenger',
       '/acme/vy',
       '/o/acme/vy/',
-      '/acme/social/inbox',
-      '/acme/social/inbox/conv-42',
-      '/o/acme/social/inbox/',
       '/acme/sign/ceremony',
       '/acme/sign/ceremony/token-99',
       '/o/acme/sign/ceremony/token-99/',
       '/messenger',
       '/vy',
-      '/social/inbox',
       '/sign/ceremony',
     ];
     for (const path of hiddenPaths) {
       expect(isVyDockHiddenPath(path), path).toBe(true);
+      expect(isVyDockCompactPath(path), path).toBe(false);
     }
 
-    const visiblePaths = [
+    const compactPaths = [
+      '/acme/social/inbox',
+      '/acme/social/inbox/',
+      '/acme/social/inbox/conv-42',
+      '/acme/social/inbox?status=new',
+      '/o/acme/social/inbox',
+      '/o/acme/social/inbox/',
+      '/o/acme/social/inbox/conv-42?c=1',
+      '/social/inbox',
+      '/social/inbox/',
+    ];
+    for (const path of compactPaths) {
+      expect(isVyDockHiddenPath(path), path).toBe(false);
+      expect(isVyDockCompactPath(path), path).toBe(true);
+    }
+
+    const visibleDefaultPaths = [
       '/acme/overview',
       '/o/acme/overview',
       '/acme/accounting',
       '/acme/contacts',
       '/acme/deals',
+      '/acme/bookings',
       '/acme/social',
+      '/acme/social/channels',
       '/acme/projects',
       '/acme/hr/employees',
       '/acme/hr/my',
       '/acme/sign/envelopes',
       '/vy/overview',
       '/messenger/overview',
+      '/social/overview',
     ];
-    for (const path of visiblePaths) {
+    for (const path of visibleDefaultPaths) {
       expect(isVyDockHiddenPath(path), path).toBe(false);
+      expect(isVyDockCompactPath(path), path).toBe(false);
     }
   });
 
@@ -452,6 +470,130 @@ describe('VyFloatingDock and background streaming DOM behavior (#10345)', () => 
     await renderDock({ hidden: true });
     expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
     expect(findByTestId(container, 'vy-floating-dock-running')).toBeUndefined();
+  });
+
+  it('renders a compact bottom-right trigger on CRM Customer Inbox that expands with CRM suggestions without touching global minimized storage (#13287)', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    const storage = createMemoryStorage();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    (globalThis.window as unknown as Record<string, unknown>).localStorage = storage;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mount(container);
+
+    const submitted: string[] = [];
+    const crmSuggestions = getVyDockSuggestions({
+      pathname: '/acme/social/inbox',
+      appId: 'crm',
+      modules: ['kernel', 'crm', 'social'],
+      role: 'owner',
+    });
+    expect(crmSuggestions.map((c) => c.id)).toEqual(['crmPipeline', 'crmFollowUps', 'crmQuotes']);
+
+    const renderCompactDock = async (props: { hidden?: boolean; compact?: boolean; running?: boolean } = {}) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <VyFloatingDock
+              hidden={props.hidden ?? false}
+              compact={props.compact ?? true}
+              gmName="Vy"
+              suggestions={crmSuggestions}
+              running={props.running ?? false}
+              runningLabel={null}
+              onSubmitPrompt={(text) => submitted.push(text)}
+              onOpenVy={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    // Compact mode starts collapsed as a fixed bottom-right trigger even when global minimized is unset.
+    await renderCompactDock();
+    const trigger = findByTestId(container, 'vy-floating-dock-expand')!;
+    expect(trigger).toBeDefined();
+    expect(trigger.attrs.get('data-compact')).toBe('true');
+    expect(trigger.attrs.get('aria-expanded')).toBe('false');
+    expect(trigger.className).toContain('min-h-11');
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+
+    // Clicking the compact trigger expands the dock composer with CRM contextual suggestions immediately visible.
+    await act(async () => {
+      clickNode(trigger);
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeDefined();
+    expect(findByTestId(container, 'vy-floating-dock-suggestions')).toBeDefined();
+    expect(findByTestId(container, 'vy-floating-dock-chip-crmPipeline')).toBeDefined();
+    expect(findByTestId(container, 'vy-floating-dock-chip-crmFollowUps')).toBeDefined();
+    expect(findByTestId(container, 'vy-floating-dock-chip-crmQuotes')).toBeDefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+
+    // Pressing Escape collapses back to the compact trigger cleanly.
+    const input = findByTestId(container, 'vy-floating-dock-input')!;
+    await act(async () => {
+      input.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+
+    // Clicking a CRM suggestion chip submits the prompt and collapses back to the compact trigger.
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-expand')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-chip-crmFollowUps')!);
+    });
+    expect(submitted).toHaveLength(1);
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+
+    // Blurring outside with an empty draft collapses compact mode; a non-empty draft stays open.
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-expand')!);
+    });
+    await act(async () => {
+      findByTestId(container, 'vy-floating-dock-input')!.dispatchEvent({
+        type: 'focusout',
+        relatedTarget: null,
+        bubbles: true,
+        cancelable: false,
+      });
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-expand')!);
+    });
+    const draftInput = findByTestId(container, 'vy-floating-dock-input')!;
+    await act(async () => {
+      typeInput(draftInput, 'Nháp chưa gửi');
+      draftInput.dispatchEvent({
+        type: 'focusout',
+        relatedTarget: null,
+        bubbles: true,
+        cancelable: false,
+      });
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeDefined();
+
+    // Minimizing explicitly collapses compact mode without mutating global minimized storage.
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-minimize')!);
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+
+    // Switching back to a non-compact route renders the full dock without being stuck minimized.
+    await renderCompactDock({ compact: false });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeDefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
   });
 
   it('suppresses the dock via useSuppressVyDock while a bottom overlay is mounted', async () => {

@@ -13,7 +13,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -22,8 +22,9 @@ import type {
   AdsAutopilotPolicyProposeInput,
   AdsAutopilotStateView,
   EngageWakeAdsAutopilot,
+  TodayItem,
 } from '@ludy/kernel-contract';
-import { CredentialVault, mintContextToken, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, mintContextToken, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { addDays, adsCommands, adsQueries, autopilotPolicyHash, todayIn, type ManageBegin } from '@ludy/mod-ads';
 import { runAdsAutopilotForOrg } from '../src/ads-autopilot.ts';
@@ -1439,5 +1440,285 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       reasonCode: 'zero_result_bleeder',
       targetObjectIds: ['camp_page2_bleeder'],
     });
+  });
+
+  it('notifies owners/admins with dedupe, surfaces Home Today items with AI off and no MCP grant, reports stale figures, and logs refused sweeps (#13256)', async () => {
+    // 1. Deduplicated in-app notification on applied budget_cap_reached auto_pause (AI off, zero MCP grants) + Home Today item.
+    const oPause = await createTestOrg();
+    await activatePolicy(oPause, {
+      weeklyCap: '1000000',
+      monthlyCap: '5000000',
+      targetCpa: '100000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+    });
+    await seedLiveLaunch(oPause, { dailyBudget: '200000', campaignExtId: 'camp_not_1', adSetExtId: 'adset_not_1', campaignName: 'Notice Camp 1' });
+    await seedLiveLaunch(oPause, { dailyBudget: '150000', campaignExtId: 'camp_not_2', adSetExtId: 'adset_not_2', campaignName: 'Notice Camp 2' });
+    await seedAccountSpendDay(oPause, { spend: '1200000' });
+
+    const sweep1 = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPause.orgId);
+    expect(sweep1.actionsCreated).toBe(2);
+    const pauseActions = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oPause.owner), orgId: oPause.orgId });
+    expect(pauseActions).toHaveLength(2);
+
+    // Apply first pause change, reconcile -> emits 1 outbox event and delivers 1 notification per owner/admin.
+    await withTenantContext(oPause, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oPause.orgId, pauseActions[0]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPause.orgId);
+
+    const firstEvents = await rows<{ id: string; payload: Record<string, unknown> }>(
+      "SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oPause.orgId],
+    );
+    expect(firstEvents).toHaveLength(1);
+    expect(firstEvents[0]!.payload).toMatchObject({
+      adAccountId: oPause.accountId,
+      noticeKind: 'paused',
+      reasonCode: 'budget_cap_reached',
+      legalEntityId: oPause.entityId,
+    });
+
+    const dispatched1 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: firstEvents[0]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oPause.orgId },
+    );
+    expect(dispatched1.sent).toBe(2); // owner + admin; never member.
+
+    const ownerList = await rt.query<{ items: Array<{ kind: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oPause.owner), orgId: oPause.orgId },
+    );
+    const adminList = await rt.query<{ items: Array<{ kind: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oPause.admin), orgId: oPause.orgId },
+    );
+    const memberList = await rt.query<{ items: Array<{ kind: string }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oPause.member), orgId: oPause.orgId },
+    );
+    expect(ownerList.items.filter((n) => n.kind === 'ads.autopilot_paused')).toHaveLength(1);
+    expect(ownerList.items.find((n) => n.kind === 'ads.autopilot_paused')?.detail).toMatchObject({
+      adAccountId: oPause.accountId,
+      reasonCode: 'budget_cap_reached',
+    });
+    expect(adminList.items.filter((n) => n.kind === 'ads.autopilot_paused')).toHaveLength(1);
+    expect(memberList.items.filter((n) => n.kind === 'ads.autopilot_paused')).toHaveLength(0);
+
+    // Apply second pause change the same day, reconcile and dispatch -> dedupe key prevents duplicate notifications.
+    await withTenantContext(oPause, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oPause.orgId, pauseActions[1]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oPause.orgId);
+    const allPauseEvents = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oPause.orgId],
+    );
+    expect(allPauseEvents).toHaveLength(2);
+    const dispatched2 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: allPauseEvents[1]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oPause.orgId },
+    );
+    expect(dispatched2.sent).toBe(0);
+
+    // Earlier zero_result_bleeder pause on the same day must NEVER hide a later budget_cap_reached pause (#13256).
+    const oMixed = await createTestOrg();
+    await activatePolicy(oMixed, {
+      weeklyCap: '1000000',
+      monthlyCap: '5000000',
+      targetCpa: '100000',
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+    });
+    await seedLiveLaunch(oMixed, { dailyBudget: '200000', campaignExtId: 'camp_mix_bleed', adSetExtId: 'adset_mix_bleed', campaignName: 'Mixed Bleeder' });
+    await seedLiveLaunch(oMixed, { dailyBudget: '150000', campaignExtId: 'camp_mix_win', adSetExtId: 'adset_mix_win', campaignName: 'Mixed Winner' });
+    await seedSpendDay(oMixed, { externalObjectId: 'camp_mix_bleed', objectName: 'Mixed Bleeder', spend: '400000', purchases: null, skipAccountRow: true });
+    await seedSpendDay(oMixed, { externalObjectId: 'camp_mix_win', objectName: 'Mixed Winner', spend: '100000', purchases: '2', skipAccountRow: true });
+    await seedAccountSpendDay(oMixed, { spend: '500000' });
+
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixActions1 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oMixed.owner), orgId: oMixed.orgId });
+    expect(mixActions1).toHaveLength(1);
+    expect(mixActions1[0]?.reasonCode).toBe('zero_result_bleeder');
+    await withTenantContext(oMixed, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oMixed.orgId, mixActions1[0]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixEvents1 = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oMixed.orgId],
+    );
+    expect(mixEvents1).toHaveLength(1);
+    const mixDispatched1 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: mixEvents1[0]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oMixed.orgId },
+    );
+    expect(mixDispatched1.sent).toBe(2);
+
+    // Later the same day, whole-account spend reaches the weekly cap and pauses the remaining winner campaign.
+    await seedAccountSpendDay(oMixed, { spend: '1200000' });
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixActions2 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(oMixed.owner), orgId: oMixed.orgId });
+    const capPauseAction = mixActions2.find((a) => a.reasonCode === 'budget_cap_reached');
+    expect(capPauseAction).toBeDefined();
+    await withTenantContext(oMixed, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [oMixed.orgId, capPauseAction!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oMixed.orgId);
+    const mixEvents2 = await rows<{ id: string; payload: Record<string, unknown> }>(
+      "SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified' ORDER BY created_at ASC, id ASC",
+      [oMixed.orgId],
+    );
+    expect(mixEvents2).toHaveLength(2);
+    expect(mixEvents2[1]!.payload).toMatchObject({ noticeKind: 'paused', reasonCode: 'budget_cap_reached' });
+    const mixDispatched2 = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: mixEvents2[1]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oMixed.orgId },
+    );
+    expect(mixDispatched2.sent).toBe(2);
+    const mixOwnerList = await rt.query<{ items: Array<{ kind: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oMixed.owner), orgId: oMixed.orgId },
+    );
+    const mixPauseReasons = mixOwnerList.items
+      .filter((n) => n.kind === 'ads.autopilot_paused')
+      .map((n) => n.detail.reasonCode)
+      .sort();
+    expect(mixPauseReasons).toEqual(['budget_cap_reached', 'zero_result_bleeder']);
+
+    // Home Today returns deduplicated pause warning for owner/admin and nothing for member.
+    const ownerToday = await rt.query<TodayItem[]>('ads.today', {}, { actor: asUser(oPause.owner), orgId: oPause.orgId });
+    expect(ownerToday.filter((i) => i.id === `autopilot:pause:${oPause.accountId}`)).toEqual([
+      {
+        kind: 'flag',
+        app: 'ads',
+        id: `autopilot:pause:${oPause.accountId}`,
+        title: { key: 'ads.autopilotPaused', params: { account: 'Tài khoản Autopilot' } },
+        severity: 'warn',
+        href: '/ads',
+      },
+    ]);
+    const memberToday = await rt.query<TodayItem[]>('ads.today', {}, { actor: asUser(oPause.member), orgId: oPause.orgId });
+    expect(memberToday).toEqual([]);
+
+    // 2. Escalation (cap_constrained_winner) emits deduplicated ads.autopilot_escalated notification + Home Today item.
+    const oEsc = await createTestOrg();
+    await activatePolicy(oEsc, {
+      weeklyCap: '1000000',
+      monthlyCap: '5000000',
+      targetCpa: '100000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+    });
+    await seedLiveLaunch(oEsc, { dailyBudget: '200000', campaignExtId: 'camp_esc_1', adSetExtId: 'adset_esc_1', campaignName: 'Cap Winner' });
+    await seedSpendDay(oEsc, { externalObjectId: 'camp_esc_1', objectName: 'Cap Winner', spend: '200000', purchases: '4', skipAccountRow: true });
+    await seedAccountSpendDay(oEsc, { spend: '920000' });
+
+    const escSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oEsc.orgId);
+    expect(escSweep.actionsCreated).toBe(1);
+    const escEvents = await rows<{ id: string; payload: Record<string, unknown> }>(
+      "SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.autopilot.notified'",
+      [oEsc.orgId],
+    );
+    expect(escEvents).toHaveLength(1);
+    expect(escEvents[0]!.payload).toMatchObject({
+      adAccountId: oEsc.accountId,
+      noticeKind: 'escalated',
+      reasonCode: 'cap_constrained_winner',
+    });
+    const escDispatched = await worker.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: escEvents[0]!.id },
+      { actor: { type: 'system', component: 'notify' }, orgId: oEsc.orgId },
+    );
+    expect(escDispatched.sent).toBe(2);
+    const escOwnerList = await rt.query<{ items: Array<{ kind: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(oEsc.owner), orgId: oEsc.orgId },
+    );
+    expect(escOwnerList.items.filter((n) => n.kind === 'ads.autopilot_escalated')).toHaveLength(1);
+    const escToday = await rt.query<TodayItem[]>('ads.today', {}, { actor: asUser(oEsc.owner), orgId: oEsc.orgId });
+    expect(escToday.filter((i) => i.id === `autopilot:escalate:${oEsc.accountId}`)).toHaveLength(1);
+
+    // 3. ads.autopilot.state surfaces syncedThrough and figuresStale accurately.
+    const freshState = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(oEsc.owner), orgId: oEsc.orgId });
+    const today = todayIn('Asia/Ho_Chi_Minh', new Date());
+    expect(freshState.policies[0]?.syncedThrough).toBe(today);
+    expect(freshState.policies[0]?.figuresStale).toBe(false);
+
+    const staleDay = addDays(today, -3);
+    await rows('UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2', [oEsc.orgId, oEsc.accountId, staleDay]);
+    const staleState = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(oEsc.owner), orgId: oEsc.orgId });
+    expect(staleState.policies[0]?.syncedThrough).toBe(staleDay);
+    expect(staleState.policies[0]?.figuresStale).toBe(true);
+
+    await rows('UPDATE ludy_ads.ad_account SET synced_through = NULL WHERE org_id = $1 AND id = $2', [oEsc.orgId, oEsc.accountId]);
+    const nullSyncState = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(oEsc.owner), orgId: oEsc.orgId });
+    expect(nullSyncState.policies[0]?.syncedThrough).toBeNull();
+    expect(nullSyncState.policies[0]?.figuresStale).toBe(true);
+
+    // 4. Proposal title for autoPauseEnabled: false does not present caps as spend limits.
+    const oTitle = await createTestOrg();
+    const noPauseProposal = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'ads.autopilot.policy_activate',
+        input: {
+          adAccountId: oTitle.accountId,
+          weeklyCap: '2000000',
+          monthlyCap: '8000000',
+          targetCpa: '100000',
+          targetRoas: null,
+          maxZeroResultSpend: '300000',
+          autoPauseEnabled: false,
+          autoRebalanceEnabled: true,
+          maxShiftPct: '20',
+          expiresAt: null,
+        } satisfies AdsAutopilotPolicyProposeInput,
+      },
+      { actor: asMfa(oTitle.owner), orgId: oTitle.orgId },
+    );
+    const [propRow] = await rows<{ title: string }>('SELECT title FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [
+      oTitle.orgId,
+      noPauseProposal.proposalId,
+    ]);
+    expect(propRow?.title).toContain('giới hạn tự phân bổ');
+    expect(propRow?.title).toContain('không tự tắt chiến dịch');
+    expect(propRow?.title).not.toMatch(/trần tuần|trần tháng/i);
+
+    // 5. runAdsAutopilotForOrg logs error.code (zero PII/message leakage) on non-retryable DomainError.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const dueRefusedRt = {
+        query: vi.fn().mockRejectedValue(new DomainError('ADS_DUE_REFUSED_TEST', 422, 'private-secret-text')),
+        execute: vi.fn(),
+      } as unknown as Runtime;
+      const resDue = await runAdsAutopilotForOrg({ runtime: dueRefusedRt, noteWriter: null, meter: null }, oEsc.orgId);
+      expect(resDue.skipped).toBe(true);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('ADS_DUE_REFUSED_TEST'));
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain('private-secret-text');
+
+      warnSpy.mockClear();
+      const runRefusedRt = {
+        query: vi.fn().mockResolvedValue({ activeCount: 1, openActionCount: 0 }),
+        execute: vi.fn().mockRejectedValue(new DomainError('ADS_RUN_REFUSED_TEST', 422, 'another-secret-text')),
+      } as unknown as Runtime;
+      const resRun = await runAdsAutopilotForOrg({ runtime: runRefusedRt, noteWriter: null, meter: null }, oEsc.orgId);
+      expect(resRun.skipped).toBe(true);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('ADS_RUN_REFUSED_TEST'));
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain('another-secret-text');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

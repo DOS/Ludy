@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm, collapsible Claude-Duet-style daily brief card at the top of /$slug/vy (#10889).
 // Works 100% deterministically when AI is off or canUseVy === false, with zero filler copy.
-import { useId, type MouseEvent } from 'react';
+import { useId, type MouseEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import {
@@ -35,6 +35,16 @@ export interface VyTodayBriefCardProps {
   resolveTodayTitle: (item: TodayItem) => string;
   /** Optional override for deterministic unit tests. */
   now?: Date;
+  /** Optional controlled collapsed state (defaults to persisted useVyBriefCollapsed store). */
+  collapsed?: boolean | undefined;
+  /** Optional toggle callback invoked when the user clicks the expand/collapse button. */
+  onToggleCollapsed?: ((nextCollapsed: boolean) => void) | undefined;
+  /** Visual chrome variant: standalone card (default) or ultra-slim full-width workspace strip (#13277). */
+  variant?: 'card' | 'strip' | undefined;
+  /** Optional leading controls placed inside the slim strip header (e.g. left sidebar reopen button). */
+  leadingSlot?: ReactNode;
+  /** Optional trailing controls placed inside the slim strip header (e.g. right rail toggle button). */
+  trailingSlot?: ReactNode;
 }
 
 export function VyTodayBriefCard({
@@ -52,13 +62,28 @@ export function VyTodayBriefCard({
   financeOn,
   resolveTodayTitle,
   now,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
+  variant = 'card',
+  leadingSlot,
+  trailingSlot,
 }: VyTodayBriefCardProps) {
   const t = useTranslations('vyWorkspace.briefCard');
   const tToday = useTranslations('today');
   const f = useFormat();
   const navigate = useNavigate();
-  const [collapsed, setCollapsed] = useVyBriefCollapsed();
+  const [storedCollapsed, setStoredCollapsed] = useVyBriefCollapsed();
+  const collapsed = controlledCollapsed ?? storedCollapsed;
   const contentId = useId();
+
+  const handleToggle = () => {
+    const nextCollapsed = !collapsed;
+    if (onToggleCollapsed) {
+      onToggleCollapsed(nextCollapsed);
+    } else {
+      setStoredCollapsed(nextCollapsed);
+    }
+  };
 
   const period = timeOfDayGreetingKey(now);
   const displayName = userName?.trim() || orgName?.trim() || '';
@@ -78,21 +103,37 @@ export function VyTodayBriefCard({
     void navigate({ href: path });
   };
 
+  const isStrip = variant === 'strip';
+
   return (
     <section
       data-testid="vy-today-brief-card"
+      data-collapsed={collapsed ? 'true' : 'false'}
+      data-variant={variant}
       aria-labelledby={`${contentId}-heading`}
-      className="max-h-[32vh] shrink-0 overflow-y-auto rounded-2xl border border-border/80 bg-card/80 px-4 py-3 shadow-xs lg:max-h-none lg:overflow-visible"
+      className={cn(
+        'shrink-0',
+        isStrip
+          ? cn(
+              'border-b border-border/70 bg-background/90',
+              collapsed ? 'px-3 py-1.5 md:px-5' : 'max-h-[28vh] overflow-y-auto px-3 py-2.5 md:px-5',
+            )
+          : cn(
+              'rounded-2xl border border-border/80 bg-card/80 shadow-xs',
+              collapsed ? 'px-3.5 py-1.5' : 'max-h-[28vh] overflow-y-auto px-4 py-2.5',
+            ),
+      )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={cn('flex items-center justify-between gap-2', isStrip && 'mx-auto w-full max-w-3xl')}>
         <div className="flex min-w-0 items-center gap-2">
-          <h1 id={`${contentId}-heading`} className="truncate text-base font-semibold tracking-tight text-foreground sm:text-lg">
+          {leadingSlot}
+          <h1 id={`${contentId}-heading`} className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
             {greeting}
           </h1>
           {!todayPending && totalCount > 0 && (
             <span
               data-testid="vy-brief-count"
-              className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums"
+              className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums"
             >
               {totalCount}
             </span>
@@ -105,7 +146,7 @@ export function VyTodayBriefCard({
             params={{ slug }}
             data-testid="vy-overview-link"
             className={cn(
-              'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
               PHONE_TARGET,
             )}
           >
@@ -115,12 +156,12 @@ export function VyTodayBriefCard({
           <button
             type="button"
             aria-expanded={!collapsed}
-            aria-controls={contentId}
+            {...(!hasLoadError ? { 'aria-controls': contentId } : {})}
             aria-label={collapsed ? t('expand') : t('collapse')}
             data-testid="vy-brief-toggle"
-            onClick={() => setCollapsed((v) => !v)}
+            onClick={handleToggle}
             className={cn(
-              'inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              'inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
               PHONE_TARGET,
             )}
           >
@@ -132,21 +173,34 @@ export function VyTodayBriefCard({
               )}
             />
           </button>
+          {trailingSlot}
         </div>
       </div>
 
-      <div id={contentId} hidden={collapsed} className="mt-2.5 min-h-12 space-y-2.5">
-        {todayPending ? (
-          <div aria-busy="true" className="space-y-2">
-            <span className="sr-only">{t('loading')}</span>
-            <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
-            <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
-          </div>
-        ) : hasLoadError ? (
-          <p role="alert" data-testid="vy-brief-error" className="text-sm text-destructive">
-            {t('loadError')}
-          </p>
-        ) : isDay1Empty ? (
+      {hasLoadError && (
+        <p
+          role="alert"
+          data-testid="vy-brief-error"
+          className={cn('mt-1.5 text-sm text-destructive', isStrip && 'mx-auto w-full max-w-3xl')}
+        >
+          {t('loadError')}
+        </p>
+      )}
+
+      {!hasLoadError && (
+        <div
+          id={contentId}
+          hidden={collapsed}
+          className={cn('mt-2 min-h-10 space-y-2', isStrip && 'mx-auto w-full max-w-3xl')}
+        >
+          {todayPending ? (
+            <div aria-busy="true" data-testid="vy-brief-skeleton" className="min-h-28 space-y-2">
+              <span className="sr-only">{t('loading')}</span>
+              <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-muted/35 motion-reduce:animate-none" />
+            </div>
+          ) : isDay1Empty ? (
           <div
             data-testid="vy-brief-day1"
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
@@ -172,15 +226,17 @@ export function VyTodayBriefCard({
         ) : (
           <>
             {allowAiBrief ? (
-              <div
-                data-testid="vy-brief-ai-host"
-                className={cn(
-                  'empty:hidden',
-                  '[&>[data-testid="today-brief"]]:rounded-xl [&>[data-testid="today-brief"]]:border-border/60 [&>[data-testid="today-brief"]]:bg-muted/25 [&>[data-testid="today-brief"]]:p-3 [&>[data-testid="today-brief"]]:shadow-none',
-                )}
-              >
-                <TodayBrief slug={slug} items={todayItems} name={gmName} />
-              </div>
+              !collapsed ? (
+                <div
+                  data-testid="vy-brief-ai-host"
+                  className={cn(
+                    'empty:hidden',
+                    '[&>[data-testid="today-brief"]]:rounded-xl [&>[data-testid="today-brief"]]:border-border/60 [&>[data-testid="today-brief"]]:bg-muted/25 [&>[data-testid="today-brief"]]:p-3 [&>[data-testid="today-brief"]]:shadow-none',
+                  )}
+                >
+                  <TodayBrief slug={slug} items={todayItems} name={gmName} />
+                </div>
+              ) : null
             ) : (
               <p data-testid="vy-brief-summary" className="text-sm text-foreground">
                 {t('deterministicSummary', { count: f.number(totalCount) })}
@@ -227,7 +283,8 @@ export function VyTodayBriefCard({
             </ul>
           </>
         )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

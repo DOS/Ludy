@@ -90,6 +90,9 @@ export {
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
 export type { McpMyTasks } from './mcp-my-tasks.ts';
+export type { McpProposalRequestedByKind, McpProposalRow, McpProposals } from './mcp-proposals.ts';
+export type { McpTaskRow, McpTasks } from './mcp-tasks.ts';
+export type { McpToday, McpTodayConversation, McpTodayCounts } from './mcp-today.ts';
 export { emitProposalDecided } from './proposal-decided.ts';
 export {
   MCP_PARTY_TIMELINE_DEFAULT,
@@ -239,6 +242,13 @@ export {
   type PendingAiOverageEvent,
 } from './ai-budget.ts';
 export { buildMemberVyCommands, buildMemberVyQueries } from './member-vy.ts';
+export {
+  VY_ACTIVITY_SUMMARY_MAX,
+  appendVyActivityStep,
+  lockVyActivityParent,
+  type AppendVyActivityStepInput,
+  type VyActivityStepRow,
+} from './vy-activity.ts';
 export {
   EXTERNAL_CONNECTOR_ID_RE,
   externalConnectorCommands,

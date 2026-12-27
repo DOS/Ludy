@@ -11,10 +11,11 @@ import { Card } from '@ludy/ui/components/card';
 import { OAuthCallbackErrorCard } from '../components/social-oauth-error-card.tsx';
 import { ErrorText, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { adProviderName, isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
-import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
 import {
   classifyOAuthCallbackError,
   isOAuthUserCancellation,
+  isValidOAuthState,
   putOAuthHandoff,
   takeGithubOAuthAttempt,
   takeOAuthAttemptDetails,
@@ -30,10 +31,12 @@ type OAuthProvider = (typeof OAUTH_CHANNEL_PROVIDERS)[number] | (typeof OAUTH_AD
 type GithubPendingCallback = GithubOAuthAttempt & { installationId?: string };
 type Callback =
   | { kind: 'finish'; slug: string; state: string; code: string; origin?: OAuthAttemptOrigin; github?: GithubPendingCallback }
+  | { kind: 'recover'; state: string; code: string }
   | { kind: 'cancelled'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string }
   | { kind: 'oauth_error'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string; callbackError: OAuthCallbackError }
   | { kind: 'lost' };
 type FinishCallback = Extract<Callback, { kind: 'finish' }>;
+type RecoverCallback = Extract<Callback, { kind: 'recover' }>;
 
 type FinishResult = { kind: 'github'; displayName: string; projectId: string } | { kind: 'outcome'; outcome: OAuthOutcome };
 
@@ -80,7 +83,12 @@ export function readCallback(provider: string): Callback {
     }
     return { kind: 'oauth_error', slug, ...originProp, callbackError };
   }
-  if (!slug || !code) return { kind: 'lost' };
+  if (!code) return { kind: 'lost' };
+  if (!slug) {
+    // Same-origin cross-tab fallback (#13286): if sessionStorage is empty on the final origin
+    // but a well-formed OAuth state arrived, ask the authenticated server to recover the orgSlug.
+    return isValidOAuthState(state) ? { kind: 'recover', state, code } : { kind: 'lost' };
+  }
   return { kind: 'finish', slug, state, code, ...originProp };
 }
 
@@ -156,11 +164,35 @@ export function OAuthCallbackPage() {
       if (!isGithub) handOver(c.slug, c.origin, { kind: 'error', error });
     },
   });
+  const recover = useMutation({
+    mutationFn: async (c: RecoverCallback): Promise<string | null> => {
+      const res = await orglessClient.channels.oauthResolveAttempt({
+        provider: provider as OAuthProvider,
+        state: c.state,
+      });
+      return res.orgSlug;
+    },
+    onSuccess: (orgSlug, c) => {
+      if (!orgSlug) {
+        setCallback({ kind: 'lost' });
+        return;
+      }
+      const next: FinishCallback = { kind: 'finish', slug: orgSlug, state: c.state, code: c.code };
+      setCallback(next);
+      finish.mutate(next);
+    },
+    onError: () => {
+      setCallback({ kind: 'lost' });
+    },
+  });
   useEffect(() => {
     if (!callback || started.current) return;
     if (callback.kind === 'finish') {
       started.current = true;
       finish.mutate(callback);
+    } else if (callback.kind === 'recover') {
+      started.current = true;
+      recover.mutate(callback);
     } else if (callback.kind === 'cancelled' && callback.slug !== null && !isGithub) {
       started.current = true;
       handOver(callback.slug, callback.origin, { kind: 'cancelled' });
@@ -168,9 +200,9 @@ export function OAuthCallbackPage() {
       started.current = true;
       handOver(callback.slug, callback.origin, { kind: 'oauth_error', callbackError: callback.callbackError });
     }
-  }, [callback, finish, handOver, isGithub]);
+  }, [callback, finish, handOver, isGithub, recover]);
 
-  const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
+  const slug = !callback || callback.kind === 'lost' || callback.kind === 'recover' ? null : callback.slug;
   const projectId =
     callback?.kind === 'finish'
       ? callback.github?.projectId
@@ -200,8 +232,8 @@ export function OAuthCallbackPage() {
     );
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-6">
-      <Card className="block w-full max-w-md space-y-4 p-6" data-testid="oauth-callback-card">
+    <main className="flex min-h-dvh w-full items-center justify-center bg-background px-4 py-6">
+      <Card className="mx-auto block w-full max-w-md space-y-4 p-6" data-testid="oauth-callback-card">
         <ScreenTitle name={`${title}: ${name}`} />
         <Logo />
         <h1 className="text-lg font-semibold text-foreground">

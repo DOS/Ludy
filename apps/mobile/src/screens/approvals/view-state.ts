@@ -486,6 +486,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} chiến dịch khác có chi phí mỗi kết quả tăng cao',
     en: '{count} more campaign(s) have elevated cost per result',
   },
+  'ads.autopilotPaused': {
+    vi: 'Autopilot đã tạm dừng chiến dịch trên {account}; mở trang Quảng cáo để kiểm tra và bật lại thủ công nếu muốn',
+    en: 'Autopilot paused campaigns on {account}; open Ads to review and resume manually if needed',
+  },
+  'ads.autopilotEscalated': {
+    vi: 'Autopilot gửi cảnh báo cần xem xét trên {account}; mở trang Quảng cáo để kiểm tra',
+    en: 'Autopilot raised an alert on {account}; open Ads to review',
+  },
   'crm.noActivity': {
     vi: 'Nhắc: deal đã {days} ngày chưa có cập nhật',
     en: 'Reminder: deal has had no update for {days} day(s)',

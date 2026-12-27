@@ -2102,6 +2102,7 @@ export function AccountPopover({
   slug,
   orgs,
   email,
+  identityPending = false,
   compact = false,
   variant = 'sidebar',
   onNavigate,
@@ -2109,6 +2110,7 @@ export function AccountPopover({
   slug: string;
   orgs: readonly ShellOrg[];
   email: string | undefined;
+  identityPending?: boolean | undefined;
   compact?: boolean;
   variant?: 'sidebar' | 'topbar' | 'drawer';
   onNavigate?: (() => void) | undefined;
@@ -2121,6 +2123,7 @@ export function AccountPopover({
   const initial = (email?.trim()[0] ?? orgName.trim()[0] ?? 'L').toUpperCase();
   const compactLabel = email ? `${email} · ${orgName}` : orgName;
   const isTopBar = variant === 'topbar';
+  const showTopBarSkeleton = isTopBar && identityPending && !current && !email;
   const isCompact = !isTopBar && compact;
   const closeAndNavigate = () => {
     setOpen(false);
@@ -2140,30 +2143,50 @@ export function AccountPopover({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           data-testid="account-menu-trigger"
-          title={isTopBar || isCompact ? compactLabel : undefined}
+          aria-busy={showTopBarSkeleton || undefined}
+          title={isTopBar || isCompact ? (showTopBarSkeleton ? t('account') : compactLabel) : undefined}
           className={
             isTopBar
-              ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
+              ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent lg:min-w-28'
               : isCompact
                 ? 'flex size-9 items-center justify-center rounded-lg outline-none hover:bg-sidebar-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
                 : 'group/account flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent md:min-h-10'
           }
         >
           {isTopBar ? (
-            <>
-              <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
-              <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                {initial}
-              </span>
-              <span className="hidden min-w-0 truncate text-xs font-medium text-foreground lg:inline">
-                {orgName}
-              </span>
-              <span className="sr-only lg:hidden">{orgName}</span>
-              <NavIcon
-                name="expand"
-                className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
-              />
-            </>
+            showTopBarSkeleton ? (
+              <>
+                <span className="sr-only">{t('account')}</span>
+                <span
+                  aria-hidden="true"
+                  data-testid="account-menu-skeleton"
+                  className="size-6 shrink-0 animate-pulse rounded-full bg-muted/70 motion-reduce:animate-none"
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden h-3.5 w-16 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none lg:inline-block"
+                />
+                <NavIcon
+                  name="expand"
+                  className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+                />
+              </>
+            ) : (
+              <>
+                <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
+                <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
+                  {initial}
+                </span>
+                <span className="hidden min-w-0 flex-1 truncate text-xs font-medium text-foreground lg:inline">
+                  {orgName}
+                </span>
+                <span className="sr-only lg:hidden">{orgName}</span>
+                <NavIcon
+                  name="expand"
+                  className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+                />
+              </>
+            )
           ) : isCompact ? (
             <>
               <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>

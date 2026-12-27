@@ -7,6 +7,7 @@ import { clearRecentItems } from './palette-recents.ts';
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
 import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
+import { wipeQueryCache } from './query-cache-idb.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
@@ -52,7 +53,7 @@ function defaultSignedOutCleanup(): void {
   void forgetPushDevice();
   // The session is gone: a recording still running here ends and keeps its copy on the device (the upload cannot go out), so the microphone stops (#3197).
   void stopAndSave({ quiet: true });
-  queryClient.clear();
+  void wipeQueryCache({ reason: 'logout', queryClient });
 }
 
 export function ensureCeremonyStorageSignedOutListener(

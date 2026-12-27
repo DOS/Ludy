@@ -11,11 +11,20 @@ import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
 import { ensureLocaleChunksLoaded, ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
 import { startThemeSync } from './lib/theme-runtime.ts';
-import { queryClient } from './lib/api.ts';
+import { getCurrentOrg, queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
 import { bootWorkspaceAuthSession } from './lib/ceremony-boot.ts';
 import { handlePostLogoutPageShow, isPostLogoutRedirectPending } from './lib/oauth-login.ts';
+import {
+  attachQueryCachePersister,
+  hydrateQueryCacheForBoot,
+  startQueryCacheSync,
+  sweepExpiredQueryCacheEntries,
+  verifyBootHydratedSession,
+  wipeQueryCache,
+} from './lib/query-cache-idb.ts';
+import { clearShellChromeCache } from './lib/shell-cache.ts';
 import './styles.css';
 
 // The hosted login's one-time code leaves the address bar before anything can fail or read it (lib/auth.ts).
@@ -25,7 +34,9 @@ startLocaleSync();
 startThemeSync();
 // Prevent bfcache restore after a post-logout redirect from showing the previous signed-out view (#12672).
 window.addEventListener('pageshow', (event) => {
-  handlePostLogoutPageShow(event);
+  if (handlePostLogoutPageShow(event)) {
+    void wipeQueryCache({ reason: 'logout', queryClient });
+  }
 });
 
 function ServerUnreachable() {
@@ -34,9 +45,53 @@ function ServerUnreachable() {
 }
 
 async function start() {
+  let bootHydratedFingerprint: string | null = null;
+  let queryCacheLifecycleStarted = false;
+  const ensureQueryCacheLifecycle = () => {
+    if (queryCacheLifecycleStarted) return;
+    queryCacheLifecycleStarted = true;
+    attachQueryCachePersister({ queryClient, getActiveOrgSlug: getCurrentOrg });
+    startQueryCacheSync({
+      queryClient,
+      getActiveOrgSlug: getCurrentOrg,
+      onRemoteWipe: (message) => {
+        if (
+          message.reason === 'logout' ||
+          message.reason === 'session_expired' ||
+          message.reason === 'user_switch'
+        ) {
+          clearShellChromeCache();
+        }
+      },
+    });
+    // One-shot idle sweep of expired IndexedDB records across all org scopes (#13280).
+    const runExpiredSweep = () => {
+      void sweepExpiredQueryCacheEntries().catch(() => {});
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runExpiredSweep, { timeout: 5_000 });
+    } else {
+      setTimeout(runExpiredSweep, 1_000);
+    }
+  };
+
   await bootApp({
     loadConfig,
     ensureLocaleLoaded,
+    hydrateQueryCache: async () => {
+      const result = await hydrateQueryCacheForBoot({
+        queryClient,
+        pathname: window.location.pathname,
+      });
+      bootHydratedFingerprint = result.userFingerprint;
+    },
+    verifyHydratedSession: async () => {
+      await verifyBootHydratedSession({
+        queryClient,
+        hydratedUserFingerprint: bootHydratedFingerprint,
+      });
+      ensureQueryCacheLifecycle();
+    },
     setBrandName,
     onBrandReady: () => {
       // The product name (issue #1040) fills every message from the first render on; index.html says "Ludy" until then.
