@@ -271,8 +271,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/internal/billing/invalidate': { app: 'kernel', gate: 'kernel', why: '#12738 (Slice 1D, graduated from Step 0 #13029: optional signed internal billing cache-invalidation route; returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset; enforces rate limit, 4 KB cap, active/previous kid HMAC-SHA256, +-300s replay window, and canonical UUID orgId before PG NOTIFY ludy_billing_invalidate)' },
   // #13145 (Projects Wave 45B Slice 1, graduated from Step 0 #13133): Client Portal RFI & Submittal sign-off decision route.
   '/api/projects/portal/rfi-submittal/decide': { app: 'projects', gate: 'sql', why: '#13145 (Wave 45B Slice 1, graduated from Step 0 #13133: ludy_projects.public_page_org(portal_link) + runtime.appEntitled + portal_rfi_submittal_decide gate org_app_on(projects) + entitlement -> opaque 404)' },
-  // #13286 (Step 0): dual-domain OAuth callback return-origin lookup route; implementation PR moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
-  '/api/channels/oauth/return-origin': { app: 'pending', gate: 'pending', why: '#13286 (Step 0 pre-registration for dual-domain OAuth callback return-origin lookup route; implementation PR moves to app kernel / gate kernel)' },
+  // #13286 (graduated from Step 0 #13291): dual-domain OAuth callback return-origin lookup route (kernel-level, zero PII).
+  '/api/channels/oauth/return-origin': { app: 'kernel', gate: 'kernel', why: '#13286 (graduated from Step 0 #13291: dual-domain OAuth callback return-origin lookup; POST-only, 1 KB body cap, 60/min per-IP rate limit, Cache-Control: no-store, SHA-256 lookup against dedicated ChannelOAuthAttempt record in ludy_kernel.oauth_record, strict appOrigins(config) re-validation, zero PII)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
