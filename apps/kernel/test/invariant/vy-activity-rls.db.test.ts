@@ -19,7 +19,7 @@
 //   5. Parent-first locking helper (lockVyActivityParent / appendVyActivityStep):
 //      - concurrent writers on task and external_mcp_action serialize with strictly monotonic step_order
 //        (including ordinary member proposer on external_mcp_action via READ COMMITTED advisory lock + plain SELECT);
-//      - strict detail validation rejects PII/free-text/nested objects with INVALID_INPUT (400);
+//      - strict detail validation rejects PII/free-text/nested objects with VALIDATION (400);
 //      - unauthorized or missing parent fails closed with NOT_FOUND (404).
 //   6. PDPL personal-data find/erase redaction on vy_activity_step.summary (parent-locked; 10+ digit
 //      phones/emails redacted in place preserving length 1..300; 8-9 digit short numbers listed instead).
@@ -924,7 +924,7 @@ suite('Vy Workspace v2 Slice 2 schema, RLS, triggers, locking, PDPL, and org_pur
           },
           { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
         ),
-      ).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
     }
 
     // Unauthorized caller (memberNonPrivate on privateTaskId) fails closed with NOT_FOUND.

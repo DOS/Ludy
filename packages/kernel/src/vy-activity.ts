@@ -67,16 +67,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function assertSafeVyActivityDetail(detail: Record<string, unknown>): void {
   const entries = Object.entries(detail);
   if (entries.length > VY_ACTIVITY_DETAIL_MAX_KEYS) {
-    throw new DomainError('INVALID_INPUT', 400, `Trường detail chỉ được chứa tối đa ${VY_ACTIVITY_DETAIL_MAX_KEYS} khóa`);
+    throw new DomainError('VALIDATION', 400, `Trường detail chỉ được chứa tối đa ${VY_ACTIVITY_DETAIL_MAX_KEYS} khóa`);
   }
   for (const [key, value] of entries) {
     if (!VY_ACTIVITY_DETAIL_KEY_RE.test(key)) {
-      throw new DomainError('INVALID_INPUT', 400, 'Khóa trong trường detail của bước hoạt động không hợp lệ');
+      throw new DomainError('VALIDATION', 400, 'Khóa trong trường detail của bước hoạt động không hợp lệ');
     }
     if (value === null || typeof value === 'boolean') continue;
     if (typeof value === 'number') {
       if (!Number.isFinite(value)) {
-        throw new DomainError('INVALID_INPUT', 400, 'Giá trị số trong trường detail phải hữu hạn');
+        throw new DomainError('VALIDATION', 400, 'Giá trị số trong trường detail phải hữu hạn');
       }
       continue;
     }
@@ -85,14 +85,14 @@ function assertSafeVyActivityDetail(detail: Record<string, unknown>): void {
       const digitCount = value.replace(/[^0-9]/g, '').length;
       if (!VY_ACTIVITY_DETAIL_CODE_RE.test(value) || digitCount >= 10) {
         throw new DomainError(
-          'INVALID_INPUT',
+          'VALIDATION',
           400,
           'Trường detail chỉ lưu mã định danh, mã trạng thái hoặc số lượng, không chứa văn bản tự do hoặc dữ liệu cá nhân',
         );
       }
       continue;
     }
-    throw new DomainError('INVALID_INPUT', 400, 'Trường detail chỉ chấp nhận giá trị đơn (mã, số, boolean hoặc null)');
+    throw new DomainError('VALIDATION', 400, 'Trường detail chỉ chấp nhận giá trị đơn (mã, số, boolean hoặc null)');
   }
 }
 
@@ -141,7 +141,7 @@ export async function lockVyActivityParent(
        WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid`.execute(trx);
     return rows.length === 1;
   }
-  throw new DomainError('INVALID_INPUT', 400, 'Loại đối tượng bước hoạt động không hợp lệ');
+  throw new DomainError('VALIDATION', 400, 'Loại đối tượng bước hoạt động không hợp lệ');
 }
 
 /**
@@ -154,11 +154,11 @@ export async function appendVyActivityStep(
 ): Promise<VyActivityStepRow> {
   const summary = input.summary.trim();
   if (summary.length === 0 || summary.length > VY_ACTIVITY_SUMMARY_MAX) {
-    throw new DomainError('INVALID_INPUT', 400, `Tóm tắt bước hoạt động phải từ 1 đến ${VY_ACTIVITY_SUMMARY_MAX} ký tự`);
+    throw new DomainError('VALIDATION', 400, `Tóm tắt bước hoạt động phải từ 1 đến ${VY_ACTIVITY_SUMMARY_MAX} ký tự`);
   }
   const detail = input.detail ?? {};
   if (!isPlainObject(detail)) {
-    throw new DomainError('INVALID_INPUT', 400, 'Trường detail của bước hoạt động phải là đối tượng JSON');
+    throw new DomainError('VALIDATION', 400, 'Trường detail của bước hoạt động phải là đối tượng JSON');
   }
   assertSafeVyActivityDetail(detail);
 
