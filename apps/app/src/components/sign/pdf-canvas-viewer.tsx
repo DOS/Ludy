@@ -3,6 +3,7 @@
 // lazy continuous multi-page rendering, fit-to-width scaling, and page-jump navigation (#8052).
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { cn } from '@ludy/ui/lib/utils';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { loadPdfDocument, PDF_UNSUPPORTED_IMAGE_DECODER_ERROR, type PdfDocumentHandle } from '../../lib/sign-pdf.ts';
@@ -43,6 +44,18 @@ export interface PdfCanvasViewerProps {
   panelId?: string | undefined;
   panelRole?: 'tabpanel' | undefined;
   panelAriaLabelledBy?: string | undefined;
+  /** 'top' (default) keeps the card header above the PDF; 'floating-bottom' consolidates all canvas controls into one bottom pill inside Studio. */
+  controlsPlacement?: 'top' | 'floating-bottom' | undefined;
+  snappingEnabled?: boolean | undefined;
+  onToggleSnapping?: (() => void) | undefined;
+  /** Optional localized labels supplied by Studio so public signing chunks do not pull in sign.prepareStudio. */
+  floatingLabels?: {
+    readonly toolbarLabel: string;
+    readonly snappingToggle: string;
+    readonly compactReaderShortLabel: string;
+    readonly compactReaderExitShortLabel: string;
+    readonly zoomGroupLabel: string;
+  } | undefined;
 }
 
 type PdfViewMode = 'single' | 'continuous';
@@ -106,6 +119,10 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
   panelId,
   panelRole,
   panelAriaLabelledBy,
+  controlsPlacement = 'top',
+  snappingEnabled,
+  onToggleSnapping,
+  floatingLabels,
 }: PdfCanvasViewerProps) {
   const t = useTranslations('sign.fields');
   const tReader = useTranslations('sign.compactReader');
@@ -609,44 +626,191 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
     return DEFAULT_PDF_PAGE_SIZE;
   }, [pageSize, scale]);
 
-  return (
-    <div
-      id={panelId}
-      role={panelRole}
-      aria-labelledby={panelAriaLabelledBy}
-      className={className}
-      data-testid="pdf-canvas-viewer"
-    >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+  const isFloatingBottom = controlsPlacement === 'floating-bottom';
+
+  const topToolbarNode = !isFloatingBottom ? (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-9 max-md:min-h-11"
+          disabled={safePage <= 1}
+          onClick={() => handleJumpToPage(safePage - 1)}
+          aria-label={t('prevPage')}
+        >
+          {t('prevPage')}
+        </Button>
+        <span className="px-2 text-xs font-medium text-foreground" data-testid="pdf-page-indicator">
+          {t('pageNav', { current: String(safePage), total: String(effectiveTotal) })}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-9 max-md:min-h-11"
+          disabled={safePage >= effectiveTotal}
+          onClick={() => handleJumpToPage(safePage + 1)}
+          aria-label={t('nextPage')}
+        >
+          {t('nextPage')}
+        </Button>
+        {isMultiPage ? (
+          <NativeSelect
+            size="sm"
+            aria-label={t('jumpToPage')}
+            data-testid="pdf-page-jump"
+            value={String(safePage)}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              if (Number.isInteger(next) && next >= 1 && next <= effectiveTotal) {
+                handleJumpToPage(next);
+              }
+            }}
+          >
+            {pageNumbers.map((page) => (
+              <NativeSelectOption key={page} value={String(page)}>
+                {t('pageOption', { page: String(page) })}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {isMultiPage ? (
+          <div role="group" aria-label={t('viewModeGroup')} className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant={effectiveViewMode === 'single' ? 'secondary' : 'outline'}
+              size="sm"
+              className="min-h-9 max-md:min-h-11"
+              aria-pressed={effectiveViewMode === 'single'}
+              data-testid="pdf-view-mode-single"
+              onClick={() => setViewMode('single')}
+            >
+              {t('viewSinglePage')}
+            </Button>
+            <Button
+              type="button"
+              variant={effectiveViewMode === 'continuous' ? 'secondary' : 'outline'}
+              size="sm"
+              className="min-h-9 max-md:min-h-11"
+              aria-pressed={effectiveViewMode === 'continuous'}
+              data-testid="pdf-view-mode-continuous"
+              onClick={() => setViewMode('continuous')}
+            >
+              {t('viewAllPages')}
+            </Button>
+          </div>
+        ) : null}
+
+        <Button
+          type="button"
+          variant={readerMode ? 'secondary' : 'outline'}
+          size="sm"
+          className="min-h-9 max-md:min-h-11"
+          aria-pressed={readerMode}
+          data-testid="pdf-compact-reader-toggle"
+          onClick={() => {
+            if (readerMode && effectiveViewMode === 'continuous') {
+              pendingContinuousScrollPageRef.current = safePage;
+            }
+            setReaderMode((prev) => !prev);
+          }}
+        >
+          {readerMode ? tReader('exitToggle') : tReader('toggle')}
+        </Button>
+
+        <Button
+          type="button"
+          variant={fitWidth ? 'secondary' : 'outline'}
+          size="sm"
+          className="min-h-9 max-md:min-h-11"
+          aria-pressed={fitWidth}
+          data-testid="pdf-fit-width-toggle"
+          onClick={() => setFitWidth((prev) => !prev)}
+        >
+          {t('fitWidth')}
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-9 max-md:min-h-11 max-md:min-w-11"
+          disabled={scale <= MIN_SCALE}
+          onClick={() => {
+            setFitWidth(false);
+            onScaleChange(Math.max(MIN_SCALE, Math.round((scale - 0.15) * 100) / 100));
+          }}
+          aria-label={t('zoomOut')}
+        >
+          -
+        </Button>
+        <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">{Math.round(scale * 100)}%</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-9 max-md:min-h-11 max-md:min-w-11"
+          disabled={scale >= MAX_SCALE}
+          onClick={() => {
+            setFitWidth(false);
+            onScaleChange(Math.min(MAX_SCALE, Math.round((scale + 0.15) * 100) / 100));
+          }}
+          aria-label={t('zoomIn')}
+        >
+          +
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
+  const floatingBottomPillNode = isFloatingBottom ? (
+    <div className="pointer-events-none sticky bottom-3 z-30 mt-auto pt-3 flex justify-center px-2">
+      <div
+        role="toolbar"
+        aria-orientation="horizontal"
+        aria-label={floatingLabels?.toolbarLabel ?? t('paletteTitle')}
+        data-testid="pdf-floating-toolbar"
+        className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-border bg-card/95 px-2 py-1 shadow-sm backdrop-blur-md snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:transition-shadow"
+      >
+        <div role="group" aria-label={t('pageNav', { current: String(safePage), total: String(effectiveTotal) })} className="flex shrink-0 items-center gap-0.5">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="min-h-9 max-md:min-h-11"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
             disabled={safePage <= 1}
             onClick={() => handleJumpToPage(safePage - 1)}
             aria-label={t('prevPage')}
           >
-            {t('prevPage')}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
           </Button>
-          <span className="px-2 text-xs font-medium text-foreground" data-testid="pdf-page-indicator">
+          <span className="shrink-0 whitespace-nowrap px-1.5 text-xs font-medium tabular-nums text-foreground" data-testid="pdf-page-indicator">
             {t('pageNav', { current: String(safePage), total: String(effectiveTotal) })}
           </span>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="min-h-9 max-md:min-h-11"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
             disabled={safePage >= effectiveTotal}
             onClick={() => handleJumpToPage(safePage + 1)}
             aria-label={t('nextPage')}
           >
-            {t('nextPage')}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
           </Button>
           {isMultiPage ? (
             <NativeSelect
               size="sm"
+              className="flex w-auto shrink-0 items-center [&>select]:min-h-11 [&>select]:rounded-full [&>select]:text-xs lg:[&>select]:min-h-9"
               aria-label={t('jumpToPage')}
               data-testid="pdf-page-jump"
               value={String(safePage)}
@@ -666,14 +830,16 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <span role="separator" aria-orientation="vertical" className="h-5 shrink-0 border-l border-border" />
+
+        <div role="group" aria-label={t('viewModeGroup')} className="flex shrink-0 items-center gap-1">
           {isMultiPage ? (
-            <div role="group" aria-label={t('viewModeGroup')} className="flex items-center gap-1">
+            <>
               <Button
                 type="button"
-                variant={effectiveViewMode === 'single' ? 'secondary' : 'outline'}
+                variant={effectiveViewMode === 'single' ? 'secondary' : 'ghost'}
                 size="sm"
-                className="min-h-9 max-md:min-h-11"
+                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
                 aria-pressed={effectiveViewMode === 'single'}
                 data-testid="pdf-view-mode-single"
                 onClick={() => setViewMode('single')}
@@ -682,40 +848,23 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
               </Button>
               <Button
                 type="button"
-                variant={effectiveViewMode === 'continuous' ? 'secondary' : 'outline'}
+                variant={effectiveViewMode === 'continuous' ? 'secondary' : 'ghost'}
                 size="sm"
-                className="min-h-9 max-md:min-h-11"
+                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
                 aria-pressed={effectiveViewMode === 'continuous'}
                 data-testid="pdf-view-mode-continuous"
                 onClick={() => setViewMode('continuous')}
               >
                 {t('viewAllPages')}
               </Button>
-            </div>
+            </>
           ) : null}
 
           <Button
             type="button"
-            variant={readerMode ? 'secondary' : 'outline'}
+            variant={fitWidth ? 'secondary' : 'ghost'}
             size="sm"
-            className="min-h-9 max-md:min-h-11"
-            aria-pressed={readerMode}
-            data-testid="pdf-compact-reader-toggle"
-            onClick={() => {
-              if (readerMode && effectiveViewMode === 'continuous') {
-                pendingContinuousScrollPageRef.current = safePage;
-              }
-              setReaderMode((prev) => !prev);
-            }}
-          >
-            {readerMode ? tReader('exitToggle') : tReader('toggle')}
-          </Button>
-
-          <Button
-            type="button"
-            variant={fitWidth ? 'secondary' : 'outline'}
-            size="sm"
-            className="min-h-9 max-md:min-h-11"
+            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
             aria-pressed={fitWidth}
             data-testid="pdf-fit-width-toggle"
             onClick={() => setFitWidth((prev) => !prev)}
@@ -723,57 +872,122 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             {t('fitWidth')}
           </Button>
 
+          {onToggleSnapping ? (
+            <Button
+              type="button"
+              variant={snappingEnabled ? 'secondary' : 'ghost'}
+              size="sm"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+              aria-pressed={Boolean(snappingEnabled)}
+              data-testid="studio-snapping-toggle"
+              onClick={onToggleSnapping}
+            >
+              {floatingLabels?.snappingToggle ?? 'Snap'}
+            </Button>
+          ) : null}
+
           <Button
             type="button"
-            variant="outline"
+            variant={readerMode ? 'secondary' : 'ghost'}
             size="sm"
-            className="min-h-9 max-md:min-h-11 max-md:min-w-11"
+            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+            aria-pressed={readerMode}
+            data-testid="pdf-compact-reader-toggle"
+            aria-label={readerMode ? tReader('exitToggle') : tReader('toggle')}
+            onClick={() => {
+              if (readerMode && effectiveViewMode === 'continuous') {
+                pendingContinuousScrollPageRef.current = safePage;
+              }
+              setReaderMode((prev) => !prev);
+            }}
+          >
+            {readerMode
+              ? (floatingLabels?.compactReaderExitShortLabel ?? tReader('exitToggle'))
+              : (floatingLabels?.compactReaderShortLabel ?? tReader('toggle'))}
+          </Button>
+        </div>
+
+        <span role="separator" aria-orientation="vertical" className="h-5 shrink-0 border-l border-border" />
+
+        <div role="group" aria-label={floatingLabels?.zoomGroupLabel ?? t('zoomIn')} className="flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
             disabled={scale <= MIN_SCALE}
             onClick={() => {
               setFitWidth(false);
               onScaleChange(Math.max(MIN_SCALE, Math.round((scale - 0.15) * 100) / 100));
             }}
             aria-label={t('zoomOut')}
+            data-testid="studio-zoom-out-btn"
           >
             -
           </Button>
-          <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">{Math.round(scale * 100)}%</span>
+          <span
+            className="min-w-11 shrink-0 text-center text-xs font-medium tabular-nums text-foreground"
+            data-testid="studio-zoom-value"
+          >
+            {Math.round(scale * 100)}%
+          </span>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="min-h-9 max-md:min-h-11 max-md:min-w-11"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
             disabled={scale >= MAX_SCALE}
             onClick={() => {
               setFitWidth(false);
               onScaleChange(Math.min(MAX_SCALE, Math.round((scale + 0.15) * 100) / 100));
             }}
             aria-label={t('zoomIn')}
+            data-testid="studio-zoom-in-btn"
           >
             +
           </Button>
         </div>
       </div>
+    </div>
+  ) : null;
+
+  return (
+    <div
+      id={panelId}
+      role={panelRole}
+      aria-labelledby={panelAriaLabelledBy}
+      className={cn(isFloatingBottom && 'relative flex grow shrink-0 flex-col', className)}
+      data-testid="pdf-canvas-viewer"
+    >
+      {topToolbarNode}
 
       {displayRenderError ? <ErrorText>{displayRenderError}</ErrorText> : null}
 
       {readerMode ? (
-        <PdfCompactReader
-          doc={doc}
-          pageNumber={safePage}
-          pageCount={effectiveTotal}
-          onPageChange={handleJumpToPage}
-          onReturnToCanvas={(targetPage) => {
-            const clamped = Math.min(effectiveTotal, Math.max(1, targetPage));
-            if (effectiveViewMode === 'continuous') {
-              pendingContinuousScrollPageRef.current = clamped;
-            }
-            setReaderMode(false);
-            handleJumpToPage(clamped);
-          }}
-        />
+        <div className={cn(isFloatingBottom && 'pb-20')}>
+          <PdfCompactReader
+            doc={doc}
+            pageNumber={safePage}
+            pageCount={effectiveTotal}
+            onPageChange={handleJumpToPage}
+            onReturnToCanvas={(targetPage) => {
+              const clamped = Math.min(effectiveTotal, Math.max(1, targetPage));
+              if (effectiveViewMode === 'continuous') {
+                pendingContinuousScrollPageRef.current = clamped;
+              }
+              setReaderMode(false);
+              handleJumpToPage(clamped);
+            }}
+          />
+        </div>
       ) : (
-        <div ref={scrollContainerRef} className="overflow-auto rounded-lg border bg-muted/40 p-3 sm:p-4">
+        <div
+          ref={scrollContainerRef}
+          className={cn(
+            'rounded-lg border bg-muted/40 p-3 sm:p-4',
+            isFloatingBottom ? 'overflow-x-auto pb-20 sm:pb-24' : 'overflow-auto',
+          )}
+        >
         {effectiveViewMode === 'single' ? (
           <div
             ref={surfaceRef}
@@ -837,6 +1051,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
         )}
       </div>
       )}
+      {floatingBottomPillNode}
     </div>
   );
 });

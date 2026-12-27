@@ -17,20 +17,19 @@ export const STUDIO_SNAP_THRESHOLD = 0.012;
 export const STUDIO_DRAG_MIME = 'application/x-ludy-sign-field';
 export const STUDIO_COACHMARK_STORAGE_PREFIX = 'ludy:sign:prepare-studio:coachmark:v1:';
 
-export type StudioPaletteGroupId = 'signature' | 'details' | 'inputs' | 'actions';
+export type StudioPaletteGroupId = 'signature' | 'inputs' | 'advanced';
 
 export interface StudioPaletteGroup {
   readonly id: StudioPaletteGroupId;
   readonly fieldTypes: readonly SignFieldType[];
 }
 
-// DocuSign-style 2-column grouped tiles with short 1-2 word headings; top 4 core fields
-// (signature, initials, date, text) sit immediately at the top without scrolling.
+// 3 crisp non-overlapping groups: Signature, Inputs (core fields), and Advanced (collapsed by default
+// in Studio). Top 4 core fields (signature, initials, date, text) stay first in flattened order.
 export const STUDIO_PALETTE_GROUPS: readonly StudioPaletteGroup[] = [
   { id: 'signature', fieldTypes: ['signature', 'initials', 'date'] },
-  { id: 'details', fieldTypes: ['text', 'number'] },
-  { id: 'inputs', fieldTypes: ['checkbox', 'dropdown', 'radio'] },
-  { id: 'actions', fieldTypes: ['stamp', 'image', 'attachment', 'formula', 'pricing_table'] },
+  { id: 'inputs', fieldTypes: ['text', 'number', 'checkbox', 'dropdown', 'radio'] },
+  { id: 'advanced', fieldTypes: ['stamp', 'image', 'attachment', 'formula', 'pricing_table'] },
 ] as const;
 
 export type StudioContactPresetId = 'full_name' | 'email' | 'company' | 'title' | 'phone';

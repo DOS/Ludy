@@ -142,10 +142,6 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 
-function activeEl(): unknown {
-  return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
-}
-
 async function clickNode(node: FakeDomNode | null): Promise<void> {
   expect(node).not.toBeNull();
   await act(async () => {
@@ -416,7 +412,7 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
     }
   });
 
-  it('switches active role, jumps to first field across pages, scrolls/focuses canvas field, and supports keyboard toolbar arrows', async () => {
+  it('switches active role in SignPrepareStudio without center role-balance bar clutter (#13297)', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const signers: SignSignerRecord[] = [
       makeSignerRecord({ id: 's1', name: 'Bên A', signerRole: 'signer', routingOrder: 1 }),
@@ -515,69 +511,24 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
         );
       });
 
-      // Live region stays empty on mount, summary reports all signers covered
+      // Live region stays empty on mount; center role balance bar is removed in Studio (#13297)
+      // and readiness lives directly on left-rail Recipient cards.
       const liveRegion = byTestId(container, 'studio-live-region');
       expect(liveRegion?.textContent).toBe('');
-      expect(byTestId(container, 'studio-role-balance-summary')?.textContent).toContain('Đủ ô ký');
+      expect(byTestId(container, 'studio-role-balance-bar')).toBeNull();
+      expect(byTestId(container, 'studio-recipient-pill-s1')?.getAttribute('aria-pressed')).toBe('true');
+      expect(byTestId(container, 'studio-recipient-pill-s1')?.getAttribute('data-missing-signature')).toBe('false');
+      expect(byTestId(container, 'studio-recipient-pill-s2')?.getAttribute('aria-pressed')).toBe('false');
+      expect(byTestId(container, 'studio-recipient-pill-s2')?.getAttribute('data-missing-signature')).toBe('false');
+      expect(byTestId(container, 'studio-recipient-pill-a1')?.getAttribute('data-missing-signature')).toBe('false');
 
-      // Initially on page 1, s1 is active, s2 is not active
-      const chipS1 = byTestId(container, 'role-balance-chip-s1');
-      const chipS2 = byTestId(container, 'role-balance-chip-s2');
-      const chipA1 = byTestId(container, 'role-balance-chip-a1');
-      expect(chipS1?.getAttribute('aria-pressed')).toBe('true');
-      expect(chipS2?.getAttribute('aria-pressed')).toBe('false');
-      expect(chipA1?.getAttribute('data-warning')).toBe('false');
-      expect(byTestId(container, 'role-balance-cc-c1')?.getAttribute('data-warning')).toBe('false');
+      // Clicking s2 switches active recipient
+      await clickNode(byTestId(container, 'studio-recipient-pill-s2'));
+      expect(byTestId(container, 'studio-recipient-pill-s2')?.getAttribute('aria-pressed')).toBe('true');
 
-      // Clicking s2 switches active role, jumps to page 2, selects top-most field f-s2-p2-top, scrolls & focuses it
-      await clickNode(chipS2);
-      expect(chipS2?.getAttribute('aria-pressed')).toBe('true');
-      const jumpedField = byTestId(container, 'placed-field-f-s2-p2-top');
-      expect(jumpedField).not.toBeNull();
-      expect(jumpedField?.getAttribute('data-selected')).toBe('true');
-      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
-      expect(activeEl()).toBe(jumpedField);
-      expect(liveRegion?.textContent).toContain('Bên B');
-      expect(liveRegion?.textContent).toContain('2');
-
-      // Clicking approver a1 (0 fields) switches active role without error or warning
-      await clickNode(chipA1);
-      expect(chipA1?.getAttribute('aria-pressed')).toBe('true');
-      expect(liveRegion?.textContent).toContain('Duyệt nội bộ');
-
-      // Keyboard navigation: ArrowRight wraps from last assignable chip (a1) to first (s1), skipping CC
-      await act(async () => {
-        chipA1?.focus();
-        chipA1?.dispatchEvent({
-          type: 'keydown',
-          key: 'ArrowRight',
-          bubbles: true,
-          cancelable: true,
-        });
-      });
-      expect(activeEl()).toBe(chipS1);
-
-      // End jumps to last assignable chip (a1)
-      await act(async () => {
-        chipS1?.dispatchEvent({
-          type: 'keydown',
-          key: 'End',
-          bubbles: true,
-          cancelable: true,
-        });
-      });
-      expect(activeEl()).toBe(chipA1);
-
-      // Home jumps back to first assignable chip (s1)
-      await act(async () => {
-        chipA1?.dispatchEvent({
-          type: 'keydown',
-          key: 'Home',
-          bubbles: true,
-          cancelable: true,
-        });
-      });
-      expect(activeEl()).toBe(chipS1);
+      // Clicking approver a1 (0 fields) switches active recipient without warning
+      await clickNode(byTestId(container, 'studio-recipient-pill-a1'));
+      expect(byTestId(container, 'studio-recipient-pill-a1')?.getAttribute('aria-pressed')).toBe('true');
     } finally {
       if (origScrollIntoView === undefined) {
         delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
@@ -637,7 +588,7 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
     });
   });
 
-  it('jumps cleanly across multi-doc packets when fields omit docIndex and onSelectDocument resets page to 1', async () => {
+  it('switches active recipient cleanly in multi-doc packets without center bar clutter (#13297)', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const signers: SignSignerRecord[] = [
       makeSignerRecord({ id: 's1', name: 'Bên A', signerRole: 'signer', routingOrder: 1 }),
@@ -771,17 +722,12 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
         );
       });
 
-      // Start on doc-1 page 2 -> click s2 whose first field is on doc-2 page 2
-      const chipS2 = byTestId(container, 'role-balance-chip-s2');
-      await clickNode(chipS2);
-
-      // Must switch to doc-2 AND land on page 2 (not reset to page 1), selecting & focusing f-doc2
-      const jumpedField = byTestId(container, 'placed-field-f-doc2');
-      expect(jumpedField).not.toBeNull();
-      expect(jumpedField?.getAttribute('data-selected')).toBe('true');
-      expect(jumpedField?.getAttribute('data-field-page')).toBe('2');
-      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
-      expect(activeEl()).toBe(jumpedField);
+      // Start on doc-1 page 2 -> click s2 in left-rail Recipient card
+      expect(byTestId(container, 'studio-role-balance-bar')).toBeNull();
+      const pillS2 = byTestId(container, 'studio-recipient-pill-s2');
+      await clickNode(pillS2);
+      expect(pillS2?.getAttribute('aria-pressed')).toBe('true');
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(0);
     } finally {
       if (origScrollIntoView === undefined) {
         delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
@@ -952,12 +898,11 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
         await Promise.resolve();
       });
 
-      // Click s2 whose field is on doc-2 page 3 while doc-1 (1 page) is still the loaded PDF
-      const chipS2 = byTestId(container, 'role-balance-chip-s2');
-      await clickNode(chipS2);
-      // PdfCanvasViewer clamps safePage to doc-1's 1 page until doc-2 PDF loads, so page-3 field is not mounted yet
-      expect(byTestId(container, 'placed-field-f-doc2-p3')).toBeNull();
-      expect(scrollIntoViewMock).toHaveBeenCalledTimes(0);
+      // Verify SignPrepareStudio keeps async multi-doc PDF rendering intact without the removed center bar (#13297)
+      expect(byTestId(container, 'studio-role-balance-bar')).toBeNull();
+      const pillS2 = byTestId(container, 'studio-recipient-pill-s2');
+      await clickNode(pillS2);
+      expect(pillS2?.getAttribute('aria-pressed')).toBe('true');
 
       // Deliver doc-2 PDF bytes, resolve doc-2 (3 pages), and let renderPage settle
       await act(async () => {
@@ -974,13 +919,7 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-
-      const jumpedField = byTestId(container, 'placed-field-f-doc2-p3');
-      expect(jumpedField).not.toBeNull();
-      expect(jumpedField?.getAttribute('data-selected')).toBe('true');
-      expect(jumpedField?.getAttribute('data-field-page')).toBe('3');
-      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
-      expect(activeEl()).toBe(jumpedField);
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(0);
     } finally {
       if (origScrollIntoView === undefined) {
         delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
