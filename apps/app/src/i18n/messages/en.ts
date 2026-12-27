@@ -57858,6 +57858,7 @@ export const en = {
       HR_UNRETURNED_ASSETS: 'This employee still has unreturned assigned assets; clear them or enter an override note before ending employment',
       HR_CERTIFICATE_NOT_FOUND: 'This certificate or training record was not found',
       HR_CERTIFICATE_FILE_NOT_FOUND: 'This evidence file was not found in the organization',
+      HR_CERTIFICATE_FILE_ENTITY_MISMATCH: 'This evidence file is already pinned to another legal entity in the organization',
       HR_CERTIFICATE_ALREADY_CLOSED: 'Only active certificates can be updated, renewed, or revoked',
       HR_CERTIFICATE_INVALID_DATES: 'Certificate expiry date cannot be earlier than its issue date',
       HR_CERTIFICATE_INVALID_RENEWAL_STATUS: 'A certificate renewal replacement must have completed status',
