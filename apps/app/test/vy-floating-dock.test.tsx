@@ -552,6 +552,44 @@ describe('VyFloatingDock and background streaming DOM behavior (#10345)', () => 
     expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
     expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
 
+    // Blurring outside with an empty draft collapses compact mode; a non-empty draft stays open.
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-expand')!);
+    });
+    await act(async () => {
+      findByTestId(container, 'vy-floating-dock-input')!.dispatchEvent({
+        type: 'focusout',
+        relatedTarget: null,
+        bubbles: true,
+        cancelable: false,
+      });
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-expand')!);
+    });
+    const draftInput = findByTestId(container, 'vy-floating-dock-input')!;
+    await act(async () => {
+      typeInput(draftInput, 'Nháp chưa gửi');
+      draftInput.dispatchEvent({
+        type: 'focusout',
+        relatedTarget: null,
+        bubbles: true,
+        cancelable: false,
+      });
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeDefined();
+
+    // Minimizing explicitly collapses compact mode without mutating global minimized storage.
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-floating-dock-minimize')!);
+    });
+    expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
+    expect(findByTestId(container, 'vy-floating-dock-expand')).toBeDefined();
+    expect(storage.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+
     // Switching back to a non-compact route renders the full dock without being stuck minimized.
     await renderCompactDock({ compact: false });
     expect(findByTestId(container, 'vy-floating-dock')).toBeDefined();

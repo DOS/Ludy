@@ -15,7 +15,7 @@ import {
 
 export interface VyFloatingDockProps {
   hidden: boolean;
-  compact?: boolean;
+  compact?: boolean | undefined;
   gmName: string;
   suggestions: readonly VyDockSuggestion[];
   running: boolean;
@@ -124,8 +124,8 @@ function VyFloatingDockInner({
           ref={expandBtnRef}
           type="button"
           onClick={() => {
+            pendingFocusRef.current = 'input';
             if (compact) {
-              pendingFocusRef.current = 'input';
               setIsFocused(true);
             }
             onMinimizedChange(false);
@@ -214,6 +214,7 @@ function VyFloatingDockInner({
             <button
               type="submit"
               disabled={!draft.trim()}
+              onMouseDown={(event) => event.preventDefault()}
               aria-label={t('sendLabel', { name: gmName })}
               data-testid="vy-floating-dock-send"
               className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-primary hover:bg-accent disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -222,6 +223,7 @@ function VyFloatingDockInner({
             </button>
             <button
               type="button"
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setIsFocused(false);
                 pendingFocusRef.current = 'expand';
