@@ -645,7 +645,10 @@ export function VyChatComposer({
         <div
           data-testid="coworker-chat-drop-overlay"
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/90 px-4 text-center text-sm font-medium text-primary"
+          className={cn(
+            'pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-primary bg-background/90 px-4 text-center text-sm font-medium text-primary',
+            isWorkspace ? 'rounded-3xl' : 'rounded-xl',
+          )}
         >
           {t('dropOverlay')}
         </div>
@@ -701,7 +704,7 @@ export function VyChatComposer({
             onClick={() => fileInputRef.current?.click()}
             aria-label={t('attachButton')}
             data-testid="coworker-chat-attach"
-            className="size-11 min-h-11 min-w-11 shrink-0"
+            className="size-11 min-h-11 min-w-11 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           >
             <ProjectIcon name="paperclip" className="size-4" />
           </Button>
@@ -722,11 +725,11 @@ export function VyChatComposer({
               disabled={isStreaming}
               rows={rows}
               data-testid="coworker-chat-input"
-              className="field-sizing-fixed min-h-11 max-h-[160px] resize-none overflow-y-hidden border-0 bg-transparent px-1.5 py-2.5 leading-5 shadow-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring dark:bg-transparent"
+              className="field-sizing-fixed min-h-11 max-h-[160px] resize-none overflow-y-hidden border-0 bg-transparent px-1.5 py-2.5 leading-5 shadow-none focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
             />
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 pb-1.5 max-md:pb-0">
+          <div className="flex shrink-0 items-center gap-1.5 pb-1 max-md:pb-0">
             {attachments.length > 0 && (
               <span className="text-xs text-muted-foreground tabular-nums" data-testid="coworker-chat-attachment-count">
                 {t('countBadge', { count: String(attachments.length), max: String(VY_ATTACHMENT_MAX_PER_TURN) })}
@@ -740,7 +743,7 @@ export function VyChatComposer({
                 onClick={onInterrupt}
                 loading={isInterrupting}
                 data-testid={interruptTestId}
-                className={cn('max-md:min-w-11', PHONE_TARGET)}
+                className={cn('rounded-full px-3.5 max-md:min-w-11', PHONE_TARGET)}
               >
                 {isInterrupting && interruptingLabel ? interruptingLabel : interruptLabel}
               </Button>
@@ -752,7 +755,7 @@ export function VyChatComposer({
                 loading={isSubmitting}
                 {...(!useFormWrapper ? { onClick: () => onSubmit() } : {})}
                 data-testid={sendTestId}
-                className={cn('max-md:min-w-11', PHONE_TARGET)}
+                className={cn('rounded-full px-4 max-md:min-w-11', PHONE_TARGET)}
               >
                 {isSubmitting && sendingLabel ? sendingLabel : sendLabel}
               </Button>
@@ -836,7 +839,7 @@ export function VyChatComposer({
   const containerClass = cn(
     'relative',
     isWorkspace
-      ? 'shrink-0 space-y-1.5 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-xs focus-within:border-ring/60'
+      ? 'shrink-0 space-y-1.5 rounded-3xl border border-border/90 bg-card px-2.5 py-1.5 shadow-sm transition-[border-color,box-shadow] motion-reduce:transition-none focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30'
       : 'space-y-2',
   );
 

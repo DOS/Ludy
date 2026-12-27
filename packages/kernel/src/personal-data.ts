@@ -15,7 +15,8 @@
 // - hashed: a keyed hash, not the value; kept so a suppression still holds after the address itself is gone.
 // - not_personal: the name matches the pattern but the column holds no data about a person.
 import { sql, type RawBuilder } from 'kysely';
-import type { MemberRole } from '@ludy/db';
+import type { MemberRole, VyActivitySubjectType } from '@ludy/db';
+import { lockVyActivityParent } from './vy-activity.ts';
 import {
   bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
@@ -1187,6 +1188,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     jsonbSteps: true,
     reason: "A task's checklist steps, which may quote a person's email or phone; each matching step text is redacted in place",
+  },
+  // Structured Vy workspace activity timeline steps (#13278): summary is bounded free text that may quote a person's email or phone and is redacted in place; detail holds IDs/codes/counts only.
+  'ludy_kernel.vy_activity_step.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A Vy workspace activity timeline step's summary, which may quote a person's email or phone; the value is replaced inside it (#13278)",
   },
   'ludy_finance.bank_line.description': {
     kind: 'free_text',
@@ -6670,6 +6677,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
+  'ludy_kernel.vy_activity_step.summary',
   'ludy_crm.dy_action_bundle.items',
   'ludy_projects.project.name',
   'ludy_projects.project.description',
@@ -10226,6 +10234,30 @@ export const personalDataErase = defineCommand({
       add('ludy_kernel.task.title', tasks.filter((t) => t.title).length);
       add('ludy_kernel.task.description', tasks.filter((t) => t.description).length);
       add('ludy_kernel.task.checklist', tasks.filter((t) => t.checklist).length);
+
+      const vyStepSummary = freeTextMatch(probe, sql.ref('s.summary'));
+      // Lock matching parent rows first in canonical (subject_type, subject_id) order matching appendVyActivityStep so
+      // concurrent writers and PDPL erasure never invert lock order or deadlock.
+      const { rows: vyParents } = await sql<{ subject_type: VyActivitySubjectType; subject_id: string }>`
+        SELECT DISTINCT s.subject_type, s.subject_id
+          FROM ludy_kernel.vy_activity_step s
+         WHERE s.org_id = ${ctx.orgId}::uuid
+           AND ${vyStepSummary}
+         ORDER BY s.subject_type ASC, s.subject_id ASC`.execute(ctx.trx);
+      for (const parent of vyParents) {
+        await lockVyActivityParent(ctx.trx, ctx.orgId, parent.subject_type, parent.subject_id);
+      }
+      const vyStepRedact = sql`coalesce(
+        nullif(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.summary'), REDACTED_MARK)}, 300)), ''),
+        ${REDACTED_MARK}
+      )`;
+      const { rows: vySteps } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.vy_activity_step s
+           SET summary = ${vyStepRedact}
+         WHERE s.org_id = ${ctx.orgId}::uuid
+           AND ${vyStepSummary}
+         RETURNING s.id`.execute(ctx.trx);
+      add('ludy_kernel.vy_activity_step.summary', vySteps.length);
 
       // Take the exclusive advisory lock paired with projects.weekly_status.send_mail's shared lock before dropping weekly mails and redacting projects:
       // a concurrent send_mail either committed before this lock or sees redacted project text after it; if one is mid-flight, fail fast with PERSONAL_DATA_BUSY.

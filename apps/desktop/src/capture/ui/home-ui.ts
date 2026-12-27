@@ -51,6 +51,9 @@ const MAX_DUE_DATE_CHARS = 32;
 const MAX_SHORT_DATE_FALLBACK_CHARS = 16;
 export const MAX_RAW_TEXT_SCAN = 16_384;
 export const MAX_RENDER_SCAN = 64;
+export const MAX_COLLAPSED_AGENDA_IDS = 100;
+const DOM_ID_UNSAFE_CHARS_RE = /[^A-Za-z0-9_-]+/g;
+const MAX_DOM_ID_SUFFIX_CHARS = 64;
 const MAX_SERIALIZE_DEPTH = 16;
 const MAX_SERIALIZE_NODES = 2_048;
 const DEFAULT_UPCOMING_TITLE = 'Sự kiện lịch';
@@ -72,6 +75,37 @@ const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
 const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
 export const HOME_COUNTDOWN_TICK_MS = 30_000;
+
+function pad2Local(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Deterministic Vietnam UTC+7 clock parts used when Intl/ICU formatting throws. */
+function vietnamClockPartsLocal(ms: number): { day: string; month: string; hour: string; minute: string } | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const vn = new Date(ms + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return null;
+  return {
+    day: pad2Local(vn.getUTCDate()),
+    month: pad2Local(vn.getUTCMonth() + 1),
+    hour: pad2Local(vn.getUTCHours()),
+    minute: pad2Local(vn.getUTCMinutes()),
+  };
+}
+
+function isNonBlankDomIdLocal(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && !/\s/.test(value);
+}
+
+function safeDomIdSuffixLocal(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const readable = raw.replace(DOM_ID_UNSAFE_CHARS_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_DOM_ID_SUFFIX_CHARS);
+  if (!readable) return '';
+  // Short hash of the raw id keeps ids distinct when sanitizing or truncation would collide (a/b vs a-b).
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i += 1) hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0;
+  return `${readable}-${hash.toString(36)}`;
+}
 
 const VALID_TRAY_ICONS: ReadonlySet<string> = new Set([
   'signed-out',
@@ -445,6 +479,8 @@ export interface HomeDomElements {
 
 export interface HomeCallbacks {
   onAction: (id: string) => void;
+  /** Called once when the account disconnects or the signed-in org switches, so callers drop stale per-session state. */
+  onSessionReset?: () => void;
   onRecordEvent?: (eventId: string) => void;
   onOpenPrepMeeting?: (meetingId: string) => void;
   onCopyPrep?: (text: string) => Promise<void>;
@@ -456,7 +492,12 @@ export interface HomeCallbacks {
 function formatClock(iso: string): string {
   const ms = parseStrictIsoMsLocal(iso);
   if (ms === null) return '';
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  try {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    const parts = vietnamClockPartsLocal(ms);
+    return parts ? `${parts.hour}:${parts.minute}` : '';
+  }
 }
 
 function formatEventMeta(event: HomeUpcomingEvent): string {
@@ -486,14 +527,19 @@ function formatRecentMeta(item: HomeRecentMeeting): string {
   if (typeof item.recordedAtMs === 'number' && Number.isFinite(item.recordedAtMs) && item.recordedAtMs > 0) {
     const date = new Date(item.recordedAtMs);
     if (!Number.isNaN(date.getTime())) {
-      parts.push(
-        date.toLocaleString([], {
+      let formatted = '';
+      try {
+        formatted = date.toLocaleString([], {
           day: '2-digit',
           month: '2-digit',
           hour: '2-digit',
           minute: '2-digit',
-        }),
-      );
+        });
+      } catch {
+        const vn = vietnamClockPartsLocal(item.recordedAtMs);
+        formatted = vn ? `${vn.day}/${vn.month} ${vn.hour}:${vn.minute}` : '';
+      }
+      if (formatted) parts.push(formatted);
     }
   }
   const duration = formatDurationVi(item.lengthSeconds);
@@ -868,18 +914,15 @@ export function buildPrepCard(
   nowOrMs: number | (() => number) = () => Date.now(),
   onCopyPrep?: (text: string) => Promise<void>,
 ): HTMLElement {
-  const safePrep: HomeAgendaPrep = snapshotPrep(prep) ?? {
-    agendaId: '',
-    previousMeetingId: '',
-    previousMeetingTitle: '',
-    previousMeetingDate: '',
-    decisions: [],
-    openActions: [],
-  };
-  const getNow = typeof nowOrMs === 'function' ? () => safeRead(() => nowOrMs(), Number.NaN) : () => nowOrMs;
-  const renderNowMs = getNow();
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
+  const safePrep = snapshotPrep(prep);
+  if (!safePrep) {
+    card.classList.toggle('hidden', true);
+    return card;
+  }
+  const getNow = typeof nowOrMs === 'function' ? () => safeRead(() => nowOrMs(), Number.NaN) : () => nowOrMs;
+  const renderNowMs = getNow();
   card.dataset.agendaId = safePrep.agendaId;
 
   const isCollapsed = collapsedAgendaIds.has(safePrep.agendaId);
@@ -947,13 +990,49 @@ export function buildPrepCard(
   const body = doc.createElement('div');
   body.className = 'home-prep-body';
   body.classList.toggle('hidden', isCollapsed);
+  const bodyIdSuffix = safeDomIdSuffixLocal(safePrep.agendaId);
+  if (bodyIdSuffix) {
+    body.id = `home-prep-body-${bodyIdSuffix}`;
+    toggle.setAttribute?.('aria-controls', body.id);
+  }
+  const syncPrepBodyA11y = (collapsed: boolean): void => {
+    if (collapsed) {
+      body.setAttribute?.('aria-hidden', 'true');
+      body.setAttribute?.('inert', '');
+    } else {
+      body.removeAttribute?.('aria-hidden');
+      body.removeAttribute?.('inert');
+    }
+  };
+  if (isCollapsed) syncPrepBodyA11y(true);
 
   toggle.addEventListener('click', () => {
     const nextCollapsed = !collapsedAgendaIds.has(safePrep.agendaId);
-    if (nextCollapsed) collapsedAgendaIds.add(safePrep.agendaId);
-    else collapsedAgendaIds.delete(safePrep.agendaId);
+    if (nextCollapsed) {
+      collapsedAgendaIds.delete(safePrep.agendaId);
+      while (collapsedAgendaIds.size >= MAX_COLLAPSED_AGENDA_IDS) {
+        const oldest = collapsedAgendaIds.values().next();
+        if (oldest.done) break;
+        collapsedAgendaIds.delete(oldest.value);
+      }
+      collapsedAgendaIds.add(safePrep.agendaId);
+    } else {
+      collapsedAgendaIds.delete(safePrep.agendaId);
+    }
+    if (nextCollapsed) {
+      const active = safeRead(() => doc.activeElement as Node | null, null);
+      if (
+        active &&
+        active !== (toggle as unknown) &&
+        typeof body.contains === 'function' &&
+        safeRead(() => body.contains(active), false)
+      ) {
+        safeFocus(toggle);
+      }
+    }
     toggle.setAttribute?.('aria-expanded', nextCollapsed ? 'false' : 'true');
     body.classList.toggle('hidden', nextCollapsed);
+    syncPrepBodyA11y(nextCollapsed);
     if (collapsedSummary) {
       collapsedSummary.classList.toggle('hidden', !nextCollapsed);
       prevMeta.classList.toggle('hidden', nextCollapsed);
@@ -1063,6 +1142,8 @@ export function buildPrepCard(
   let copyInFlight = false;
   let copyOpSeq = 0;
   copyBtn.addEventListener('click', () => {
+    // A detached button belongs to a stale render: never write its old prep text to the clipboard.
+    if (safeRead(() => copyBtn.isConnected === false, false)) return;
     if (copyInFlight || copyBtn.disabled) return;
     const hadFocus = safeRead(() => doc.activeElement === copyBtn, false);
     copyInFlight = true;
@@ -1968,7 +2049,23 @@ export function createHomeApplier(
   let latestRecentItems: readonly HomeRecentMeeting[] = [];
   let latestRecentRefreshing = false;
   let lastSignedInOrg: string | null = null;
+  let lastWasDisconnected = false;
   const collapsedAgendaIds = new Set<string>();
+
+  const resetSessionRender = (): void => {
+    prevStatusKey = null;
+    prevPrimaryKey = null;
+    prevSecondaryKey = null;
+    prevUpcoming = null;
+    prevRecentKey = null;
+    prevMacPermsKey = null;
+    prevDetectedKey = null;
+    try {
+      callbacks.onSessionReset?.();
+    } catch {
+      // A failing reset hook must not stop the render.
+    }
+  };
 
   const onSelectRecentFilter = (nextFilter: HomeRecentFilterId): void => {
     if (!isValidRecentFilterId(nextFilter) || nextFilter === activeRecentFilter) return;
@@ -1998,14 +2095,16 @@ export function createHomeApplier(
       activeRecentFilter = 'all';
       collapsedAgendaIds.clear();
       prevUpcoming = null;
+      if (!lastWasDisconnected) resetSessionRender();
     } else if (switchedAccount) {
       lastSignedInOrg = nextOrg;
       activeRecentFilter = 'all';
       collapsedAgendaIds.clear();
-      prevUpcoming = null;
+      resetSessionRender();
     } else if (nextOrg !== null) {
       lastSignedInOrg = nextOrg;
     }
+    lastWasDisconnected = disconnected;
 
     if (!state.agendaEnabled) {
       collapsedAgendaIds.clear();
@@ -2181,10 +2280,31 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
   let timerId: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
 
+  // A throwing predicate counts as hidden / no upcoming so the ticker stops instead of leaking.
+  const isHiddenSafely = (): boolean => {
+    try {
+      return Boolean(options.isHidden());
+    } catch {
+      return true;
+    }
+  };
+  const hasUpcomingSafely = (): boolean => {
+    try {
+      return Boolean(options.hasUpcoming());
+    } catch {
+      return false;
+    }
+  };
+
   const stop = (): void => {
     if (timerId !== null) {
-      clearIntervalFn(timerId);
+      const id = timerId;
       timerId = null;
+      try {
+        clearIntervalFn(id);
+      } catch {
+        // Interval cleanup is best effort; the handle is already dropped.
+      }
     }
   };
 
@@ -2199,7 +2319,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
   const start = (): void => {
     if (disposed || timerId !== null) return;
     const id = setIntervalFn(() => {
-      if (disposed || options.isHidden() || !options.hasUpcoming()) {
+      if (disposed || isHiddenSafely() || !hasUpcomingSafely()) {
         stop();
         return;
       }
@@ -2213,7 +2333,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
 
   const sync = (): void => {
     if (disposed) return;
-    if (!options.isHidden() && options.hasUpcoming()) {
+    if (!isHiddenSafely() && hasUpcomingSafely()) {
       start();
     } else {
       stop();
@@ -2222,11 +2342,11 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
 
   const onVisibilityChange = (): void => {
     if (disposed) return;
-    if (options.isHidden()) {
+    if (isHiddenSafely()) {
       stop();
-    } else if (options.hasUpcoming()) {
+    } else if (hasUpcomingSafely()) {
       runTickSafely();
-      if (!disposed && !options.isHidden() && options.hasUpcoming()) {
+      if (!disposed && !isHiddenSafely() && hasUpcomingSafely()) {
         start();
       }
     } else {
@@ -2242,7 +2362,11 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
       if (disposed) return;
       disposed = true;
       stop();
-      removeVisibilityListener();
+      try {
+        if (typeof removeVisibilityListener === 'function') removeVisibilityListener();
+      } catch {
+        // Listener removal is best effort so dispose always completes.
+      }
     },
     isRunning() {
       return timerId !== null;
@@ -2322,13 +2446,18 @@ export interface DisclosureElements {
     getAttribute(name: string): string | null;
     addEventListener(type: string, cb: () => void): void;
     removeEventListener?(type: string, cb: () => void): void;
+    focus?(): void;
   };
   readonly body: {
     setAttribute(name: string, value: string): void;
     removeAttribute(name: string): void;
     dataset?: Record<string, string | undefined>;
+    id?: string;
+    contains?(node: unknown): boolean;
   };
   readonly label: string;
+  /** Returns the focused element; defaults to the global document's activeElement. */
+  readonly getActiveElement?: () => unknown;
 }
 
 export interface DisclosureToggleHandle {
@@ -2336,20 +2465,47 @@ export interface DisclosureToggleHandle {
   dispose(): void;
 }
 
-/** Wires a collapsible grid disclosure toggle, keeping aria-expanded and inert synchronized. */
+/** Wires a collapsible grid disclosure toggle, keeping aria-expanded, aria-controls, aria-hidden, and inert synchronized. */
 export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggleHandle {
   const { toggle, body, label } = opts;
   let isOpen = toggle.getAttribute('aria-expanded') !== 'false';
   let disposed = false;
+  if (isNonBlankDomIdLocal(body.id) && !isNonBlankDomIdLocal(toggle.getAttribute('aria-controls'))) {
+    toggle.setAttribute('aria-controls', body.id);
+  }
+  const readActiveElement = (): unknown => {
+    try {
+      if (typeof opts.getActiveElement === 'function') return opts.getActiveElement();
+      return typeof document !== 'undefined' ? document.activeElement : null;
+    } catch {
+      return null;
+    }
+  };
+  const rescueFocusFromBody = (): void => {
+    const active = readActiveElement();
+    if (!active || active === (toggle as unknown) || typeof body.contains !== 'function') return;
+    try {
+      if (body.contains(active)) safeFocus(toggle);
+    } catch {
+      // Focus rescue is best effort.
+    }
+  };
   const apply = ((next = !isOpen): boolean => {
+    if (disposed) return isOpen;
+    if (!next) rescueFocusFromBody();
     isOpen = next;
     toggle.setAttribute('aria-expanded', next ? 'true' : 'false');
     toggle.textContent = next ? 'Thu gọn' : 'Mở rộng';
     toggle.setAttribute('aria-label', `${next ? 'Thu gọn' : 'Mở rộng'} ${label}`);
     if (body.dataset) body.dataset.open = next ? 'true' : 'false';
     else body.setAttribute('data-open', next ? 'true' : 'false');
-    if (next) body.removeAttribute('inert');
-    else body.setAttribute('inert', '');
+    if (next) {
+      body.removeAttribute('inert');
+      body.removeAttribute('aria-hidden');
+    } else {
+      body.setAttribute('inert', '');
+      body.setAttribute('aria-hidden', 'true');
+    }
     return isOpen;
   }) as DisclosureToggleHandle;
   const onClick = (): void => {
@@ -2365,6 +2521,9 @@ export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggle
   toggle.addEventListener('click', onClick);
   return apply;
 }
+
+const activeHomeDisposersByWindow = new WeakMap<object, () => void>();
+const activeHomeDisposersByDocument = new WeakMap<object, () => void>();
 
 export function bootHomeUi(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -2418,6 +2577,26 @@ export function bootHomeUi(): void {
   const detectedSnoozeBtn = document.getElementById('home-detected-snooze') as HTMLButtonElement | null;
   if (!statusList || !primaryBox || !secondaryBox) return;
 
+  // Double-boot guard: dispose any prior instance bound to this window/document before binding new listeners.
+  const winObj = typeof window === 'object' && window !== null ? (window as unknown as object) : null;
+  const docObj = typeof document === 'object' && document !== null ? (document as unknown as object) : null;
+  const prevWinDispose = winObj ? activeHomeDisposersByWindow.get(winObj) : undefined;
+  if (prevWinDispose) {
+    try {
+      prevWinDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+  const prevDocDispose = docObj ? activeHomeDisposersByDocument.get(docObj) : undefined;
+  if (prevDocDispose && prevDocDispose !== prevWinDispose) {
+    try {
+      prevDocDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+
   const disclosureDisposers: Array<() => void> = [];
   if (upcomingToggle && upcomingBody) {
     const handle = bindDisclosureToggle({ toggle: upcomingToggle, body: upcomingBody, label: 'Cuộc họp sắp tới' });
@@ -2433,25 +2612,32 @@ export function bootHomeUi(): void {
   }
 
   let disposed = false;
-  const inFlightIpc = new Set<string>();
+  // Each in-flight entry carries a token so a stale settle (after a session reset) never clears a newer call's lock.
+  const inFlightIpc = new Map<string, number>();
+  let ipcTokenSeq = 0;
+  const releaseIpc = (key: string, token: number): void => {
+    if (inFlightIpc.get(key) === token) inFlightIpc.delete(key);
+  };
   const runGuardedIpc = (key: string, invoke: () => Promise<unknown> | undefined): void => {
     if (disposed || inFlightIpc.has(key)) return;
-    inFlightIpc.add(key);
+    ipcTokenSeq += 1;
+    const token = ipcTokenSeq;
+    inFlightIpc.set(key, token);
     let pending: Promise<unknown> | undefined;
     try {
       pending = invoke();
     } catch {
-      inFlightIpc.delete(key);
+      releaseIpc(key, token);
       return;
     }
     if (!pending || typeof pending.then !== 'function') {
-      inFlightIpc.delete(key);
+      releaseIpc(key, token);
       return;
     }
     void Promise.resolve(pending)
       .catch(() => undefined)
       .finally(() => {
-        inFlightIpc.delete(key);
+        releaseIpc(key, token);
       });
   };
 
@@ -2482,6 +2668,9 @@ export function bootHomeUi(): void {
     {
       onAction: (id) => {
         runGuardedIpc(`action:${id}`, () => invokeBridge('homeAction', id));
+      },
+      onSessionReset: () => {
+        inFlightIpc.clear();
       },
       onRecordEvent: (eventId) => {
         runGuardedIpc(`record-event:${eventId}`, () => invokeBridge('homeRecordEvent', eventId));
@@ -2594,6 +2783,8 @@ export function bootHomeUi(): void {
     if (disposed) return;
     disposed = true;
     inFlightIpc.clear();
+    if (winObj && activeHomeDisposersByWindow.get(winObj) === cleanup) activeHomeDisposersByWindow.delete(winObj);
+    if (docObj && activeHomeDisposersByDocument.get(docObj) === cleanup) activeHomeDisposersByDocument.delete(docObj);
     window.removeEventListener?.('beforeunload', cleanup);
     window.removeEventListener?.('pagehide', cleanup);
     upcomingRefresh?.removeEventListener?.('click', onUpcomingRefreshClick);
@@ -2626,6 +2817,9 @@ export function bootHomeUi(): void {
       }
     }
   };
+
+  if (winObj) activeHomeDisposersByWindow.set(winObj, cleanup);
+  if (docObj) activeHomeDisposersByDocument.set(docObj, cleanup);
 
   try {
     disposeHomeState = (onHomeStateFn as HomeBridge['onHomeState']).call(rawBridge, (state) => {

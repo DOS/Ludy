@@ -1,25 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Full-page Vy home workspace (/$slug/vy) with Claude-Duet layout (#10889):
-// calm collapsible Today Brief card + CoworkerChatPanel in main stream, upgraded Tasks rail on the right.
-// Core Today Brief and Tasks rail work 100% deterministically when AI is off or canUseVy === false.
-import { useCallback, useMemo, useState } from 'react';
+// Full-page Vy Workspace v2 Slice 1 (/$slug/vy, #13277, docs/plan/vy-workspace-v2.md):
+// 3-column AI Coworker Command Center shell with collapsible Left Vy Sidebar (threads & shortcuts),
+// pure full-height center conversation stream + slim Today strip + slim pill composer, and Right Tasks Rail.
+// Core shortcuts, Today strip, and Tasks rail work 100% deterministically when AI is off or canUseVy === false.
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { COWORKER_ROSTER, type TodayCoworkers, type TodayItem } from '@ludy/kernel-contract';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../lib/api.ts';
+import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { getConfig } from '../lib/auth.ts';
+import type { CoworkerThreadView } from '../lib/coworker-chat.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
+import { OPEN_TASK_STATUSES, aiConnectionsVisible } from '../lib/agents.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
-import { useVyBriefCollapsed } from '../lib/shell-cache.ts';
+import {
+  toggleVyPinnedThreadId,
+  useVyBriefCollapsed,
+  useVyLeftSidebarOpen,
+  useVyPinnedThreadIds,
+  useVyRightPanelOpen,
+} from '../lib/shell-cache.ts';
 import { todayPath } from '../lib/today.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { HR_WATCH_ID_PREFIX, hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
 import {
@@ -28,13 +48,113 @@ import {
   type VyRailFilter,
   type VyRailItem,
 } from '../lib/vy-today.ts';
+import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
 import { VyTodayBriefCard } from '../components/vy/vy-today-brief-card.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
-import { CoworkerChatPanel, type CoworkerChatStarterPrompt } from '../components/coworker-chat-drawer.tsx';
+import {
+  CoworkerChatPanel,
+  type CoworkerChatStarterPrompt,
+  type CoworkerChatThreadsSnapshot,
+} from '../components/coworker-chat-drawer.tsx';
 
 const EMPTY_TODAY_ITEMS: readonly TodayItem[] = [];
+const EMPTY_THREADS_SNAPSHOT: CoworkerChatThreadsSnapshot = Object.freeze({
+  threads: Object.freeze([]),
+  isLoading: false,
+  isError: false,
+  error: null,
+  canCreate: false,
+});
+
+export const VY_DESKTOP_WIDE_MIN_PX = 1280;
+export const VY_DESKTOP_COMPACT_MIN_PX = 1024;
+// AppRail occupies 56px collapsed or 200px expanded; xl Left Sidebar (244px) + Right Rail (352px) + 520px min center = 1116px.
+const APP_RAIL_COLLAPSED_WIDTH_PX = 56;
+const APP_RAIL_EXPANDED_WIDTH_PX = 200;
+const VY_WIDE_AVAILABLE_MIN_PX = 244 + 352 + 520;
+
+export interface VyWorkspaceLayoutInput {
+  viewportWidth: number;
+  leftPrefOpen: boolean;
+  rightPrefOpen: boolean;
+  /** On compact desktop (1024-1279px), which side holds the single open slot (or null when explicitly closed). */
+  compactPreferredSide: 'left' | 'right' | null;
+  /** Whether the global AppRail is collapsed (56px) vs expanded (200px); defaults to true (collapsed). */
+  appRailCollapsed?: boolean | undefined;
+}
+
+export interface VyWorkspaceLayoutState {
+  mode: 'mobile' | 'compact-desktop' | 'wide-desktop';
+  showDesktopLeft: boolean;
+  showDesktopRight: boolean;
+}
+
+/**
+ * Pure responsive layout resolver for the 3-column Vy Workspace v2 shell (#13277):
+ * - >= 1280px AND available width after AppRail >= 1116px (wide-desktop): Left Sidebar + Center Stream + Right Rail
+ *   can all stay open together while preserving >= 520px for the center conversation stream.
+ * - >= 1024px otherwise (compact-desktop): auto-collapses Left Sidebar when Right Rail is open (or vice versa)
+ *   so the center conversation stream stays >= 520px wide; closing the open side keeps both closed.
+ * - < 1024px (mobile): single-column chat with slide-over Sheets for Left Sidebar and Right Rail.
+ */
+export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorkspaceLayoutState {
+  const { viewportWidth, leftPrefOpen, rightPrefOpen, compactPreferredSide, appRailCollapsed = true } = input;
+  if (viewportWidth < VY_DESKTOP_COMPACT_MIN_PX) {
+    return {
+      mode: 'mobile',
+      showDesktopLeft: false,
+      showDesktopRight: false,
+    };
+  }
+  const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : APP_RAIL_EXPANDED_WIDTH_PX);
+  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < VY_WIDE_AVAILABLE_MIN_PX) {
+    if (compactPreferredSide === null) {
+      return {
+        mode: 'compact-desktop',
+        showDesktopLeft: false,
+        showDesktopRight: false,
+      };
+    }
+    if (leftPrefOpen && rightPrefOpen) {
+      return {
+        mode: 'compact-desktop',
+        showDesktopLeft: compactPreferredSide === 'left',
+        showDesktopRight: compactPreferredSide === 'right',
+      };
+    }
+    return {
+      mode: 'compact-desktop',
+      showDesktopLeft: leftPrefOpen,
+      showDesktopRight: rightPrefOpen,
+    };
+  }
+  return {
+    mode: 'wide-desktop',
+    showDesktopLeft: leftPrefOpen,
+    showDesktopRight: rightPrefOpen,
+  };
+}
+
+function readViewportWidth(): number {
+  if (typeof window === 'undefined') return 1440;
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1440;
+}
+
+function useViewportWidth(): number {
+  const [width, setWidth] = useState<number>(readViewportWidth);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const sync = () => setWidth(readViewportWidth());
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  return width;
+}
 
 function mapTaskStatus(status: string): TaskStatus {
   if (status === 'in_review') return 'readyForReview';
@@ -42,6 +162,14 @@ function mapTaskStatus(status: string): TaskStatus {
   if (status === 'todo') return 'needsInput';
   if (status === 'in_progress') return 'inProgress';
   return 'all';
+}
+
+function safeShowAiConnections(): boolean {
+  try {
+    return aiConnectionsVisible(getConfig().mcpEnabled);
+  } catch {
+    return false;
+  }
 }
 
 export function VyWorkspacePage() {
@@ -86,14 +214,108 @@ export function VyWorkspacePage() {
   // Respect an already-persisted expanded preference across reloads/remounts (default is collapsed=true).
   const [briefPinnedOpen, setBriefPinnedOpen] = useState(() => !briefCollapsed);
 
+  // Collapsible 3-column state persisted in shell-cache.ts + responsive auto-collapse on 1024-1279px
+  // (or when an expanded AppRail leaves < 520px for the center conversation stream).
+  const viewportWidth = useViewportWidth();
+  const [appRailCollapsed] = useAppRailCollapsed();
+  const [leftPrefOpen, setLeftPrefOpen] = useVyLeftSidebarOpen();
+  const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
+  const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+
+  const readCachedThreads = (targetOrgId: string): readonly CoworkerThreadView[] => {
+    if (!targetOrgId) return EMPTY_THREADS_SNAPSHOT.threads;
+    const cached = activeQueryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
+      'coworker-chat',
+      'threads',
+      targetOrgId,
+      'gm',
+    ]);
+    return cached?.threads ?? EMPTY_THREADS_SNAPSHOT.threads;
+  };
+
+  // Controlled Vy thread bridge between VyLeftSidebar and CoworkerChatPanel.
+  // Hydrate initial activeThreadId & threads from the IndexedDB-backed query cache on Frame 1 (#13280).
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readCachedThreads(orgId)[0]?.id ?? null);
+  const [draftNewThread, setDraftNewThread] = useState(false);
+  const [newThreadNonce, setNewThreadNonce] = useState(0);
+  const [threadsSnapshot, setThreadsSnapshot] = useState<CoworkerChatThreadsSnapshot>(() => {
+    const cachedThreads = readCachedThreads(orgId);
+    if (cachedThreads.length === 0) return EMPTY_THREADS_SNAPSHOT;
+    return {
+      threads: cachedThreads,
+      isLoading: false,
+      isError: false,
+      error: null,
+      canCreate: false,
+    };
+  });
+  const pinnedThreadIds = useVyPinnedThreadIds(orgId);
+
   // Strict cross-org state isolation when slug changes.
   const [prevSlug, setPrevSlug] = useState(slug);
   if (slug !== prevSlug) {
     setPrevSlug(slug);
+    const nextCachedThreads = readCachedThreads(orgId);
     setFilter('all');
     setSelectedTask(null);
     setBriefPinnedOpen(!briefCollapsed);
+    setActiveThreadId(nextCachedThreads[0]?.id ?? null);
+    setDraftNewThread(false);
+    setNewThreadNonce(0);
+    setThreadsSnapshot(
+      nextCachedThreads.length > 0
+        ? { threads: nextCachedThreads, isLoading: false, isError: false, error: null, canCreate: false }
+        : EMPTY_THREADS_SNAPSHOT,
+    );
+    setMobileSidebarOpen(false);
+    setMobileRailOpen(false);
   }
+
+  const layoutState = resolveVyWorkspaceLayout({
+    viewportWidth,
+    leftPrefOpen,
+    rightPrefOpen,
+    compactPreferredSide,
+    appRailCollapsed,
+  });
+
+  // Dismiss mobile slide-over Sheets when viewport grows into desktop so modal overlay/focus trap cannot lock desktop.
+  useEffect(() => {
+    if (layoutState.mode !== 'mobile') {
+      setMobileSidebarOpen(false);
+      setMobileRailOpen(false);
+    }
+  }, [layoutState.mode]);
+
+  const handleToggleDesktopLeft = useCallback(() => {
+    if (layoutState.mode === 'compact-desktop') {
+      if (layoutState.showDesktopLeft) {
+        setLeftPrefOpen(false);
+        setCompactPreferredSide(null);
+      } else {
+        setLeftPrefOpen(true);
+        setCompactPreferredSide('left');
+      }
+      return;
+    }
+    setLeftPrefOpen((prev) => !prev);
+  }, [layoutState.mode, layoutState.showDesktopLeft, setLeftPrefOpen]);
+
+  const handleToggleDesktopRight = useCallback(() => {
+    if (layoutState.mode === 'compact-desktop') {
+      if (layoutState.showDesktopRight) {
+        setRightPrefOpen(false);
+        setCompactPreferredSide(null);
+      } else {
+        setRightPrefOpen(true);
+        setCompactPreferredSide('right');
+      }
+      return;
+    }
+    setRightPrefOpen((prev) => !prev);
+  }, [layoutState.mode, layoutState.showDesktopRight, setRightPrefOpen]);
 
   const handleToggleBrief = useCallback(
     (nextCollapsed: boolean) => {
@@ -109,6 +331,50 @@ export function VyWorkspacePage() {
     }
   }, [briefPinnedOpen, briefCollapsed, setBriefCollapsed]);
 
+  const handleSelectThread = useCallback(
+    (threadId: string | null) => {
+      setDraftNewThread(false);
+      setActiveThreadId(threadId);
+    },
+    [],
+  );
+
+  const handleSidebarSelectThread = useCallback(
+    (threadId: string) => {
+      handleChatActivity();
+      setDraftNewThread(false);
+      setActiveThreadId(threadId);
+    },
+    [handleChatActivity],
+  );
+
+  const handleNewThread = useCallback(() => {
+    handleChatActivity();
+    setDraftNewThread(true);
+    setActiveThreadId(null);
+    setNewThreadNonce((prev) => prev + 1);
+  }, [handleChatActivity]);
+
+  const handleThreadsChange = useCallback((next: CoworkerChatThreadsSnapshot) => {
+    setThreadsSnapshot((prev) =>
+      prev.threads === next.threads &&
+      prev.isLoading === next.isLoading &&
+      prev.isError === next.isError &&
+      prev.error === next.error &&
+      prev.canCreate === next.canCreate
+        ? prev
+        : next,
+    );
+  }, []);
+
+  const handleTogglePinThread = useCallback(
+    (threadId: string) => {
+      if (!orgId) return;
+      toggleVyPinnedThreadId(orgId, threadId);
+    },
+    [orgId],
+  );
+
   const todayQuery = useQuery({
     ...orpc.today.list.queryOptions(),
     staleTime: 30_000,
@@ -122,6 +388,16 @@ export function VyWorkspacePage() {
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
+    enabled: Boolean(orgId),
+  });
+
+  // Shares the live query key already warmed by OrgLayout so pending proposal badge stays in sync with zero extra load.
+  const pendingInboxQuery = useQuery({
+    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
+    staleTime: 30_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: every,
+    retry: false,
     enabled: Boolean(orgId),
   });
 
@@ -142,12 +418,14 @@ export function VyWorkspacePage() {
   useModulesVersion();
   let modules: readonly string[] = [];
   try {
-    modules = installedModules();
+    const rawModules = installedModules();
+    modules = Array.isArray(rawModules) ? rawModules : [];
   } catch {
     modules = [];
   }
   const hrInstalled = modules.includes('hr');
   const financeOn = modules.includes('finance');
+  const showAiConnections = safeShowAiConnections();
 
   const starterPrompts: readonly CoworkerChatStarterPrompt[] = getVyDockSuggestions({
     pathname: `/${slug}/vy`,
@@ -204,6 +482,13 @@ export function VyWorkspacePage() {
   );
 
   const todayItems = Array.isArray(todayQuery.data?.items) ? todayQuery.data.items : EMPTY_TODAY_ITEMS;
+  const pendingApprovalsCount = useMemo(() => {
+    if (Array.isArray(pendingInboxQuery.data)) return pendingInboxQuery.data.length;
+    return todayItems
+      .filter((item) => item.kind === 'proposal')
+      .reduce((sum, item) => sum + (item.count ?? 1), 0);
+  }, [pendingInboxQuery.data, todayItems]);
+
   const coworkers: TodayCoworkers = useMemo(
     () => ({
       gm: todayQuery.data?.coworkers?.gm || gmName || COWORKER_ROSTER.gm,
@@ -240,6 +525,7 @@ export function VyWorkspacePage() {
     const hrHref = hrTask?.href ? safeHrHref(hrTask.href) : null;
     const go = () => {
       setSelectedTask(null);
+      setMobileRailOpen(false);
       if (isHrWatch) {
         if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
         return;
@@ -262,6 +548,7 @@ export function VyWorkspacePage() {
 
   // One click on a Today item or HR watch navigates to its validated in-app screen; user tasks open their detail dialog.
   const openRailItem = (item: VyRailItem) => {
+    setMobileRailOpen(false);
     if (item.source === 'hrWatch') {
       const prefix = `/${encodeURIComponent(slug)}`;
       const relative = item.href?.startsWith(`${prefix}/`) ? item.href.slice(prefix.length) : item.href;
@@ -283,82 +570,214 @@ export function VyWorkspacePage() {
   };
 
   const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
+  const railPending =
+    (!orgId && me.isPending) || (Boolean(orgId) && (todayQuery.isPending || tasksQuery.isPending));
 
   return (
     <div
       data-testid="vy-workspace-page"
-      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)] lg:flex-row"
+      data-layout-mode={layoutState.mode}
+      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden overflow-x-hidden bg-background md:h-[calc(100dvh-3rem)] lg:flex-row"
     >
       <ScreenTitle name={t('title', { name: gmName })} />
-      {/* Main Duet canvas: calm Today Brief card + CoworkerChatPanel */}
+
+      {/* Column 1: Collapsible Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
+      <VyLeftSidebar
+        slug={slug}
+        gmName={coworkers.gm}
+        threads={threadsSnapshot.threads}
+        activeThreadId={activeThreadId}
+        draftNewThread={draftNewThread}
+        threadsLoading={(!orgId && me.isPending) || threadsSnapshot.isLoading}
+        threadsError={threadsSnapshot.isError ? threadsSnapshot.error : null}
+        canStartNewThread={canUseVy && threadsSnapshot.canCreate}
+        pendingApprovalsCount={pendingApprovalsCount}
+        showAiConnections={showAiConnections}
+        pinnedThreadIds={pinnedThreadIds}
+        onTogglePinThread={handleTogglePinThread}
+        onSelectThread={handleSidebarSelectThread}
+        onNewThread={handleNewThread}
+        collapsed={!layoutState.showDesktopLeft}
+        onToggleCollapsed={handleToggleDesktopLeft}
+        mobileOpen={mobileSidebarOpen}
+        onMobileOpenChange={setMobileSidebarOpen}
+      />
+
+      {/* Column 2: Pure Full-Height Center Conversation Stream */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="shrink-0 px-4 pt-2 md:px-6">
-          <div className="mx-auto w-full max-w-4xl">
-            <VyTodayBriefCard
-              key={orgId || slug}
-              slug={slug}
-              userName={me.data?.displayName ?? undefined}
-              orgName={orgEntry?.name}
-              gmName={coworkers.gm}
-              canUseVy={canUseVy}
-              aiOn={aiOn}
-              todayItems={todayItems}
-              coworkers={coworkers}
-              todayPending={(!orgId && me.isPending) || (Boolean(orgId) && todayQuery.isPending)}
-              todayError={todayQuery.isError ? todayQuery.error : undefined}
-              openTaskCount={realTasks.length}
-              financeOn={financeOn}
-              resolveTodayTitle={resolveTodayTitle}
-              collapsed={briefCollapsed}
-              onToggleCollapsed={handleToggleBrief}
-            />
-          </div>
+        {/* Compact mobile (< lg) workspace bar with >= 44px touch targets for Left Sidebar & Right Rail Sheets */}
+        <div
+          data-testid="vy-mobile-bar"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 py-1 lg:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            data-testid="vy-mobile-sidebar-trigger"
+            className={cn(
+              'inline-flex items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors motion-reduce:transition-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              PHONE_TARGET,
+            )}
+          >
+            <NavIcon name="menu" className="size-4 text-muted-foreground" />
+            <span>{t('sidebar.mobileTrigger')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileRailOpen(true)}
+            data-testid="vy-mobile-rail-trigger"
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors motion-reduce:transition-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              PHONE_TARGET,
+            )}
+          >
+            <NavIcon name="tasks" className="size-4 text-muted-foreground" />
+            <span>{t('layout.mobileTasksTrigger')}</span>
+            {railItems.length > 0 ? (
+              <span
+                aria-hidden="true"
+                className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums"
+              >
+                {railItems.length}
+              </span>
+            ) : null}
+          </button>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-1.5 md:px-6 md:py-2">
-          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
-            {orgId ? (
-              <CoworkerChatPanel
-                key={orgId}
-                orgId={orgId}
-                slug={slug}
-                open={true}
-                canUseVy={canUseVy}
-                permissionsLoaded={permissionsLoaded}
-                aiMeter={aiMeter.data}
-                embedded={true}
-                layout="workspace"
-                starterPrompts={starterPrompts}
-                hideComposer={false}
-                onChatActivity={handleChatActivity}
-              />
-            ) : me.isPending ? (
-              <div
-                aria-busy="true"
-                data-testid="vy-workspace-chat-skeleton"
-                className="flex min-h-0 flex-1 flex-col justify-between rounded-2xl border border-border/60 bg-card/40 p-4"
+        {/* Ultra-slim toggleable Today strip at top of center column */}
+        <VyTodayBriefCard
+          key={orgId || slug}
+          slug={slug}
+          userName={me.data?.displayName ?? undefined}
+          orgName={orgEntry?.name}
+          gmName={coworkers.gm}
+          canUseVy={canUseVy}
+          aiOn={aiOn}
+          todayItems={todayItems}
+          coworkers={coworkers}
+          todayPending={(!orgId && me.isPending) || (Boolean(orgId) && todayQuery.isPending)}
+          todayError={todayQuery.isError ? todayQuery.error : undefined}
+          openTaskCount={realTasks.length}
+          financeOn={financeOn}
+          resolveTodayTitle={resolveTodayTitle}
+          collapsed={briefCollapsed}
+          onToggleCollapsed={handleToggleBrief}
+          variant="strip"
+          leadingSlot={
+            layoutState.mode !== 'mobile' && !layoutState.showDesktopLeft ? (
+              <button
+                type="button"
+                onClick={handleToggleDesktopLeft}
+                aria-label={t('sidebar.expand')}
+                data-testid="vy-left-sidebar-expand"
+                className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
               >
-                <span className="sr-only">{tc('loading')}</span>
-                <div className="space-y-3">
-                  <Skeleton className="h-5 w-48" />
-                  <Skeleton className="h-4 w-72 max-w-full" />
-                </div>
-                <Skeleton className="h-12 w-full rounded-xl" />
+                <NavIcon name="sidebarExpand" className="size-4" />
+              </button>
+            ) : null
+          }
+          trailingSlot={
+            layoutState.mode !== 'mobile' && !layoutState.showDesktopRight ? (
+              <button
+                type="button"
+                onClick={handleToggleDesktopRight}
+                aria-label={t('layout.openTasksRail')}
+                data-testid="vy-right-panel-expand"
+                className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
+              >
+                <NavIcon name="tasks" className="size-3.5" />
+                {railItems.length > 0 ? (
+                  <span aria-hidden="true" className="font-mono text-xs tabular-nums">
+                    {railItems.length}
+                  </span>
+                ) : null}
+              </button>
+            ) : null
+          }
+        />
+
+        {/* Pure full-height conversation stream + slim pill composer */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {orgId ? (
+            <CoworkerChatPanel
+              key={orgId}
+              orgId={orgId}
+              slug={slug}
+              open={true}
+              canUseVy={canUseVy}
+              permissionsLoaded={permissionsLoaded}
+              aiMeter={aiMeter.data}
+              embedded={true}
+              layout="workspace"
+              starterPrompts={starterPrompts}
+              hideComposer={false}
+              hideThreadBar={true}
+              activeThreadId={activeThreadId}
+              draftNewThread={draftNewThread}
+              newThreadNonce={newThreadNonce}
+              onSelectThread={handleSelectThread}
+              onNewThread={handleNewThread}
+              onThreadsChange={handleThreadsChange}
+              onChatActivity={handleChatActivity}
+            />
+          ) : me.isPending ? (
+            <div
+              aria-busy="true"
+              data-testid="vy-workspace-chat-skeleton"
+              className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col justify-between px-4 py-4 md:px-6"
+            >
+              <span className="sr-only">{tc('loading')}</span>
+              <div className="space-y-3">
+                <Skeleton className="h-5 w-48" />
+                <Skeleton className="h-4 w-72 max-w-full" />
               </div>
-            ) : null}
-          </div>
+              <Skeleton className="h-12 w-full rounded-3xl" />
+            </div>
+          ) : null}
         </div>
       </div>
 
-      {/* Unified Right-hand Tasks Rail */}
-      <VyTasksRail
-        key={orgId || slug}
-        filter={filter}
-        onFilterChange={setFilter}
-        items={railItems}
-        isPending={(!orgId && me.isPending) || (Boolean(orgId) && (todayQuery.isPending || tasksQuery.isPending))}
-        onSelectItem={openRailItem}
-      />
+      {/* Column 3: Right-hand Tasks Rail (inline on desktop when open; slide-over Sheet on mobile < lg) */}
+      {layoutState.showDesktopRight ? (
+        <VyTasksRail
+          key={orgId || slug}
+          filter={filter}
+          onFilterChange={setFilter}
+          items={railItems}
+          isPending={railPending}
+          onSelectItem={openRailItem}
+          onClose={handleToggleDesktopRight}
+          closeLabel={t('layout.collapseTasksRail')}
+          className="hidden lg:flex lg:h-full lg:max-h-none lg:w-[21.25rem] lg:border-t-0 lg:border-l xl:w-[22rem]"
+        />
+      ) : null}
+
+      <Sheet open={mobileRailOpen} onOpenChange={setMobileRailOpen}>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          closeLabel={tc('close')}
+          data-testid="vy-tasks-rail-sheet"
+          className="w-[90vw] max-w-sm p-0 lg:hidden"
+        >
+          <SheetHeader className="sr-only">
+            <SheetTitle>{t('tasksRail.title')}</SheetTitle>
+            <SheetDescription>{t('layout.mobileTasksDescription')}</SheetDescription>
+          </SheetHeader>
+          <VyTasksRail
+            key={`mobile-${orgId || slug}`}
+            filter={filter}
+            onFilterChange={setFilter}
+            items={railItems}
+            isPending={railPending}
+            onSelectItem={openRailItem}
+            onClose={() => setMobileRailOpen(false)}
+            closeLabel={tc('close')}
+            className="flex h-full max-h-none w-full border-0 bg-transparent lg:w-full"
+          />
+        </SheetContent>
+      </Sheet>
 
       <VyTaskDetailDialog
         open={!!selectedTask}

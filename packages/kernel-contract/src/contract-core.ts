@@ -493,6 +493,11 @@ export const coreContractParts = {
     oauthStart: oc
       .input(z.object({ provider: zOAuthProvider, comments: z.boolean().optional() }))
       .output(z.object({ authorizeUrl: z.url({ protocol: /^https$/ }), state: zOAuthState, expiresAt: z.iso.datetime({ offset: true }) })),
+    // Authenticated orgless cross-tab recovery (#13286): resolves the orgSlug of an active unexpired OAuth attempt
+    // strictly for the signed-in owner/admin who started it, when browser sessionStorage is missing on callback.
+    oauthResolveAttempt: oc
+      .input(z.object({ provider: zOAuthProvider, state: zOAuthState }))
+      .output(z.object({ orgSlug: z.string().nullable() })),
     oauthFinish: oc
       .input(z.object({ provider: zOAuthProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
       .output(zOAuthFinishResult),

@@ -1,7 +1,7 @@
 // Channel connections through the API (ADR-0025, Social plan S2, issue #232): the sandbox channel connects,
 // reconnects and disconnects; members list connections and never see a credential; without a credential key or
 // with the sandbox off, nothing connects. The security properties are in test/invariant/channel-credentials.db.test.ts.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import { sql } from 'kysely';
@@ -74,7 +74,7 @@ suite('channel connections through the API (ADR-0025)', () => {
   let runtime: Runtime;
   let worker: Runtime;
   let config: ReturnType<typeof loadConfig>;
-  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads', ReturnType<typeof createHttpApp>>;
+  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads' | 'dual', ReturnType<typeof createHttpApp>>;
   const threadsCalls: string[] = [];
   const threadsFetch: Fetch = async (input, init) => {
     const pathname = new URL(input).pathname;
@@ -117,11 +117,21 @@ suite('channel connections through the API (ADR-0025)', () => {
       .sign(new TextEncoder().encode(SECRET));
   }
 
-  async function rpc(path: string, token: string, input: unknown, options: { slug?: string | null; app?: keyof typeof apps } = {}) {
+  async function rpc(
+    path: string,
+    token: string,
+    input: unknown,
+    options: { slug?: string | null; app?: keyof typeof apps; origin?: string } = {},
+  ) {
     const slug = options.slug === undefined ? org.slug : options.slug;
     const response = await apps[options.app ?? 'on'].request(`/api/rpc/${path}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(slug ? { 'x-ludy-org': slug } : {}) },
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        ...(slug ? { 'x-ludy-org': slug } : {}),
+        ...(options.origin ? { origin: options.origin } : {}),
+      },
       body: JSON.stringify(input === undefined ? {} : { json: input }),
     });
     const body = (await response.json().catch(() => null)) as ({ json?: unknown } & Record<string, unknown>) | null;
@@ -160,6 +170,20 @@ suite('channel connections through the API (ADR-0025)', () => {
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
     });
+    const dualConfig = loadConfig({
+      DATABASE_URL: appUrl,
+      PUBLIC_URL: 'https://api.ludy.vn',
+      APP_URL: 'https://app.ludy.vn',
+      APP_URL_ALIASES: 'https://app.ludy.so',
+      CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn,https://app.ludy.so',
+      AUTH_UPSTREAM_URL: 'http://auth:9999',
+      AUTH_SESSION_CHECK: 'jwt',
+      EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+    });
     const store = {} as BlobStore;
     const make = (channels: { broker: typeof vault | typeof noCredentialBroker; sandbox: boolean; connectors?: Record<string, OAuthConnector>; publicUrl?: string }) =>
       createHttpApp({ config, runtime, store, authenticate: createAuthenticator(config, db), pool, aiEnabled: false, channels });
@@ -168,6 +192,15 @@ suite('channel connections through the API (ADR-0025)', () => {
       noKey: make({ broker: noCredentialBroker, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       sandboxOff: make({ broker: vault, sandbox: false }),
       threads: make({ broker: vault, sandbox: true, connectors: { threads: threadsConnector }, publicUrl: 'https://ludy.example/' }),
+      dual: createHttpApp({
+        config: dualConfig,
+        runtime,
+        store,
+        authenticate: createAuthenticator(dualConfig, db),
+        pool,
+        aiEnabled: false,
+        channels: { broker: vault, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://app.ludy.vn' },
+      }),
     };
 
     for (const who of [owner, adminMember, viewer]) {
@@ -890,6 +923,160 @@ suite('channel connections through the API (ADR-0025)', () => {
         skipped: false,
       });
       expect(revokedIds).toEqual([grantReused]);
+    });
+  });
+
+  describe('dual-domain OAuth bounce & cross-tab recovery (#13286)', () => {
+    async function returnOriginOf(provider: string, state: string, appKey: keyof typeof apps = 'dual') {
+      const res = await apps[appKey].request('/api/channels/oauth/return-origin', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider, state }),
+      });
+      const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      return { status: res.status, cacheControl: res.headers.get('cache-control'), body };
+    }
+
+    it('records allowlisted alias returnOrigin, serves it unauthenticated without PII or consuming state, and rejects non-allowlisted origins', async () => {
+      const ownerTok = await tokenFor(owner);
+
+      // 1. Attempt started on allowlisted alias domain https://app.ludy.so
+      const fromAlias = await rpc(
+        'channels/oauthStart',
+        ownerTok,
+        { provider: 'facebook_page' },
+        { app: 'dual', origin: 'https://app.ludy.so' },
+      );
+      expect(fromAlias.status).toBe(200);
+      const aliasState = String(fromAlias.body?.state);
+      // Provider redirect_uri still uses canonical APP_URL (zero external OAuth Hub reconfiguration).
+      expect(String(fromAlias.body?.authorizeUrl)).toContain(encodeURIComponent('https://app.ludy.vn/channels/oauth/facebook_page/callback'));
+
+      // Raw state must never be stored in oauth_record.
+      const rawLeak = await admin((c) =>
+        c.query<{ hit: number }>(
+          "SELECT count(*)::int AS hit FROM ludy_kernel.oauth_record WHERE model = 'ChannelOAuthAttempt' AND payload::text LIKE $1",
+          [`%${aliasState}%`],
+        ),
+      );
+      expect(rawLeak.rows[0]?.hit).toBe(0);
+
+      // Unauthenticated lookup returns ONLY { returnOrigin } with Cache-Control: no-store and no PII.
+      const bounce = await returnOriginOf('facebook_page', aliasState);
+      expect(bounce.status).toBe(200);
+      expect(bounce.cacheControl).toBe('no-store');
+      expect(bounce.body).toEqual({ returnOrigin: 'https://app.ludy.so' });
+      expect(Object.keys(bounce.body ?? {})).toEqual(['returnOrigin']);
+
+      // Wrong provider or unknown state yields uniform { returnOrigin: null }.
+      expect(await returnOriginOf('instagram', aliasState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+      expect(await returnOriginOf('facebook_page', 'Z'.repeat(43))).toMatchObject({ status: 200, body: { returnOrigin: null } });
+
+      // Lookup does NOT consume the attempt: a second lookup still returns the alias origin, and oauthFinish still succeeds.
+      expect(await returnOriginOf('facebook_page', aliasState)).toMatchObject({ status: 200, body: { returnOrigin: 'https://app.ludy.so' } });
+      fake.answer([page('881', 'Alias Page', 'alias-token-1')]);
+      const finished = await rpc('channels/oauthFinish', ownerTok, { provider: 'facebook_page', state: aliasState, code: 'code-alias' }, { app: 'dual' });
+      expect(finished.status).toBe(200);
+      expect(finished.body.status).toBe('connected');
+
+      // Once consumed by oauthFinish, return-origin immediately clears to null.
+      expect(await returnOriginOf('facebook_page', aliasState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+
+      // 2. Attempt started on canonical APP_URL needs no bounce (returnOrigin: null).
+      const fromCanonical = await rpc(
+        'channels/oauthStart',
+        ownerTok,
+        { provider: 'facebook_page' },
+        { app: 'dual', origin: 'https://app.ludy.vn' },
+      );
+      expect(fromCanonical.status).toBe(200);
+      expect(await returnOriginOf('facebook_page', String(fromCanonical.body?.state))).toMatchObject({
+        status: 200,
+        body: { returnOrigin: null },
+      });
+
+      // 3. Attempt with non-allowlisted Origin header (open-redirect attempt) is ignored and never stored/returned.
+      const fromEvil = await rpc(
+        'channels/oauthStart',
+        ownerTok,
+        { provider: 'facebook_page' },
+        { app: 'dual', origin: 'https://evil.example' },
+      );
+      expect(fromEvil.status).toBe(200);
+      expect(await returnOriginOf('facebook_page', String(fromEvil.body?.state))).toMatchObject({
+        status: 200,
+        body: { returnOrigin: null },
+      });
+    });
+
+    it('recovers orgSlug via authenticated orgless oauthResolveAttempt for the initiating owner/admin only, and rejects wrong user, wrong provider, expired, or consumed states', async () => {
+      const ownerTok = await tokenFor(owner);
+      const adminTok = await tokenFor(adminMember);
+      const viewerTok = await tokenFor(viewer);
+
+      const started = await rpc(
+        'channels/oauthStart',
+        ownerTok,
+        { provider: 'facebook_page' },
+        { app: 'dual', origin: 'https://app.ludy.so' },
+      );
+      expect(started.status).toBe(200);
+      const state = String(started.body?.state);
+
+      // Same-origin cross-tab recovery WITHOUT x-ludy-org header returns orgSlug for the starter.
+      const recovered = await rpc(
+        'channels/oauthResolveAttempt',
+        ownerTok,
+        { provider: 'facebook_page', state },
+        { app: 'dual', slug: null },
+      );
+      expect(recovered.status).toBe(200);
+      expect(recovered.body).toEqual({ orgSlug: org.slug });
+
+      // Another admin of the same org, a viewer, and wrong provider all get { orgSlug: null } (zero cross-user leakage).
+      expect(
+        await rpc('channels/oauthResolveAttempt', adminTok, { provider: 'facebook_page', state }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', viewerTok, { provider: 'facebook_page', state }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'instagram', state }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+
+      // Finishing with the recovered orgSlug consumes the attempt and destroys metadata.
+      fake.answer([page('882', 'Recovered Page', 'recovered-token-1')]);
+      const finished = await rpc(
+        'channels/oauthFinish',
+        ownerTok,
+        { provider: 'facebook_page', state, code: 'code-recovered' },
+        { app: 'dual', slug: recovered.body.orgSlug },
+      );
+      expect(finished.status).toBe(200);
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'facebook_page', state }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+
+      // Expired attempt returns null on both return-origin and oauthResolveAttempt.
+      const expiring = await rpc(
+        'channels/oauthStart',
+        ownerTok,
+        { provider: 'facebook_page' },
+        { app: 'dual', origin: 'https://app.ludy.so' },
+      );
+      expect(expiring.status).toBe(200);
+      const expiringState = String(expiring.body?.state);
+      const keyHash = createHash('sha256').update(expiringState).digest();
+      await admin((c) =>
+        c.query(
+          "UPDATE ludy_kernel.oauth_record SET expires_at = now() - interval '1 second' WHERE model = 'ChannelOAuthAttempt' AND key_hash = $1",
+          [keyHash],
+        ),
+      );
+      expect(await returnOriginOf('facebook_page', expiringState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'facebook_page', state: expiringState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
     });
   });
 });

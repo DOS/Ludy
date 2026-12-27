@@ -392,6 +392,41 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
+export const VY_ACTIVITY_SUBJECT_TYPES = ['task', 'proposal', 'external_mcp_action'] as const;
+export type VyActivitySubjectType = (typeof VY_ACTIVITY_SUBJECT_TYPES)[number];
+
+export const VY_ACTIVITY_STEP_KINDS = [
+  'started',
+  'tool_run',
+  'coworker_handoff',
+  'checkpoint',
+  'proposal_created',
+  'human_decision',
+  'completed',
+  'failed',
+] as const;
+export type VyActivityStepKind = (typeof VY_ACTIVITY_STEP_KINDS)[number];
+
+export const VY_ACTIVITY_STEP_STATUSES = ['done', 'active', 'needs_attention', 'upcoming', 'failed'] as const;
+export type VyActivityStepStatus = (typeof VY_ACTIVITY_STEP_STATUSES)[number];
+
+export const VY_ACTIVITY_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type VyActivityCoworkerKey = (typeof VY_ACTIVITY_COWORKER_KEYS)[number];
+
+export const VY_ACTIVITY_ACTOR_TYPES = ['user', 'system', 'agent'] as const;
+export type VyActivityActorType = (typeof VY_ACTIVITY_ACTOR_TYPES)[number];
+
+export type VyActivityStepTable = Refine<
+  G.KernelVyActivityStepTable,
+  {
+    subject_type: VyActivitySubjectType;
+    kind: VyActivityStepKind;
+    status: VyActivityStepStatus;
+    coworker_key: VyActivityCoworkerKey | null;
+    actor_type: VyActivityActorType;
+  }
+>;
+
 export const COWORKER_ATTACHMENT_KEYS = ['gm'] as const;
 export type CoworkerAttachmentKey = (typeof COWORKER_ATTACHMENT_KEYS)[number];
 
@@ -6742,6 +6777,7 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.vy_activity_step': VyActivityStepTable;
   'ludy_kernel.web_chat_widget': WebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;

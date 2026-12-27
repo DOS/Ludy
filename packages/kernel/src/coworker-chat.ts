@@ -20,7 +20,7 @@ import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './noti
 const COWORKER_TABLES = {
   ludy_kernel: {
     org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
-    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
+    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id'], { title: 'pii' }),
     member_coworker_attachment: columns(
       [
         'org_id',
