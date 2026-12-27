@@ -9,11 +9,12 @@
 // - PDPL employee erasure clears skill_area = NULL & file_id = NULL + post-erasure immutability
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, readAccessibleOrgFile, upsertIdentity } from '@ludy/kernel';
 import {
   HR_CERTIFICATE_RENEWAL_DUE_KIND,
   localDateInTimeZone,
@@ -564,5 +565,207 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
         [o.orgId, empAId, fileA],
       ),
     ).rejects.toThrow(/HR_CERTIFICATE_ERASE_IMMUTABLE/);
+  });
+
+  it('enforces dedicated hr_evidence source isolation, RBAC, and HR/self-scoped read ACL (#13235)', async () => {
+    const o = await setupOrg();
+    const otherOrg = await setupOrg();
+    const db = createDb(appPool);
+    const viewer = await upsertIdentity(db, {
+      issuer: 'hr47',
+      subject: `viewer-${randomUUID().slice(0, 8)}`,
+      email: `viewer-${randomUUID().slice(0, 8)}@hr47.test`,
+      name: 'Read Only Viewer',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
+      [o.orgId, viewer],
+    );
+
+    const empA = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Alice Evidence',
+        jobTitle: 'Safety Specialist',
+        employment: {
+          effectiveFrom: '2025-01-10',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empAId = empA.employeeId as string;
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empAId, userId: o.staffA }, asMfa(o.owner));
+
+    const { rows: [branchB] } = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+       VALUES ($1, 'Branch B HR', 'branch', $2)
+       RETURNING id`,
+      [o.orgId, o.owner],
+    );
+
+    const shaOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    const ingest = (
+      orgId: string,
+      userId: string,
+      bytes: Uint8Array,
+      source: 'hr_evidence' | 'agreement' | 'upload' | 'social' | 'import' | 'expense_receipt' | 'email',
+      runtimeRef: Runtime = rt,
+    ) => {
+      const sha256 = shaOf(bytes);
+      return runtimeRef.execute<{ fileId: string; duplicate: boolean }>(
+        'kernel.file.ingest',
+        {
+          filename: `evidence-${sha256.slice(0, 6)}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: bytes.byteLength,
+          sha256,
+          storageKey: `org/${orgId}/${sha256}`,
+          generation: `content:${sha256}`,
+          source,
+        },
+        { actor: source === 'email' ? SYSTEM : asUser(userId), orgId },
+      );
+    };
+
+    // 1. Upload begin & ingest RBAC: owner/admin allowed; member/viewer refused 403.
+    await expect(
+      o.exec(o.admin, 'kernel.file.upload.begin', { purpose: 'hr_evidence' }),
+    ).resolves.toMatchObject({ maxBytes: expect.any(Number) });
+    await expect(
+      o.exec(o.owner, 'kernel.file.upload.begin', { purpose: 'hr_evidence' }),
+    ).resolves.toMatchObject({ maxBytes: expect.any(Number) });
+    await expect(
+      o.exec(o.staffA, 'kernel.file.upload.begin', { purpose: 'hr_evidence' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.exec(viewer, 'kernel.file.upload.begin', { purpose: 'hr_evidence' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const memberBytes = new TextEncoder().encode(`%PDF-1.4 member-hr-${randomUUID()}`);
+    await expect(ingest(o.orgId, o.staffA, memberBytes, 'hr_evidence')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
+    await expect(ingest(o.orgId, viewer, memberBytes, 'hr_evidence')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
+
+    // 2. Dedicated hr_evidence ingest stores without emitting kernel.file.ingested and deduplicates quietly.
+    const hrBytes = new TextEncoder().encode(`%PDF-1.4 hr-evidence-${randomUUID()}`);
+    const hrStored = await ingest(o.orgId, o.admin, hrBytes, 'hr_evidence');
+    expect(hrStored.duplicate).toBe(false);
+    const { rows: [ingestedEvents] } = await adminPool.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'kernel.file.ingested' AND payload->>'fileId' = $2`,
+      [o.orgId, hrStored.fileId],
+    );
+    expect(Number(ingestedEvents?.n ?? 0)).toBe(0);
+    const hrDup = await ingest(o.orgId, o.admin, hrBytes, 'hr_evidence');
+    expect(hrDup).toEqual({ fileId: hrStored.fileId, duplicate: true });
+
+    // 3. Source isolation: collisions with agreement/upload/social/import/expense_receipt fail 409; inbound email stays duplicate.
+    for (const other of ['agreement', 'upload', 'social', 'import', 'expense_receipt'] as const) {
+      await expect(ingest(o.orgId, o.owner, hrBytes, other)).rejects.toMatchObject({
+        code: 'FILE_SOURCE_CONFLICT',
+        status: 409,
+      });
+    }
+    const emailDup = await ingest(o.orgId, o.owner, hrBytes, 'email', workerRt);
+    expect(emailDup).toEqual({ fileId: hrStored.fileId, duplicate: true });
+
+    const agreementBytes = new TextEncoder().encode(`%PDF-1.4 agreement-${randomUUID()}`);
+    const agreementStored = await ingest(o.orgId, o.owner, agreementBytes, 'agreement');
+    await expect(ingest(o.orgId, o.owner, agreementBytes, 'hr_evidence')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+    // Attaching an 'agreement' file to an HR certificate is refused with 409 FILE_SOURCE_CONFLICT.
+    const today = localDateInTimeZone(new Date(), 'UTC');
+    await expect(
+      o.exec(o.admin, 'hr.certificates.create', {
+        employeeId: empAId,
+        category: 'ehs_safety',
+        title: 'Wrong agreement source',
+        issuedOn: today,
+        fileId: agreementStored.fileId,
+      }),
+    ).rejects.toMatchObject({ code: 'FILE_SOURCE_CONFLICT', status: 409 });
+
+    // 4. Unattached hr_evidence ACL: only uploading owner/admin may preview; other admin, members, viewer, and foreign org get 404.
+    await expect(o.query(o.admin, 'kernel.file.get', { id: hrStored.fileId })).resolves.toMatchObject({
+      id: hrStored.fileId,
+      source: 'hr_evidence',
+    });
+    for (const deniedUser of [o.owner, o.staffA, o.staffB, viewer]) {
+      await expect(o.query(deniedUser, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+    await expect(otherOrg.query(otherOrg.owner, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+
+    // 5. Attach to Alice's certificate: owner, admin, and linked staffA can read; staffB, viewer, foreign org, and narrowed le_scope get 404.
+    await o.exec<HrCertificateWriteResult>(o.admin, 'hr.certificates.create', {
+      employeeId: empAId,
+      category: 'ehs_safety',
+      recordKind: 'certificate',
+      isMandatory: true,
+      fileId: hrStored.fileId,
+      title: 'HR Evidence ACL Check',
+      issuedOn: today,
+    });
+    for (const allowedUser of [o.admin, o.owner, o.staffA]) {
+      await expect(o.query(allowedUser, 'kernel.file.get', { id: hrStored.fileId })).resolves.toMatchObject({
+        id: hrStored.fileId,
+        source: 'hr_evidence',
+      });
+    }
+    for (const deniedUser of [o.staffB, viewer]) {
+      await expect(o.query(deniedUser, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+    await expect(otherOrg.query(otherOrg.owner, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+
+    // Narrowed le_scope excluding Alice's legal entity denies readAccessibleOrgFile with 404.
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'admin', 'le_scope', jsonb_build_array(${branchB!.id}::text), 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, hrStored.fileId);
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // 6. After PDPL erasure clears employee_certificate.file_id, linked staffA loses read access immediately (404).
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empAId, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empAId],
+    );
+    await o.exec<HrEmployeeErased>(
+      o.owner,
+      'hr.payroll.employee.erase',
+      { employeeId: empAId },
+      asMfa(o.owner),
+    );
+    await expect(o.query(o.staffA, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
   });
 });

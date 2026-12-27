@@ -2189,7 +2189,7 @@ export function Detail({
       )}
       {timelineOpen && <HrCareerTimelinePanel employeeId={e.id} />}
       {mode === 'all' && assetsOpen && <HrAssetsPanel employeeId={e.id} active={active} />}
-      {certificatesOpen && <HrEmployeeCertificatesPanel employeeId={e.id} active={active} />}
+      {certificatesOpen && <HrEmployeeCertificatesPanel employeeId={e.id} active={active} {...(orgSlug ? { orgSlug } : {})} />}
       {documentsOpen && <HrEmployeeDocumentsPanel employeeId={e.id} active={active} />}
       {recognitionDisciplineOpen && <HrEmployeeRecognitionDisciplinePanel employeeId={e.id} active={active} />}
       {appraisalOpen && <HrEmployeeAppraisalPanel employeeId={e.id} active={active} />}

@@ -3,6 +3,7 @@
 // mandatory certificate/license expiry tracking, org-scoped evidence files, and Global parity.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { readAccessibleOrgFile } from '@ludy/kernel';
 import {
   HR_CERTIFICATE_CATEGORIES,
   HR_CERTIFICATE_LIST_LIMIT_MAX,
@@ -327,15 +328,29 @@ const certificateNotFound = () =>
 const certificateFileNotFound = () =>
   new DomainError('HR_CERTIFICATE_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp minh chứng này trong tổ chức');
 
-async function assertFileExistsInOrg(ctx: QueryContext, fileId: string | null): Promise<void> {
+const ALLOWED_CERTIFICATE_FILE_SOURCES = ['hr_evidence', 'upload'] as const;
+
+const certificateFileInvalidSource = () =>
+  new DomainError(
+    'FILE_SOURCE_CONFLICT',
+    409,
+    'Tệp này thuộc mục đích khác trong tổ chức; hãy tải lên tệp minh chứng nhân sự mới',
+  );
+
+async function assertCertificateFileAllowed(ctx: QueryContext, fileId: string | null): Promise<void> {
   if (fileId === null) return;
-  const row = await ctx.trx
-    .selectFrom('ludy_kernel.file')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', fileId)
-    .executeTakeFirst();
-  if (!row) throw certificateFileNotFound();
+  let row: { id: string; source: string };
+  try {
+    row = await readAccessibleOrgFile(ctx, fileId);
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'NOT_FOUND') {
+      throw certificateFileNotFound();
+    }
+    throw err;
+  }
+  if (!(ALLOWED_CERTIFICATE_FILE_SOURCES as readonly string[]).includes(row.source)) {
+    throw certificateFileInvalidSource();
+  }
 }
 
 async function preReadAndLockCertificate(ctx: CommandContext, certificateId: string) {
@@ -603,7 +618,7 @@ export const certificateCreate = defineCommand({
     requireActive(employee);
 
     const fileId = input.fileId ?? null;
-    await assertFileExistsInOrg(ctx, fileId);
+    await assertCertificateFileAllowed(ctx, fileId);
 
     const expiresOn = input.expiresOn ?? null;
     assertValidExpiryBounds(input.issuedOn, expiresOn);
@@ -717,8 +732,8 @@ export const certificateUpdate = defineCommand({
     assertValidExpiryBounds(nextIssuedOn, nextExpiresOn);
 
     const nextFileId = input.fileId !== undefined ? input.fileId : existing.file_id;
-    if (input.fileId !== undefined) {
-      await assertFileExistsInOrg(ctx, nextFileId);
+    if (input.fileId !== undefined && input.fileId !== existing.file_id) {
+      await assertCertificateFileAllowed(ctx, nextFileId);
     }
 
     const nextCategory = input.category ?? existing.category;
@@ -849,7 +864,7 @@ export const certificateRenew = defineCommand({
     // Require explicit evidence file on renewal instead of silently reusing a superseded file.
     const nextFileId = input.fileId !== undefined ? input.fileId : null;
     if (nextFileId !== null) {
-      await assertFileExistsInOrg(ctx, nextFileId);
+      await assertCertificateFileAllowed(ctx, nextFileId);
     }
 
     const nextReminder = input.renewalReminderDays ?? existing.renewal_reminder_days;
