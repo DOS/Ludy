@@ -337,6 +337,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 52 (#12846, Wave I2, graduated from Step 0 #12856): the proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder (`crm.lifecycle.send_reminder_approved`).
     // 53 (#12849, Wave I5, graduated from Step 0 #12884): the proposal-only twin for Dy to propose sending a back-in-stock email notice to an opted-in restock waitlist contact (`crm.restock_waitlist.send_notice_approved`).
     // 54 (#13108, Wave J1, graduated from Step 0 #13117): the proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (`ads.conversion.destination_action_approved`).
+    // 55 (#13209, Wave K4, Step 0): standing Uy Autopilot guardrail policy activation and parameter updates (`ads.autopilot.policy_activate`, owner/admin four-eyes + R3 step-up).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -366,7 +367,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved')).toBe(true);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(54);
+    const hasAdsAutopilotPolicy = registeredPolicies.some((p) => p.command === 'ads.autopilot.policy_activate');
+    const expectedPolicyVersion = 54 + Number(hasAdsAutopilotPolicy);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');
