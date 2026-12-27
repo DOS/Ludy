@@ -4313,7 +4313,7 @@ export type HrEmployeeLifecycleChangeTable = Refine<
     previous_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
     new_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
     review_participant_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
-    allowance_changes: ColumnType<HrLifecycleAllowanceChange[] | null, string | null | undefined, G.NotGranted>;
+    allowance_changes: ColumnType<HrLifecycleAllowanceChange[] | null, string | null | undefined, string | null>;
   },
   'legal_entity_id'
 >;

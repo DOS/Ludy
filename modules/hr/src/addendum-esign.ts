@@ -38,15 +38,20 @@ import {
   userOf,
 } from './employees.ts';
 import {
+  applyAllowanceChangesLocked,
   assertValidManagerAssignment,
   lockManagerGraph,
+  readOrgLocaleAndCurrency,
   resolvePayrollEffectiveMonth,
   resolvePreservedProbationTerms,
+  rowHasAllowanceChanges,
   rowHasPayChange,
 } from './job-pay-changes.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { LINE_UPDATE_COLUMNS } from './payroll-run.ts';
 import { assertDraftOrNoPayrollRun, assertStage6bNotSelfApprover, requireStage6bRole } from './stage6b-shared.ts';
+import { syncOpenDraftRunsForEmployeeAllowances } from './stage8c-compensation.ts';
 
 const addendumTarget = (input: { addendumId: string }) => ({ type: 'hr.contract_addendum', id: input.addendumId });
 
@@ -550,6 +555,27 @@ export const addendumEsignSync = defineCommand({
       'advance_terms_snapshot',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'code',
+      'label',
+      'amount',
+      'tax_exempt_amount',
+      'named_in_contract',
+      'calc_basis',
+      'prorate_cap_days',
+      'active',
+      'effective_from',
+      'effective_to',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],
   handler: async (ctx, input): Promise<HrAddendumEsignSyncResult> => {
     const callerUserId = userOf(ctx.actor);
@@ -632,7 +658,8 @@ export const addendumEsignSync = defineCommand({
                     .whereRef('lc.org_id', '=', 'a.org_id')
                     .whereRef('lc.contract_addendum_id', '=', 'a.id')
                     .where(
-                      sql<boolean>`(lc.new_pay_basis IS NULL OR lc.new_pay_basis = lc.previous_pay_basis)
+                      sql<boolean>`lc.allowance_changes IS NULL
+                        AND (lc.new_pay_basis IS NULL OR lc.new_pay_basis = lc.previous_pay_basis)
                         AND (lc.new_base_wage IS NULL OR lc.new_base_wage = lc.previous_base_wage)
                         AND (lc.new_hourly_rate IS NULL OR lc.new_hourly_rate = lc.previous_hourly_rate)
                         AND (lc.new_piece_rate IS NULL OR lc.new_piece_rate = lc.previous_piece_rate)`,
@@ -721,6 +748,8 @@ export const addendumEsignSync = defineCommand({
               'change_kind',
               'effective_on',
               'status',
+              'currency',
+              'allowance_changes',
               'applied_employment_id',
               'new_job_title',
               'new_department_id',
@@ -998,6 +1027,18 @@ export const addendumEsignSync = defineCommand({
                   .execute();
               }
             }
+            if (rowHasAllowanceChanges(linkedChange)) {
+              const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+              await applyAllowanceChangesLocked(ctx, callerUserId, {
+                legalEntityId: locked.legal_entity_id,
+                employeeId: locked.employee_id,
+                effectiveOn,
+                currency: linkedChange.currency,
+                localizationPack: locale.localizationPack,
+                rawAllowanceChanges: linkedChange.allowance_changes,
+              });
+              await syncOpenDraftRunsForEmployeeAllowances(ctx, locked.legal_entity_id, locked.employee_id);
+            }
             await ctx.trx
               .updateTable('ludy_hr.employee_lifecycle_change')
               .set({
@@ -1078,8 +1119,21 @@ export const addendumEsignSync = defineCommand({
               linkedChange.new_job_title !== null ||
               linkedChange.new_department_id !== null ||
               linkedChange.new_home_location_id !== null ||
-              linkedChange.new_manager_employee_id !== null;
+              linkedChange.new_manager_employee_id !== null ||
+              rowHasAllowanceChanges(linkedChange);
             if (isDueNow) {
+              if (rowHasAllowanceChanges(linkedChange)) {
+                const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+                await applyAllowanceChangesLocked(ctx, callerUserId, {
+                  legalEntityId: locked.legal_entity_id,
+                  employeeId: locked.employee_id,
+                  effectiveOn,
+                  currency: linkedChange.currency,
+                  localizationPack: locale.localizationPack,
+                  rawAllowanceChanges: linkedChange.allowance_changes,
+                });
+                await syncOpenDraftRunsForEmployeeAllowances(ctx, locked.legal_entity_id, locked.employee_id);
+              }
               const wantsDept = linkedChange.new_department_id !== null;
               const wantsLoc = linkedChange.new_home_location_id !== null;
               const wantsMgr = linkedChange.new_manager_employee_id !== null;

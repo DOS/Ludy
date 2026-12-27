@@ -70,6 +70,7 @@ import {
 import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import {
   assertCurrencyPrecision,
+  assertFitsNumeric14_2,
   assertPositiveBasisRate,
   hasPayDiff,
   loadBaselineEmployment,
@@ -86,7 +87,7 @@ import { hrManifest } from './manifest.ts';
 import { computeKrProgressPct, computeObjectiveProgressPct } from './okr.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
-import { isSoleOwnerOrg, isoTimestamp } from './stage6b-shared.ts';
+import { assertDraftOrNoPayrollRun, isSoleOwnerOrg, isoTimestamp } from './stage6b-shared.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -408,20 +409,33 @@ async function computeBudgetImpactForScope(
   const rawCap = money(plan.payroll_cap_vnd);
   const capDec = plan.period_month !== null ? rawCap : roundPayrollAmount(rawCap.div(MONTHS_PER_YEAR), minorUnits);
 
-  // Estimate current committed monthly spend for the plan's scope from active employment base wages
-  // (or latest payroll_run when present).
+  // Prefer an exact-month run (matching currency), else the latest locked run on or before targetMonth.
   let committed = ZERO;
-  const latestRun = await trx
+  const exactRun = await trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id'])
     .where('org_id', '=', orgId)
     .where('legal_entity_id', '=', spec.legalEntityId)
+    .where('currency', '=', spec.currency)
+    .where('month', '=', spec.targetMonth)
     .where('status', 'in', ['draft', 'approved', 'paid', 'closed'])
-    .orderBy('month', 'desc')
     .limit(1)
     .executeTakeFirst();
+  const baseRun =
+    exactRun ??
+    (await trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', orgId)
+      .where('legal_entity_id', '=', spec.legalEntityId)
+      .where('currency', '=', spec.currency)
+      .where('month', '<=', spec.targetMonth)
+      .where('status', 'in', ['approved', 'paid', 'closed'])
+      .orderBy('month', 'desc')
+      .limit(1)
+      .executeTakeFirst());
 
-  if (latestRun) {
+  if (baseRun) {
     let q = trx
       .selectFrom('ludy_hr.payroll_line as pl')
       .innerJoin('ludy_hr.payroll_employee as e', (j) =>
@@ -431,8 +445,9 @@ async function computeBudgetImpactForScope(
         sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END), 0)::text`.as('total'),
       ])
       .where('pl.org_id', '=', orgId)
-      .where('pl.run_id', '=', latestRun.id)
-      .where('pl.kind', '=', 'pay')
+      .where('pl.run_id', '=', baseRun.id)
+      .where('pl.kind', 'in', ['pay', 'adjustment'])
+      .where('pl.status', '=', 'calculated')
       .where('e.erased_at', 'is', null);
     if (plan.scope_type === 'department' && plan.department_id) {
       q = q.where('e.department_id', '=', plan.department_id);
@@ -456,22 +471,39 @@ async function computeBudgetImpactForScope(
     }
     const scopedEmps = await empQ.execute();
     if (scopedEmps.length > 0) {
+      const scopedIds = scopedEmps.map((e) => e.id);
+      const mStart = monthStart(spec.targetMonth);
       const mEnd = monthEnd(spec.targetMonth);
-      const termsRows = await trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .distinctOn('employee_id')
-        .select(['employee_id', 'base_wage'])
-        .where('org_id', '=', orgId)
-        .where('legal_entity_id', '=', spec.legalEntityId)
-        .where('employee_id', 'in', scopedEmps.map((e) => e.id))
-        .where('effective_from', '<=', mEnd)
-        .orderBy('employee_id', 'asc')
-        .orderBy('effective_from', 'desc')
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .execute();
+      const [termsRows, allowanceRows] = await Promise.all([
+        trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .distinctOn('employee_id')
+          .select(['employee_id', 'base_wage'])
+          .where('org_id', '=', orgId)
+          .where('legal_entity_id', '=', spec.legalEntityId)
+          .where('employee_id', 'in', scopedIds)
+          .where('effective_from', '<=', mEnd)
+          .orderBy('employee_id', 'asc')
+          .orderBy('effective_from', 'desc')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute(),
+        trx
+          .selectFrom('ludy_hr.recurring_allowance')
+          .select(['amount', 'effective_from', 'effective_to'])
+          .where('org_id', '=', orgId)
+          .where('legal_entity_id', '=', spec.legalEntityId)
+          .where('employee_id', 'in', scopedIds)
+          .where('active', '=', true)
+          .execute(),
+      ]);
       for (const r of termsRows) {
         committed = committed.plus(money(r.base_wage));
+      }
+      for (const a of allowanceRows) {
+        if (a.effective_from !== null && iso(a.effective_from) > mEnd) continue;
+        if (a.effective_to !== null && iso(a.effective_to) < mStart) continue;
+        committed = committed.plus(money(a.amount));
       }
     }
   }
@@ -587,6 +619,9 @@ async function runSimulationInternal(
   assertCurrencyPrecision(input.newHourlyRate, currency, 'Đơn giá giờ mới');
   assertCurrencyPrecision(input.newPieceRate, currency, 'Đơn giá sản phẩm mới');
   assertCurrencyPrecision(input.kpiBonusAmount, currency, 'Thưởng KPI');
+  if (input.kpiBonusAmount) {
+    assertFitsNumeric14_2(input.kpiBonusAmount, 'Thưởng KPI');
+  }
 
   const validatedAllowanceChanges =
     input.allowanceChanges && input.allowanceChanges.length > 0
@@ -615,9 +650,9 @@ async function runSimulationInternal(
   const beforeBaseWage = baseline.base_wage;
   const afterBaseWage = input.newBaseWage ?? beforeBaseWage;
   const beforeHourlyRate = baseline.hourly_rate;
-  const afterHourlyRate = input.newHourlyRate !== undefined && input.newHourlyRate !== null ? input.newHourlyRate : beforeHourlyRate;
+  const afterHourlyRate = input.newHourlyRate !== undefined ? input.newHourlyRate : beforeHourlyRate;
   const beforePieceRate = baseline.piece_rate;
-  const afterPieceRate = input.newPieceRate !== undefined && input.newPieceRate !== null ? input.newPieceRate : beforePieceRate;
+  const afterPieceRate = input.newPieceRate !== undefined ? input.newPieceRate : beforePieceRate;
 
   assertPositiveBasisRate(afterPayBasis, afterHourlyRate, afterPieceRate);
 
@@ -823,7 +858,8 @@ async function runSimulationInternal(
       currency,
       proposedMonthlyGrossDelta: grossDeltaDec,
       proposedMonthlyEmployerCostDelta: employerCostDeltaDec,
-      oneTimeBonusAmount: oneTimeBonusDec,
+      // Only include the 1-time bonus in this month's budget check when paid in the same month.
+      oneTimeBonusAmount: bonusPeriodMonth === payrollEffectiveMonth ? oneTimeBonusDec : ZERO,
     }),
   ]);
 
@@ -995,13 +1031,19 @@ export const performanceCompCycleWorkbench = defineQuery({
             .execute()
         : Promise.resolve([]),
       empIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.okr_objective')
-            .select(['id', 'owner_employee_id', 'quarter'])
-            .where('org_id', '=', ctx.orgId)
-            .where('owner_employee_id', 'in', empIds)
-            .where('status', '<>', 'archived')
-            .execute()
+        ? (() => {
+            let okrQ = ctx.trx
+              .selectFrom('ludy_hr.okr_objective')
+              .select(['id', 'owner_employee_id', 'quarter'])
+              .where('org_id', '=', ctx.orgId)
+              .where('legal_entity_id', '=', cycle.legal_entity_id)
+              .where('owner_employee_id', 'in', empIds)
+              .where('status', '<>', 'archived');
+            if (cycle.okr_quarter) {
+              okrQ = okrQ.where('quarter', '=', cycle.okr_quarter);
+            }
+            return okrQ.execute();
+          })()
         : Promise.resolve([]),
       rpIds.length > 0
         ? ctx.trx
@@ -1314,7 +1356,7 @@ export const performanceCompPropose = defineCommand({
 
     // Prevent proposing compensation for oneself unless sole-owner org.
     if (employee.user_id !== null && employee.user_id === callerUserId) {
-      const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId);
+      const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, ctx.role);
       if (!soleOwner) throw selfProposalBlocked();
     }
 
@@ -1339,6 +1381,16 @@ export const performanceCompPropose = defineCommand({
     if (!needsLifecycleChange && !needsBonus) throw noDelta();
     if (needsLifecycleChange && simulation.hasActiveProposal) throw duplicateProposal();
     if (needsBonus && simulation.hasActiveBonus) throw duplicateBonus();
+    if (!needsLifecycleChange && input.createAddendumDraft === true) {
+      throw new DomainError(
+        'HR_ADDENDUM_REQUIRES_LIFECYCLE_CHANGE',
+        422,
+        'Chỉ tạo phụ lục hợp đồng khi có thay đổi lương, chức danh hoặc phụ cấp định kỳ',
+      );
+    }
+    if (needsBonus) {
+      await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, rp.legal_entity_id, simulation.bonusPeriodMonth);
+    }
 
     const currency = locale.baseCurrency;
     const minorUnits = payrollCurrencyMinorUnits(currency);
@@ -1470,7 +1522,8 @@ export const performanceCompPropose = defineCommand({
 
     let createdBonus: HrPerformanceCompProposeResult['bonusEntry'] = null;
     if (needsBonus && input.kpiBonusAmount) {
-      const bonusAmount = money(input.kpiBonusAmount).toDecimalPlaces(2).toFixed(2);
+      assertFitsNumeric14_2(input.kpiBonusAmount, 'Thưởng KPI');
+      const bonusAmount = money(input.kpiBonusAmount).toFixed();
       try {
         const insertedBonus = await ctx.trx
           .insertInto('ludy_hr.kpi_commission_entry')
@@ -1587,7 +1640,7 @@ export const performanceCompBriefRead = defineQuery({
   target: (input) => ({ type: 'hr.review_participant', id: input.reviewParticipantId }),
   handler: async (ctx, input): Promise<HrPerformanceCompBriefSourceData> => {
     userOf(ctx.actor);
-    const { rp, beforeCalc, afterCalc, validatedAllowanceChanges, simulation } =
+    const { rp, baseline, beforeCalc, afterCalc, validatedAllowanceChanges, simulation } =
       await runSimulationInternal(ctx, input);
 
     const [aiMeta, entity, dept] = await Promise.all([
@@ -1637,7 +1690,7 @@ export const performanceCompBriefRead = defineQuery({
         minimumWageFloor = minCheck.limit;
         belowMinimumWage = !minCheck.ok;
       } else {
-        const minRule = ruleInForce(PAYROLL_RULES, 'minimum_wage', 'I', input.effectiveOn);
+        const minRule = ruleInForce(PAYROLL_RULES, 'minimum_wage', baseline.region, input.effectiveOn);
         if (minRule && simulation.after.payBasis === 'monthly' && money(simulation.after.baseWage).lt(minRule.value.monthly)) {
           belowMinimumWage = true;
           minimumWageActual = simulation.after.baseWage;

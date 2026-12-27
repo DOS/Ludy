@@ -4,12 +4,12 @@
 // and tainted output verification guards.
 import { describe, expect, it } from 'vitest';
 import {
-  PayrollPromptLeakError,
   askPerformanceCompBrief,
   buildPerformanceCompBriefPrompt,
   evaluatePerformanceCompChecks,
   type HrPerformanceCompBriefSource,
 } from '../src/hr-performance-comp-coworker.ts';
+import { PayrollPromptLeakError } from '../src/payroll-coworker.ts';
 
 const baseVnSource: HrPerformanceCompBriefSource = {
   localizationPack: 'vn',

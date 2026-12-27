@@ -166,9 +166,10 @@ export function evaluatePerformanceCompChecks(
   const aliases = s.departmentAlias ? [s.employeeAlias, s.departmentAlias] : [s.employeeAlias];
   const checks: HrPerformanceCompDeterministicCheck[] = [];
 
-  // 1. Duplicate / active proposal or bonus guard
+  // 1. Duplicate / active proposal or bonus guard (aligned with performanceCompPropose rules)
   const dupFindings: Finding[] = [];
-  if (s.hasActiveProposal) {
+  const proposesLifecycleChange = s.hasPayChange || s.hasAllowanceChange;
+  if (proposesLifecycleChange && s.hasActiveProposal) {
     dupFindings.push({
       severity: 'block',
       vi: 'Hồ sơ đánh giá này đã có đề xuất thay đổi lương đang hoạt động (chờ duyệt, đã lên lịch hoặc đã áp dụng).',
@@ -246,13 +247,14 @@ export function evaluatePerformanceCompChecks(
       });
     }
   }
+  const evaluatesCompDelta = s.hasPayChange || s.hasAllowanceChange;
   const grossDiff = new Decimal(s.grossAfter).minus(s.grossBefore);
   const grossBeforeDec = new Decimal(s.grossBefore);
   const largeDelta =
-    s.hasPayChange &&
+    evaluatesCompDelta &&
     grossBeforeDec.greaterThan(0) &&
     grossDiff.abs().times(100).greaterThanOrEqualTo(grossBeforeDec.times(PERF_COMP_LARGE_DELTA_PCT));
-  if (s.hasPayChange && grossDiff.isNegative()) {
+  if (evaluatesCompDelta && grossDiff.isNegative()) {
     guardFindings.push({
       severity: 'warn',
       vi: `Tổng thu nhập giảm từ ${s.grossBefore} xuống ${s.grossAfter} ${s.currency}; cần nhân sự đồng ý bằng phụ lục hợp đồng.`,

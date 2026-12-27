@@ -20,14 +20,23 @@ import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
 
+export const zHrStage47BonusAllowanceMoney = z
+  .string()
+  .regex(/^\d{1,12}(\.\d{1,2})?$/, 'non-negative decimal string fitting numeric(14, 2)')
+  .refine((v) => !/^0+(\.0+)?$/.test(v), 'amount must be greater than 0');
+
+export const zHrStage47BonusAllowanceNonNegMoney = z
+  .string()
+  .regex(/^\d{1,12}(\.\d{1,2})?$/, 'non-negative decimal string fitting numeric(14, 2)');
+
 export const zHrPerformanceCompAllowanceUpsert = z
   .strictObject({
     op: z.literal('upsert'),
     allowanceId: zId.nullable().optional(),
     code: z.enum(HR_RECURRING_ALLOWANCE_CODES),
     label: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
-    amount: zHrStage43Money.refine((v) => !/^0+(\.0+)?$/.test(v), 'amount must be greater than 0'),
-    taxExemptAmount: zHrStage43Money.nullable().optional(),
+    amount: zHrStage47BonusAllowanceMoney,
+    taxExemptAmount: zHrStage47BonusAllowanceNonNegMoney.nullable().optional(),
     namedInContract: z.boolean().default(true),
     calcBasis: z.enum(HR_RECURRING_ALLOWANCE_CALC_BASES).default('flat_monthly'),
     prorateCapDays: zHrProrateCapDays.nullable().optional(),
@@ -168,10 +177,7 @@ export const zHrPerformanceCompSimulateInput = z.strictObject({
   newHourlyRate: zHrStage43Money.nullable().optional(),
   newPieceRate: zHrStage43Money.nullable().optional(),
   allowanceChanges: zHrPerformanceCompAllowanceChangeList.nullable().optional(),
-  kpiBonusAmount: zHrStage43Money
-    .refine((v) => !/^0+(\.0+)?$/.test(v), 'kpiBonusAmount must be greater than 0')
-    .nullable()
-    .optional(),
+  kpiBonusAmount: zHrStage47BonusAllowanceMoney.nullable().optional(),
   bonusPeriodMonth: zHrStage43YearMonth.nullable().optional(),
 });
 export type HrPerformanceCompSimulateInput = z.input<typeof zHrPerformanceCompSimulateInput>;
@@ -239,10 +245,7 @@ export const zHrPerformanceCompProposeInput = z.strictObject({
   newHourlyRate: zHrStage43Money.nullable().optional(),
   newPieceRate: zHrStage43Money.nullable().optional(),
   allowanceChanges: zHrPerformanceCompAllowanceChangeList.nullable().optional(),
-  kpiBonusAmount: zHrStage43Money
-    .refine((v) => !/^0+(\.0+)?$/.test(v), 'kpiBonusAmount must be greater than 0')
-    .nullable()
-    .optional(),
+  kpiBonusAmount: zHrStage47BonusAllowanceMoney.nullable().optional(),
   bonusPeriodMonth: zHrStage43YearMonth.nullable().optional(),
   bonusTitle: z.string().trim().min(1).max(200).refine(noNul, 'no NUL character').nullable().optional(),
   reasonCode: z.string().trim().min(1).max(64).nullable().optional(),
@@ -306,10 +309,7 @@ export const zHrPerformanceCompBriefAsk = z.strictObject({
   newHourlyRate: zHrStage43Money.nullable().optional(),
   newPieceRate: zHrStage43Money.nullable().optional(),
   allowanceChanges: zHrPerformanceCompAllowanceChangeList.nullable().optional(),
-  kpiBonusAmount: zHrStage43Money
-    .refine((v) => !/^0+(\.0+)?$/.test(v), 'kpiBonusAmount must be greater than 0')
-    .nullable()
-    .optional(),
+  kpiBonusAmount: zHrStage47BonusAllowanceMoney.nullable().optional(),
   bonusPeriodMonth: zHrStage43YearMonth.nullable().optional(),
   lang: z.enum(['vi', 'en']).optional(),
   checksOnly: z.boolean().optional(),

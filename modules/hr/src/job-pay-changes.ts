@@ -75,13 +75,17 @@ import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
+import { LINE_UPDATE_COLUMNS } from './payroll-run.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
   isoTimestamp,
   requireStage6bRole,
 } from './stage6b-shared.ts';
-import { resolveValidatedAllowanceSplit } from './stage8c-compensation.ts';
+import {
+  resolveValidatedAllowanceSplit,
+  syncOpenDraftRunsForEmployeeAllowances,
+} from './stage8c-compensation.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -247,6 +251,10 @@ export function mapLifecycleChangeView(row: RawLifecycleChangeRow): HrJobPayChan
     note: row.note,
     decisionNote: row.decision_note,
     contractAddendumId: row.contract_addendum_id,
+    reviewParticipantId: row.review_participant_id,
+    allowanceChanges: Array.isArray(row.allowance_changes)
+      ? (row.allowance_changes as Record<string, unknown>[])
+      : null,
     appliedEmploymentId: row.applied_employment_id,
     approvedBy: row.approved_by,
     approvedAt: isoTimestamp(row.approved_at),
@@ -528,6 +536,33 @@ function mapSnapshotFromCalculation(
   };
 }
 
+const MAX_NUMERIC_14_2 = money('999999999999.99');
+
+export function dayBeforeIso(dateIso: string): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function assertFitsNumeric14_2(value: string, fieldLabel: string): void {
+  const dec = money(value);
+  if (dec.greaterThan(MAX_NUMERIC_14_2)) {
+    throw new DomainError(
+      'HR_ALLOWANCE_AMOUNT_INVALID',
+      422,
+      `${fieldLabel} vượt quá giới hạn tối đa cho phép (999999999999.99)`,
+    );
+  }
+  if (!dec.equals(dec.toDecimalPlaces(2))) {
+    throw new DomainError(
+      'HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION',
+      422,
+      `${fieldLabel} vượt quá 2 chữ số thập phân được hỗ trợ lưu trữ`,
+    );
+  }
+}
+
 export function rowHasAllowanceChanges(row: Pick<RawLifecycleChangeRow, 'allowance_changes'>): boolean {
   return Array.isArray(row.allowance_changes) && row.allowance_changes.length > 0;
 }
@@ -545,9 +580,10 @@ function parseStoredAllowanceChanges(raw: unknown): HrPerformanceCompAllowanceCh
 }
 
 /**
- * Validates recurring allowance revisions against org currency, VN statutory tax-exempt caps
- * (skipped on Global pack where 0 <= taxExemptAmount <= amount still holds), and non-`other`
- * active code uniqueness. Returns normalized decimal strings ready for jsonb persistence or apply.
+ * Validates recurring allowance revisions against org currency, numeric(14, 2) storage bounds,
+ * payroll-month boundary alignment (day 01 of `payrollEffectiveMonth`), VN statutory tax-exempt
+ * caps (skipped on Global pack where 0 <= taxExemptAmount <= amount still holds), and non-`other`
+ * code uniqueness.
  */
 export async function validateAllowanceChangesForOrg(
   trx: Trx,
@@ -559,9 +595,12 @@ export async function validateAllowanceChangesForOrg(
   localizationPack: LocalizationPack,
   items: readonly HrPerformanceCompAllowanceChange[],
 ): Promise<HrPerformanceCompAllowanceChange[]> {
+  const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
+  const payrollBoundary = `${payrollEffectiveMonth}-01`;
+  const defaultDeactivateTo = dayBeforeIso(payrollBoundary);
+
   const seenUpsertCodes = new Set<string>();
   const deactivatingIds = new Set<string>();
-  const deactivatingCodes = new Set<string>();
   const normalized: HrPerformanceCompAllowanceChange[] = [];
 
   for (const item of items) {
@@ -586,14 +625,12 @@ export async function validateAllowanceChangesForOrg(
           );
         }
         deactivatingIds.add(existing.id);
-      } else {
-        deactivatingCodes.add(item.code);
       }
       normalized.push({
         op: 'deactivate',
         allowanceId: item.allowanceId ?? null,
         code: item.code,
-        effectiveTo: item.effectiveTo ?? null,
+        effectiveTo: item.effectiveTo ?? defaultDeactivateTo,
       });
     }
   }
@@ -612,11 +649,20 @@ export async function validateAllowanceChangesForOrg(
     }
 
     assertCurrencyPrecision(item.amount, currency, `Phụ cấp ${item.code}`);
+    assertFitsNumeric14_2(item.amount, `Phụ cấp ${item.code}`);
     if (item.taxExemptAmount !== undefined && item.taxExemptAmount !== null) {
       assertCurrencyPrecision(item.taxExemptAmount, currency, `Phần miễn thuế phụ cấp ${item.code}`);
+      assertFitsNumeric14_2(item.taxExemptAmount, `Phần miễn thuế phụ cấp ${item.code}`);
     }
 
-    const effFrom = item.effectiveFrom ?? effectiveOn;
+    const effFrom = item.effectiveFrom ?? payrollBoundary;
+    if (item.effectiveFrom !== undefined && item.effectiveFrom !== null && !item.effectiveFrom.endsWith('-01')) {
+      throw new DomainError(
+        'HR_ALLOWANCE_MID_MONTH_UNSUPPORTED',
+        422,
+        'Ngày bắt đầu hiệu lực phụ cấp phải là ngày 01 đầu tháng để đồng nhất với kỳ tính lương',
+      );
+    }
     const effTo = item.effectiveTo ?? null;
     if (effTo !== null && effTo < effFrom) {
       throw new DomainError(
@@ -684,24 +730,6 @@ export async function validateAllowanceChangesForOrg(
           'Không tìm thấy khoản phụ cấp định kỳ cần cập nhật',
         );
       }
-      if (!existing.active && item.code !== 'other' && !deactivatingCodes.has(item.code)) {
-        const activeOther = await trx
-          .selectFrom('ludy_hr.recurring_allowance')
-          .select('id')
-          .where('org_id', '=', orgId)
-          .where('employee_id', '=', employeeId)
-          .where('code', '=', item.code)
-          .where('active', '=', true)
-          .where('id', '!=', existing.id)
-          .executeTakeFirst();
-        if (activeOther && !deactivatingIds.has(activeOther.id)) {
-          throw new DomainError(
-            'HR_ALLOWANCE_DUPLICATE_ACTIVE',
-            409,
-            'Nhân viên đã có khoản phụ cấp cùng loại đang hiệu lực',
-          );
-        }
-      }
     }
 
     normalized.push({
@@ -724,9 +752,12 @@ export async function validateAllowanceChangesForOrg(
 }
 
 /**
- * Atomically applies `employee_lifecycle_change.allowance_changes` to `ludy_hr.recurring_allowance`.
- * Deactivations run before upserts so replacing a non-`other` active allowance code never collides
- * with `recurring_allowance_active_code_uq`.
+ * Atomically applies `employee_lifecycle_change.allowance_changes` to `ludy_hr.recurring_allowance`
+ * while preserving historical rows for earlier unpaid payroll months:
+ * - `deactivate` end-dates the existing row (`active = true`, `effective_to = effTo`) unless the row
+ *   had not started yet (`effective_from > effTo`), in which case it sets `active = false`.
+ * - `upsert` end-dates an earlier overlapping row the day before `effFrom` and inserts a NEW row
+ *   starting on `effFrom` (or updates in place when `existing.effective_from >= effFrom`).
  */
 export async function applyAllowanceChangesLocked(
   ctx: CommandContext,
@@ -739,7 +770,11 @@ export async function applyAllowanceChangesLocked(
     localizationPack: LocalizationPack;
     rawAllowanceChanges: unknown;
   },
-): Promise<number> {
+): Promise<{ applied: number; affectedMonths: string[] }> {
+  const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(spec.effectiveOn);
+  const payrollBoundary = `${payrollEffectiveMonth}-01`;
+  const defaultDeactivateTo = dayBeforeIso(payrollBoundary);
+
   const parsed = parseStoredAllowanceChanges(spec.rawAllowanceChanges);
   const validated = await validateAllowanceChangesForOrg(
     ctx.trx,
@@ -752,13 +787,25 @@ export async function applyAllowanceChangesLocked(
     parsed,
   );
 
+  const affectedMonths = new Set<string>([payrollEffectiveMonth]);
+  for (const item of validated) {
+    if (item.op === 'upsert' && item.effectiveFrom) {
+      affectedMonths.add(item.effectiveFrom.slice(0, 7));
+    }
+  }
+  const sortedMonths = [...affectedMonths].sort();
+  for (const month of sortedMonths) {
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, spec.legalEntityId, month);
+  }
+
   let applied = 0;
 
+  // 1. Deactivations first (preserving prior-month eligibility via effective_to).
   for (const item of validated) {
     if (item.op !== 'deactivate') continue;
     let targetQuery = ctx.trx
       .selectFrom('ludy_hr.recurring_allowance')
-      .select(['id', 'effective_from'])
+      .select(['id', 'effective_from', 'effective_to'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', spec.legalEntityId)
       .where('employee_id', '=', spec.employeeId)
@@ -768,48 +815,111 @@ export async function applyAllowanceChangesLocked(
     } else {
       targetQuery = targetQuery.where('active', '=', true);
     }
-    const existing = await targetQuery.forUpdate().executeTakeFirst();
-    if (!existing) continue;
-    const rawEffTo = item.effectiveTo ?? spec.effectiveOn;
-    const clampedEffTo =
-      existing.effective_from !== null && iso(existing.effective_from) > rawEffTo
-        ? iso(existing.effective_from)
-        : rawEffTo;
-    await ctx.trx
-      .updateTable('ludy_hr.recurring_allowance')
-      .set({
-        active: false,
-        effective_to: clampedEffTo,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.id)
-      .execute();
-    applied += 1;
+    const existingRows = await targetQuery.forUpdate().execute();
+    const rawEffTo = item.effectiveTo ?? defaultDeactivateTo;
+    for (const existing of existingRows) {
+      const existingFrom = existing.effective_from !== null ? iso(existing.effective_from) : null;
+      if (existingFrom !== null && existingFrom > rawEffTo) {
+        // Allowance had not yet started: safe to deactivate immediately.
+        await ctx.trx
+          .updateTable('ludy_hr.recurring_allowance')
+          .set({ active: false, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+      } else {
+        // Keep active = true and end-date so earlier unpaid months still pay this row.
+        await ctx.trx
+          .updateTable('ludy_hr.recurring_allowance')
+          .set({ effective_to: rawEffTo, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+      }
+      applied += 1;
+    }
   }
 
+  // 2. Upserts (end-date prior overlapping row at dayBeforeIso(effFrom) and insert new version).
   for (const item of validated) {
     if (item.op !== 'upsert') continue;
-    const effFrom = item.effectiveFrom ?? spec.effectiveOn;
+    const effFrom = item.effectiveFrom ?? payrollBoundary;
     const effTo = item.effectiveTo ?? null;
     const taxExempt = item.taxExemptAmount ?? '0.00';
+    const prevDay = dayBeforeIso(effFrom);
 
-    let targetId: string | null = item.allowanceId ?? null;
-    if (targetId === null && item.code !== 'other') {
-      const existingActive = await ctx.trx
+    let existing:
+      | { id: string; effective_from: Date | string | null; effective_to: Date | string | null; active: boolean }
+      | undefined;
+
+    if (item.allowanceId) {
+      existing = await ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select('id')
+        .select(['id', 'effective_from', 'effective_to', 'active'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', spec.legalEntityId)
+        .where('employee_id', '=', spec.employeeId)
+        .where('id', '=', item.allowanceId)
+        .forUpdate()
+        .executeTakeFirst();
+    } else if (item.code !== 'other') {
+      const candidates = await ctx.trx
+        .selectFrom('ludy_hr.recurring_allowance')
+        .select(['id', 'effective_from', 'effective_to', 'active'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', spec.legalEntityId)
         .where('employee_id', '=', spec.employeeId)
         .where('code', '=', item.code)
         .where('active', '=', true)
+        .orderBy('effective_from', 'desc')
         .forUpdate()
-        .executeTakeFirst();
-      targetId = existingActive?.id ?? null;
+        .execute();
+      existing = candidates.find((r) => {
+        const rf = r.effective_from !== null ? iso(r.effective_from) : null;
+        const rt = r.effective_to !== null ? iso(r.effective_to) : null;
+        const startsBeforeEnd = effTo === null || rf === null || rf <= effTo;
+        const endsAfterStart = rt === null || rt >= effFrom;
+        return startsBeforeEnd && endsAfterStart;
+      });
     }
 
-    if (targetId !== null) {
+    if (existing && existing.active) {
+      const existingFrom = existing.effective_from !== null ? iso(existing.effective_from) : null;
+      if (existingFrom === null || existingFrom < effFrom) {
+        // Preserve history for earlier unpaid payroll months: end-date old row, insert new row.
+        await ctx.trx
+          .updateTable('ludy_hr.recurring_allowance')
+          .set({ effective_to: prevDay, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+        await ctx.trx
+          .insertInto('ludy_hr.recurring_allowance')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: spec.legalEntityId,
+            employee_id: spec.employeeId,
+            code: item.code,
+            label: item.label,
+            amount: item.amount,
+            tax_exempt_amount: taxExempt,
+            named_in_contract: item.namedInContract,
+            calc_basis: item.calcBasis,
+            prorate_cap_days: item.prorateCapDays ?? null,
+            active: true,
+            effective_from: effFrom,
+            effective_to: effTo,
+            created_by: callerUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .execute();
+        applied += 1;
+        continue;
+      }
+    }
+
+    if (existing) {
       await ctx.trx
         .updateTable('ludy_hr.recurring_allowance')
         .set({
@@ -827,7 +937,7 @@ export async function applyAllowanceChangesLocked(
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', spec.legalEntityId)
         .where('employee_id', '=', spec.employeeId)
-        .where('id', '=', targetId)
+        .where('id', '=', existing.id)
         .execute();
     } else {
       await ctx.trx
@@ -855,7 +965,7 @@ export async function applyAllowanceChangesLocked(
     applied += 1;
   }
 
-  return applied;
+  return { applied, affectedMonths: sortedMonths };
 }
 
 export async function computePreviewWithCalculations(
@@ -1293,7 +1403,7 @@ async function applyLifecycleChangeLocked(
   const hasPay = rowHasPayChange(change);
   const hasAllowances = rowHasAllowanceChanges(change);
 
-  if (hasAllowances && !hasPay) {
+  if (hasAllowances) {
     const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
     await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, change.legal_entity_id, payrollEffectiveMonth);
   }
@@ -1565,6 +1675,7 @@ async function applyLifecycleChangeLocked(
       localizationPack: locale.localizationPack,
       rawAllowanceChanges: change.allowance_changes,
     });
+    await syncOpenDraftRunsForEmployeeAllowances(ctx, change.legal_entity_id, change.employee_id);
   }
 
   const updated = await ctx.trx
@@ -1977,6 +2088,9 @@ export const jobPayChangeApprove = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],
   handler: async (ctx, input): Promise<HrJobPayChangeView> => {
     const callerUserId = userOf(ctx.actor);
@@ -2085,6 +2199,8 @@ export const jobPayChangeApprove = defineCommand({
       effectiveOn,
       status: updated.status,
       hasPayChange: hasPay,
+      hasAllowanceChanges: hasAllowances,
+      allowanceChangeCount: Array.isArray(updated.allowance_changes) ? updated.allowance_changes.length : 0,
       ...(updated.applied_employment_id !== null ? { appliedEmploymentId: updated.applied_employment_id } : {}),
     });
 
@@ -2321,6 +2437,9 @@ export const jobPayChangeApplyDue = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],
   handler: async (ctx, input): Promise<HrJobPayChangeApplyDueResult> => {
     const callerUserId = userOf(ctx.actor);

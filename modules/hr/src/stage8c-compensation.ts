@@ -287,7 +287,7 @@ export const recurringAllowanceList = defineQuery({
   },
 });
 
-async function syncOpenDraftRunsForEmployeeAllowances(
+export async function syncOpenDraftRunsForEmployeeAllowances(
   ctx: Parameters<typeof syncEmployeeDraftPayrollStage8c>[0],
   legalEntityId: string,
   employeeId: string,

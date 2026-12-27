@@ -7,14 +7,16 @@
 // - propose creates canonical Stage 43 employee_lifecycle_change (+ optional addendum draft) and
 //   optional 1-time kpi_commission_entry bonus draft with zero raw amounts/names in audit_event;
 // - duplicate-raise guard, duplicate-bonus guard, cross-entity FK, immutability triggers;
-// - R3 MFA + anti-self-approval + atomic recurring_allowance upsert/deactivate -> payroll.run.open;
+// - R3 MFA + anti-self-approval + atomic history-preserving recurring_allowance upsert/deactivate
+//   -> prior-month (July) payroll keeps old allowance AND target month (August) pays new allowance;
 // - 2 content-free Vy watches (`hr-perf-comp-pending-proposal`, `hr-perf-comp-unsigned-addendum`);
-// - Ly 4-check brief with AI off + Global Mode zero-VN-wording + RBAC + tenancy isolation.
+// - brief_read zero-PII pseudonymization + Global Mode zero-VN-wording + RBAC + tenancy isolation;
+// - org_purge deletion order clears review_participant/review_cycle after referencing rows;
+// - PDPL label-only redaction guard on allowance_changes post-erasure.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { askPerformanceCompBrief, PayrollPromptLeakError } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -37,6 +39,7 @@ import {
   parseVaultKey,
   type UserActor,
 } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import {
   hrCommands,
   hrManifest,
@@ -91,9 +94,9 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
   });
 
   beforeAll(async () => {
-    const rootClient = createPool(ADMIN as string);
-    await rootClient.query(`CREATE DATABASE ${dbName}`);
-    await rootClient.end();
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1, resetOnRelease: false });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -105,33 +108,36 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
-    adminPool = createPool(adminUrl);
-    appPool = createPool(appUrl.toString());
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
 
+    const shipped = ['kernel', 'hr'] as const;
     rt = new Runtime(createDb(appPool), {
-      manifests: [kernelManifest, hrManifest],
+      manifests: [kernelManifest.tables, hrManifest.tables],
       subjectVault: new SubjectVault(
         new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO),
       ),
       readAuditKey: randomBytes(32),
       stepUp: 'required',
     }).register({
-      commands: [...buildKernelCommands({ store: null }), ...hrCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+      commands: [...buildKernelCommands({ shippedModules: shipped }), ...hrCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped, deployment: shipped, entitlements: async () => ['full'] },
+        }),
+        ...hrQueries,
+      ],
     });
   }, 420_000);
 
   afterAll(async () => {
-    await Promise.allSettled([adminPool?.end(), appPool?.end()]);
-    if (ADMIN) {
-      const rootClient = createPool(ADMIN);
-      await rootClient.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [dbName],
-      );
-      await rootClient.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      await rootClient.end();
-    }
+    await appPool?.end();
+    await adminPool?.end();
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
   });
 
   async function setupOrg(
@@ -226,11 +232,11 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     };
   }
 
-  it('runs end-to-end VN appraisal -> simulate -> propose (pay + allowance + bonus + addendum) -> MFA approve -> payroll sync & Vy watches', async () => {
+  it('runs end-to-end VN appraisal -> simulate -> propose -> MFA approve -> preserves July allowance & updates August payroll + Vy watches', async () => {
     const o = await setupOrg('vn-e2e');
     const empId = await o.addEmployee('Nguyen Thi Perf S47', '18000000', o.staff);
 
-    // Seed an existing phone allowance to deactivate/replace, and a lunch allowance to keep.
+    // Seed an existing phone allowance active from Jan 2026.
     const oldPhone = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: empId,
       code: 'phone',
@@ -242,7 +248,15 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       effectiveFrom: '2026-01-01',
     });
 
-    // Configure org monthly budget cap tight enough to trigger exceedsCap warning.
+    // Annual budget plan + tight Aug 2026 monthly budget plan.
+    await o.exec(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: null,
+      scopeType: 'org',
+      payrollCapVnd: '360000000',
+      employerBurdenIncluded: true,
+    });
     await o.exec(o.owner, 'hr.budget.plan.upsert', {
       legalEntityId: o.legalEntityId,
       fiscalYear: 2026,
@@ -254,7 +268,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
 
     const { cycleId, participantId } = await o.createFinalizedReview(empId, true);
 
-    // Workbench shows finalized appraisal, active allowance, and budget summary.
     const wb = await o.query<HrPerformanceCompCycleWorkbenchResult>(o.owner, 'hr.performance_comp.cycle_workbench', {
       cycleId,
     });
@@ -263,7 +276,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(wb.items[0]!.activeAllowances).toHaveLength(1);
     expect(wb.budgetSummary).not.toBeNull();
 
-    // Simulate pay raise + phone allowance upsert + lunch allowance insert + 1-time KPI bonus.
     const sim = await o.query<HrPerformanceCompSimulateResult>(o.owner, 'hr.performance_comp.simulate', {
       reviewParticipantId: participantId,
       changeKind: 'raise',
@@ -271,13 +283,8 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       newBaseWage: '22000000',
       allowanceChanges: [
         {
-          op: 'deactivate',
-          allowanceId: oldPhone.allowanceId,
-          code: 'phone',
-          effectiveTo: '2026-07-31',
-        },
-        {
           op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
           code: 'phone',
           label: 'Phone revised',
           amount: '500000',
@@ -330,7 +337,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     }
 
-    // Propose creates Stage 43 change + addendum draft + KPI bonus draft.
     const proposal = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
       reviewParticipantId: participantId,
       changeKind: 'raise',
@@ -338,13 +344,8 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       newBaseWage: '22000000',
       allowanceChanges: [
         {
-          op: 'deactivate',
-          allowanceId: oldPhone.allowanceId,
-          code: 'phone',
-          effectiveTo: '2026-07-31',
-        },
-        {
           op: 'upsert',
+          allowanceId: oldPhone.allowanceId,
           code: 'phone',
           label: 'Phone revised',
           amount: '500000',
@@ -369,6 +370,8 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       createAddendumDraft: true,
     });
     expect(proposal.change).not.toBeNull();
+    expect(proposal.change?.reviewParticipantId).toBe(participantId);
+    expect(proposal.change?.allowanceChanges).toHaveLength(2);
     expect(proposal.bonusEntry).not.toBeNull();
     expect(proposal.contractAddendumId).not.toBeNull();
     const changeId = proposal.change!.id;
@@ -417,41 +420,50 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.approve', { changeId }, asMfa(o.owner)),
     ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
 
-    // Approve on effective date applies employment + recurring_allowance atomically!
+    // Approve on effective date applies employment + history-preserving recurring_allowance atomically!
     const approved = await withVietnamDate('2026-08-01', () =>
       o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId }, asMfa(o.admin)),
     );
     expect(approved.status).toBe('applied');
 
-    const activeAllowances = await adminPool.query<{ code: string; amount: string; active: boolean }>(
-      `SELECT code, amount::text, active FROM ludy_hr.recurring_allowance
-        WHERE org_id = $1 AND employee_id = $2 ORDER BY code, active DESC`,
-      [o.orgId, empId],
+    // History check: July 2026 unpaid run STILL pays the old 300,000 phone allowance (not lost!).
+    const julyRun = await o.exec<{ runId: string }>(o.owner, 'hr.payroll.run.open', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-07',
+    });
+    const julyLine = await adminPool.query<{ gross: string; inputs: { allowances?: Array<{ amount: string }> } }>(
+      `SELECT gross::text, inputs FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND employee_id = $3`,
+      [o.orgId, julyRun.runId, empId],
     );
-    expect(activeAllowances.rows.filter((r) => r.active)).toEqual([
-      { code: 'lunch', amount: '730000.00', active: true },
-      { code: 'phone', amount: '500000.00', active: true },
-    ]);
+    const julyAllowanceSum = (julyLine.rows[0]?.inputs.allowances ?? []).reduce(
+      (acc, a) => acc.plus(money(a.amount)),
+      money('0'),
+    );
+    expect(julyAllowanceSum.toFixed()).toBe('300000');
+    expect(money(julyLine.rows[0]!.gross).toFixed()).toBe('18300000');
 
-    // Opening draft payroll for 2026-08 pulls the updated base wage AND recurring allowances automatically!
-    const run = await o.exec<{ runId: string; lines: number }>(o.owner, 'hr.payroll.run.open', {
+    // August 2026 draft run pays the NEW 500,000 phone + 730,000 lunch = 1,230,000 + 22,000,000 base.
+    const augRun = await o.exec<{ runId: string }>(o.owner, 'hr.payroll.run.open', {
       legalEntityId: o.legalEntityId,
       month: '2026-08',
     });
-    const lineRes = await adminPool.query<{ gross: string; inputs: { allowances?: Array<{ amount: string }> } }>(
+    const augLine = await adminPool.query<{ gross: string; inputs: { allowances?: Array<{ amount: string }> } }>(
       `SELECT gross::text, inputs FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND employee_id = $3`,
-      [o.orgId, run.runId, empId],
+      [o.orgId, augRun.runId, empId],
     );
-    const allowanceSum = (lineRes.rows[0]?.inputs.allowances ?? []).reduce((acc, a) => acc + Number(a.amount), 0);
-    expect(allowanceSum).toBe(1230000);
-    expect(Number(lineRes.rows[0]?.gross)).toBe(23230000);
+    const augAllowanceSum = (augLine.rows[0]?.inputs.allowances ?? []).reduce(
+      (acc, a) => acc.plus(money(a.amount)),
+      money('0'),
+    );
+    expect(augAllowanceSum.toFixed()).toBe('1230000');
+    expect(money(augLine.rows[0]!.gross).toFixed()).toBe('23230000');
 
     // Watches clear once proposal is applied.
     const todayAfter = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
     expect(todayAfter.find((i) => i.id === WATCH_PENDING)).toBeUndefined();
     expect(todayAfter.find((i) => i.id === WATCH_UNSIGNED)).toBeUndefined();
 
-    // Immutability triggers block changing review_participant_id or allowance_changes post-insert.
+    // Immutability triggers block changing review_participant_id post-insert (even null-actor on kpi_commission_entry).
     await expect(
       adminPool.query(
         `UPDATE ludy_hr.employee_lifecycle_change SET review_participant_id = NULL WHERE org_id = $1 AND id = $2`,
@@ -464,9 +476,23 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
         [o.orgId, proposal.bonusEntry!.id],
       ),
     ).rejects.toThrow(/HR_KPI_COMMISSION_IMMUTABLE_COLUMN/);
+
+    // Verify org_purge function deletes review_participant AFTER employee_lifecycle_change & kpi_commission_entry.
+    const fnDef = (
+      await adminPool.query<{ def: string }>(
+        `SELECT pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) AS def`,
+      )
+    ).rows[0]!.def;
+    const idxKpi = fnDef.indexOf('DELETE FROM ludy_hr.kpi_commission_entry');
+    const idxElc = fnDef.indexOf('DELETE FROM ludy_hr.employee_lifecycle_change');
+    const idxRp = fnDef.indexOf('DELETE FROM ludy_hr.review_participant');
+    expect(idxKpi).toBeGreaterThan(0);
+    expect(idxElc).toBeGreaterThan(0);
+    expect(idxRp).toBeGreaterThan(idxKpi);
+    expect(idxRp).toBeGreaterThan(idxElc);
   }, 180_000);
 
-  it('blocks non-finalized appraisals, cross-entity links, and self-proposals', async () => {
+  it('blocks non-finalized appraisals, cross-entity links, self-proposals, and rejects PDPL label tamper before erasure', async () => {
     const o = await setupOrg('guards');
     const empId = await o.addEmployee('Le Van Guard S47', '15000000');
     const adminEmpId = await o.addEmployee('Admin Subject S47', '16000000', o.admin);
@@ -481,7 +507,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       }),
     ).rejects.toMatchObject({ code: 'HR_PERF_COMP_REVIEW_NOT_FINALIZED', status: 409 });
 
-    // Self-proposal blocked in multi-member org.
     await expect(
       o.exec(o.admin, 'hr.performance_comp.propose', {
         reviewParticipantId: adminRp,
@@ -490,7 +515,7 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       }),
     ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
 
-    // Direct SQL INSERT linking non-finalized review_participant in user context rejected by write guard.
+    // Direct SQL INSERT linking non-finalized review_participant in user context rejected.
     await expect(
       createDb(adminPool)
         .transaction()
@@ -512,11 +537,11 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
         }),
     ).rejects.toThrow(/HR_LIFECYCLE_CHANGE_REVIEW_INVALID/);
 
-    // Cross-entity composite FK blocks linking a review_participant from legal entity A on a row in legal entity B.
+    // Cross-entity composite FK blocks linking a review_participant from entity A on a row in entity B.
     const otherLe = (
       await adminPool.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default) VALUES ($1, 'Entity B S47', false) RETURNING id`,
-        [o.orgId],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default, created_by) VALUES ($1, 'Entity B S47', false, $2) RETURNING id`,
+        [o.orgId, o.owner],
       )
     ).rows[0]!.id;
     const empB = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
@@ -535,7 +560,7 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     ).rejects.toThrow(/employee_lifecycle_change_review_participant_fk/);
   }, 180_000);
 
-  it('supports Global Mode orgs with USD decimals, AI-off 4-check brief, zero VN wording, and PayrollPromptLeakError', async () => {
+  it('supports Global Mode USD decimals, zero VN statutory wording in brief_read, and rejects 3-decimal storage truncation', async () => {
     const o = await setupOrg('global', {
       countryCode: 'US',
       localizationPack: 'global',
@@ -577,21 +602,9 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     });
     expect(briefSrc.forbiddenTerms).toContain('Global Secret Name S47');
     expect(JSON.stringify(briefSrc.source)).not.toContain('Global Secret Name S47');
-
-    const outcome = await askPerformanceCompBrief(
-      { language: 'en', source: briefSrc.source },
-      { skip: 'off', forbidden: briefSrc.forbiddenTerms },
-    );
-    expect(outcome.checks).toHaveLength(4);
-    expect(outcome.checks.every((c) => c.llmCost === 0)).toBe(true);
-    expect(VN_STATUTORY_RE.test(JSON.stringify(outcome))).toBe(false);
-
-    // If a forbidden term somehow sneaks into the source, prompt builder throws PayrollPromptLeakError.
-    await expect(
-      askPerformanceCompBrief(
-        { language: 'en', source: { ...briefSrc.source, employeeAlias: 'Global Secret Name S47' } },
-        { skip: 'off', forbidden: briefSrc.forbiddenTerms },
-      ),
-    ).rejects.toThrow(PayrollPromptLeakError);
+    expect(VN_STATUTORY_RE.test(JSON.stringify(briefSrc.source))).toBe(false);
+    expect(briefSrc.source.belowMinimumWage).toBe(false);
+    expect(briefSrc.source.crossesSocialCeiling).toBe(false);
+    expect(briefSrc.source.crossesUnemploymentCeiling).toBe(false);
   }, 180_000);
 });

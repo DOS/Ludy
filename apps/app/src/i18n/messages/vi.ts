@@ -40550,6 +40550,7 @@ export const vi = {
       hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
       hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_job_pay_change_brief: 'Tóm tắt kiểm tra rủi ro của một thay đổi công việc hoặc lương (chỉ mã ẩn danh E1..En, D1..Dn, L1..Ln)',
+      hr_performance_comp_brief: 'Tóm tắt 4 kiểm tra rủi ro lương thưởng theo đánh giá hiệu suất (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_leave_calendar_brief: 'Tóm tắt 4 kiểm tra độ phủ, SLA duyệt đơn, số phép và tuân thủ lịch nghỉ phép (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_attendance_workbench_brief: 'Tóm tắt 4 kiểm tra ngoại lệ chấm công, làm thêm giờ và khóa công trước kỳ lương (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_recruiting_pipeline_brief: 'Tóm tắt 4 kiểm tra SLA tuyển dụng, phiếu phỏng vấn quá hạn, thư mời nhận việc và onboarding (chỉ mã ẩn danh C1..Cn, O1..On, D1..Dn)',

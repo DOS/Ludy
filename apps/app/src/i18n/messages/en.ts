@@ -40519,6 +40519,7 @@ export const en = {
       hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
       hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
       hr_job_pay_change_brief: 'Summarize the risk checks of one job or pay change (aliases E1..En, D1..Dn, L1..Ln only)',
+      hr_performance_comp_brief: 'Summarize the 4 performance-linked compensation risk checks (aliases E1..En, D1..Dn only)',
       hr_leave_calendar_brief: 'Summarize the 4 leave calendar coverage, SLA, balance, and pack guard checks (aliases E1..En, D1..Dn only)',
       hr_attendance_workbench_brief: 'Summarize the 4 attendance exception, overtime cap, and pre-payroll freeze checks (aliases E1..En, D1..Dn only)',
       hr_recruiting_pipeline_brief: 'Summarize the 4 recruiting SLA, overdue scorecard, offer readiness, and onboarding checks (aliases C1..Cn, O1..On, D1..Dn only)',

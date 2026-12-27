@@ -569,6 +569,8 @@ export const AI_FEATURES = {
   'hr.guided_payroll_brief': 'hr',
   // Ly's pseudonymized Stage 43 job and pay change risk brief (#12519 Stage 43 S43-2): reads E/D/L aliases, ISO 4217 currency code, localization pack, decimal totals, percentages, ISO dates and closed enum codes only (0 names, 0 job titles, 0 notes, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.job_pay_change_brief': 'hr',
+  // Ly's pseudonymized Stage 47 performance-linked compensation checks & risk brief (#13211 Stage 47 S47-2): reads E/D aliases, ISO 4217 currency, localization pack, decimal totals, percentages, ISO dates/months and closed enum codes only (0 names, 0 job titles, 0 notes, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
+  'hr.performance_comp_brief': 'hr',
   // Ly's pseudonymized Stage 44 leave calendar coverage and risk brief (#12704 Stage 44 S44-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal days, and integer counts/percentages only (0 names, 0 reasons, 0 medical/BHXH details, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.leave_calendar_brief': 'hr',
   // Ly's pseudonymized Stage 45 attendance exception, overtime, and pre-payroll freeze brief (#12890 Stage 45 S45-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal hours, closed statuses, and integer counts only (0 names, 0 reasons, 0 GPS, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.

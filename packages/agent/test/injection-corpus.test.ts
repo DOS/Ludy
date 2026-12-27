@@ -8319,6 +8319,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
+    cover('hr.performance_comp_brief');
     cover('hr.leave_calendar_brief');
     cover('hr.attendance_workbench_brief');
     cover('hr.recruiting_pipeline_brief');

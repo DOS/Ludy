@@ -6152,8 +6152,6 @@ export interface HrEmployeeLifecycleChangeTable {
   note: string | null;
   decision_note: string | null;
   contract_addendum_id: ColumnType<string | null, string | null, NotGranted>;
-  review_participant_id: ColumnType<string | null, string | null | undefined, NotGranted>;
-  allowance_changes: ColumnType<unknown | null, string | null | undefined, NotGranted>;
   applied_employment_id: string | null;
   approved_by: string | null;
   approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
@@ -6166,6 +6164,8 @@ export interface HrEmployeeLifecycleChangeTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  review_participant_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  allowance_changes: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_hr.employee_profile_change_request */
@@ -6432,10 +6432,10 @@ export interface HrKpiCommissionEntryTable {
   reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decision_note: string | null;
   payroll_run_id: string | null;
-  review_participant_id: ColumnType<string | null, string | null | undefined, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  review_participant_id: ColumnType<string | null, string | null | undefined, NotGranted>;
 }
 
 /** ludy_hr.leave_carryover_entry */
