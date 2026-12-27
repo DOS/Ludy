@@ -515,17 +515,18 @@ describe('StudioFieldChecklist SSR & mounted DOM behavior (#12700)', () => {
       );
     });
 
-    // Checklist is visible and highlights s2 with 0 fields
-    const rowS2 = byTestId(container, 'studio-checklist-row-s2');
-    expect(rowS2?.getAttribute('data-zero-fields')).toBe('true');
+    // Center checklist is removed (#13297); readiness and 1-click + Sign live on left-rail Recipient cards
+    expect(byTestId(container, 'studio-field-checklist')).toBeNull();
+    const pillS2 = byTestId(container, 'studio-recipient-pill-s2');
+    expect(pillS2?.getAttribute('data-missing-signature')).toBe('true');
 
-    // Click 1-click Add Signature for s2 (currently s1 is active)
-    await clickNode(byTestId(container, 'studio-checklist-add-sig-s2'));
+    // Click 1-click + Sign for s2 (currently s1 is active)
+    await clickNode(byTestId(container, 'studio-recipient-add-sig-s2'));
 
     // Switched activeSignerId to s2, then placed signature for s2
     expect(addedCalls).toEqual([{ signerId: 's2', fieldType: 'signature' }]);
-    expect(byTestId(container, 'studio-checklist-row-s2')?.getAttribute('data-zero-fields')).toBe('false');
-    expect(byTestId(container, 'studio-field-checklist-guard')).toBeNull();
+    expect(byTestId(container, 'studio-recipient-pill-s2')?.getAttribute('data-missing-signature')).toBe('false');
+    expect(byTestId(container, 'studio-recipient-add-sig-s2')).toBeNull();
     expect(byTestId(container, 'studio-live-region')?.textContent).toContain('Tran Lan');
   });
 });

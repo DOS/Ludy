@@ -6334,6 +6334,7 @@ export function SignEnvelopeDetailPage() {
           savingFields={saveFieldsMutation.isPending}
           onSaveDraft={() => saveFieldsMutation.mutate(draftFields)}
           canSend={configuredApproversCount === 0 && approvalStatus === 'none' && readinessIssue === null}
+          sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
           onOpenSend={() => setSendDialogOpen(true)}
           canScheduleSend={Boolean(canScheduleSend && !scheduledSendAt)}
           onOpenSendLater={() => setSendLaterOpen(true)}
