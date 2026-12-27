@@ -8,15 +8,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { OAUTH_AD_PROVIDERS, OAUTH_CHANNEL_PROVIDERS } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
+import { OAuthCallbackErrorCard } from '../components/social-oauth-error-card.tsx';
 import { ErrorText, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { adProviderName, isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
 import {
+  classifyOAuthCallbackError,
+  isOAuthUserCancellation,
   putOAuthHandoff,
   takeGithubOAuthAttempt,
   takeOAuthAttemptDetails,
   type GithubOAuthAttempt,
   type OAuthAttemptOrigin,
+  type OAuthCallbackError,
   type OAuthOutcome,
 } from '../lib/oauth.ts';
 import { providerName } from '../lib/social.ts';
@@ -27,6 +31,7 @@ type GithubPendingCallback = GithubOAuthAttempt & { installationId?: string };
 type Callback =
   | { kind: 'finish'; slug: string; state: string; code: string; origin?: OAuthAttemptOrigin; github?: GithubPendingCallback }
   | { kind: 'cancelled'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string }
+  | { kind: 'oauth_error'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string; callbackError: OAuthCallbackError }
   | { kind: 'lost' };
 type FinishCallback = Extract<Callback, { kind: 'finish' }>;
 
@@ -41,11 +46,18 @@ export function readCallback(provider: string): Callback {
     provider === 'tiktok_ads' || provider === 'tiktokwrite_ads'
       ? (params.get('auth_code') || params.get('code') || params.get('connection_id'))
       : (params.get('code') || params.get('auth_code') || params.get('connection_id'));
+  const callbackError = classifyOAuthCallbackError(params);
 
   if (provider === 'github_app') {
     const github = state ? takeGithubOAuthAttempt(state) : null;
-    if (params.get('error') || params.get('setup_action') === 'request') {
+    if (params.get('setup_action') === 'request') {
       return { kind: 'cancelled', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}) };
+    }
+    if (callbackError) {
+      if (isOAuthUserCancellation(params, callbackError)) {
+        return { kind: 'cancelled', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}) };
+      }
+      return { kind: 'oauth_error', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}), callbackError };
     }
     if (!github || !code) return { kind: 'lost' };
     const rawInstallationId = params.get('installation_id')?.trim();
@@ -62,7 +74,12 @@ export function readCallback(provider: string): Callback {
   const attempt = state ? takeOAuthAttemptDetails(state) : null;
   const slug = attempt?.slug ?? null;
   const originProp = attempt?.origin ? { origin: attempt.origin } : {};
-  if (params.get('error')) return { kind: 'cancelled', slug, ...originProp };
+  if (callbackError) {
+    if (isOAuthUserCancellation(params, callbackError)) {
+      return { kind: 'cancelled', slug, ...originProp };
+    }
+    return { kind: 'oauth_error', slug, ...originProp, callbackError };
+  }
   if (!slug || !code) return { kind: 'lost' };
   return { kind: 'finish', slug, state, code, ...originProp };
 }
@@ -147,14 +164,23 @@ export function OAuthCallbackPage() {
     } else if (callback.kind === 'cancelled' && callback.slug !== null && !isGithub) {
       started.current = true;
       handOver(callback.slug, callback.origin, { kind: 'cancelled' });
+    } else if (callback.kind === 'oauth_error' && callback.slug !== null && !isGithub) {
+      started.current = true;
+      handOver(callback.slug, callback.origin, { kind: 'oauth_error', callbackError: callback.callbackError });
     }
   }, [callback, finish, handOver, isGithub]);
 
   const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
-  const projectId = callback?.kind === 'finish' ? callback.github?.projectId : callback?.kind === 'cancelled' ? callback.projectId : undefined;
-  // What stays on this page: an attempt this browser does not know, a cancelled one without its org, and GitHub's refusals.
+  const projectId =
+    callback?.kind === 'finish'
+      ? callback.github?.projectId
+      : callback?.kind === 'cancelled' || callback?.kind === 'oauth_error'
+        ? callback.projectId
+        : undefined;
+  // What stays on this page: an attempt this browser does not know, a cancelled or failed callback without its org, and GitHub's refusals.
   const lost = callback?.kind === 'lost';
   const cancelled = callback?.kind === 'cancelled' && (isGithub || callback.slug === null);
+  const inlineCallbackError = callback?.kind === 'oauth_error' && (isGithub || callback.slug === null) ? callback.callbackError : null;
   const githubError = isGithub ? finish.error : null;
   const githubTaken = (githubError as { code?: unknown } | null)?.code === 'CHANNEL_ACCOUNT_TAKEN';
   const backLinkClass = 'inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -181,9 +207,10 @@ export function OAuthCallbackPage() {
         <h1 className="text-lg font-semibold text-foreground">
           {title}: {name}
         </h1>
-        {lost || cancelled || githubError ? (
+        {lost || cancelled || inlineCallbackError || githubError ? (
           <>
             {cancelled && <p className="text-sm text-muted-foreground">{isGithub ? tg('oauthCancelled') : t('oauthCancelled')}</p>}
+            {inlineCallbackError && <OAuthCallbackErrorCard provider={provider} error={inlineCallbackError} />}
             {lost && <ErrorText>{isGithub ? tg('oauthLost') : ads ? ta('oauth.lost') : t('oauthLost')}</ErrorText>}
             {githubError && <ErrorText>{githubTaken ? tg('installationTakenError') : errorMessage(githubError)}</ErrorText>}
             {back}
