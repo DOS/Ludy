@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unified Calendar Slice 1 (#13243) real-Postgres DB + RLS + deduplication + privacy tests:
-// - Cross-org tenant isolation (org B sees zero items from org A)
-// - ADR-0037 owner-only isolation for ludy_notes.todo and ludy_meetings.calendar_agenda
+// Unified Calendar Slice 1 (#13243) real-Postgres product-flow tests:
+// (Security isolation, ADR-0037 owner-only privacy, HR peer privacy, and social channel_access
+//  are pinned in apps/kernel/test/invariant/calendar-unified-range.db.test.ts.)
+// - Range bounds (>42 days rejected) and IANA timezone validation
 // - O(N) deduplication (crm_bookings, notes.todo, calendar_agenda + meeting + external_busy + write-back link, hr interview)
 // - 'declined' RSVP exclusion without busy-block fallback
 // - Uncovered busy-block preservation (sync gap / >45d out)
-// - Audited HR peer privacy via top-level hr.team.leave_calendar.read (approved OOO dates only, zero reason/medical/BHXH; viewer & unlinked member unavailable)
+// - Active vs cancelled HR interview event semantics
+// - Published social post uses published_at rather than stale scheduled_at
 // - Vietnam statutory + org holiday overrides mapping
-// - Disabled modules (LUDY_MODULES / apps_off) and 42-day / IANA timezone bounds
+// - Disabled modules (LUDY_MODULES / apps_off)
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -47,7 +49,6 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgA = '';
-  let orgB = '';
   let orgALegalEntityId = '';
   let runtime: Runtime;
   let kernelOnlyRuntime: Runtime;
@@ -126,7 +127,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       ],
     });
 
-    for (const key of ['owner', 'admin', 'lan', 'nam', 'unlinked', 'viewer', 'orgBUser']) {
+    for (const key of ['owner', 'admin', 'lan']) {
       users[key] = await upsertIdentity(createDb(appPool), {
         issuer: 'ucal',
         subject: key,
@@ -135,7 +136,6 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       });
     }
     orgA = (await createOrg(runtime, asUser('owner'), 'Cong Ty Lich A')).orgId;
-    orgB = (await createOrg(runtime, asUser('orgBUser'), 'Cong Ty Lich B')).orgId;
     orgALegalEntityId = (
       await sqlAdmin<{ id: string }>(
         `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
@@ -144,12 +144,15 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     ).rows[0]!.id;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer')`,
-      [orgA, users.admin, users.lan, users.nam, users.unlinked, users.viewer],
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgA, users.admin, users.lan],
     );
   }, 300_000);
 
   beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_social.post_variant WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_social.post WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_crm.booking WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_crm.event_type WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_notes.todo WHERE org_id = $1', [orgA]);
@@ -184,88 +187,6 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(
       await refuses(query('lan', { from, to: new Date(base + 7 * DAY_MS).toISOString(), timeZone: 'Not/A_Zone' })),
     ).toBe('VALIDATION');
-  });
-
-  it('enforces cross-org isolation and ADR-0037 owner-only privacy for todos and calendar_agenda', async () => {
-    const startMs = Date.now() + 2 * 3_600_000;
-    const endMs = startMs + 3_600_000;
-    const startDueOn = zonedDate('Asia/Ho_Chi_Minh', startMs);
-    const rangeFrom = new Date(startMs - DAY_MS).toISOString();
-    const rangeTo = new Date(endMs + DAY_MS).toISOString();
-
-    // Insert private todo for lan (due_on + due_at satisfies todo_due_at_needs_day)
-    await sqlAdmin(
-      `INSERT INTO ludy_notes.todo (org_id, id, owner_user_id, title, status, due_on, due_at, duration_minutes, time_zone, sort_key)
-       VALUES ($1, $2, $3, 'Secret Lan Todo', 'open', $4, $5, 45, 'Asia/Ho_Chi_Minh', '0001')`,
-      [orgA, randomUUID(), users.lan, startDueOn, new Date(startMs)],
-    );
-
-    // Insert Google connection + agenda row for lan via worker definer
-    const connId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events)
-       VALUES ($1, $2, $3, 'google', 'lan@gmail.test', 'Lan Google', $4, true)`,
-      [orgA, connId, users.lan, ['https://www.googleapis.com/auth/calendar.freebusy', GOOGLE_CALENDAR_EVENTS_READ_SCOPE]],
-    );
-    await worker.execute(
-      'meetings.agenda.replace',
-      {
-        connectionId: connId,
-        from: rangeFrom,
-        events: [
-          {
-            id: 'g-secret-1',
-            title: 'Lan Private Sync Call',
-            startsAt: new Date(startMs).toISOString(),
-            endsAt: new Date(endMs).toISOString(),
-            timeZone: 'Asia/Ho_Chi_Minh',
-            joinUrl: 'https://meet.google.com/abc-defg-hij',
-            invitees: 2,
-            allDay: false,
-            rsvpStatus: 'tentative',
-          },
-        ],
-      },
-      { actor: SYSTEM, orgId: orgA },
-    );
-
-    // Lan sees both her private todo and her synced Google agenda event
-    const lanRes = await query('lan', {
-      from: rangeFrom,
-      to: rangeTo,
-      timeZone: 'Asia/Ho_Chi_Minh',
-      layers: ['my_calendar', 'my_tasks', 'meetings'],
-    });
-    expect(lanRes.items.some((i) => i.title === 'Secret Lan Todo' && i.source === 'todo')).toBe(true);
-    expect(
-      lanRes.items.some(
-        (i) => i.title === 'Lan Private Sync Call' && i.source === 'external_agenda' && i.rsvpStatus === 'tentative',
-      ),
-    ).toBe(true);
-
-    // Owner, admin, and peer (nam) in Org A see ZERO of Lan's private todos or Google agenda rows
-    for (const who of ['owner', 'admin', 'nam']) {
-      const res = await query(who, {
-        from: rangeFrom,
-        to: rangeTo,
-        timeZone: 'Asia/Ho_Chi_Minh',
-        layers: ['my_calendar', 'my_tasks', 'meetings'],
-      });
-      expect(res.items.some((i) => i.title.includes('Secret Lan') || i.title.includes('Lan Private')), who).toBe(false);
-    }
-
-    // Org B user sees zero Org A items
-    const orgBRes = await query(
-      'orgBUser',
-      {
-        from: rangeFrom,
-        to: rangeTo,
-        timeZone: 'Asia/Ho_Chi_Minh',
-        layers: ['my_calendar', 'my_tasks', 'meetings'],
-      },
-      orgB,
-    );
-    expect(orgBRes.items).toEqual([]);
   });
 
   it('deduplicates todo, booking, write-back link, agenda+meeting, declined exclusion, and preserves uncovered busy blocks', async () => {
@@ -469,34 +390,9 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(farRes.items.some((i) => i.id === `ev:${farEvId}` && i.source === 'external_busy')).toBe(true);
   });
 
-  it('reuses audited hr.team.leave_calendar.read with strict peer privacy, deduplicates HR interviews without PII, maps holidays, and respects disabled modules', async () => {
-    const today = new Date();
-    const ymd = today.toISOString().slice(0, 10);
-    const month = ymd.slice(0, 7);
+  it('maps holidays, deduplicates active HR interviews while excluding cancelled ones, uses published_at for published social posts, and respects disabled modules', async () => {
     const rangeFrom = new Date(Date.now() - DAY_MS).toISOString();
     const rangeTo = new Date(Date.now() + 7 * DAY_MS).toISOString();
-
-    const deptId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, created_by)
-       VALUES ($1, $2, $3, 'Phong San Pham', 'PROD', $4)`,
-      [orgA, deptId, orgALegalEntityId, users.owner],
-    );
-
-    const lanEmpId = randomUUID();
-    const namEmpId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, user_id, department_id, created_by)
-       VALUES
-         ($1, $2, $3, 'Nguyen Thi Lan', 'active', $4, $5, $6),
-         ($1, $7, $3, 'Tran Van Nam', 'active', $8, $5, $6)`,
-      [orgA, lanEmpId, orgALegalEntityId, users.lan, deptId, users.owner, namEmpId, users.nam],
-    );
-    await sqlAdmin(
-      `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'sickness_bhxh', '1.0', 'approved', 'Confidential Medical Diagnosis', $8)`,
-      [orgA, randomUUID(), orgALegalEntityId, lanEmpId, deptId, month, ymd, users.lan],
-    );
 
     // Org holiday override + statutory holiday mapping on Jan 1-3
     await sqlAdmin(
@@ -513,28 +409,47 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(holidayRes.holidays.some((h) => h.date === '2027-01-01' && h.kind === 'public_holiday')).toBe(true);
     expect(holidayRes.holidays.some((h) => h.date === '2027-01-02' && h.kind === 'company_holiday')).toBe(true);
 
-    // Recruiting interview superseding calendar_event without leaking candidate PII
+    // Recruiting interviews: active linked calendar_event is shown & superseded; cancelled linked event is excluded
     const ivEvId = randomUUID();
+    const cancelledIvEvId = randomUUID();
     const openingId = randomUUID();
+    const cancelledOpeningId = randomUUID();
     const ivStart = new Date(Date.now() + 4 * 3_600_000);
     const ivEnd = new Date(Date.now() + 5 * 3_600_000);
     await sqlAdmin(
       `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, title, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Raw Interview Block', $3)`,
-      [orgA, ivEvId, users.owner, ivStart, ivEnd],
+       VALUES
+         ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Raw Interview Block', $3),
+         ($1, $6, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'cancelled', 'Cancelled Interview Block', $3)`,
+      [orgA, ivEvId, users.owner, ivStart, ivEnd, cancelledIvEvId],
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, created_by)
-       VALUES ($1, $2, $3, 'Backend Engineer', $4)`,
-      [orgA, openingId, orgALegalEntityId, users.owner],
+       VALUES
+         ($1, $2, $3, 'Backend Engineer', $4),
+         ($1, $5, $3, 'Cancelled Role', $4)`,
+      [orgA, openingId, orgALegalEntityId, users.owner, cancelledOpeningId],
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, interview_event_id, interview_starts_at, interview_ends_at, created_by)
-       VALUES ($1, $2, $3, $4, 'Secret Candidate Name', $5, $6, $7, $8)`,
-      [orgA, randomUUID(), orgALegalEntityId, openingId, ivEvId, ivStart, ivEnd, users.owner],
+       VALUES
+         ($1, $2, $3, $4, 'Candidate Active', $5, $6, $7, $8),
+         ($1, $9, $3, $10, 'Candidate Cancelled', $11, $6, $7, $8)`,
+      [
+        orgA,
+        randomUUID(),
+        orgALegalEntityId,
+        openingId,
+        ivEvId,
+        ivStart,
+        ivEnd,
+        users.owner,
+        randomUUID(),
+        cancelledOpeningId,
+        cancelledIvEvId,
+      ],
     );
 
-    // Owner sees interview with opening title only (zero candidate PII) and calendar_event superseded
     const ownerRes = await query('owner', {
       from: rangeFrom,
       to: rangeTo,
@@ -542,41 +457,39 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       layers: ['my_calendar', 'hr_events'],
     });
     expect(ownerRes.items.some((i) => i.source === 'hr_interview' && i.title.includes('Backend Engineer'))).toBe(true);
-    expect(ownerRes.items.some((i) => i.source === 'hr_leave')).toBe(true);
+    expect(ownerRes.items.some((i) => i.title.includes('Cancelled Role'))).toBe(false);
     expect(ownerRes.items.some((i) => i.id === `ev:${ivEvId}`)).toBe(false);
-    expect(JSON.stringify(ownerRes.items)).not.toContain('Secret Candidate Name');
 
-    // Peer (nam) sees OOO date only, zero medical reason, and zero recruiting interviews
-    const peerRes = await query('nam', {
+    // Published social post scheduled before rangeFrom but published inside [rangeFrom, rangeTo] uses published_at
+    const chId = randomUUID();
+    const postId = randomUUID();
+    const oldScheduled = new Date(Date.now() - 5 * DAY_MS);
+    const actualPublished = new Date(Date.now() + 2 * 3_600_000);
+    const contentHash = `sha256:${'c'.repeat(64)}`;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+       VALUES ($1, $2, 'facebook', 'fb-late-pub', 'Main Page', 'active', $3)`,
+      [orgA, chId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_social.post (org_id, id, title, body, time_zone, author_user_id)
+       VALUES ($1, $2, 'Late Published Post', 'Body', 'Asia/Ho_Chi_Minh', $3)`,
+      [orgA, postId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_social.post_variant (org_id, id, post_id, channel_connection_id, provider, status, title, body, content_hash, scheduled_at, published_at)
+       VALUES ($1, $2, $3, $4, 'facebook', 'published', 'Late Published Post', 'Body', $7, $5, $6)`,
+      [orgA, randomUUID(), postId, chId, oldScheduled, actualPublished, contentHash],
+    );
+    const socialRes = await query('owner', {
       from: rangeFrom,
       to: rangeTo,
       timeZone: 'Asia/Ho_Chi_Minh',
-      layers: ['hr_events'],
+      layers: ['social_posts'],
     });
-    expect(peerRes.layerMeta.hr_events.available).toBe(true);
-    expect(peerRes.items.some((i) => i.source === 'hr_leave')).toBe(true);
-    expect(peerRes.items.some((i) => i.source === 'hr_interview')).toBe(false);
-    expect(JSON.stringify(peerRes.items)).not.toContain('Confidential Medical Diagnosis');
-
-    // Unlinked member (HR_SELF_NOT_LINKED) degrades gracefully to hr_events.available = false without failing calendar
-    const unlinkedRes = await query('unlinked', {
-      from: rangeFrom,
-      to: rangeTo,
-      timeZone: 'Asia/Ho_Chi_Minh',
-      layers: ['my_calendar', 'hr_events'],
-    });
-    expect(unlinkedRes.layerMeta.my_calendar.available).toBe(true);
-    expect(unlinkedRes.layerMeta.hr_events.available).toBe(false);
-
-    // Viewer gets hr_events unavailable and zero items
-    const viewerRes = await query('viewer', {
-      from: rangeFrom,
-      to: rangeTo,
-      timeZone: 'Asia/Ho_Chi_Minh',
-      layers: ['hr_events'],
-    });
-    expect(viewerRes.layerMeta.hr_events.available).toBe(false);
-    expect(viewerRes.items).toEqual([]);
+    const pubItem = socialRes.items.find((i) => i.title === 'Late Published Post');
+    expect(pubItem).toBeDefined();
+    expect(pubItem?.startsAt).toBe(actualPublished.toISOString());
 
     // Kernel-only runtime (no module providers registered) returns available: false cleanly
     const kernelOnlyRes = await query(
@@ -599,7 +512,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
 
     // tenant.apps_off disables HR layer at runtime without error
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr']::text[] WHERE org_id = $1`, [orgA]);
-    const appsOffRes = await query('nam', {
+    const appsOffRes = await query('owner', {
       from: rangeFrom,
       to: rangeTo,
       timeZone: 'Asia/Ho_Chi_Minh',

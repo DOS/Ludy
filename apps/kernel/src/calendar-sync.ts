@@ -469,10 +469,19 @@ async function readAgendaAndInboundTodos(
       const todoTo = new Date(at.getTime() + TODO_INBOUND_AHEAD_MS);
       // Events are sorted ascending by startTime: if truncation happened past todoTo (e.g. at +30d in the 52-day
       // agenda read), the [-1d, +7d] to-do window was still read completely so deletion inference remains intact.
-      const lastStartMs =
-        answer.events.length > 0 ? Date.parse(answer.events[answer.events.length - 1]!.startsAt) : Number.NaN;
+      const lastEvent = answer.events.length > 0 ? answer.events[answer.events.length - 1] : undefined;
+      const lastStartMs = lastEvent ? Date.parse(lastEvent.startsAt) : Number.NaN;
+      // All-day events are encoded at UTC midnight (YYYY-MM-DDT00:00:00.000Z), which can be up to 14 hours ahead of
+      // their actual local start in positive-offset timezones (e.g. UTC+7 Vietnam, UTC+14 Kiritimati). Subtract 14h
+      // before comparing against todoTo so a capped response ending on an all-day event never falsely clears truncation.
+      const conservativeLastStartMs =
+        lastEvent && Number.isFinite(lastStartMs)
+          ? lastEvent.allDay === true
+            ? lastStartMs - 14 * 3_600_000
+            : lastStartMs
+          : Number.NaN;
       const todoWindowTruncated =
-        answer.truncated === true && (!Number.isFinite(lastStartMs) || lastStartMs < todoTo.getTime());
+        answer.truncated === true && (!Number.isFinite(conservativeLastStartMs) || conservativeLastStartMs < todoTo.getTime());
       try {
         await withConnectionLock(deps, job.connectionId, () =>
           reconcileInboundTodoEvents(deps, job, state.provider, todoFrom, todoTo, answer.events, todoWindowTruncated, outboundWriteBackOk, options),
@@ -503,6 +512,9 @@ async function reconcileInboundTodoEvents(
   if (links.length === 0) return;
   const byExternalId = new Map<string, CalendarAgendaEvent>();
   for (const ev of events) {
+    // Declined or all-day events cannot back a timed Ludy to-do block; excluding them here lets any previously
+    // linked to-do fall through to the deletion/untimeblock path just as before adapters retained declined/all-day rows.
+    if (ev.allDay === true || ev.rsvpStatus === 'declined') continue;
     // Microsoft Graph assigns its own event id; Ludy's externalId travels solely in singleValueExtendedProperties.
     const key = provider === 'microsoft' ? ev.externalId : ev.id;
     if (key !== undefined && !byExternalId.has(key)) byExternalId.set(key, ev);
@@ -512,7 +524,6 @@ async function reconcileInboundTodoEvents(
   for (const link of links) {
     const ext = byExternalId.get(link.externalId);
     if (ext) {
-      if (ext.allDay === true || ext.rsvpStatus === 'declined') continue;
       const extStartMs = Date.parse(ext.startsAt);
       const extEndMs = Date.parse(ext.endsAt);
       if (!Number.isFinite(extStartMs) || !Number.isFinite(extEndMs) || extEndMs <= extStartMs) continue;

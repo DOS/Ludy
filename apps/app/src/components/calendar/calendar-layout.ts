@@ -468,7 +468,6 @@ export function packDayOverlaps(
 ): TimedGridPlacement[] {
   const dayStart = localMidnightUtcMs(dayYmd, timeZone);
   const dayEnd = localMidnightUtcMs(addDaysYmd(dayYmd, 1), timeZone);
-  const daySpanMs = Math.max(60_000, dayEnd - dayStart);
 
   const raw: Array<{ item: CalendarGridItem; startMinute: number; endMinute: number }> = [];
   for (const item of items) {
@@ -480,11 +479,29 @@ export function packDayOverlaps(
     if (startMs >= dayEnd || effectiveEndMs <= dayStart) continue;
     const clampedStart = Math.max(dayStart, startMs);
     const clampedEnd = Math.min(dayEnd, effectiveEndMs);
-    const startMinute = Math.max(0, Math.min(1439, Math.round(((clampedStart - dayStart) / daySpanMs) * 1440)));
-    const endMinute = Math.max(
-      startMinute + 20,
-      Math.min(1440, Math.round(((clampedEnd - dayStart) / daySpanMs) * 1440)),
-    );
+    let startMinute: number;
+    if (startMs <= dayStart) {
+      startMinute = 0;
+    } else {
+      const sParts = zonedPartsOf(new Date(clampedStart), timeZone);
+      startMinute = Math.max(0, Math.min(1439, sParts.hour * 60 + sParts.minute));
+    }
+    let endMinute: number;
+    if (effectiveEndMs >= dayEnd) {
+      endMinute = 1440;
+    } else {
+      const eParts = zonedPartsOf(new Date(clampedEnd), timeZone);
+      const clockEnd = eParts.hour * 60 + eParts.minute;
+      // On DST fall-back repeated hours, a later instant can carry an equal or earlier local clock minute;
+      // fall back to elapsed duration from startMinute in that case so the block retains its visual length.
+      const resolvedEnd =
+        clockEnd > startMinute
+          ? clockEnd
+          : clockEnd === 0
+            ? 1440
+            : startMinute + Math.round((clampedEnd - clampedStart) / 60_000);
+      endMinute = Math.max(startMinute + 20, Math.min(1440, resolvedEnd));
+    }
     raw.push({ item, startMinute, endMinute });
   }
 

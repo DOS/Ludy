@@ -131,6 +131,7 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     },
     getCurrentOrg: () => 'acme',
+    fetchStreamTicket: async () => 'test-ticket',
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
   };
@@ -204,6 +205,32 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(byId.get('ev:a')).toMatchObject({ column: 0, columns: 2 });
     expect(byId.get('ev:b')).toMatchObject({ column: 1, columns: 2 });
     expect(byId.get('ev:c')).toMatchObject({ column: 0, columns: 1 });
+  });
+
+  it('positions timed events using local clock minutes across DST spring-forward and fall-back days', () => {
+    // 2027-03-14 in America/New_York is a 23-hour spring-forward DST day (EDT = UTC-4 after 02:00).
+    // 09:00 EDT = 13:00Z, 10:00 EDT = 14:00Z -> must sit at exact 09:00 (540) to 10:00 (600).
+    const springEv = makeItem({
+      id: 'ev:dst-spring',
+      startsAt: '2027-03-14T13:00:00.000Z',
+      endsAt: '2027-03-14T14:00:00.000Z',
+      timeZone: 'America/New_York',
+    });
+    const springPacked = packDayOverlaps([springEv], '2027-03-14', 'America/New_York');
+    expect(springPacked).toHaveLength(1);
+    expect(springPacked[0]).toMatchObject({ startMinute: 540, endMinute: 600 });
+
+    // 2027-11-07 in America/New_York is a 25-hour fall-back DST day.
+    // 01:30 EDT (05:30Z) to 01:30 EST (06:30Z) lasts 60 minutes despite equal local clock minutes.
+    const fallRepeated = makeItem({
+      id: 'ev:dst-fall-repeat',
+      startsAt: '2027-11-07T05:30:00.000Z',
+      endsAt: '2027-11-07T06:30:00.000Z',
+      timeZone: 'America/New_York',
+    });
+    const fallPacked = packDayOverlaps([fallRepeated], '2027-11-07', 'America/New_York');
+    expect(fallPacked).toHaveLength(1);
+    expect(fallPacked[0]).toMatchObject({ startMinute: 90, endMinute: 150 });
   });
 
   it('does not shade a weekend compensatory_workday as a full-day holiday', () => {

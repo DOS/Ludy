@@ -41,6 +41,7 @@ import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { keepOf } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 import { toast } from '../lib/toast.ts';
 
 const CALENDAR_NAV_PATH = '/$slug/calendar' as const;
@@ -130,6 +131,7 @@ export function CalendarPage() {
     [view, anchorYmd, timeZone],
   );
 
+  const streamLive = useStreamLive();
   const unifiedQuery = useQuery({
     ...orpc.calendar.unifiedRange.queryOptions({
       input: {
@@ -142,6 +144,7 @@ export function CalendarPage() {
     }),
     enabled: enabledLayers.length > 0,
     staleTime: 30_000,
+    refetchInterval: pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
   });
 
   const connectionsQuery = useQuery({

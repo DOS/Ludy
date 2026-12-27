@@ -509,8 +509,12 @@ export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
     // Scheduled recruiting interviews (owner/admin only; opening role title only, NEVER candidate PII).
     const isManager = ctx.role === 'owner' || ctx.role === 'admin';
     if (isManager) {
+      // Match modules/hr/src/recruiting.ts active-interview semantics: require the linked calendar_event to remain active.
       const interviewRows = await ctx.trx
         .selectFrom('ludy_hr.candidate as c')
+        .innerJoin('ludy_kernel.calendar_event as e', (j) =>
+          j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.interview_event_id').on('e.status', '=', 'active'),
+        )
         .leftJoin('ludy_hr.job_opening as o', (j) => j.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
         .select([
           'c.id',
@@ -704,7 +708,7 @@ export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
       }
     }
 
-    const effectiveSlot = sql`COALESCE(pv.scheduled_at, pv.queue_slot_at, pv.published_at)`;
+    const effectiveSlot = sql`CASE WHEN pv.status = 'published' THEN COALESCE(pv.published_at, pv.scheduled_at, pv.queue_slot_at) ELSE COALESCE(pv.scheduled_at, pv.queue_slot_at, pv.published_at) END`;
     const rows = await ctx.trx
       .selectFrom('ludy_social.post_variant as pv')
       .innerJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'pv.org_id').onRef('p.id', '=', 'pv.post_id'))
@@ -736,7 +740,10 @@ export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
     const truncated = rows.length >= input.limit;
     const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
     const items: CalendarGridItem[] = trimmed.flatMap((row) => {
-      const at = row.scheduled_at ?? row.queue_slot_at ?? row.published_at;
+      const at =
+        row.status === 'published'
+          ? (row.published_at ?? row.scheduled_at ?? row.queue_slot_at)
+          : (row.scheduled_at ?? row.queue_slot_at ?? row.published_at);
       if (!at) return [];
       const startMs = new Date(at).getTime();
       if (!Number.isFinite(startMs)) return [];
