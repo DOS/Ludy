@@ -88,7 +88,7 @@ function buildProposalPreviewFacts(
     const lines = proposal.payload.lines;
     if (lines.length <= 6) {
       for (const [idx, line] of lines.entries()) {
-        const acct = line.account ?? line.debitAccount;
+        const acct = line.account;
         const costTag = formatCostObjectTag(line.costObject);
         const parts = [
           acct,
@@ -128,7 +128,11 @@ function buildProposalPreviewFacts(
     if (voucherCost) {
       facts.push({ key: 'cost', label: t('previewCostObject'), value: voucherCost });
     }
-    const hasComplexExtras = Boolean(proposal.voucher.invoiceAllocations?.length || proposal.voucher.feeSettlement);
+    const hasComplexExtras = Boolean(
+      proposal.voucher.invoiceAllocations?.length ||
+        proposal.voucher.feeSettlement ||
+        proposal.voucher.lines.some((line) => Boolean(line.fxSettlement)),
+    );
     if (!hasComplexExtras && proposal.voucher.lines.length <= 6) {
       for (const [idx, line] of proposal.voucher.lines.entries()) {
         const parts = [

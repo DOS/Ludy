@@ -727,6 +727,8 @@ export function VyWorkspacePage() {
 
   const handleQuickCreateTask = useCallback(
     async (title: string) => {
+      const requestOrgId = orgId;
+      const requestSlug = slug;
       const created = await orpc.tasks.create.call({
         title,
         assigneePositionId: null,
@@ -737,19 +739,26 @@ export function VyWorkspacePage() {
       void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
       toast(t('tasksRail.quickCreate.createdToast'), 'success');
 
+      if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+        return;
+      }
+
       if (canUseVy && threadsSnapshot.canCreate && chatPanelRef.current?.canSendNow()) {
         try {
           const { thread } = await createThread({
-            orgId,
-            orgSlug: slug,
+            orgId: requestOrgId,
+            orgSlug: requestSlug,
             coworkerKey: 'gm',
             title: title.slice(0, 80),
             taskId: created.taskId,
           });
-          const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
+          const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
           activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
             threads: [thread, ...(cur?.threads ?? []).filter((th) => th.id !== thread.id)],
           }));
+          if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+            return;
+          }
           setThreadsSnapshot((prev) => ({
             ...prev,
             threads: [thread, ...prev.threads.filter((th) => th.id !== thread.id)],
@@ -768,6 +777,8 @@ export function VyWorkspacePage() {
 
   const handleStartSuggestedItem = useCallback(
     async (item: VyRailItem) => {
+      const requestOrgId = orgId;
+      const requestSlug = slug;
       try {
         const created = await orpc.tasks.create.call({
           title: item.title.slice(0, 300),
@@ -778,6 +789,9 @@ export function VyWorkspacePage() {
         void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.list.key() });
         void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
         toast(t('tasksRail.startedToast'), 'success');
+        if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+          return;
+        }
         setSelectedActivity({
           subjectType: 'task',
           subjectId: created.taskId,
@@ -787,19 +801,23 @@ export function VyWorkspacePage() {
         toast(errorMessage(err), 'error');
       }
     },
-    [activeQueryClient, t],
+    [activeQueryClient, orgId, slug, t],
   );
 
   const ensureBoundVyThread = useCallback(
-    async (detail: VyActivityDetailResult): Promise<{ threadId: string; isNew: boolean }> => {
-      const threadsKey = ['coworker-chat', 'threads', orgId, 'gm'] as const;
+    async (
+      detail: VyActivityDetailResult,
+      requestOrgId: string,
+      requestSlug: string,
+    ): Promise<{ threadId: string; isNew: boolean } | null> => {
+      const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
       if (detail.linkedThreadId) {
         const inSnapshot = threadsSnapshot.threads.some((th) => th.id === detail.linkedThreadId);
         if (!inSnapshot) {
           try {
             const fetched = await listThreads({
-              orgId,
-              orgSlug: slug,
+              orgId: requestOrgId,
+              orgSlug: requestSlug,
               coworkerKey: 'gm',
               ...(detail.taskId
                 ? { taskId: detail.taskId }
@@ -813,6 +831,9 @@ export function VyWorkspacePage() {
               activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
                 threads: [matched, ...(cur?.threads ?? []).filter((th) => th.id !== matched.id)],
               }));
+              if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+                return null;
+              }
               setThreadsSnapshot((prev) => ({
                 ...prev,
                 threads: [matched, ...prev.threads.filter((th) => th.id !== matched.id)],
@@ -821,6 +842,9 @@ export function VyWorkspacePage() {
           } catch {
             // Fall through and select linkedThreadId even if sidebar cache refresh fails.
           }
+        }
+        if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+          return null;
         }
         return { threadId: detail.linkedThreadId, isNew: false };
       }
@@ -832,8 +856,8 @@ export function VyWorkspacePage() {
       if (existing) return { threadId: existing.id, isNew: false };
 
       const { thread: created } = await createThread({
-        orgId,
-        orgSlug: slug,
+        orgId: requestOrgId,
+        orgSlug: requestSlug,
         coworkerKey: 'gm',
         title: detail.title.slice(0, 80),
         ...(detail.taskId
@@ -845,42 +869,55 @@ export function VyWorkspacePage() {
       activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
         threads: [created, ...(cur?.threads ?? []).filter((th) => th.id !== created.id)],
       }));
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
+      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+      if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+        return null;
+      }
       setThreadsSnapshot((prev) => ({
         ...prev,
         threads: [created, ...prev.threads.filter((th) => th.id !== created.id)],
       }));
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
       return { threadId: created.id, isNew: true };
     },
-    [orgId, slug, threadsSnapshot.threads, activeQueryClient],
+    [threadsSnapshot.threads, activeQueryClient],
   );
 
   const handleOpenActivityChatThread = useCallback(
     async (detail: VyActivityDetailResult) => {
-      const { threadId } = await ensureBoundVyThread(detail);
+      const requestOrgId = orgId;
+      const requestSlug = slug;
+      const ensured = await ensureBoundVyThread(detail, requestOrgId, requestSlug);
+      if (!ensured || activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+        return;
+      }
       handleChatActivity();
       setDraftNewThread(false);
-      setActiveThreadId(threadId);
+      setActiveThreadId(ensured.threadId);
       setMobileRailOpen(false);
     },
-    [ensureBoundVyThread, handleChatActivity],
+    [ensureBoundVyThread, handleChatActivity, orgId, slug],
   );
 
   const handleReplyWithVy = useCallback(
     async (detail: VyActivityDetailResult, text: string): Promise<boolean> => {
+      const requestOrgId = orgId;
+      const requestSlug = slug;
       if (!chatPanelRef.current?.canSendNow()) return false;
-      const { threadId, isNew } = await ensureBoundVyThread(detail);
-      const messageText = isNew ? `[${detail.title}]\n${text}` : text;
-      const sent = (await chatPanelRef.current?.sendToThread(threadId, messageText)) ?? false;
-      if (sent) {
+      const ensured = await ensureBoundVyThread(detail, requestOrgId, requestSlug);
+      if (!ensured || activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
+        return false;
+      }
+      const messageText = ensured.isNew ? `[${detail.title}]\n${text}` : text;
+      const sent = (await chatPanelRef.current?.sendToThread(ensured.threadId, messageText)) ?? false;
+      if (sent && activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
         handleChatActivity();
         setDraftNewThread(false);
-        setActiveThreadId(threadId);
+        setActiveThreadId(ensured.threadId);
       }
       return sent;
     },
-    [ensureBoundVyThread, handleChatActivity],
+    [ensureBoundVyThread, handleChatActivity, orgId, slug],
   );
 
   const railPending =
