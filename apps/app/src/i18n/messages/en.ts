@@ -68602,7 +68602,7 @@ export const en = {
         modeBadge: '{count} pre-filled',
         panelTitle: 'Sender Pre-Fill (pre-fill for signer)',
         panelHint: 'Values you enter appear live on the PDF canvas and start pre-filled on the signing page. Signers can still review and edit.',
-        emptyHint: 'No text fields on this document yet. Add a text field or drag a Contact Info preset from the left rail.',
+        emptyHint: 'No text fields yet. Add a text field or drag a contact field from Inputs / Advanced on the left rail.',
         addQuickTextButton: '+ Add pre-filled text field',
         inspectorLabel: 'Pre-fill for signer',
         inspectorPlaceholder: 'Enter pre-filled value (up to 500 chars)...',
