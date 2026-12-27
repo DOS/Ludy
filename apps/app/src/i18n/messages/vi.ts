@@ -59346,7 +59346,7 @@ export const vi = {
       ADS_AUTOPILOT_NOT_FOUND: 'Không tìm thấy chính sách Autopilot cho tài khoản quảng cáo này.',
       ADS_AUTOPILOT_OFF: 'Tổ chức chưa bật quyền chạy quảng cáo nên chưa thể bật Autopilot. Chủ sở hữu bật lại ở Cài đặt quảng cáo.',
       ADS_AUTOPILOT_RESULT_KIND_REQUIRED: 'Tài khoản quảng cáo này chưa cấu hình loại kết quả mục tiêu (result_kind) nên chưa thể bật Autopilot.',
-      ADS_AUTOPILOT_ROAS_UNSUPPORTED: 'Chưa hỗ trợ đặt mục tiêu ROAS vì nền tảng chưa có nguồn doanh thu quy đổi theo từng chiến dịch. Hãy dùng mục tiêu CPA hoặc ngưỡng chi không kết quả.',
+      ADS_AUTOPILOT_ROAS_UNSUPPORTED: 'Chưa hỗ trợ mục tiêu ROAS do thiếu dữ liệu doanh thu theo chiến dịch. Hãy dùng mục tiêu CPA hoặc ngưỡng chi không kết quả.',
       ADS_AUTOPILOT_UNCHANGED: 'Chính sách Autopilot đang hiệu lực đã khớp chính xác với cấu hình này.',
       ADS_CURRENCY_CHANGED: 'Nền tảng báo một đơn vị tiền khác với đơn vị đã ghi cho tài khoản này nên số liệu chưa được ghi',
       ACCOUNT_CODE_TAKEN: 'Mã tài khoản này đã có trong hệ thống tài khoản',

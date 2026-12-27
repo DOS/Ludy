@@ -59314,7 +59314,7 @@ export const en = {
       ADS_AUTOPILOT_NOT_FOUND: 'No Autopilot policy was found for this ad account.',
       ADS_AUTOPILOT_OFF: 'Running ads is turned off for this org, so Autopilot cannot be activated. An owner can enable it in Ads settings.',
       ADS_AUTOPILOT_RESULT_KIND_REQUIRED: 'This ad account has no configured result kind yet, so Autopilot cannot be activated.',
-      ADS_AUTOPILOT_ROAS_UNSUPPORTED: 'Target ROAS is not supported yet because per-campaign attributed revenue feeds are not available. Use target CPA or max zero-result spend instead.',
+      ADS_AUTOPILOT_ROAS_UNSUPPORTED: 'Target ROAS is not supported yet without per-campaign revenue feeds. Use target CPA or max zero-result spend instead.',
       ADS_AUTOPILOT_UNCHANGED: 'The active standing Autopilot policy already matches these exact settings.',
       ACCOUNT_CODE_TAKEN: 'This account code is already in the chart of accounts.',
       ACCOUNT_HAS_SUB_ACCOUNTS: 'The account still has sub-accounts in use. Stop using them first.',
