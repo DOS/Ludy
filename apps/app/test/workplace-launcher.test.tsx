@@ -170,13 +170,17 @@ afterEach(async () => {
 
 const ALL_MODULES = Object.keys(MODULE_SCREENS);
 const ALL_APPS = installedApps(ALL_MODULES);
+const enIntlMessages = enMessages as unknown as typeof viMessages;
 
-function setInputValue(input: Element, value: string) {
+function setInputValue(
+  input: { value: string; dispatchEvent: (event: Record<string, unknown>) => boolean },
+  value: string,
+) {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
   if (descriptor?.set) {
     descriptor.set.call(input, value);
   } else {
-    (input as unknown as { value: string }).value = value;
+    input.value = value;
   }
   input.dispatchEvent({ type: 'input', bubbles: true });
   input.dispatchEvent({ type: 'change', bubbles: true });
@@ -436,7 +440,7 @@ describe('WorkplaceLauncher (#13302)', () => {
 
     await act(async () => {
       root.render(
-        <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
+        <IntlProvider locale="en" messages={enIntlMessages} timeZone="Asia/Ho_Chi_Minh">
           <WorkplaceLauncher
             mode="sheet"
             slug="acme"
@@ -493,7 +497,7 @@ describe('WorkplaceLauncher (#13302)', () => {
     const onReset = vi.fn();
     await act(async () => {
       root.render(
-        <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
+        <IntlProvider locale="en" messages={enIntlMessages} timeZone="Asia/Ho_Chi_Minh">
           <WorkplaceLauncher
             mode="sheet"
             slug="acme"
@@ -526,7 +530,7 @@ describe('WorkplaceLauncher (#13302)', () => {
     // Switching org slug closes the launcher and clears transient search state.
     await act(async () => {
       root.render(
-        <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
+        <IntlProvider locale="en" messages={enIntlMessages} timeZone="Asia/Ho_Chi_Minh">
           <WorkplaceLauncher
             mode="sheet"
             slug="other-org"

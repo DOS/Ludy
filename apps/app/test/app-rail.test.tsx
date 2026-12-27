@@ -1282,9 +1282,9 @@ describe('AppRail', () => {
       );
     });
 
-    const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]') as HTMLElement;
-    const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]') as HTMLElement;
-    const workplaceTrigger = body.querySelector('[data-testid="rail-workplace-trigger"]') as HTMLElement;
+    const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]')!;
+    const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
+    const workplaceTrigger = body.querySelector('[data-testid="rail-workplace-trigger"]')!;
     expect(teamworkLink).not.toBeNull();
     expect(financeLink).not.toBeNull();
     expect(workplaceTrigger).not.toBeNull();
@@ -1316,7 +1316,7 @@ describe('AppRail', () => {
     await act(async () => {
       workplaceTrigger.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
-    const searchInput = body.querySelector('[data-testid="workplace-search-input"]') as HTMLElement;
+    const searchInput = body.querySelector('[data-testid="workplace-search-input"]')!;
     expect(searchInput).not.toBeNull();
     searchInput.focus();
     await act(async () => {
