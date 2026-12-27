@@ -22,6 +22,7 @@ const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
   'contract_renewal',
   'probation',
   'work_permits',
+  'certificates',
   'shift_understaffed',
   'overtime_cap_risk',
 ]);
@@ -98,6 +99,12 @@ export const HR_RECRUITING_PIPELINE_WATCH_HREFS: Readonly<Record<string, string>
   'hr-recruiting-offer-ready-to-hire': '/hr/recruiting?view=board&stage=offer',
 };
 
+// Stage 47 S47-3 (#13212): Expiring/expired certificate Today watches jump directly to Records -> Certificates.
+export const HR_CERTIFICATE_WATCH_HREFS: Readonly<Record<string, string>> = {
+  'certificates-expiring': '/hr/employees?tab=records&section=certificates',
+  'certificates-expired': '/hr/employees?tab=records&section=certificates',
+};
+
 export function hrRecruitingPipelineWatchHref(id: string): string | null {
   if (!Object.hasOwn(HR_RECRUITING_PIPELINE_WATCH_HREFS, id)) return null;
   const canonical = HR_RECRUITING_PIPELINE_WATCH_HREFS[id] ?? null;
@@ -107,6 +114,9 @@ export function hrRecruitingPipelineWatchHref(id: string): string | null {
 export function hrTodayWatchHref(id: string, rawHref?: string | null): string | null {
   if (Object.hasOwn(HR_TODAY_WATCH_HREFS, id)) {
     return HR_TODAY_WATCH_HREFS[id] ?? null;
+  }
+  if (Object.hasOwn(HR_CERTIFICATE_WATCH_HREFS, id)) {
+    return safeHrHref(HR_CERTIFICATE_WATCH_HREFS[id] ?? '');
   }
   const attendanceHref = hrAttendanceWorkbenchWatchHref(id, rawHref);
   if (attendanceHref !== null) return attendanceHref;
@@ -160,6 +170,9 @@ export function hrWatchHref(
   }
   if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
     return safeHrHref('/hr/payroll?tab=branch_cost');
+  }
+  if (base === '/hr/employees' && item.tabHint === 'certificates') {
+    return safeHrHref('/hr/employees?tab=records&section=certificates');
   }
   if (base === '/hr/employees' && item.tabHint === 'staff_expenses') {
     return safeHrHref('/hr/employees?tab=approvals&section=staff_expenses');
