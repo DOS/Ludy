@@ -75837,7 +75837,7 @@ export const en = {
     lyAlert: {
       badgeAi: 'Finance coworker note',
       badgeFallback: 'Deterministic summary',
-      fallbackPrefix: '{count} categories at or above 80% of monthly budget in {month}: {items}.',
+      fallbackPrefix: '{count} categories reached their monthly budget warning threshold in {month}: {items}.',
       fallbackItem: '{category} ({percent}%)',
       fallbackItemNoCap: '{category} (no cap set)',
       aiOffNote: 'AI is currently off or out of budget. Showing a deterministic summary from posted books.',

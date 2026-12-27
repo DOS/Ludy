@@ -50,6 +50,46 @@ describe('budget-alert helpers and output guard', () => {
     expect(enFallback).toContain('2 categories');
     expect(enFallback).toContain('Advertising & Marketing (108.5%)');
     expect(enFallback).toContain('Logistics & Delivery (84.2%)');
+    expect(enFallback).toContain('at or above 80%');
+  });
+
+  it('uses per-category warningPct in deterministic fallback and prompt facts', () => {
+    const singleCustomVi: BudgetAlertFacts = {
+      ...FACTS_VI,
+      flaggedCategories: [{ category: 'ads', status: 'warning', percentUsed: '67.5', remaining: '3250000', warningPct: 65 }],
+    };
+    const singleCustomEn: BudgetAlertFacts = { ...singleCustomVi, language: 'en' };
+    expect(budgetAlertFallbackText(singleCustomVi)).toContain('chạm từ 65% ngân sách tháng');
+    expect(budgetAlertFallbackText(singleCustomVi)).toContain('Quảng cáo & Marketing (67.5%)');
+    expect(budgetAlertFallbackText(singleCustomEn)).toContain('at or above 65% of monthly budget');
+    expect(budgetAlertFactsText(singleCustomVi)).toContain('tiệm cận hạn mức (>= 65%)');
+    expect(budgetAlertFactsText(singleCustomEn)).toContain('approaching cap (>= 65%)');
+
+    const mixedVi: BudgetAlertFacts = {
+      ...FACTS_VI,
+      flaggedCategories: [
+        { category: 'ads', status: 'warning', percentUsed: '62.0', remaining: '3800000', warningPct: 60 },
+        { category: 'logistics', status: 'warning', percentUsed: '91.0', remaining: '900000', warningPct: 90 },
+        { category: 'rent', status: 'over', percentUsed: null, remaining: '-500000', warningPct: 80 },
+      ],
+    };
+    const mixedEn: BudgetAlertFacts = { ...mixedVi, language: 'en' };
+    const mixedViText = budgetAlertFallbackText(mixedVi);
+    expect(mixedViText).toContain('chạm ngưỡng cảnh báo ngân sách tháng');
+    expect(mixedViText).toContain('Quảng cáo & Marketing (62.0%, ngưỡng 60%)');
+    expect(mixedViText).toContain('Vận chuyển & giao hàng (91.0%, ngưỡng 90%)');
+    expect(mixedViText).toContain('Mặt bằng & thuê văn phòng (chưa đặt hạn mức)');
+    expect(mixedViText).not.toContain('80%');
+
+    const mixedEnText = budgetAlertFallbackText(mixedEn);
+    expect(mixedEnText).toContain('reached monthly budget warning threshold');
+    expect(mixedEnText).toContain('Advertising & Marketing (62.0%, threshold 60%)');
+    expect(mixedEnText).toContain('Logistics & Delivery (91.0%, threshold 90%)');
+    expect(mixedEnText).toContain('Rent & Premises (no cap set)');
+    expect(mixedEnText).not.toContain('80%');
+
+    expect(budgetAlertFactsText(mixedEn)).toContain('approaching cap (>= 60%)');
+    expect(budgetAlertFactsText(mixedEn)).toContain('approaching cap (>= 90%)');
   });
 
   it('builds aggregate-only facts text and instructions without PII', () => {

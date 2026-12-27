@@ -358,4 +358,88 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
     expect(afterJanReset.summary.revenue.budget).toBe('100000000');
     expect(afterJanReset.summary.cogs.budget).toBe('40000000');
   });
+
+  it('clamps future rollup toDate to asOf and excludes post-asOf entries (#13200)', async () => {
+    const o = await makeOrg();
+    await admin(async (c) => {
+      for (const date of ['2026-08-10', '2027-02-10']) {
+        const entry = randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'Doanh thu tương lai', 'finance.journal_voucher', $4, $5)`,
+          [o.orgId, entry, date, randomUUID(), o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, 1, '112', 50000000, 0, $3), ($1, $2, 2, '511', 0, 50000000, $3)`,
+          [o.orgId, entry, o.entity],
+        );
+        await c.query('COMMIT');
+      }
+    });
+    await postExpense(o, '2026-08-12', '632', '20000000');
+    await postExpense(o, '2026-08-12', '6421', '15000000');
+    await setBudget(o, { month: '2026-08', category: 'revenue_target', budgetAmount: '100000000' });
+    await setBudget(o, { month: '2026-08', category: 'cogs_target', budgetAmount: '10000000' });
+    await setBudget(o, { month: '2026-08', category: 'ads', budgetAmount: '5000000' });
+
+    const futureMonth = await getRollup(o, '2026-08', { asOf: '2026-04-15' });
+    expect(futureMonth.periodState).toBe('future');
+    expect(futureMonth.toDate).toBe('2026-04-15');
+    expect(futureMonth.summary.revenue.actual).toBe('0');
+    expect(futureMonth.summary.revenue.status).toBe('ok');
+    expect(futureMonth.summary.cogs.actual).toBe('0');
+    expect(futureMonth.summary.cogs.status).toBe('ok');
+    expect(futureMonth.summary.opexTotal.actual).toBe('0');
+    expect(futureMonth.summary.opexTotal.status).toBe('ok');
+    expect(futureMonth.alerts).toHaveLength(0);
+
+    const futureQuarter = await getRollup(o, '2026-Q3', { asOf: '2026-04-15' });
+    expect(futureQuarter.periodState).toBe('future');
+    expect(futureQuarter.toDate).toBe('2026-04-15');
+    expect(futureQuarter.summary.revenue.actual).toBe('0');
+    expect(futureQuarter.alerts).toHaveLength(0);
+
+    const futureYear = await getRollup(o, '2027', { asOf: '2026-04-15' });
+    expect(futureYear.periodState).toBe('future');
+    expect(futureYear.toDate).toBe('2026-04-15');
+    expect(futureYear.summary.revenue.actual).toBe('0');
+    expect(futureYear.alerts).toHaveLength(0);
+  });
+
+  it('resolves accounting regime from effectiveTo on asOf-clamped active-quarter rollups (#13200)', async () => {
+    const o = await makeOrg();
+    await postExpense(o, '2026-04-10', '6421', '5000000');
+
+    // Insert a month-start regime switch inside Q2 (May is not a fiscal-year start, so bypass the trigger solely for test setup).
+    // The mid-month effective_from case is covered by the pure unit test in modules/finance/test/expense-budgets.test.ts.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('ALTER TABLE ludy_finance.legal_entity_books DISABLE TRIGGER legal_entity_books_guard');
+        await c.query(
+          `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+           VALUES ($1, $2, 'tt99', '2026.1', '2026-05-01')`,
+          [o.orgId, o.entity],
+        );
+        await c.query('ALTER TABLE ludy_finance.legal_entity_books ENABLE TRIGGER legal_entity_books_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const beforeSwitch = await getRollup(o, '2026-Q2', { asOf: '2026-04-15' });
+    expect(beforeSwitch.regime).toBe('tt133');
+    expect(beforeSwitch.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('5000000');
+    expect(beforeSwitch.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('0');
+
+    // On 2026-05-10 the active quarter header reflects TT99, while April's 6421 posting stays in ads (April is TT133).
+    const afterSwitch = await getRollup(o, '2026-Q2', { asOf: '2026-05-10' });
+    expect(afterSwitch.regime).toBe('tt99');
+    expect(afterSwitch.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('5000000');
+    expect(afterSwitch.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('0');
+  });
 });
