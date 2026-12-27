@@ -406,9 +406,10 @@ export function AdsCreativeStudio({
 
   const onGenerate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const formEl = event.currentTarget;
     if (brief.trim() === '') {
       setBriefNeeded(true);
-      requestAnimationFrame(() => focusFirstInvalid(event.currentTarget));
+      requestAnimationFrame(() => focusFirstInvalid(formEl));
       return;
     }
     setBriefNeeded(false);
@@ -425,9 +426,10 @@ export function AdsCreativeStudio({
 
   const onSaveLibrary = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const formEl = event.currentTarget;
     if (!pickedFileId || libHeadline.trim() === '' || libPrimaryText.trim() === '') {
       setLibError(true);
-      requestAnimationFrame(() => focusFirstInvalid(event.currentTarget));
+      requestAnimationFrame(() => focusFirstInvalid(formEl));
       return;
     }
     setLibError(false);
@@ -626,7 +628,7 @@ export function AdsCreativeStudio({
                 )}
               </Field>
             </div>
-            <Field label={t('creative.libraryHeadlineLabel')}>
+            <Field label={t('creative.libraryHeadlineLabel')} error={libError && libHeadline.trim() === '' ? t('creative.libraryFieldsRequired') : undefined}>
               {(control) => (
                 <Input
                   {...control}
@@ -637,7 +639,7 @@ export function AdsCreativeStudio({
                 />
               )}
             </Field>
-            <Field label={t('creative.libraryPrimaryTextLabel')}>
+            <Field label={t('creative.libraryPrimaryTextLabel')} error={libError && libPrimaryText.trim() === '' ? t('creative.libraryFieldsRequired') : undefined}>
               {(control) => (
                 <Textarea
                   {...control}

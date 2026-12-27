@@ -105,6 +105,8 @@ export interface AdsCreativeRequest {
   brief: string;
   orgName?: string | null | undefined;
   style?: CampaignDraftStyleProfile | null | undefined;
+  // Optional unique request identifier embedded in template PNG metadata so distinct requests do not collide on file SHA-256.
+  requestId?: string | null | undefined;
 }
 
 export interface AdsCreativeGenerated {
@@ -431,7 +433,12 @@ const OBJECTIVE_PALETTES: Readonly<Record<AdsCreativeObjective, { bgA: [number, 
  * Produces a valid RGB PNG sized to the requested aspect ratio with gradient background,
  * safe-zone card frame, and subtle geometric accent stripes. Passes validateCreativeImageBytes.
  */
-export function renderTemplateBannerPng(aspectRatio: AdsCreativeAspectRatio, objective: AdsCreativeObjective, seedText: string): Uint8Array {
+export function renderTemplateBannerPng(
+  aspectRatio: AdsCreativeAspectRatio,
+  objective: AdsCreativeObjective,
+  seedText: string,
+  uniqueTag?: string | null,
+): Uint8Array {
   const { width, height } = TEMPLATE_SIZES[aspectRatio];
   const palette = OBJECTIVE_PALETTES[objective];
   // Simple deterministic hue shift derived from seedText so different briefs produce distinct banners.
@@ -502,11 +509,23 @@ export function renderTemplateBannerPng(aspectRatio: AdsCreativeAspectRatio, obj
   const signature = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdrChunk = pngChunk('IHDR', ihdr);
   const idatChunk = pngChunk('IDAT', compressed);
+  const parts: Uint8Array[] = [signature, ihdrChunk, idatChunk];
+  const safeTag = uniqueTag ? uniqueTag.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64) : '';
+  if (safeTag.length > 0) {
+    const keyword = 'ludy-creative';
+    const textBytes = new Uint8Array(keyword.length + 1 + safeTag.length);
+    for (let i = 0; i < keyword.length; i += 1) textBytes[i] = keyword.charCodeAt(i);
+    textBytes[keyword.length] = 0;
+    for (let i = 0; i < safeTag.length; i += 1) textBytes[keyword.length + 1 + i] = safeTag.charCodeAt(i);
+    parts.push(pngChunk('tEXt', textBytes));
+  }
   const iendChunk = pngChunk('IEND', new Uint8Array(0));
+  parts.push(iendChunk);
 
-  const out = new Uint8Array(signature.length + ihdrChunk.length + idatChunk.length + iendChunk.length);
+  const totalLen = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(totalLen);
   let offset = 0;
-  for (const part of [signature, ihdrChunk, idatChunk, iendChunk]) {
+  for (const part of parts) {
     out.set(part, offset);
     offset += part.length;
   }
@@ -590,7 +609,7 @@ export function buildDeterministicCopyVariants(request: AdsCreativeRequest): Ads
  * with zero AI calls so core Ads workflows run 100% with AI off.
  */
 export function generateDeterministicCreative(request: AdsCreativeRequest): AdsCreativeGenerated {
-  const imageBytes = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`);
+  const imageBytes = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`, request.requestId);
   const validated = validateCreativeImageBytes(imageBytes);
   if (!validated.ok) {
     throw new Error(`Deterministic template PNG failed self-check: ${validated.code}`);
@@ -861,7 +880,7 @@ export class AdsCreativeWriter {
     const imgOpts = imageModel ? imageRequestOptionsFor(imageModel, request.aspectRatio) : null;
     if (!imageModel || !imgOpts) {
       // Text AI without a compatible image model/ratio: pair verified AI copy with a deterministic brand-card visual (zero image spend).
-      const fallbackPng = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`);
+      const fallbackPng = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`, request.requestId);
       const validated = validateCreativeImageBytes(fallbackPng);
       if (!validated.ok) return { kind: 'none', code: validated.code };
       const ratioSlug = request.aspectRatio.replace(/[^0-9a-z]+/gi, 'x');

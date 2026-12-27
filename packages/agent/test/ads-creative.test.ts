@@ -439,4 +439,12 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
     expect(imageCalled).toBe(false);
   });
+
+  it('emits distinct valid PNG bytes for identical briefs when requestId differs', () => {
+    const first = generateDeterministicCreative({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF, requestId: 'req-alpha' });
+    const second = generateDeterministicCreative({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF, requestId: 'req-beta' });
+    expect(Buffer.compare(Buffer.from(first.imageBytes), Buffer.from(second.imageBytes))).not.toBe(0);
+    expect(validateCreativeImageBytes(first.imageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
+    expect(validateCreativeImageBytes(second.imageBytes, '1:1')).toMatchObject({ ok: true, contentType: 'image/png' });
+  });
 });

@@ -74,6 +74,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
       brief: source.brief,
       orgName: source.orgName,
       style: source.adStyle,
+      requestId: job.requestId,
     });
   } else {
     const ticket = deps.budget?.take(job.orgId, source.requestedBy);
@@ -89,6 +90,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
         aspectRatio: source.aspectRatio,
         brief: source.brief,
         orgName: source.orgName,
+        requestId: job.requestId,
         ...(source.adStyle ? { style: source.adStyle } : {}),
       };
       const writer = deps.writer!;

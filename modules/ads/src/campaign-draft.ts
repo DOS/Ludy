@@ -304,18 +304,20 @@ async function refuseUnknownVariantReferences(
   const seenMedia = new Set<string>();
   const assetFileById = new Map<string, string>();
   for (const variant of variants) {
-    if (variant.mediaFileId && !seenMedia.has(variant.mediaFileId)) {
-      seenMedia.add(variant.mediaFileId);
-      await refuseUnknownMediaFile(ctx, variant.mediaFileId);
+    const variantMediaId = variant.mediaFileId?.toLowerCase() ?? null;
+    if (variantMediaId && !seenMedia.has(variantMediaId)) {
+      seenMedia.add(variantMediaId);
+      await refuseUnknownMediaFile(ctx, variantMediaId);
     }
     if (variant.creativeAssetId) {
-      let expectedFileId = assetFileById.get(variant.creativeAssetId);
+      const assetKey = variant.creativeAssetId.toLowerCase();
+      let expectedFileId = assetFileById.get(assetKey);
       if (expectedFileId === undefined) {
-        const asset = await refuseUnknownCreativeAsset(ctx, variant.creativeAssetId, allowedArchivedAssets?.has(variant.creativeAssetId) === true);
-        expectedFileId = asset.file_id;
-        assetFileById.set(variant.creativeAssetId, expectedFileId);
+        const asset = await refuseUnknownCreativeAsset(ctx, assetKey, allowedArchivedAssets?.has(assetKey) === true);
+        expectedFileId = asset.file_id.toLowerCase();
+        assetFileById.set(assetKey, expectedFileId);
       }
-      if (variant.mediaFileId !== expectedFileId) {
+      if (variantMediaId !== expectedFileId) {
         throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp media của biến thể không khớp với tài sản sáng tạo đã chọn');
       }
     }
@@ -374,7 +376,10 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
     }
     const beforePlan = planOf(current);
     const existingAssets = new Set(
-      (beforePlan.variants ?? []).map((v) => v.creativeAssetId).filter((id): id is string => typeof id === 'string' && id.length > 0),
+      (beforePlan.variants ?? [])
+        .map((v) => v.creativeAssetId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map((id) => id.toLowerCase()),
     );
     await refuseUnknownReferences(ctx, input.plan, existingAssets);
     const merged: AdsCampaignPlanDraft = { ...beforePlan, ...Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined)) } as AdsCampaignPlanDraft;

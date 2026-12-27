@@ -16535,9 +16535,9 @@ export function createRpcHandler(
           const { idempotencyKey, ...rest } = input;
           if (social) {
             const requestedIds = new Set<string>();
-            if (rest.plan.mediaFileId) requestedIds.add(rest.plan.mediaFileId);
+            if (rest.plan.mediaFileId) requestedIds.add(rest.plan.mediaFileId.toLowerCase());
             for (const variant of rest.plan.variants ?? []) {
-              if (variant.mediaFileId) requestedIds.add(variant.mediaFileId);
+              if (variant.mediaFileId) requestedIds.add(variant.mediaFileId.toLowerCase());
             }
             if (requestedIds.size > 0) {
               const existingIds = new Set<string>();
@@ -16545,9 +16545,9 @@ export function createRpcHandler(
                 const existing = (await runtime
                   .query('ads.campaign.draft', { draftId: rest.draftId }, { actor, orgId })
                   .catch(() => null)) as { plan?: { mediaFileId?: string | null; variants?: Array<{ mediaFileId?: string | null }> } } | null;
-                if (existing?.plan?.mediaFileId) existingIds.add(existing.plan.mediaFileId);
+                if (existing?.plan?.mediaFileId) existingIds.add(existing.plan.mediaFileId.toLowerCase());
                 for (const variant of existing?.plan?.variants ?? []) {
-                  if (variant.mediaFileId) existingIds.add(variant.mediaFileId);
+                  if (variant.mediaFileId) existingIds.add(variant.mediaFileId.toLowerCase());
                 }
               }
               const newlyAdded = [...requestedIds].filter((id) => !existingIds.has(id));
@@ -16721,7 +16721,7 @@ export function createRpcHandler(
           const { idempotencyKey, ...rest } = input;
           if (!rest.assetId && rest.fileId && social) {
             // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) before binding a library file.
-            await runtime.query('social.media.draft_images', { fileIds: [rest.fileId] }, { actor, orgId });
+            await runtime.query('social.media.draft_images', { fileIds: [rest.fileId.toLowerCase()] }, { actor, orgId });
           }
           return runtime.execute('ads.creative.save', rest, { actor, orgId, idempotencyKey });
         }),

@@ -287,6 +287,7 @@ export const mediaDraftImages = defineQuery({
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ fileId: string; storageKey: string; generation: string | null; sha256: string; contentType: string; sizeBytes: number }[]> => {
     const scope = await channelScope(ctx);
+    const normalizedIds = input.fileIds.map((id) => id.toLowerCase());
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.file as f')
       .select([
@@ -300,11 +301,11 @@ export const mediaDraftImages = defineQuery({
         mediaArchived().as('archived'),
       ])
       .where('f.org_id', '=', ctx.orgId)
-      .where('f.id', 'in', [...new Set(input.fileIds)])
+      .where('f.id', 'in', [...new Set(normalizedIds)])
       .where('f.source', '=', 'social')
       .execute();
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return input.fileIds.map((fileId) => {
+    const byId = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+    return normalizedIds.map((fileId) => {
       const file = byId.get(fileId);
       if (!file) throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này', { fileId });
       if (file.hidden) throw mediaNotAllowed(fileId, 'channel');
