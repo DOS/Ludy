@@ -10,7 +10,7 @@
 import { SELECTOR_RE, hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { numberWordsGrounded } from './meeting-grounding.ts';
+import { numberWordsGrounded, quotesGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { hasContact, numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
@@ -315,6 +315,8 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       why.includes('@') ||
       /\p{Nd}{8}/u.test(safeNormalize(why, 'NFKC')) ||
       numbersIn(why).some((n) => !figures.has(n)) ||
+      // A phrase the reason puts in quotation marks is, word for word, in one of the two lines (#9396): the number check below skips what is quoted.
+      !quotesGrounded(why, [d, e.text]) ||
       !numberWordsGrounded(why, lines) ||
       seen.has(key) ||
       kept.length >= DECISION_CONFLICT_LIMITS.conflicts
