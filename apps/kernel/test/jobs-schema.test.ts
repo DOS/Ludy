@@ -37,6 +37,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
             : name === QUEUES.agentWake ||
                 name === QUEUES.adsSync ||
                 name === QUEUES.adsAutoboost ||
+                name === QUEUES.adsAutopilot ||
                 name === QUEUES.adsConversionDeliver ||
                 name === QUEUES.emailDomainCheck ||
                 name === QUEUES.emailCampaignReplyAi ||
@@ -67,6 +68,8 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
     expect(queueOptions(QUEUES.adsSync)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     // One queued and one active automatic Boost sweep per org (its singleton key), so overlapping sweeps coalesce (#6832).
     expect(queueOptions(QUEUES.adsAutoboost)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
+    // One queued and one active Uy Autopilot sweep per org (its singleton key), so hourly sweeps coalesce (#13209).
+    expect(queueOptions(QUEUES.adsAutopilot)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfInspect)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfSeal)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfSealCsc)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');

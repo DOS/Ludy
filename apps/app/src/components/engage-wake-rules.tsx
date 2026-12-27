@@ -49,6 +49,7 @@ const READ_FAULT_KEY = {
   'social.wake.facts': 'social_wake_facts',
   'social.wake.occasions': 'social_wake_occasions',
   'ads.mcp.flags': 'ads_mcp_flags',
+  'ads.wake.autopilot': 'ads_wake_autopilot',
 } as const satisfies Record<EngageWakeReadName, string>;
 
 export function EngageWakeRulesCard() {

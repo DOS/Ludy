@@ -98,6 +98,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthEnd.tbSupportingRollForward' ||
         path === 'financeMonthEnd.taxAuditDossierPreview' ||
         path === 'financePartnerConnect.partnerInbox' ||
+        path === 'ads.autopilotState' ||
+        path === 'ads.autopilotActions' ||
         (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
       );
     case 'file':

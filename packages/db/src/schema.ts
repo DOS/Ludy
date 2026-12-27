@@ -3302,6 +3302,28 @@ export type AdsAdAutoboostRuleTable = Refine<
 >;
 export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
 
+// Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Uy Autopilot, #13209, Wave K4).
+export const AD_AUTOPILOT_POLICY_STATUSES = ['draft', 'active', 'paused', 'revoked', 'expired'] as const;
+export const AD_AUTOPILOT_PAUSED_REASONS = ['manual_pause', 'kill_switch', 'write_disabled', 'account_disabled', 'policy_revoked', 'policy_expired'] as const;
+export const AD_AUTOPILOT_ACTION_KINDS = ['auto_pause', 'auto_budget_lower', 'auto_rebalance', 'escalate_cap_raise', 'escalate_fatigue'] as const;
+export const AD_AUTOPILOT_REASON_CODES = ['budget_cap_reached', 'zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'loser_to_winner_rebalance', 'cap_constrained_winner', 'creative_fatigue', 'kill_switch_halt'] as const;
+export const AD_AUTOPILOT_ACTION_STATES = ['queued', 'pending_lower', 'pending_raise', 'applied', 'partial_lower_only', 'escalated', 'failed', 'cancelled'] as const;
+export type AdsAdAutopilotPolicyTable = Refine<
+  G.AdsAdAutopilotPolicyTable,
+  {
+    status: Generated<(typeof AD_AUTOPILOT_POLICY_STATUSES)[number]>;
+    paused_reason: (typeof AD_AUTOPILOT_PAUSED_REASONS)[number] | null;
+  }
+>;
+export type AdsAdAutopilotActionTable = Refine<
+  G.AdsAdAutopilotActionTable,
+  {
+    action_kind: ColumnType<(typeof AD_AUTOPILOT_ACTION_KINDS)[number], (typeof AD_AUTOPILOT_ACTION_KINDS)[number], G.NotGranted>;
+    reason_code: ColumnType<(typeof AD_AUTOPILOT_REASON_CODES)[number], (typeof AD_AUTOPILOT_REASON_CODES)[number], G.NotGranted>;
+    state: Generated<(typeof AD_AUTOPILOT_ACTION_STATES)[number]>;
+  }
+>;
+
 // Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474).
 export const AD_STYLE_TONES = ['direct', 'friendly', 'professional', 'balanced'] as const;
 export const AD_STYLE_HEADLINE_LENGTHS = ['short', 'balanced', 'detailed'] as const;
@@ -6324,6 +6346,8 @@ type Refined = Tables<{
   'ludy_ads.ad_account': AdsAdAccountTable;
   'ludy_ads.ad_autoboost_post': AdsAdAutoboostPostTable;
   'ludy_ads.ad_autoboost_rule': AdsAdAutoboostRuleTable;
+  'ludy_ads.ad_autopilot_action': AdsAdAutopilotActionTable;
+  'ludy_ads.ad_autopilot_policy': AdsAdAutopilotPolicyTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
   'ludy_ads.ad_creative_asset': AdsAdCreativeAssetTable;

@@ -12,6 +12,7 @@ import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
 import { calendarHolidayOverridesFor, calendarLayerProviders } from './calendar-layers.ts';
 import {
+  AdsAutopilotNoteWriter,
   AdsCampaignWriter,
   AdsCreativeWriter,
   ConversationWriter,
@@ -308,6 +309,8 @@ export interface KernelAdapters {
   weekly?: Pick<WeeklyWriter, 'weekly'> | null;
   // The AI coworker's campaign drafts for running ads (W1b, #2295) through the same endpoint; null: no draft is made and a request says so (AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Uy's metered Vietnamese commentary for Uy Autopilot guardrail actions (#13209, Wave K4); null uses deterministic Vietnamese notes with zero model calls.
+  adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
   // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
   adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // The Inbox's suggested intent and likely contacts (CV3, #2306) through the same endpoint; null: no suggestion, the inbox as it is.
@@ -1587,6 +1590,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     today: adapters.today ?? null,
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
+    adsAutopilotNoteWriter: adapters.adsAutopilotNoteWriter ?? null,
     adsCreativeWriter: adapters.adsCreativeWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
     emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
@@ -2021,6 +2025,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             agentProvisioning: resolved.agentProvisioning,
             coworkerVision: config.externalAgentGateway?.visionEnabled === true,
             adsCampaignWriter: resolved.adsCampaignWriter,
+            adsAutopilotNoteWriter: resolved.adsAutopilotNoteWriter,
             adsCreativeWriter: resolved.adsCreativeWriter,
             dyBundleWriter: resolved.dyBundleWriter,
             emailReplyOptOutWriter: resolved.emailReplyOptOutWriter,
@@ -2297,6 +2302,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     today: aiConfig ? new TodayWriter(aiConfig) : null,
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
+    adsAutopilotNoteWriter: aiConfig ? new AdsAutopilotNoteWriter(aiConfig) : null,
     adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,

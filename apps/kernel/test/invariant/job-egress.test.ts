@@ -256,17 +256,15 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   },
   // Wave J1 outbound Ad Conversions API retry sweep (#13108, graduated from Step 0 #13117): the minute sweep (egress: 'none') hands due retryable queued conversion deliveries to ads-conversion-deliver; each exists only for a destination configured by an owner or admin via ads.conversion.destination_save (R2 external) and a consent-verified conversion event.
   [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
-  // Wave K4 Uy Autopilot hourly per-org sweep (#13209, Step 0): fans out one stately per-org job from the hourly ads sweep for orgs with active R3-approved autopilot policies; deterministic stop-loss and lower-first rebalance rules run 100% with AI off, optional Uy note is metered via provider:ai, and every ad-platform mutation goes through ad_manage_change guardrails.
+  // Wave K4 Uy Autopilot hourly per-org sweep (#13209, graduated from Step 0 #13223): fans out one stately per-org job from the hourly ads sweep for orgs with active R3-approved autopilot policies; deterministic stop-loss and lower-first rebalance rules run 100% with AI off, optional Uy note is metered via provider:ai, and every ad-platform mutation goes through ad_manage_change guardrails.
   [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: { command: 'ads.autopilot.policy_activate' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), and ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117).
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: '#13209',
-};
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), and enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223).
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

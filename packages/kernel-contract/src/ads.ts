@@ -4,6 +4,7 @@
 // reads the same types. Money is a decimal string, never a number (AGENTS.md); counts are whole numbers.
 import { z } from 'zod';
 import { AD_WRITABLE_PLATFORMS, zAdsBudget, zAdsCampaignPlan } from './ads-campaign.ts';
+import { zAutopilotExpiresAt, zAutopilotMoney, zAutopilotRoas, zAutopilotShiftPct } from './ads-autopilot.ts';
 import { zAdsManageSlot } from './ads-manage.ts';
 import { zTimeZone } from './calendar.ts';
 import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
@@ -310,6 +311,22 @@ export const zAdsChange = z.discriminatedUnion('change', [
     amount: z.string(),
     previousAmount: z.string(),
   }),
+  z.object({
+    change: z.literal('autopilot_policy'),
+    adAccountId: zId,
+    adAccountName: z.string(),
+    currency: zCurrency,
+    resultKind: z.string(),
+    weeklyCap: z.string(),
+    monthlyCap: z.string(),
+    targetCpa: z.string().nullable(),
+    targetRoas: z.string().nullable(),
+    maxZeroResultSpend: z.string(),
+    autoPauseEnabled: z.boolean(),
+    autoRebalanceEnabled: z.boolean(),
+    maxShiftPct: z.string(),
+    expiresAt: z.string().nullable(),
+  }),
 ]);
 export type AdsChange = z.infer<typeof zAdsChange>;
 // `canLaunch` (#3675) is asked for a plan to launch only (null for every other request): whether this deployment has a launch writer for the plan's ad account, so the card
@@ -344,6 +361,21 @@ export const zAdsChangeRequest = z.discriminatedUnion('change', [
   z.strictObject({ change: z.literal('object_resume'), launchId: zId, slot: zAdsManageSlot, idempotencyKey: zId }),
   z.strictObject({ change: z.literal('budget_raise'), launchId: zId, dailyBudget: zAdsBudget, idempotencyKey: zId }),
   z.strictObject({ change: z.literal('schedule_extend'), launchId: zId, endOn: zLocalDate, idempotencyKey: zId }),
+  // Activating or updating Uy Autopilot standing guardrail policy (Wave K4, #13209): R3 proposal approved like a spend cap.
+  z.strictObject({
+    change: z.literal('autopilot_policy'),
+    adAccountId: zId,
+    weeklyCap: zAutopilotMoney,
+    monthlyCap: zAutopilotMoney,
+    targetCpa: zAutopilotMoney.nullable().optional(),
+    targetRoas: zAutopilotRoas.nullable().optional(),
+    maxZeroResultSpend: zAutopilotMoney,
+    autoPauseEnabled: z.boolean().default(true),
+    autoRebalanceEnabled: z.boolean().default(false),
+    maxShiftPct: zAutopilotShiftPct.default('20'),
+    expiresAt: zAutopilotExpiresAt.nullable().optional(),
+    idempotencyKey: zId,
+  }),
 ]);
 export type AdsChangeRequest = z.infer<typeof zAdsChangeRequest>;
 

@@ -46,6 +46,53 @@ export function AdsProposalCard({ id, title, slug }: { id: string; title: string
               <p className="text-sm text-muted-foreground">{t('adsManageWas', { amount: f.money(manage.previousAmount, manage.currency) })}</p>
             </div>
           )}
+          {change?.change === 'autopilot_policy' && (
+            <div className="space-y-3" data-testid="ads-autopilot-cap">
+              <div>
+                <p className="text-sm text-muted-foreground">{root('ads.autopilot.monthlyCapLabel')}</p>
+                <p className="text-2xl font-bold text-foreground">{f.money(change.monthlyCap, change.currency)}</p>
+                <p className="text-sm text-muted-foreground">
+                  {root('ads.autopilot.weeklyCapInline', { amount: f.money(change.weeklyCap, change.currency) })}
+                </p>
+              </div>
+              <dl className="grid gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.maxZeroResultLabel')}</dt>
+                  <dd className="font-medium text-foreground">{f.money(change.maxZeroResultSpend, change.currency)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.targetCpaLabel')}</dt>
+                  <dd className="font-medium text-foreground">
+                    {change.targetCpa !== null ? f.money(change.targetCpa, change.currency) : root('ads.autopilot.noneValue')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.autoPauseLabel')}</dt>
+                  <dd className="font-medium text-foreground">
+                    {change.autoPauseEnabled ? root('ads.autopilot.enabledValue') : root('ads.autopilot.disabledValue')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.autoRebalanceLabel')}</dt>
+                  <dd className="font-medium text-foreground">
+                    {change.autoRebalanceEnabled
+                      ? `${root('ads.autopilot.enabledValue')} (${change.maxShiftPct}%)`
+                      : root('ads.autopilot.disabledValue')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.resultKindLabel')}</dt>
+                  <dd className="font-medium text-foreground">{change.resultKind}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{root('ads.autopilot.expiresAtLabel')}</dt>
+                  <dd className="font-medium text-foreground">
+                    {change.expiresAt !== null ? f.date(change.expiresAt.slice(0, 10)) : root('ads.autopilot.indefiniteValue')}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          )}
           <div className="space-y-1">
             <p className="break-words text-base font-semibold text-foreground">{text.title}</p>
             <p className="text-sm text-muted-foreground">{text.detail}</p>

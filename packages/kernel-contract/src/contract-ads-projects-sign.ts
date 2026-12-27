@@ -1125,6 +1125,14 @@ import {
   zGithubTaskLinksQueryResult,
 } from './projects-github.ts';
 import {
+  ADS_AUTOPILOT_POLICY_STATUSES,
+  zAdsAutopilotActionView,
+  zAdsAutopilotActionsInput,
+  zAdsAutopilotPolicyPauseInput,
+  zAdsAutopilotPolicyRevokeInput,
+  zAdsAutopilotStateView,
+} from './ads-autopilot.ts';
+import {
   ADS_SANDBOX_CURRENCIES,
   zAdAccountLiveView,
   zAdAccountView,
@@ -1597,6 +1605,15 @@ export const adsContract = {
   conversionsPartyConsentSet: oc
     .input(zAdsConversionConsentSetInput.extend({ idempotencyKey: zId }))
     .output(zAdsConversionConsentView),
+  // Wave K4 (#13209): Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Uy Autopilot).
+  autopilotState: oc.input(z.strictObject({ adAccountId: zId.optional() }).optional()).output(zAdsAutopilotStateView),
+  autopilotActions: oc.input(zAdsAutopilotActionsInput).output(z.array(zAdsAutopilotActionView)),
+  autopilotPausePolicy: oc
+    .input(zAdsAutopilotPolicyPauseInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ policyId: zId, status: z.enum(ADS_AUTOPILOT_POLICY_STATUSES) })),
+  autopilotRevokePolicy: oc
+    .input(zAdsAutopilotPolicyRevokeInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ policyId: zId, status: z.literal('revoked') })),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
