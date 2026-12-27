@@ -552,6 +552,20 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     expect(cvJournalLines.some((l) => l.cost_object_kind === 'project' && l.cost_object_code === 'PRJ-L1')).toBe(true);
     expect(cvJournalLines.some((l) => l.cost_object_kind === 'contract' && l.cost_object_code === 'CTR-L2')).toBe(true);
 
+    // The entry view gives each tagged line its tag, and the cash line none, so a copy of the voucher keeps them (#13204).
+    const cvEntry = await rt.query<{ lines: Array<{ accountCode: string; costObject?: unknown }> }>(
+      'finance.journal.get',
+      { id: cvApproved.journalEntryId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(cvEntry.lines.map((l) => [l.accountCode, l.costObject])).toEqual(
+      expect.arrayContaining([
+        ['642', { kind: 'project', code: 'PRJ-L1' }],
+        ['642', { kind: 'contract', code: 'CTR-L2' }],
+        ['111', undefined],
+      ]),
+    );
+
     // 2. Journal voucher with costObject tags.
     const jvReq = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',

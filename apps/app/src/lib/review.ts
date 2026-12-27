@@ -49,7 +49,7 @@ export function chunks<T>(items: readonly T[], size: number = BULK_LIMIT): T[][]
 // way to spend on an ad platform (#2294) is read on its own page, where the change is stated and a fresh second factor asked
 // for: it is never approved in a batch.
 export function bulkSelectable(
-  item: { status: string; failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined },
+  item: { status: string; failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined; costObjects?: readonly unknown[] | undefined },
   reversalKind: string,
 ): boolean {
   return item.status === 'pending' && bulkExclusion(item, reversalKind) === null;
@@ -58,9 +58,13 @@ export function bulkSelectable(
 // Why a pending row is left out of the bulk approval (#3598), in the order a person fixes them: null when it can be
 // approved in bulk. The Inbox says the reason on the row, so "Chọn tất cả (6)" with seven rows never leaves the seventh
 // unexplained. The same rules as bulkSelectable above, which is built on this.
-export type BulkExclusion = 'own_page' | 'checks' | 'duplicate' | 'reversal' | 'account' | 'anomaly';
+export type BulkExclusion = 'own_page' | 'checks' | 'duplicate' | 'reversal' | 'account' | 'anomaly' | 'cost_objects';
+
+// The most cost tags a row spells out (#13204). A proposal with more is approved on its own page, where every line shows its tag, so a
+// bulk approval never covers a tag the row did not show.
+export const ROW_COST_OBJECTS_MAX = 3;
 export function bulkExclusion(
-  item: { failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined },
+  item: { failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined; costObjects?: readonly unknown[] | undefined },
   reversalKind: string,
 ): BulkExclusion | null {
   if (
@@ -79,6 +83,7 @@ export function bulkExclusion(
   // A line no rule matched (#2091) has no account to approve: it is classified on the proposal's own page first.
   if ((item.unclassifiedLines ?? 0) > 0) return 'account';
   if ((item.anomalyChecks ?? 0) > 0) return 'anomaly';
+  if ((item.costObjects?.length ?? 0) > ROW_COST_OBJECTS_MAX) return 'cost_objects';
   return null;
 }
 
@@ -135,6 +140,7 @@ export function highConfidenceSelectable<
     duplicateOf: string | null;
     unclassifiedLines?: number;
     anomalyChecks?: number | undefined;
+    costObjects?: readonly unknown[] | undefined;
     confidenceTier?: ConfidenceTier | undefined;
   },
 >(items: readonly T[], reversalKind: string): T[] {

@@ -27,6 +27,11 @@ export const EMPTY_COST_OBJECT_DRAFT: CostObjectDraft = {
   id: null,
 };
 
+// The form's draft of a stored tag, as a copied line starts with it (#13204); an untagged line starts empty.
+export function costObjectDraftOf(tag: CostObjectTag | null | undefined): CostObjectDraft {
+  return tag ? { kind: tag.kind, code: tag.code, id: tag.id ?? null } : { ...EMPTY_COST_OBJECT_DRAFT };
+}
+
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -189,14 +194,16 @@ export function buildProjectPnlCsv(
   const rangeText = `${report.from} .. ${report.to}`;
   const lines = [headerCells.map(escapeCostingCsvCell).join(',')];
 
-  const pushBucket = (bucket: CostingProjectPnlBucketOut, kindLabel: string) => {
+  // The two summary buckets carry reserved codes (UNASSIGNED, OTHER_ASSIGNED) and English labels: the file names them in its own language
+  // instead (#13204), with no code, as the total row has none.
+  const pushBucket = (bucket: CostingProjectPnlBucketOut, kindLabel: string, summary = false) => {
     lines.push(
       [
         report.period,
         rangeText,
         kindLabel,
-        bucket.costObjectCode,
-        bucket.label,
+        summary ? '' : bucket.costObjectCode,
+        summary ? kindLabel : bucket.label,
         bucket.revenue,
         bucket.directCost,
         bucket.grossProfit,
@@ -219,10 +226,10 @@ export function buildProjectPnlCsv(
   const includeSummaryRows = options?.includeSummaryRows !== false;
   const includeOtherAssigned = options?.includeOtherAssigned ?? includeSummaryRows;
   if (includeOtherAssigned && report.otherAssigned) {
-    pushBucket(report.otherAssigned, labels.kindNames.other_assigned);
+    pushBucket(report.otherAssigned, labels.kindNames.other_assigned, true);
   }
   if (includeSummaryRows) {
-    pushBucket(report.unassigned, labels.kindNames.unassigned);
+    pushBucket(report.unassigned, labels.kindNames.unassigned, true);
     lines.push(
       [
         report.period,
