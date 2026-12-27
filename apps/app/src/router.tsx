@@ -25,7 +25,7 @@ import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
-import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
+import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
@@ -872,6 +872,11 @@ const oauthCallbackRoute = createRoute({
       if (!getConfig().modules.includes('projects')) throw notFound();
     } else {
       requireInstalledOutside(matches);
+    }
+    // Dual-domain bounce (#13286): check before requireAuth() so users signed in only on an allowlisted alias
+    // origin (e.g. app.ludy.so) redirect cleanly with their query params intact instead of hitting APP_URL/login.
+    if (await maybeBounceOAuthCallbackOrigin(params.provider)) {
+      await new Promise<never>(() => {});
     }
     await requireAuth();
   },

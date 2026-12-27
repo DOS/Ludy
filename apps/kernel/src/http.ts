@@ -232,7 +232,7 @@ import {
 } from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
-import { apiOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
+import { apiOrigins, appOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
 import { buildEmailApiV1OpenApiSpec } from './email-api-v1-openapi.ts';
 import { corsMiddleware } from './cors.ts';
 import { exportAad, exportSealer } from './export-seal.ts';
@@ -810,6 +810,12 @@ import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplat
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { decodeAvatarDataUrl, fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { OAuthPendingSelectionStore } from './oauth-pending-selection.ts';
+import {
+  findChannelOAuthAttemptMeta,
+  OAUTH_RETURN_ORIGIN_PER_MINUTE,
+  resolveAllowedReturnOrigin,
+  zOAuthReturnOriginInput,
+} from './oauth-attempt-meta.ts';
 import { opsAlert } from './ops-alert.ts';
 import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
@@ -2009,8 +2015,10 @@ export function createHttpApp(deps: HttpDeps) {
     return broker && broker.id !== 'none' ? broker : createCredentialBroker(config);
   })();
   // The account selections of multi-account OAuth grants (#9012), shared by the RPC calls that make and use them and by the route below that shows their pictures (#12694).
+  const configuredAppOrigins = appOrigins(config);
+  const canonicalAppOrigin = URL.canParse(appUrl(config)) ? new URL(appUrl(config)).origin : null;
   const oauthPendingSelections = deps.channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(deps.channels?.connectClock ? { now: deps.channels.connectClock } : {});
-  const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections } : undefined;
+  const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections, allowedAppOrigins: configuredAppOrigins } : undefined;
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
@@ -2309,6 +2317,39 @@ export function createHttpApp(deps: HttpDeps) {
       channels: { sandbox: Boolean(deps.channels?.sandbox), bluesky: Boolean(deps.channels?.bluesky), telegram: Boolean(deps.channels?.telegram), mastodon: Boolean(deps.channels?.mastodon), discord: Boolean(deps.channels?.discord), wordpress: Boolean(deps.channels?.wordpress), ...(deps.channels?.whatsapp ? { whatsapp: true } : {}), oauth: deps.channels && deps.channels.broker.id !== 'none' ? Object.keys(deps.channels.connectors ?? {}).sort() : [] },
     }),
   );
+
+  // Dual-domain OAuth callback bounce lookup (#13286): unauthenticated, rate-limited, non-consuming endpoint called
+  // on APP_URL/channels/oauth/:provider/callback BEFORE requireAuth() so users signed in only on an allowlisted alias
+  // origin (e.g. app.ludy.so) bounce cleanly back to that origin without hitting APP_URL/login.
+  // Returns ONLY { returnOrigin: string | null } re-validated against appOrigins(config), exposing zero org/user PII.
+  const oauthReturnOriginLimit = new RateLimiter({ perMinute: OAUTH_RETURN_ORIGIN_PER_MINUTE });
+  app.post('/api/channels/oauth/return-origin', bodyLimit({ maxSize: 1024 }), async (c) => {
+    const decision = oauthReturnOriginLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+    if (!decision.allowed) {
+      warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+      return rateLimited(c, decision.retryAfterSeconds);
+    }
+    const noStore = { 'cache-control': 'no-store' };
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ code: 'VALIDATION', returnOrigin: null }, 400, noStore);
+    }
+    const parsed = zOAuthReturnOriginInput.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ code: 'VALIDATION', returnOrigin: null }, 400, noStore);
+    }
+    if (configuredAppOrigins.length <= 1) {
+      return c.json({ returnOrigin: null }, 200, noStore);
+    }
+    const meta = await findChannelOAuthAttemptMeta(runtime, parsed.data.state).catch(() => null);
+    if (!meta || meta.consumedAt !== null || meta.provider !== parsed.data.provider) {
+      return c.json({ returnOrigin: null }, 200, noStore);
+    }
+    const returnOrigin = resolveAllowedReturnOrigin(meta.returnOrigin, configuredAppOrigins, canonicalAppOrigin);
+    return c.json({ returnOrigin }, 200, noStore);
+  });
 
   // The public status page (#678): drawn from the prober's last result, no account needed and nothing about an org on
   // it. The file is read at most every few seconds, whatever the traffic.
@@ -11210,7 +11251,12 @@ export function createHttpApp(deps: HttpDeps) {
     try {
       const { matched, response } = await rpc.handle(c.req.raw, {
         prefix: '/api/rpc',
-        context: { user: c.get('user'), orgSlug: readOrgHeader(c), acceptLanguage: c.req.header('accept-language') ?? null },
+        context: {
+          user: c.get('user'),
+          orgSlug: readOrgHeader(c),
+          acceptLanguage: c.req.header('accept-language') ?? null,
+          requestOrigin: c.req.header('origin') ?? null,
+        },
       });
       return matched ? response : c.json({ code: 'NOT_FOUND' }, 404);
     } catch (error) {

@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Dual-domain OAuth bounce & cross-tab attempt metadata (#13286).
+// Stores minimal, short-lived metadata in the existing definer-only ludy_kernel.oauth_record table under
+// model 'ChannelOAuthAttempt', keyed strictly by SHA-256(state) so the raw OAuth state never reaches Postgres.
+// - returnOrigin is strictly validated against appOrigins(config) (APP_URL + APP_URL_ALIASES) on BOTH write and read
+//   to prevent open redirects even if deployment configuration changes while an attempt is in flight.
+// - The unauthenticated return-origin endpoint exposes ONLY { returnOrigin: string | null } and never consumes the
+//   attempt or leaks org/user identifiers.
+// - Authenticated same-origin cross-tab recovery verifies userId, provider, expiry, and live active owner/admin
+//   membership before returning orgSlug, and oauthFinish / connectApp destroys the record upon consumption.
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import { OAUTH_AD_PROVIDERS, OAUTH_CHANNEL_PROVIDERS, zOAuthState } from '@ludy/kernel-contract';
+import type { Runtime } from '@ludy/kernel-runtime';
+
+export const CHANNEL_OAUTH_ATTEMPT_MODEL = 'ChannelOAuthAttempt';
+export const OAUTH_RETURN_ORIGIN_PER_MINUTE = 60;
+
+const CALLBACK_BOUNCE_PROVIDERS = [...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS, 'github_app'] as const;
+export const zOAuthReturnOriginInput = z.strictObject({
+  provider: z.enum(CALLBACK_BOUNCE_PROVIDERS),
+  state: zOAuthState,
+});
+
+export interface ChannelOAuthAttemptMeta {
+  provider: string;
+  orgId: string;
+  userId: string;
+  returnOrigin: string | null;
+}
+
+export interface StoredChannelOAuthAttemptMeta extends ChannelOAuthAttemptMeta {
+  consumedAt: Date | null;
+}
+
+function stateKeyHash(state: string): Buffer {
+  return createHash('sha256').update(state).digest();
+}
+
+function parseStrictOrigin(raw: string | null | undefined): URL | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 256) return null;
+  if (!URL.canParse(raw)) return null;
+  const parsed = new URL(raw);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  // Require strict origin-only form (no path, query, fragment, userinfo, or trailing slash).
+  if (parsed.origin !== raw || parsed.username !== '' || parsed.password !== '') return null;
+  return parsed;
+}
+
+// Validates a browser Origin against the deployment's exact allowlisted appOrigins (APP_URL + APP_URL_ALIASES).
+// Returns the origin only when it is explicitly allowlisted and differs from canonicalAppOrigin; returns null for
+// canonical origin, missing headers, or any non-allowlisted / downgraded origin to prevent open redirects.
+export function resolveAllowedReturnOrigin(
+  candidate: string | null | undefined,
+  allowedOrigins: readonly string[],
+  canonicalAppOrigin: string | null,
+): string | null {
+  const parsed = parseStrictOrigin(candidate);
+  if (!parsed) return null;
+  const origin = parsed.origin;
+  if (!allowedOrigins.includes(origin)) return null;
+  const canonical = parseStrictOrigin(canonicalAppOrigin)?.origin ?? null;
+  if (canonical !== null) {
+    if (canonical.startsWith('https://') && !origin.startsWith('https://')) return null;
+    if (origin === canonical) return null;
+  }
+  return origin;
+}
+
+export async function saveChannelOAuthAttemptMeta(
+  runtime: Pick<Runtime, 'orgless'>,
+  input: {
+    state: string;
+    provider: string;
+    orgId: string;
+    userId: string;
+    returnOrigin: string | null;
+    expiresAt: string;
+  },
+): Promise<void> {
+  // Lightweight unit-test runtime stubs omit runtime.orgless; skip persistence cleanly there.
+  if (typeof runtime.orgless !== 'function') return;
+  const payload: ChannelOAuthAttemptMeta = {
+    provider: input.provider,
+    orgId: input.orgId,
+    userId: input.userId,
+    returnOrigin: input.returnOrigin,
+  };
+  await runtime.orgless((db) =>
+    sql`SELECT ludy_kernel.oauth_record_upsert(
+      ${CHANNEL_OAUTH_ATTEMPT_MODEL}::text,
+      ${stateKeyHash(input.state)}::bytea,
+      ${JSON.stringify(payload)}::jsonb,
+      ${null}::text,
+      ${null}::text,
+      ${input.expiresAt}::timestamptz
+    )`.execute(db),
+  );
+}
+
+export async function findChannelOAuthAttemptMeta(
+  runtime: Pick<Runtime, 'orgless'>,
+  state: string,
+): Promise<StoredChannelOAuthAttemptMeta | null> {
+  if (typeof runtime.orgless !== 'function') return null;
+  const { rows } = await runtime.orgless((db) =>
+    sql<{ payload: unknown; consumed_at: Date | null }>`
+      SELECT payload, consumed_at
+      FROM ludy_kernel.oauth_record_find(${CHANNEL_OAUTH_ATTEMPT_MODEL}::text, ${stateKeyHash(state)}::bytea)`
+      .execute(db),
+  );
+  const row = rows[0];
+  if (!row || typeof row.payload !== 'object' || row.payload === null || Array.isArray(row.payload)) return null;
+  const p = row.payload as Record<string, unknown>;
+  if (
+    typeof p['provider'] !== 'string' ||
+    typeof p['orgId'] !== 'string' ||
+    typeof p['userId'] !== 'string' ||
+    (p['returnOrigin'] !== null && p['returnOrigin'] !== undefined && typeof p['returnOrigin'] !== 'string')
+  ) {
+    return null;
+  }
+  return {
+    provider: p['provider'],
+    orgId: p['orgId'],
+    userId: p['userId'],
+    returnOrigin: typeof p['returnOrigin'] === 'string' ? p['returnOrigin'] : null,
+    consumedAt: row.consumed_at ?? null,
+  };
+}
+
+export async function destroyChannelOAuthAttemptMeta(
+  runtime: Pick<Runtime, 'orgless'>,
+  state: string,
+): Promise<void> {
+  if (typeof runtime.orgless !== 'function') return;
+  await runtime.orgless((db) =>
+    sql`SELECT ludy_kernel.oauth_record_destroy(${CHANNEL_OAUTH_ATTEMPT_MODEL}::text, ${stateKeyHash(state)}::bytea)`.execute(db),
+  );
+}

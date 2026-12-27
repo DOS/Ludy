@@ -4,11 +4,18 @@
 // The provider returns the browser to that single org-agnostic address, so the screen starting the attempt remembers
 // which org (and optional project setup options) it belongs to under the random state.
 import type { OAuthSelectionCandidate } from '@ludy/kernel-contract';
+import { apiUrl } from './api-base.ts';
 import { takeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const PREFIX = 'ludy.oauth.';
 const LEGACY_PREFIX = 'crove.oauth.';
 const MAX_AGE_MS = 15 * 60 * 1000;
+const OAUTH_RETURN_ORIGIN_TIMEOUT_MS = 5_000;
+export const OAUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+export function isValidOAuthState(state: string): boolean {
+  return OAUTH_STATE_PATTERN.test(state);
+}
 
 export type OAuthAttemptOrigin = 'facebook_page' | 'unified_calendar';
 
@@ -314,4 +321,71 @@ export function peekOAuthHandoff(slug: string, surface: OAuthSurface): OAuthHand
 
 export function clearOAuthHandoff(value: OAuthHandoff): void {
   if (handoff?.value === value) handoff = null;
+}
+
+// Client-side defense-in-depth validation for dual-domain OAuth callback bounce (#13286):
+// requires a strict http(s) origin (no path/query/hash/userinfo), forbids https -> http downgrades,
+// and forbids redirecting to the current origin to prevent loops.
+export function isSafeOAuthBounceOrigin(
+  candidate: unknown,
+  currentLocation: Pick<Location, 'origin' | 'protocol'>,
+): candidate is string {
+  if (typeof candidate !== 'string' || candidate.length === 0 || candidate.length > 256) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  if (parsed.origin !== candidate || parsed.username !== '' || parsed.password !== '') return false;
+  if (currentLocation.protocol === 'https:' && parsed.protocol !== 'https:') return false;
+  return parsed.origin !== currentLocation.origin;
+}
+
+export interface BounceOAuthCallbackDeps {
+  location?: Pick<Location, 'origin' | 'protocol' | 'pathname' | 'search'>;
+  fetchImpl?: typeof fetch;
+  replace?: (url: string) => void;
+  endpointUrl?: string;
+}
+
+// Called on /channels/oauth/:provider/callback BEFORE requireAuth() (#13286).
+// Reads `state` from the URL without stripping query params; if the server reports an allowlisted alias
+// returnOrigin (e.g. app.ludy.so when the provider redirected to canonical app.ludy.vn), replaces the
+// browser location to <returnOrigin><pathname><search> and returns true so the caller halts requireAuth().
+export async function maybeBounceOAuthCallbackOrigin(
+  provider: string,
+  deps: BounceOAuthCallbackDeps = {},
+): Promise<boolean> {
+  const loc = deps.location ?? (typeof window !== 'undefined' ? window.location : undefined);
+  if (!loc || !loc.pathname.startsWith('/channels/oauth/') || !provider) return false;
+  const state = new URLSearchParams(loc.search).get('state') ?? '';
+  if (!isValidOAuthState(state)) return false;
+
+  const fetchImpl = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchImpl) return false;
+
+  try {
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(OAUTH_RETURN_ORIGIN_TIMEOUT_MS)
+        : undefined;
+    const response = await fetchImpl(deps.endpointUrl ?? apiUrl('/api/channels/oauth/return-origin'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider, state }),
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) return false;
+    const data = (await response.json().catch(() => null)) as { returnOrigin?: unknown } | null;
+    if (!data || !isSafeOAuthBounceOrigin(data.returnOrigin, loc)) return false;
+    const target = `${data.returnOrigin}${loc.pathname}${loc.search}`;
+    const replace = deps.replace ?? ((url: string) => window.location.replace(url));
+    replace(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
