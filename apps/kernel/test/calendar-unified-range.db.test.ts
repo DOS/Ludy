@@ -317,7 +317,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     );
     await sqlAdmin(
       `INSERT INTO ludy_kernel.calendar_event_link (org_id, id, connection_id, event_id, user_id, external_id, state, synced_hash)
-       VALUES ($1, $2, $3, $4, $5, 'g-writeback-todo-1', 'synced', 'hash-wb')`,
+       VALUES ($1, $2, $3, $4, $5, 'g-writeback-todo-1', 'written', 'hash-wb')`,
       [orgA, randomUUID(), connId, todoEvId, users.lan],
     );
 
@@ -329,6 +329,13 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     );
     const declinedStart = new Date(nowMs + 5 * 3_600_000);
     const declinedEnd = new Date(nowMs + 6 * 3_600_000);
+    // All-day busy event on a future Vietnam date: stored as UTC date-only midnights in calendar_agenda,
+    // while Google FreeBusy stores local Asia/Ho_Chi_Minh midnights (00:00+07:00 .. next 00:00+07:00).
+    const allDayDate = new Date(nowMs + 2 * DAY_MS);
+    const allDayYmd = allDayDate.toISOString().slice(0, 10);
+    const allDayNextYmd = new Date(allDayDate.getTime() + DAY_MS).toISOString().slice(0, 10);
+    const allDayBusyLocalStart = new Date(`${allDayYmd}T00:00:00+07:00`);
+    const allDayBusyLocalEnd = new Date(`${allDayNextYmd}T00:00:00+07:00`);
     await worker.execute(
       'meetings.agenda.replace',
       {
@@ -368,6 +375,17 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
             allDay: false,
             rsvpStatus: 'declined',
           },
+          {
+            id: 'g-allday-busy-1',
+            title: 'Company Offsite (All Day)',
+            startsAt: `${allDayYmd}T00:00:00.000Z`,
+            endsAt: `${allDayNextYmd}T00:00:00.000Z`,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            joinUrl: null,
+            invitees: 2,
+            allDay: true,
+            rsvpStatus: 'accepted',
+          },
         ],
       },
       { actor: SYSTEM, orgId: orgA },
@@ -377,7 +395,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       [meetingId, orgA],
     );
 
-    // Raw external busy blocks using realistic start-end keys: two covered by agenda/declined, one uncovered inside 45d
+    // Raw external busy blocks using realistic start-end keys: three covered by agenda/declined/all-day, one uncovered inside 45d
     const uncoveredStart = new Date(nowMs + 8 * 3_600_000);
     const uncoveredEnd = new Date(nowMs + 9 * 3_600_000);
     const uncoveredEvId = randomUUID();
@@ -386,7 +404,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
        VALUES
          ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'google', 'active', $6, 'fb-slot', $3),
          ($1, $7, $3, $8, $9, 'Asia/Ho_Chi_Minh', 'google', 'active', $6, 'fb-declined', $3),
-         ($1, $10, $3, $11, $12, 'Asia/Ho_Chi_Minh', 'google', 'active', $6, 'fb-uncovered', $3)`,
+         ($1, $10, $3, $11, $12, 'Asia/Ho_Chi_Minh', 'google', 'active', $6, 'fb-uncovered', $3),
+         ($1, $13, $3, $14, $15, 'Asia/Ho_Chi_Minh', 'google', 'active', $6, 'fb-allday-vn', $3)`,
       [
         orgA,
         randomUUID(),
@@ -400,6 +419,9 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
         uncoveredEvId,
         uncoveredStart,
         uncoveredEnd,
+        randomUUID(),
+        allDayBusyLocalStart,
+        allDayBusyLocalEnd,
       ],
     );
 
@@ -419,8 +441,10 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(res.items.filter((i) => i.source === 'crm_booking')).toHaveLength(1);
     expect(res.items.some((i) => i.id === `ev:${bookingEvId}`)).toBe(false);
 
-    // Agenda merged with linked meeting (no duplicate meeting row, covered busy blocks suppressed)
-    expect(res.items.filter((i) => i.source === 'external_agenda')).toHaveLength(1);
+    // Agenda merged with linked meeting + all-day event (no duplicate meeting row, covered busy blocks suppressed
+    // including local-midnight VN busy block for the all-day event)
+    expect(res.items.filter((i) => i.source === 'external_agenda')).toHaveLength(2);
+    expect(res.items.some((i) => i.title === 'Company Offsite (All Day)' && i.allDay === true)).toBe(true);
     expect(res.items.filter((i) => i.source === 'meeting')).toHaveLength(0);
 
     // Declined event excluded AND did not fall back to external_busy; uncovered busy block preserved!

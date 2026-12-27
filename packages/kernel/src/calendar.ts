@@ -573,7 +573,7 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
       // Read optional HR holiday overrides when HR is mounted and enabled, regardless of whether hr_events layer is toggled on.
       const holidayOverridesPromise =
         options.holidayOverrides && isModuleActive(options.holidayOverrides.module)
-          ? options.holidayOverrides.readOverrides(ctx, readInput).catch(() => [] as OrgHolidayOverrideEntry[])
+          ? options.holidayOverrides.readOverrides(ctx, readInput)
           : Promise.resolve([] as OrgHolidayOverrideEntry[]);
 
       // Read kernel-native calendar_event when my_calendar is requested.

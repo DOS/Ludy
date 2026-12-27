@@ -80074,6 +80074,7 @@ export const vi = {
     },
     allDayLabel: 'Cả ngày',
     holidayBadge: 'Ngày lễ',
+    compensatoryWorkdayBadge: 'Làm bù',
     moreCount: '+{count} mục nữa',
     emptyDay: 'Không có sự kiện nào trong ngày này.',
     emptyRange: 'Chưa có sự kiện nào trong khoảng thời gian này.',

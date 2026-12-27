@@ -382,6 +382,7 @@ export function nonWorkingBandsForDay(
   workingHours: { readonly timeZone: string; readonly windows: ReadonlyArray<{ readonly weekday: number; readonly start: number; readonly end: number }> },
   dayYmd: string,
   displayTimeZone: string,
+  isCompensatoryWorkday = false,
 ): MinuteBand[] {
   const workTz = workingHours.timeZone || displayTimeZone;
   const { startMs: dayStart, endMs: dayEnd } = dayBoundsUtcMs(dayYmd, displayTimeZone);
@@ -395,6 +396,28 @@ export function nonWorkingBandsForDay(
     const srcMidnight = localMidnightUtcMs(srcYmd, workTz);
     for (const w of workingHours.windows) {
       if (w.weekday !== weekday || w.end <= w.start) continue;
+      const wStartMs = srcMidnight + w.start * 60_000;
+      const wEndMs = srcMidnight + w.end * 60_000;
+      if (wStartMs >= dayEnd || wEndMs <= dayStart) continue;
+      const clampedStart = Math.max(dayStart, wStartMs);
+      const clampedEnd = Math.min(dayEnd, wEndMs);
+      const startMin = Math.max(0, Math.min(1440, Math.round(((clampedStart - dayStart) / daySpanMs) * 1440)));
+      const endMin = Math.max(0, Math.min(1440, Math.round(((clampedEnd - dayStart) / daySpanMs) * 1440)));
+      if (endMin > startMin) {
+        workIntervals.push({ start: startMin, end: endMin });
+      }
+    }
+  }
+
+  // On a compensatory make-up workday falling on a weekend (no normal windows for that weekday), apply the org's
+  // representative weekday windows (Monday if defined, else lowest weekday) so it is NOT shaded as a full day off.
+  if (workIntervals.length === 0 && isCompensatoryWorkday && workingHours.windows.length > 0) {
+    const templateWeekday = workingHours.windows.some((w) => w.weekday === 1 && w.end > w.start)
+      ? 1
+      : workingHours.windows.reduce((min, w) => (w.end > w.start ? Math.min(min, w.weekday) : min), 7);
+    const srcMidnight = localMidnightUtcMs(dayYmd, workTz);
+    for (const w of workingHours.windows) {
+      if (w.weekday !== templateWeekday || w.end <= w.start) continue;
       const wStartMs = srcMidnight + w.start * 60_000;
       const wEndMs = srcMidnight + w.end * 60_000;
       if (wStartMs >= dayEnd || wEndMs <= dayStart) continue;

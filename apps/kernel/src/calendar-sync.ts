@@ -454,8 +454,12 @@ async function readAgendaAndInboundTodos(
       return;
     }
     if (meetingsOn) {
+      const agendaEvents =
+        state.provider === 'microsoft'
+          ? answer.events.map((ev) => (ev.externalId ? { ...ev, id: ev.externalId } : ev))
+          : answer.events;
       try {
-        await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: answer.events }, options);
+        await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: agendaEvents }, options);
       } catch (error: unknown) {
         console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not store events: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
       }

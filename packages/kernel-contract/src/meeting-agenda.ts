@@ -259,6 +259,8 @@ export const zAgendaReplaceEvent = z.strictObject({
   attendeeEmails: z.array(z.string().min(3).max(320)).max(50).optional().default([]),
   // The provider's recurring event id when the event is an occurrence of one (#3542); the database keeps a hash of it. Absent or null: not part of a series.
   series: z.string().min(1).max(1024).nullable().default(null),
+  // Optional Ludy externalId carried on provider events (e.g. Microsoft Graph extended property) for 2-way sync and echo suppression.
+  externalId: z.string().min(1).max(1024).optional(),
   allDay: z.boolean().optional().default(false),
   rsvpStatus: zAgendaRsvpStatus.optional().default('accepted'),
 });

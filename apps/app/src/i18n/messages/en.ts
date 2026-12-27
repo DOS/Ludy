@@ -80068,6 +80068,7 @@ export const en = {
     },
     allDayLabel: 'All day',
     holidayBadge: 'Holiday',
+    compensatoryWorkdayBadge: 'Make-up workday',
     moreCount: '+{count} more',
     emptyDay: 'No events scheduled for this day.',
     emptyRange: 'No events in this date range.',

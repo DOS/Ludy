@@ -182,15 +182,23 @@ export function CalendarGrid({
 
       {/* Agenda list for selected day */}
       <div className="space-y-3 p-3">
-        {(holidaysByDay.get(anchorYmd) ?? []).map((holiday) => (
-          <div
-            key={`${holiday.date}-${holiday.name}`}
-            className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs"
-          >
-            <span className="font-medium text-foreground">{holiday.name}</span>
-            <Badge variant="secondary">{t('holidayBadge')}</Badge>
-          </div>
-        ))}
+        {(holidaysByDay.get(anchorYmd) ?? []).map((holiday) => {
+          const isMakeUp = holiday.kind === 'compensatory_workday';
+          return (
+            <div
+              key={`${holiday.date}-${holiday.kind}-${holiday.name}`}
+              className={cn(
+                'flex items-center justify-between rounded-lg border px-3 py-2 text-xs',
+                isMakeUp ? 'border-primary/30 bg-primary/5' : 'border-border bg-muted/40',
+              )}
+            >
+              <span className="font-medium text-foreground">{holiday.name}</span>
+              <Badge variant={isMakeUp ? 'outline' : 'secondary'}>
+                {isMakeUp ? t('compensatoryWorkdayBadge') : t('holidayBadge')}
+              </Badge>
+            </div>
+          );
+        })}
 
         {agendaDayItems.allDay.length === 0 && agendaDayItems.timed.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
@@ -382,7 +390,12 @@ export function CalendarGrid({
                     {dayHolidays[0] && (
                       <span
                         title={dayHolidays[0].name}
-                        className="truncate rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground"
+                        className={cn(
+                          'truncate rounded px-1 py-0.5 text-[10px] font-medium',
+                          dayHolidays[0].kind === 'compensatory_workday'
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-muted text-muted-foreground',
+                        )}
                       >
                         {dayHolidays[0].name}
                       </span>
@@ -479,7 +492,12 @@ export function CalendarGrid({
                   {dayHolidays[0] && (
                     <span
                       title={dayHolidays[0].name}
-                      className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                      className={cn(
+                        'max-w-full truncate rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        dayHolidays[0].kind === 'compensatory_workday'
+                          ? 'bg-primary/10 text-primary'
+                          : 'bg-muted text-muted-foreground',
+                      )}
                     >
                       {dayHolidays[0].name}
                     </span>
@@ -570,10 +588,12 @@ export function CalendarGrid({
               style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
             >
               {days.map((ymd) => {
-                const isHoliday = (holidaysByDay.get(ymd)?.length ?? 0) > 0;
-                const shadedBands = isHoliday
+                const dayHolidays = holidaysByDay.get(ymd) ?? [];
+                const isCompensatoryWorkday = dayHolidays.some((h) => h.kind === 'compensatory_workday');
+                const isHolidayOff = !isCompensatoryWorkday && dayHolidays.some((h) => h.kind !== 'compensatory_workday');
+                const shadedBands = isHolidayOff
                   ? [{ start: 0, end: 1440 }]
-                  : nonWorkingBandsForDay(workingHours, ymd, timeZone);
+                  : nonWorkingBandsForDay(workingHours, ymd, timeZone, isCompensatoryWorkday);
                 const placements = packDayOverlaps(itemsByDay.get(ymd) ?? [], ymd, timeZone);
                 const showNowLine = ymd === nowParts.ymd;
 

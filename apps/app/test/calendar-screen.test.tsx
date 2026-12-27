@@ -19,6 +19,7 @@ import {
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import {
   CALENDAR_LAYER_PREFS_PREFIX,
+  nonWorkingBandsForDay,
   packDayOverlaps,
   readCalendarLayerPrefs,
   visibleRangeForView,
@@ -203,6 +204,16 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(byId.get('ev:a')).toMatchObject({ column: 0, columns: 2 });
     expect(byId.get('ev:b')).toMatchObject({ column: 1, columns: 2 });
     expect(byId.get('ev:c')).toMatchObject({ column: 0, columns: 1 });
+  });
+
+  it('does not shade a weekend compensatory_workday as a full-day holiday', () => {
+    // 2026-06-13 is Saturday (no normal working windows in DEFAULT_WORKING_HOURS)
+    const normalSaturday = nonWorkingBandsForDay(DEFAULT_WORKING_HOURS, '2026-06-13', 'Asia/Ho_Chi_Minh', false);
+    expect(normalSaturday).toEqual([{ start: 0, end: 1440 }]);
+
+    const makeupSaturday = nonWorkingBandsForDay(DEFAULT_WORKING_HOURS, '2026-06-13', 'Asia/Ho_Chi_Minh', true);
+    expect(makeupSaturday).not.toEqual([{ start: 0, end: 1440 }]);
+    expect(makeupSaturday.length).toBeGreaterThanOrEqual(2);
   });
 
   it('persists per-user/org layer selections with UC-1 defaults', () => {
