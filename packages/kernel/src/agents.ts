@@ -64,6 +64,7 @@ import { memberProfiles } from './profiles.ts';
 import { lockChartChanges, rerouteStrandedTasks } from './task-reroute.ts';
 import { filterCondition, sortTerms } from './saved-view-filter.ts';
 import { taskFields, taskSortColumns } from './task-filter.ts';
+import { appendVyActivityStep } from './vy-activity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -89,6 +90,20 @@ const WAKEUP_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'agent_wakeup', ['or
 // writes per table against its declaration (#1710), so a command that writes a task or a comment declares these too.
 const RUN_TAINT_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'ai_run', ['tainted']);
 const TASK_TAINT_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'task', ['tainted']);
+const VY_ACTIVITY_STEP_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'vy_activity_step', [
+  'org_id',
+  'subject_type',
+  'subject_id',
+  'step_order',
+  'kind',
+  'status',
+  'coworker_key',
+  'actor_type',
+  'actor_id',
+  'summary',
+  'detail',
+  'occurred_at',
+]);
 
 const zModule = z.string().regex(/^[a-z][a-z0-9_]*$/).max(50);
 const zRoleKey = z.string().regex(/^[a-z][a-z0-9_.]*$/).max(100);
@@ -680,13 +695,34 @@ export const createTask = defineCommand({
     assigneePositionId: zId.nullable(),
     due: z.iso.datetime().optional(),
     checklist: zTaskChecklist.optional(),
+    proposalId: zId.optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
   handler: async (ctx, input) => {
     requireUser(ctx);
-    return insertHumanTask(ctx, { ...input, description: input.description ?? null, due: input.due ?? null, checklist: input.checklist ?? [], sourceRef: null, tainted: false });
+    let sourceRef: Record<string, unknown> | null = null;
+    if (input.proposalId !== undefined) {
+      // Verify the proposal exists and is visible under caller RLS before linking source_ref (#13279).
+      const proposal = await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.proposalId)
+        .executeTakeFirst();
+      if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất liên kết');
+      sourceRef = { type: 'kernel.proposal', id: proposal.id };
+    }
+    return insertHumanTask(ctx, {
+      title: input.title,
+      description: input.description ?? null,
+      assigneePositionId: input.assigneePositionId,
+      due: input.due ?? null,
+      checklist: input.checklist ?? [],
+      sourceRef,
+      tainted: false,
+    });
   },
 });
 
@@ -749,6 +785,19 @@ async function insertHumanTask(
     .executeTakeFirstOrThrow();
   if (input.status !== 'done') {
     await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+  }
+  if (ctx.actor.type === 'user') {
+    await appendVyActivityStep(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'task',
+      subjectId: task.id,
+      kind: 'started',
+      status: 'done',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+      summary: 'Tạo công việc mới',
+      detail: { task_id: task.id },
+    });
   }
   if (!input.suppressCreatedEvent) {
     await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
@@ -1413,7 +1462,7 @@ export const setTaskStatus = defineCommand({
   sideEffect: 'internal',
   access: MEMBERS,
   agent: { roles: 'any', taint: 'propagate' },
-  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task', LEASE_COLUMNS), WAKEUP_WRITE, RUN_TAINT_WRITE],
+  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task', LEASE_COLUMNS), WAKEUP_WRITE, RUN_TAINT_WRITE, VY_ACTIVITY_STEP_WRITE],
   target: (input) => ({ type: 'kernel.task', id: input.id }),
   handler: async (ctx, input) => {
     const release = input.status !== 'in_progress';
@@ -1442,6 +1491,40 @@ export const setTaskStatus = defineCommand({
       .executeTakeFirst();
     if (!updated) throw new DomainError('TASK_NOT_FOUND', 404, 'Không tìm thấy việc này');
     ctx.audit({ task: input.id, status: input.status });
+    if (ctx.actor.type === 'user' && existingTask.status !== input.status) {
+      const stepKind = input.status === 'done' ? 'completed' : input.status === 'cancelled' ? 'failed' : 'checkpoint';
+      const stepStatus =
+        input.status === 'done'
+          ? 'done'
+          : input.status === 'cancelled'
+            ? 'failed'
+            : input.status === 'waiting' || input.status === 'in_review'
+              ? 'needs_attention'
+              : 'active';
+      const statusSummary =
+        input.status === 'done'
+          ? 'Hoàn thành công việc'
+          : input.status === 'cancelled'
+            ? 'Đã hủy công việc'
+            : input.status === 'in_progress'
+              ? 'Bắt đầu xử lý công việc'
+              : input.status === 'in_review'
+                ? 'Chuyển sang chờ duyệt'
+                : input.status === 'waiting'
+                  ? 'Chuyển sang chờ phản hồi'
+                  : 'Mở lại công việc';
+      await appendVyActivityStep(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'task',
+        subjectId: input.id,
+        kind: stepKind,
+        status: stepStatus,
+        actorType: 'user',
+        actorId: ctx.actor.userId,
+        summary: statusSummary,
+        detail: { from_status: existingTask.status, to_status: input.status },
+      });
+    }
     if (ctx.actor.type === 'user' && input.status === 'todo') {
       await requestWakeup(ctx, updated.assignee_position_id, { taskId: input.id, why: 'reopened' }, updated.tainted, updated.request_depth);
     }

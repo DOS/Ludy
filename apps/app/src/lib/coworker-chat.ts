@@ -46,6 +46,9 @@ export interface CoworkerThreadView {
   externalSessionId: string;
   title: string | null;
   archivedAt: string | null;
+  pinnedAt?: string | null | undefined;
+  taskId?: string | null | undefined;
+  proposalId?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -460,11 +463,15 @@ export async function listThreads(
   opts: ClientRequestOptions & {
     coworkerKey: ChatCoworkerKey;
     includeArchived?: boolean | undefined;
+    taskId?: string | undefined;
+    proposalId?: string | undefined;
     limit?: number | undefined;
   },
 ): Promise<{ threads: CoworkerThreadView[] }> {
   const params = new URLSearchParams();
   if (opts.includeArchived) params.set('includeArchived', 'true');
+  if (opts.taskId !== undefined) params.set('taskId', opts.taskId);
+  if (opts.proposalId !== undefined) params.set('proposalId', opts.proposalId);
   if (opts.limit !== undefined) params.set('limit', String(opts.limit));
   const qs = params.toString();
   const basePath = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`;
@@ -476,14 +483,50 @@ export async function createThread(
   opts: ClientRequestOptions & {
     coworkerKey: ChatCoworkerKey;
     title?: string | null | undefined;
+    taskId?: string | null | undefined;
+    proposalId?: string | null | undefined;
   },
 ): Promise<{ thread: CoworkerThreadView }> {
-  const body = opts.title !== undefined ? { title: opts.title } : {};
+  const body: Record<string, unknown> = {
+    ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}),
+    ...(opts.proposalId !== undefined ? { proposalId: opts.proposalId } : {}),
+  };
   const response = await authorizedFetch(
     `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`,
     opts,
     {
       method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+  return (await response.json()) as { thread: CoworkerThreadView };
+}
+
+export async function updateThread(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    threadId: string;
+    title?: string | null | undefined;
+    archived?: boolean | undefined;
+    pinned?: boolean | undefined;
+    taskId?: string | null | undefined;
+    proposalId?: string | null | undefined;
+  },
+): Promise<{ thread: CoworkerThreadView }> {
+  const body: Record<string, unknown> = {
+    ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(opts.archived !== undefined ? { archived: opts.archived } : {}),
+    ...(opts.pinned !== undefined ? { pinned: opts.pinned } : {}),
+    ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}),
+    ...(opts.proposalId !== undefined ? { proposalId: opts.proposalId } : {}),
+  };
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}`,
+    opts,
+    {
+      method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     },

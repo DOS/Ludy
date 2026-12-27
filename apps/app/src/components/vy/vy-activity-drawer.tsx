@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Non-blocking Right-Side Lifecycle Drawer (Mode B) for Vy Workspace v2 (#13279, docs/plan/vy-workspace-v2.md section 3.2).
+// Renders full end-to-end progress timeline, embedded proposal approval (preserving R2/R3 MFA & four-eyes),
+// validated source record links, and inline Reply-to-task (Vy bound thread when AI is on, deterministic task comment when AI is off).
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Link } from '@tanstack/react-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
+import type {
+  VyActivityDetailResult,
+  VyActivityDetailSubjectType,
+  VyActivityLifecycleStatus,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { cn } from '@ludy/ui/lib/utils';
+import { useFormat } from '../../i18n/provider.tsx';
+import { errorMessage, orpc } from '../../lib/api.ts';
+import { createIdempotencyKey } from '../../lib/coworker-chat.ts';
+import { isImeComposing } from '../../lib/ime.ts';
+import { toast } from '../../lib/toast.ts';
+import { todayPath } from '../../lib/today.ts';
+import { PHONE_TARGET } from '../../lib/touch-target.ts';
+import { safeTodayHref } from '../../lib/vy-today.ts';
+import { ErrorText } from '../ui.tsx';
+import { VyEmbeddedProposalCard } from './vy-embedded-proposal-card.tsx';
+import { VyProgressTimeline } from './vy-progress-timeline.tsx';
+
+export interface VySelectedActivity {
+  subjectType: VyActivityDetailSubjectType;
+  subjectId: string;
+  /** Rail item ID for focus restoration on close. */
+  railItemId?: string | undefined;
+}
+
+export interface VyActivityDrawerProps {
+  slug: string;
+  gmName: string;
+  selected: VySelectedActivity;
+  canUseVy: boolean;
+  canOpenVyThread: boolean;
+  canMutateTasks?: boolean | undefined;
+  onBack: () => void;
+  onOpenChatThread: (detail: VyActivityDetailResult) => Promise<void> | void;
+  onReplyWithVy: (detail: VyActivityDetailResult, text: string) => Promise<boolean>;
+  onClose?: (() => void) | undefined;
+  closeLabel?: string | undefined;
+  className?: string | undefined;
+}
+
+function statusBadgeVariant(
+  status: VyActivityLifecycleStatus,
+): 'brand' | 'warning' | 'success' | 'destructive' | 'proposal' | 'secondary' {
+  switch (status) {
+    case 'working':
+    case 'started':
+      return 'brand';
+    case 'ready_for_review':
+      return 'proposal';
+    case 'needs_attention':
+      return 'warning';
+    case 'approved':
+    case 'completed':
+      return 'success';
+    case 'failed':
+      return 'destructive';
+    default:
+      return 'secondary';
+  }
+}
+
+export function VyActivityDrawer({
+  slug,
+  gmName,
+  selected,
+  canUseVy,
+  canOpenVyThread,
+  canMutateTasks = true,
+  onBack,
+  onOpenChatThread,
+  onReplyWithVy,
+  onClose,
+  closeLabel,
+  className,
+}: VyActivityDrawerProps) {
+  const t = useTranslations('vyWorkspace.drawer');
+  const tRail = useTranslations('vyWorkspace.tasksRail');
+  const tc = useTranslations('common');
+  const f = useFormat();
+  const qc = useQueryClient();
+
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
+
+  const detailQuery = useQuery({
+    ...orpc.vy.activity.detail.queryOptions({
+      input: {
+        subjectType: selected.subjectType,
+        subjectId: selected.subjectId,
+      },
+    }),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  // Focus the back button when entering Mode B so keyboard and screen-reader users land cleanly in the inspector.
+  useEffect(() => {
+    const timer = globalThis.setTimeout(() => {
+      backButtonRef.current?.focus({ preventScroll: true });
+    }, 0);
+    return () => globalThis.clearTimeout(timer);
+  }, [selected.subjectType, selected.subjectId]);
+
+  const handleContainerKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      onBack();
+    }
+  };
+
+  const invalidateActivity = () => {
+    void qc.invalidateQueries({
+      queryKey: orpc.vy.activity.detail.queryKey({
+        input: { subjectType: selected.subjectType, subjectId: selected.subjectId },
+      }),
+    });
+    void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.queryKey({ input: {} }) });
+    void qc.invalidateQueries({ queryKey: orpc.tasks.list.queryKey({ input: {} }) });
+  };
+
+  const setTaskStatusMutation = useMutation(
+    orpc.tasks.setStatus.mutationOptions({
+      onSuccess: () => {
+        toast(t('statusUpdatedToast'), 'success');
+        invalidateActivity();
+      },
+    }),
+  );
+
+  const createTaskMutation = useMutation(orpc.tasks.create.mutationOptions());
+  const commentTaskMutation = useMutation(orpc.tasks.comment.mutationOptions());
+
+  const detail = detailQuery.data ?? null;
+
+  const handleOpenChat = async () => {
+    if (!detail || openingChat) return;
+    setOpeningChat(true);
+    setReplyError(null);
+    try {
+      await onOpenChatThread(detail);
+    } catch (err) {
+      setReplyError(errorMessage(err) || t('replyChatFailed'));
+    } finally {
+      setOpeningChat(false);
+    }
+  };
+
+  const handleReplySubmit = async (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault();
+    if (!detail || replyBusy) return;
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+    setReplyError(null);
+    setReplyBusy(true);
+
+    try {
+      // When Vy chat is enabled and ready, route Reply-to-task through the bound Vy thread (Vy is the single chat interface).
+      if (canUseVy && canOpenVyThread && (detail.taskId || detail.proposalId)) {
+        const sent = await onReplyWithVy(detail, trimmed);
+        if (sent) {
+          setReplyText('');
+          toast(t('replyChatSuccess', { name: gmName }), 'success');
+          invalidateActivity();
+          return;
+        }
+      }
+
+      // Deterministic AI-off (or non-chat) fallback: persist note via kernel.task.comment.
+      // For standalone proposals without a task yet, create a server-verified linked review task first.
+      if (!canMutateTasks) {
+        setReplyError(t('replyChatFailed'));
+        return;
+      }
+      let targetTaskId = detail.taskId;
+      if (!targetTaskId && detail.subjectType === 'proposal' && detail.proposalId) {
+        const created = await createTaskMutation.mutateAsync({
+          title: detail.title.slice(0, 300),
+          assigneePositionId: null,
+          proposalId: detail.proposalId,
+          idempotencyKey: createIdempotencyKey(),
+        });
+        targetTaskId = created.taskId;
+      }
+      if (!targetTaskId) {
+        setReplyError(t('replyChatFailed'));
+        return;
+      }
+      await commentTaskMutation.mutateAsync({
+        id: targetTaskId,
+        body: trimmed,
+        idempotencyKey: createIdempotencyKey(),
+      });
+      setReplyText('');
+      toast(t('replyCommentSuccess'), 'success');
+      invalidateActivity();
+    } catch (err) {
+      setReplyError(errorMessage(err));
+    } finally {
+      setReplyBusy(false);
+    }
+  };
+
+  const handleReplyKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
+      event.preventDefault();
+      void handleReplySubmit();
+    }
+  };
+
+  const canReply =
+    detail !== null &&
+    ((canUseVy && canOpenVyThread && Boolean(detail.taskId || detail.proposalId)) ||
+      (canMutateTasks &&
+        (Boolean(detail.taskId) || (detail.subjectType === 'proposal' && Boolean(detail.proposalId)))));
+
+  const useVyChatReply = canUseVy && canOpenVyThread && Boolean(detail?.taskId || detail?.proposalId);
+
+  return (
+    <aside
+      aria-label={t('landmarkLabel')}
+      data-testid="vy-activity-drawer"
+      onKeyDown={handleContainerKeyDown}
+      className={cn(
+        'flex max-h-[60vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l',
+        className,
+      )}
+    >
+      {/* Top sticky header: < Back, Open thread, Close */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <button
+          ref={backButtonRef}
+          type="button"
+          onClick={onBack}
+          data-testid="vy-activity-drawer-back"
+          className={cn(
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-foreground transition-colors motion-reduce:transition-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            PHONE_TARGET,
+          )}
+        >
+          <NavIcon name="chevronRight" className="size-3.5 rotate-180 text-muted-foreground" />
+          <span>{t('back')}</span>
+        </button>
+
+        <div className="flex items-center gap-1">
+          {detail && canUseVy && canOpenVyThread && (detail.taskId || detail.proposalId) ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={openingChat}
+              onClick={() => void handleOpenChat()}
+              data-testid="vy-activity-drawer-open-chat"
+              className={cn('h-8 gap-1.5 px-2 text-xs', PHONE_TARGET)}
+            >
+              <NavIcon name="comments" className="size-3.5" />
+              <span>{openingChat ? t('openingChat') : t('openChat')}</span>
+            </Button>
+          ) : null}
+
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={closeLabel ?? t('close')}
+              data-testid="vy-activity-drawer-close"
+              className={cn(
+                'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
+                PHONE_TARGET,
+              )}
+            >
+              <NavIcon name="close" className="size-4" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Scrollable body */}
+      <div className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {detailQuery.isPending ? (
+          <div aria-busy="true" data-testid="vy-activity-drawer-skeleton" className="space-y-4">
+            <span className="sr-only">{t('loading')}</span>
+            <div className="space-y-2">
+              <Skeleton className="h-5 w-4/5" />
+              <Skeleton className="h-4 w-1/2" />
+            </div>
+            <div className="space-y-3 pt-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-3/4" />
+            </div>
+          </div>
+        ) : detailQuery.isError || !detail ? (
+          <div data-testid="vy-activity-drawer-error" className="space-y-3 py-4">
+            <ErrorText>{detailQuery.error ? errorMessage(detailQuery.error) : t('loadError')}</ErrorText>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void detailQuery.refetch()}
+              className={PHONE_TARGET}
+            >
+              {t('retry')}
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Subject header */}
+            <div className="space-y-2">
+              <h2 data-testid="vy-activity-drawer-title" className="text-sm font-semibold leading-snug text-foreground">
+                {detail.title}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Badge
+                  variant={statusBadgeVariant(detail.lifecycleStatus)}
+                  data-testid="vy-activity-drawer-status"
+                >
+                  {tRail(`status.${detail.lifecycleStatus}`)}
+                </Badge>
+                {detail.coworkerName ? (
+                  <span data-testid="vy-activity-drawer-coworker">
+                    {tRail('preparedBy', { name: detail.coworkerName })}
+                  </span>
+                ) : null}
+                {detail.dueAt ? (
+                  <span className="tabular-nums">{t('dueLabel', { date: f.date(detail.dueAt) })}</span>
+                ) : null}
+              </div>
+
+              {detail.description ? (
+                <p className="text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
+                  {detail.description}
+                </p>
+              ) : null}
+
+              {canMutateTasks && detail.subjectType === 'task' && detail.taskId && detail.taskStatus ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {detail.taskStatus !== 'done' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={setTaskStatusMutation.isPending}
+                      onClick={() =>
+                        setTaskStatusMutation.mutate({
+                          id: detail.taskId!,
+                          status: 'done',
+                          idempotencyKey: createIdempotencyKey(),
+                        })
+                      }
+                      data-testid="vy-activity-drawer-mark-done"
+                      className={cn('h-8 text-xs', PHONE_TARGET)}
+                    >
+                      {t('markDone')}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={setTaskStatusMutation.isPending}
+                      onClick={() =>
+                        setTaskStatusMutation.mutate({
+                          id: detail.taskId!,
+                          status: 'todo',
+                          idempotencyKey: createIdempotencyKey(),
+                        })
+                      }
+                      data-testid="vy-activity-drawer-reopen"
+                      className={cn('h-8 text-xs', PHONE_TARGET)}
+                    >
+                      {t('reopenTask')}
+                    </Button>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Embedded Proposal / External MCP Action Approval Card */}
+            {detail.embeddedProposal || detail.externalMcpProposal ? (
+              <VyEmbeddedProposalCard
+                slug={slug}
+                coworkerKey={detail.coworkerKey}
+                coworkerName={detail.coworkerName}
+                proposal={detail.embeddedProposal}
+                externalMcpProposal={detail.externalMcpProposal}
+                onDecided={invalidateActivity}
+              />
+            ) : null}
+
+            {/* End-to-end Progress Timeline */}
+            <section aria-label={t('timelineHeading')} className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {t('timelineHeading')}
+              </h3>
+              <VyProgressTimeline steps={detail.steps} />
+            </section>
+
+            {/* Validated in-app source records */}
+            {detail.sourceRecords.length > 0 ? (
+              <section aria-label={t('sourceRecordsHeading')} className="space-y-1.5 border-t border-border/70 pt-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t('sourceRecordsHeading')}
+                </h3>
+                <ul className="space-y-1">
+                  {detail.sourceRecords.map((rec) => {
+                    const safeHref = rec.href ? safeTodayHref(rec.href) : null;
+                    const fullHref = safeHref ? todayPath(slug, safeHref) : null;
+                    return (
+                      <li key={`${rec.kind}:${rec.id}`}>
+                        {fullHref ? (
+                          <Link
+                            to={fullHref as never}
+                            data-testid="vy-activity-source-link"
+                            className={cn(
+                              'flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-2.5 py-1.5 text-xs text-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                              PHONE_TARGET,
+                            )}
+                          >
+                            <span className="min-w-0 flex-1 truncate font-medium">{rec.label}</span>
+                            <NavIcon name="chevronRight" className="size-3.5 shrink-0 text-muted-foreground" />
+                          </Link>
+                        ) : (
+                          <div className="rounded-lg border border-border/70 bg-background px-2.5 py-1.5 text-xs text-muted-foreground">
+                            {rec.label}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      {/* Sticky inline Reply-to-task composer */}
+      {canReply ? (
+        <form
+          onSubmit={(event) => void handleReplySubmit(event)}
+          data-testid="vy-activity-reply-form"
+          className="shrink-0 space-y-1.5 border-t border-border bg-background px-3 py-2.5"
+        >
+          <label htmlFor="vy-activity-reply-input" className="sr-only">
+            {t('replyLabel')}
+          </label>
+          <div className="flex items-center gap-1.5">
+            <Input
+              id="vy-activity-reply-input"
+              value={replyText}
+              onChange={(event) => setReplyText(event.target.value)}
+              onKeyDown={handleReplyKeyDown}
+              disabled={replyBusy}
+              maxLength={4000}
+              placeholder={
+                useVyChatReply
+                  ? t('replyPlaceholder', { name: gmName })
+                  : t('replyPlaceholderAiOff')
+              }
+              data-testid="vy-activity-reply-input"
+              className={cn('h-9 flex-1 text-xs', PHONE_TARGET)}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              disabled={replyBusy || replyText.trim().length === 0}
+              data-testid="vy-activity-reply-submit"
+              className={cn('h-9 shrink-0 px-3 text-xs', PHONE_TARGET)}
+            >
+              {replyBusy ? t('replySending') : t('replySend')}
+            </Button>
+          </div>
+          <p className="text-xs leading-tight text-muted-foreground">
+            {useVyChatReply ? t('replyHintAi', { name: gmName }) : t('replyHintComment')}
+          </p>
+          {replyError ? (
+            <ErrorText data-testid="vy-activity-reply-error">{replyError}</ErrorText>
+          ) : null}
+        </form>
+      ) : null}
+
+      <span className="sr-only">{tc('close')}</span>
+    </aside>
+  );
+}

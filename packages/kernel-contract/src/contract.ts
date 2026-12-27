@@ -36,6 +36,7 @@ export type ContractRouter = {
   extension: typeof coreContractParts.extension;
   channels: typeof coreContractParts.channels;
   externalMcp: typeof coreContractParts.externalMcp;
+  vy: typeof coreContractParts.vy;
   crm: typeof crmContract;
   hr: typeof hrContract;
   notes: typeof notesContract;
@@ -151,6 +152,7 @@ export const contract: ContractRouter = {
   extension: coreContractParts.extension,
   channels: coreContractParts.channels,
   externalMcp: coreContractParts.externalMcp,
+  vy: coreContractParts.vy,
   crm: crmContract,
   hr: hrContract,
   notes: notesContract,

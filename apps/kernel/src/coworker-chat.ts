@@ -122,9 +122,32 @@ const zPutEntitlementBody = z.object({
   externalGrantMode: zCoworkerExternalGrantMode.optional(),
 });
 
-const zCreateThreadBody = z.object({
-  title: z.string().max(1000).nullable().optional(),
-});
+const zCreateThreadBody = z
+  .object({
+    title: z.string().max(1000).nullable().optional(),
+    taskId: zId.nullable().optional(),
+    proposalId: zId.nullable().optional(),
+  })
+  .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
+
+const zUpdateThreadBody = z
+  .object({
+    title: z.string().max(1000).nullable().optional(),
+    archived: z.boolean().optional(),
+    pinned: z.boolean().optional(),
+    taskId: zId.nullable().optional(),
+    proposalId: zId.nullable().optional(),
+  })
+  .refine(
+    (val) =>
+      val.title !== undefined ||
+      val.archived !== undefined ||
+      val.pinned !== undefined ||
+      val.taskId !== undefined ||
+      val.proposalId !== undefined,
+    'at least one field is required',
+  )
+  .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
 
 const zSendMessageBody = z
   .object({
@@ -780,9 +803,25 @@ export function mountCoworkerChatRoutes(
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
         throw new DomainError('INVALID', 422, 'Giới hạn danh sách cuộc trò chuyện không hợp lệ');
       }
+      const taskIdRaw = c.req.query('taskId');
+      const proposalIdRaw = c.req.query('proposalId');
+      if (taskIdRaw && proposalIdRaw) {
+        throw new DomainError('INVALID', 422, 'Chỉ có thể lọc theo một công việc hoặc một đề xuất');
+      }
+      const taskIdParsed = taskIdRaw !== undefined ? zId.safeParse(taskIdRaw) : null;
+      const proposalIdParsed = proposalIdRaw !== undefined ? zId.safeParse(proposalIdRaw) : null;
+      if ((taskIdParsed && !taskIdParsed.success) || (proposalIdParsed && !proposalIdParsed.success)) {
+        throw new DomainError('INVALID', 422, 'Mã công việc hoặc đề xuất không hợp lệ');
+      }
       const { threads } = await runtime.query<{ threads: CoworkerThreadView[] }>(
         'kernel.coworker.thread.list',
-        { coworkerKey, includeArchived, ...(limit !== undefined ? { limit } : {}) },
+        {
+          coworkerKey,
+          includeArchived,
+          ...(limit !== undefined ? { limit } : {}),
+          ...(taskIdParsed?.success ? { taskId: taskIdParsed.data } : {}),
+          ...(proposalIdParsed?.success ? { proposalId: proposalIdParsed.data } : {}),
+        },
         { actor: actorOf(user), orgId },
       );
       return c.json({ threads });
@@ -805,12 +844,16 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('INVALID', 422, 'Thông tin tạo cuộc trò chuyện không hợp lệ');
       }
       const actor = actorOf(user);
+      const taskId = parsed.data.taskId ?? undefined;
+      const proposalId = parsed.data.proposalId ?? undefined;
       const preflight = await runtime.query<CoworkerChatPreflightResult>(
         'kernel.coworker.chat.preflight',
         {
           coworkerKey,
           mode: 'create_thread',
           requireConfigured: externalAgentEnabled,
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(proposalId !== undefined ? { proposalId } : {}),
         },
         { actor, orgId },
       );
@@ -856,10 +899,47 @@ export function mountCoworkerChatRoutes(
           externalAgentId: session.agentId,
           externalSessionId: session.sessionId,
           ...(title !== null ? { title } : {}),
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(proposalId !== undefined ? { proposalId } : {}),
         },
         { actor, orgId },
       );
       return c.json({ thread }, 201);
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.patch('/api/orgs/:orgId/coworkers/:key/threads/:threadId', bodyLimit({ maxSize: 16 * 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertAllowedBrowserOrigin(c, config);
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const rawBody: unknown = await c.req.json().catch(() => null);
+      const parsed = zUpdateThreadBody.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new DomainError('INVALID', 422, 'Thông tin cập nhật cuộc trò chuyện không hợp lệ');
+      }
+      const thread = await runtime.execute<CoworkerThreadView>(
+        'kernel.coworker.thread.update',
+        {
+          threadId,
+          coworkerKey,
+          ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+          ...(parsed.data.archived !== undefined ? { archived: parsed.data.archived } : {}),
+          ...(parsed.data.pinned !== undefined ? { pinned: parsed.data.pinned } : {}),
+          ...(parsed.data.taskId !== undefined ? { taskId: parsed.data.taskId } : {}),
+          ...(parsed.data.proposalId !== undefined ? { proposalId: parsed.data.proposalId } : {}),
+        },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json({ thread });
     } catch (error) {
       return respondError(c, problem, error);
     }

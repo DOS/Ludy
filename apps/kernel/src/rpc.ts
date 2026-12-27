@@ -10500,6 +10500,16 @@ export function createRpcHandler(
         ),
       ),
     },
+    vy: {
+      activity: {
+        list: os.vy.activity.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.list', input ?? {}, { actor, orgId })),
+        ),
+        detail: os.vy.activity.detail.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.detail', input, { actor, orgId })),
+        ),
+      },
+    },
     // The org's legal entities (#1278): owners and admins.
     legalEntities: {
       list: os.legalEntities.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.legal_entity.list', {}, { actor, orgId }))),

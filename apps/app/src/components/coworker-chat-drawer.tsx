@@ -148,6 +148,7 @@ function viewToPendingAttachment(view: CoworkerAttachmentView): PendingVyAttachm
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text?: string) => boolean;
+  sendToThread: (threadId: string, text: string) => boolean;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
   removeAttachment: (localId: string) => void;
@@ -1647,13 +1648,20 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     ref,
     () => ({
       submitMessage: (text?: string) => submitMessage(text),
+      sendToThread: (threadId: string, text: string) => {
+        if (activeThreadIdRef.current !== threadId || draftNewThread) {
+          handleSelectThread(threadId);
+          activeThreadIdRef.current = threadId;
+        }
+        return submitMessage(text);
+      },
       interrupt: () => void handleInterrupt(),
       attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
       removeAttachment: (localId: string) => void handleRemoveAttachment(localId),
       dispatchAttachment: (attachmentId: string, target: CoworkerAttachmentWorkflowTarget) =>
         void handleDispatchAttachment(attachmentId, target),
     }),
-    [submitMessage, handleInterrupt, handleAttachFiles, handleRemoveAttachment, handleDispatchAttachment],
+    [submitMessage, handleSelectThread, draftNewThread, handleInterrupt, handleAttachFiles, handleRemoveAttachment, handleDispatchAttachment],
   );
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

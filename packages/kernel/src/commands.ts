@@ -138,6 +138,7 @@ import {
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
+import { appendVyActivityStep } from './vy-activity.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -1167,6 +1168,17 @@ export const approveProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Đã duyệt');
+    await appendVyActivityStep(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'proposal',
+      subjectId: proposal.id,
+      kind: 'human_decision',
+      status: 'done',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+      summary: 'Đã duyệt đề xuất',
+      detail: { decision: 'approved', revision: proposal.revision },
+    });
     await emitProposalDecided(ctx, proposal, 'approved');
     return result;
   },
@@ -1398,6 +1410,17 @@ export const rejectProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.rejected', 'Từ chối');
+    await appendVyActivityStep(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'proposal',
+      subjectId: proposal.id,
+      kind: 'human_decision',
+      status: 'done',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+      summary: 'Đã từ chối đề xuất',
+      detail: { decision: 'rejected' },
+    });
     await emitProposalDecided(ctx, proposal, 'rejected');
     return { ok: true as const };
   },

@@ -250,6 +250,9 @@ export {
   VY_ACTIVITY_SUMMARY_MAX,
   appendVyActivityStep,
   lockVyActivityParent,
+  vyActivityDetail,
+  vyActivityList,
+  vyActivityQueries,
   type AppendVyActivityStepInput,
   type VyActivityStepRow,
 } from './vy-activity.ts';
