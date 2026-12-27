@@ -390,6 +390,39 @@ export function HrJobPayChangeDetails({ change, showPay = true }: { change: HrJo
   }
   const pay = showPay ? paySummary(change) : null;
   if (pay !== null) lines.push({ key: 'pay', label: t('newPay'), text: pay });
+  if (showPay && Array.isArray(change.allowanceChanges)) {
+    for (const [idx, raw] of change.allowanceChanges.entries()) {
+      const code = typeof raw.code === 'string' ? raw.code : 'other';
+      if (raw.op === 'deactivate') {
+        const to = typeof raw.effectiveTo === 'string' ? raw.effectiveTo : change.effectiveOn;
+        lines.push({
+          key: `allowance-${idx}`,
+          label: code,
+          text: t('allowanceDeactivate', { date: to }),
+        });
+      } else {
+        const label = typeof raw.label === 'string' ? raw.label : code;
+        const amount = typeof raw.amount === 'string' ? raw.amount : '-';
+        const exempt = typeof raw.taxExemptAmount === 'string' ? raw.taxExemptAmount : null;
+        const calcBasis = raw.calcBasis === 'per_worked_day' ? 'per_worked_day' : 'flat_monthly';
+        const capDays = typeof raw.prorateCapDays === 'string' ? raw.prorateCapDays : null;
+        const unitText =
+          calcBasis === 'per_worked_day'
+            ? capDays
+              ? t('allowancePerWorkedDayCap', { days: capDays })
+              : t('allowancePerWorkedDay')
+            : t('allowancePerMonth');
+        const from = typeof raw.effectiveFrom === 'string' ? raw.effectiveFrom : change.effectiveOn;
+        const to = typeof raw.effectiveTo === 'string' ? ` - ${raw.effectiveTo}` : '';
+        const exemptText = exempt ? t('allowanceTaxExempt', { amount: exempt }) : '';
+        lines.push({
+          key: `allowance-${idx}`,
+          label,
+          text: `${amount} ${change.currency}${unitText}${exemptText} · ${from}${to}`,
+        });
+      }
+    }
+  }
   return (
     <dl className="space-y-1 text-xs" data-testid="hr-job-pay-change-details">
       {lines.map((line) => (

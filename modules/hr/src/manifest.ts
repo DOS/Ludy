@@ -417,6 +417,7 @@ export const hrManifest = defineModule({
           'new_piece_rate',
           'reason_code',
           'contract_addendum_id',
+          'review_participant_id',
           'applied_employment_id',
           'approved_by',
           'approved_at',
@@ -435,6 +436,7 @@ export const hrManifest = defineModule({
           new_job_title: 'pii',
           note: 'pii',
           decision_note: 'pii',
+          allowance_changes: 'sensitive',
         },
       ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
@@ -622,7 +624,7 @@ export const hrManifest = defineModule({
       // KPI bonus and sales commission entries reviewed by owner/admin before rolling into draft payroll (#5424 Stage 8C).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): Stage 8C commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       kpi_commission_entry: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'review_participant_id', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', note: 'pii', decision_note: 'pii' },
       ),
       // Annual leave year-end carry-over, Q1 expiry, and unused-leave payout settlement ledger (#6514 Stage 11B).

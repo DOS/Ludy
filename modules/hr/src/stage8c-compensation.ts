@@ -143,6 +143,22 @@ async function resolveScopedEntity(
   return { id: row.id, name: row.name };
 }
 
+// Compare at payroll-month granularity (`YYYY-MM`) to match payroll-run's full-month overlap load.
+export function dateRangesOverlap(
+  aFrom: string | null,
+  aTo: string | null,
+  bFrom: string | null,
+  bTo: string | null,
+): boolean {
+  const aStart = aFrom === null ? null : aFrom.slice(0, 7);
+  const aEnd = aTo === null ? null : aTo.slice(0, 7);
+  const bStart = bFrom === null ? null : bFrom.slice(0, 7);
+  const bEnd = bTo === null ? null : bTo.slice(0, 7);
+  const aStartsBeforeBEnds = bEnd === null || aStart === null || aStart <= bEnd;
+  const aEndsAfterBStarts = aEnd === null || bStart === null || aEnd >= bStart;
+  return aStartsBeforeBEnds && aEndsAfterBStarts;
+}
+
 export function resolveValidatedAllowanceSplit(
   code: HrRecurringAllowanceCode,
   amountInput: string,
@@ -287,7 +303,44 @@ export const recurringAllowanceList = defineQuery({
   },
 });
 
-async function syncOpenDraftRunsForEmployeeAllowances(
+/**
+ * Pre-acquires `lockOvertimeRun` for all open draft payroll runs of the given legal entities
+ * (plus any explicit `(legalEntityId, month)` pairs) in deterministic sorted order.
+ * Callers MUST invoke this BEFORE acquiring `lockManagerGraph` or `lockEmployeeErasure`
+ * so `syncOpenDraftRunsForEmployeeAllowances` never deadlocks with `kpiCommissionApprove`.
+ */
+export async function lockOpenDraftRunsForEntities(
+  trx: Parameters<typeof syncEmployeeDraftPayrollStage8c>[0]['trx'],
+  orgId: string,
+  entityIds: readonly string[],
+  extraEntityMonths: readonly { legalEntityId: string; month: string }[] = [],
+): Promise<void> {
+  const uniqueEntities = Array.from(new Set(entityIds));
+  const lockKeys = new Set<string>();
+  for (const em of extraEntityMonths) {
+    lockKeys.add(`${em.legalEntityId}|${em.month}`);
+  }
+  if (uniqueEntities.length > 0) {
+    const draftRuns = await trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['legal_entity_id', 'month'])
+      .where('org_id', '=', orgId)
+      .where('legal_entity_id', 'in', uniqueEntities)
+      .where('status', '=', 'draft')
+      .orderBy('legal_entity_id', 'asc')
+      .orderBy('month', 'asc')
+      .execute();
+    for (const r of draftRuns) {
+      lockKeys.add(`${r.legal_entity_id}|${r.month}`);
+    }
+  }
+  for (const key of Array.from(lockKeys).sort()) {
+    const [entityId, month] = key.split('|');
+    await lockOvertimeRun(trx, orgId, entityId!, month!);
+  }
+}
+
+export async function syncOpenDraftRunsForEmployeeAllowances(
   ctx: Parameters<typeof syncEmployeeDraftPayrollStage8c>[0],
   legalEntityId: string,
   employeeId: string,
@@ -360,19 +413,27 @@ export const recurringAllowanceCreate = defineCommand({
     const split = resolveValidatedAllowanceSplit(input.code, input.amount, input.taxExemptAmount, refMonth);
 
     if (input.code !== 'other') {
-      const dup = await ctx.trx
+      const existingActive = await ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select('id')
+        .select(['id', 'effective_from', 'effective_to'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', emp.id)
         .where('code', '=', input.code)
         .where('active', '=', true)
-        .executeTakeFirst();
+        .execute();
+      const dup = existingActive.find((r) =>
+        dateRangesOverlap(
+          r.effective_from !== null ? iso(r.effective_from) : null,
+          r.effective_to !== null ? iso(r.effective_to) : null,
+          input.effectiveFrom ?? null,
+          input.effectiveTo ?? null,
+        ),
+      );
       if (dup) {
         throw new DomainError(
           'HR_ALLOWANCE_DUPLICATE_ACTIVE',
           409,
-          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại đang hiệu lực',
+          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại trùng khoảng thời gian hiệu lực',
         );
       }
     }
@@ -547,20 +608,28 @@ export const recurringAllowanceUpdate = defineCommand({
 
     const nextActive = input.active ?? existing.active;
     if (nextActive && !existing.active && existing.code !== 'other') {
-      const dup = await ctx.trx
+      const existingActive = await ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select('id')
+        .select(['id', 'effective_from', 'effective_to'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', emp.id)
         .where('code', '=', existing.code)
         .where('active', '=', true)
         .where('id', '!=', existing.id)
-        .executeTakeFirst();
+        .execute();
+      const dup = existingActive.find((r) =>
+        dateRangesOverlap(
+          r.effective_from !== null ? iso(r.effective_from) : null,
+          r.effective_to !== null ? iso(r.effective_to) : null,
+          nextEffectiveFrom,
+          nextEffectiveTo,
+        ),
+      );
       if (dup) {
         throw new DomainError(
           'HR_ALLOWANCE_DUPLICATE_ACTIVE',
           409,
-          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại đang hiệu lực',
+          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại trùng khoảng thời gian hiệu lực',
         );
       }
     }
@@ -763,6 +832,7 @@ export const kpiCommissionCreate = defineCommand({
       'title',
       'note',
       'status',
+      'review_participant_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -792,6 +862,7 @@ export const kpiCommissionCreate = defineCommand({
         title: input.title ? input.title.replace(/\u2014/g, '-') : null,
         note: input.note ? input.note.replace(/\u2014/g, '-') : null,
         status: 'draft',
+        review_participant_id: null,
         created_by: callerUserId,
         created_at: ctx.now,
         updated_at: ctx.now,

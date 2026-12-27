@@ -1121,6 +1121,7 @@ export const employeeErase = defineCommand({
       'new_job_title',
       'note',
       'decision_note',
+      'allowance_changes',
       'cancelled_by',
       'cancelled_at',
       'updated_at',
@@ -1431,6 +1432,20 @@ export const employeeErase = defineCommand({
         new_job_title: null,
         note: sql<string | null>`CASE WHEN note IS NOT NULL THEN '[erased]' ELSE NULL END`,
         decision_note: sql<string | null>`CASE WHEN decision_note IS NOT NULL THEN '[erased]' ELSE NULL END`,
+        allowance_changes: sql<string | null>`CASE
+          WHEN allowance_changes IS NOT NULL THEN (
+            SELECT pg_catalog.jsonb_agg(
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem) = 'object' AND elem ? 'label'
+                  THEN pg_catalog.jsonb_set(elem, '{label}', '"Phụ cấp"'::jsonb, false)
+                ELSE elem
+              END
+              ORDER BY ord
+            )
+            FROM pg_catalog.jsonb_array_elements(allowance_changes) WITH ORDINALITY AS t(elem, ord)
+          )
+          ELSE NULL
+        END`,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1441,6 +1456,12 @@ export const employeeErase = defineCommand({
           eb('new_job_title', 'is not', null),
           eb.and([eb('note', 'is not', null), eb('note', '!=', '[erased]')]),
           eb.and([eb('decision_note', 'is not', null), eb('decision_note', '!=', '[erased]')]),
+          sql<boolean>`(allowance_changes IS NOT NULL AND EXISTS (
+            SELECT 1 FROM pg_catalog.jsonb_array_elements(allowance_changes) AS elem
+             WHERE pg_catalog.jsonb_typeof(elem) = 'object'
+               AND elem ? 'label'
+               AND elem ->> 'label' IS DISTINCT FROM 'Phụ cấp'
+          ))`,
         ]),
       )
       .returning('id')
