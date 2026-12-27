@@ -3,7 +3,7 @@
 // rows only and under the reader's own row security (meetings.minutes_docx.download, a sensitive read that leaves an audit row), so this button only asks and saves what comes back; it is shown when
 // something is published, and the server refuses (MINUTES_NOT_PUBLISHED) otherwise. The place is the one typed on the page, not stored. No AI.
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   INVISIBLE_PATTERN,
@@ -19,6 +19,8 @@ import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 
 const ASCII_WHITESPACE_RE = /[\t\n\f\r ]+/g;
+const LINE_OR_TAB_WHITESPACE_RE = /[\t\n\f\r\u2028\u2029]+/g;
+const COLLAPSE_WHITESPACE_RE = /\s+/g;
 const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const UNSAFE_TEXT_RE = new RegExp(`(?:[\\p{Cc}\\p{Cf}\\u2028\\u2029]|${INVISIBLE_PATTERN})+`, 'gu');
 const PATH_SEPARATOR_RE = /[/\\]+/g;
@@ -31,15 +33,19 @@ const MEETING_LANGUAGE_SET: ReadonlySet<string> = new Set(MEETING_LANGUAGES);
 const pendingRevokeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 interface OrgSnapshot {
+  propOrgSlug: string;
   orgSlug: string;
   cachedOrgSlug: string;
   orgId: string;
   cacheEpoch: number;
 }
 
-function readActiveOrgSlug(): string {
-  const slug = getCurrentOrg();
+function normalizeOrgSlug(slug: unknown): string {
   return typeof slug === 'string' ? slug.trim() : '';
+}
+
+function readActiveOrgSlug(): string {
+  return normalizeOrgSlug(getCurrentOrg());
 }
 
 function readCachedOrgIdentity(queryClient: QueryClient): { orgId: string; slug: string } {
@@ -56,9 +62,10 @@ function readCachedOrgIdentity(queryClient: QueryClient): { orgId: string; slug:
   }
 }
 
-function captureOrgSnapshot(queryClient: QueryClient): OrgSnapshot {
+function captureOrgSnapshot(queryClient: QueryClient, propOrgSlug?: string | undefined): OrgSnapshot {
   const cached = readCachedOrgIdentity(queryClient);
   return {
+    propOrgSlug: normalizeOrgSlug(propOrgSlug),
     orgSlug: readActiveOrgSlug(),
     cachedOrgSlug: cached.slug,
     orgId: cached.orgId,
@@ -68,17 +75,24 @@ function captureOrgSnapshot(queryClient: QueryClient): OrgSnapshot {
 
 function didOrgIdentityChange(prev: OrgSnapshot, next: OrgSnapshot): boolean {
   if (prev.cacheEpoch !== next.cacheEpoch) return true;
+  if (prev.propOrgSlug !== next.propOrgSlug) return true;
   if (prev.orgSlug !== next.orgSlug) return true;
   if (prev.orgId !== '' && next.orgId !== prev.orgId) return true;
   if (prev.cachedOrgSlug !== '' && next.cachedOrgSlug !== prev.cachedOrgSlug) return true;
-  if (prev.orgSlug === '' && prev.orgId === '' && prev.cachedOrgSlug === '' && (next.orgId !== '' || next.cachedOrgSlug !== '')) {
+  if (
+    prev.propOrgSlug === '' &&
+    prev.orgSlug === '' &&
+    prev.orgId === '' &&
+    prev.cachedOrgSlug === '' &&
+    (next.orgId !== '' || next.cachedOrgSlug !== '')
+  ) {
     return true;
   }
   return false;
 }
 
-function isSameOrgSnapshot(queryClient: QueryClient, origin: OrgSnapshot): boolean {
-  return !didOrgIdentityChange(origin, captureOrgSnapshot(queryClient));
+function isSameOrgSnapshot(queryClient: QueryClient, origin: OrgSnapshot, propOrgSlug?: string | undefined): boolean {
+  return !didOrgIdentityChange(origin, captureOrgSnapshot(queryClient, propOrgSlug));
 }
 
 function isKnownMeetingLanguage(value: unknown): value is MeetingLanguage {
@@ -98,6 +112,16 @@ function stripLoneSurrogates(raw: string): string {
 function sanitizeDocxText(raw: unknown): string {
   if (typeof raw !== 'string' || raw === '') return '';
   return stripLoneSurrogates(raw).replace(UNSAFE_TEXT_RE, '').normalize('NFC').trim();
+}
+
+function sanitizeDocxPlace(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  return stripLoneSurrogates(raw)
+    .replace(LINE_OR_TAB_WHITESPACE_RE, ' ')
+    .replace(UNSAFE_TEXT_RE, '')
+    .replace(COLLAPSE_WHITESPACE_RE, ' ')
+    .normalize('NFC')
+    .trim();
 }
 
 function sanitizeDocxFilename(raw: unknown): string {
@@ -238,12 +262,15 @@ type DocxFailureState = { meetingId: string; message: string } | null;
 
 export function MinutesDocxButton({
   meetingId,
+  orgSlug,
   place,
   originalLanguage = 'vi',
   availableLanguages = [],
   disabled = false,
 }: {
   meetingId: string;
+  /** Optional route org slug: a change resets the button and fences late callbacks even before global org state settles. */
+  orgSlug?: string | undefined;
   place: string;
   originalLanguage?: MeetingLanguage | undefined;
   availableLanguages?: readonly MeetingLanguage[] | undefined;
@@ -252,8 +279,10 @@ export function MinutesDocxButton({
   const t = useTranslations('meetings.minutes');
   const tt = useTranslations('meetings.translationTargets');
   const queryClient = useQueryClient();
+  const errorId = useId();
   const normalizedMeetingId = typeof meetingId === 'string' ? meetingId.trim() : '';
-  const currentOrg = captureOrgSnapshot(queryClient);
+  const normalizedPropOrgSlug = normalizeOrgSlug(orgSlug);
+  const currentOrg = captureOrgSnapshot(queryClient, normalizedPropOrgSlug);
 
   const [failureState, setFailureState] = useState<DocxFailureState>(null);
   const [statusState, setStatusState] = useState<DocxStatusState>(null);
@@ -263,6 +292,8 @@ export function MinutesDocxButton({
   const mountedRef = useRef(true);
   const latestMeetingIdRef = useRef(normalizedMeetingId);
   latestMeetingIdRef.current = normalizedMeetingId;
+  const latestPropOrgSlugRef = useRef(normalizedPropOrgSlug);
+  latestPropOrgSlugRef.current = normalizedPropOrgSlug;
   const lastMeetingIdRef = useRef(normalizedMeetingId);
   const prevOrgRef = useRef<OrgSnapshot>(currentOrg);
   const downloadSeqRef = useRef(0);
@@ -330,7 +361,7 @@ export function MinutesDocxButton({
     mountedRef.current &&
     latestMeetingIdRef.current === vars.meetingId &&
     downloadSeqRef.current === vars.seq &&
-    isSameOrgSnapshot(queryClient, vars.org);
+    isSameOrgSnapshot(queryClient, vars.org, latestPropOrgSlugRef.current);
 
   const download = useMutation({
     mutationFn: (vars: DocxDownloadVars) =>
@@ -379,7 +410,11 @@ export function MinutesDocxButton({
         inFlightSeqRef.current = null;
         inFlightOrgRef.current = null;
       }
-      if (!mountedRef.current || latestMeetingIdRef.current !== vars.meetingId || !isSameOrgSnapshot(queryClient, vars.org)) {
+      if (
+        !mountedRef.current ||
+        latestMeetingIdRef.current !== vars.meetingId ||
+        !isSameOrgSnapshot(queryClient, vars.org, latestPropOrgSlugRef.current)
+      ) {
         return;
       }
       setPendingDownload((prev) => (prev !== null && prev.seq === vars.seq ? null : prev));
@@ -392,6 +427,7 @@ export function MinutesDocxButton({
   useEffect(() => {
     const prev = prevOrgRef.current;
     const next: OrgSnapshot = {
+      propOrgSlug: currentOrg.propOrgSlug,
       orgSlug: currentOrg.orgSlug,
       cachedOrgSlug: currentOrg.cachedOrgSlug,
       orgId: currentOrg.orgId,
@@ -411,7 +447,14 @@ export function MinutesDocxButton({
     } else if ((prev.orgId === '' && next.orgId !== '') || (prev.cachedOrgSlug === '' && next.cachedOrgSlug !== '')) {
       prevOrgRef.current = next;
     }
-  }, [currentOrg.orgSlug, currentOrg.cachedOrgSlug, currentOrg.orgId, currentOrg.cacheEpoch, flushPendingRevokes]);
+  }, [
+    currentOrg.propOrgSlug,
+    currentOrg.orgSlug,
+    currentOrg.cachedOrgSlug,
+    currentOrg.orgId,
+    currentOrg.cacheEpoch,
+    flushPendingRevokes,
+  ]);
 
   useEffect(() => {
     if (lastMeetingIdRef.current !== normalizedMeetingId) {
@@ -442,21 +485,21 @@ export function MinutesDocxButton({
   const triggerDownload = () => {
     if (disabled || normalizedMeetingId === '' || isPendingForCurrent) return;
     if (inFlightSeqRef.current !== null) {
-      if (inFlightOrgRef.current !== null && !isSameOrgSnapshot(queryClient, inFlightOrgRef.current)) {
+      if (inFlightOrgRef.current !== null && !isSameOrgSnapshot(queryClient, inFlightOrgRef.current, latestPropOrgSlugRef.current)) {
         inFlightSeqRef.current = null;
         inFlightOrgRef.current = null;
       } else {
         return;
       }
     }
-    const origin = captureOrgSnapshot(queryClient);
+    const origin = captureOrgSnapshot(queryClient, latestPropOrgSlugRef.current);
     const seq = (downloadSeqRef.current += 1);
     inFlightSeqRef.current = seq;
     inFlightOrgRef.current = origin;
     try {
       download.mutate({
         meetingId: normalizedMeetingId,
-        place: sanitizeDocxText(place),
+        place: sanitizeDocxPlace(place),
         mode: activeMode,
         seq,
         org: origin,
@@ -466,7 +509,11 @@ export function MinutesDocxButton({
         inFlightSeqRef.current = null;
         inFlightOrgRef.current = null;
       }
-      if (mountedRef.current && latestMeetingIdRef.current === normalizedMeetingId && isSameOrgSnapshot(queryClient, origin)) {
+      if (
+        mountedRef.current &&
+        latestMeetingIdRef.current === normalizedMeetingId &&
+        isSameOrgSnapshot(queryClient, origin, latestPropOrgSlugRef.current)
+      ) {
         setPendingDownload((prev) => (prev !== null && prev.seq === seq ? null : prev));
         setStatusState(null);
         setFailureState({ meetingId: normalizedMeetingId, message: errorMessage(error) });
@@ -489,6 +536,7 @@ export function MinutesDocxButton({
               onClick={() => {
                 setSelection(null);
                 setStatusState(null);
+                setFailureState(null);
               }}
               data-testid="minutes-docx-lang-original"
             >
@@ -507,6 +555,7 @@ export function MinutesDocxButton({
                 onClick={() => {
                   setSelection({ meetingId: normalizedMeetingId, originalLanguage: safeOriginalLanguage, mode: { kind: 'language', language: lang } });
                   setStatusState(null);
+                  setFailureState(null);
                 }}
                 data-testid={`minutes-docx-lang-${lang}`}
               >
@@ -523,6 +572,7 @@ export function MinutesDocxButton({
               onClick={() => {
                 setSelection({ meetingId: normalizedMeetingId, originalLanguage: safeOriginalLanguage, mode: { kind: 'bilingual' } });
                 setStatusState(null);
+                setFailureState(null);
               }}
               data-testid="minutes-docx-lang-bilingual"
             >
@@ -536,6 +586,7 @@ export function MinutesDocxButton({
           className="min-h-11"
           loading={isPendingForCurrent}
           aria-busy={isPendingForCurrent}
+          aria-describedby={activeFailure ? errorId : undefined}
           disabled={disabled || normalizedMeetingId === '' || isPendingForCurrent}
           onClick={triggerDownload}
           data-testid="minutes-docx"
@@ -551,7 +602,7 @@ export function MinutesDocxButton({
       >
         {statusText}
       </p>
-      {activeFailure && <ErrorText>{activeFailure}</ErrorText>}
+      {activeFailure && <ErrorText id={errorId}>{activeFailure}</ErrorText>}
     </div>
   );
 }
