@@ -35,6 +35,12 @@ export interface RepMailboxCandidateStage {
   name: string;
 }
 
+export interface RepMailboxPriorInboundMessage {
+  subject: string;
+  bodyText: string;
+  sentAtIso: string;
+}
+
 export interface RepMailboxExtractFacts {
   contactName: string;
   dealTitle: string | null;
@@ -44,6 +50,7 @@ export interface RepMailboxExtractFacts {
   subject: string;
   bodyText: string;
   sentAtIso: string;
+  priorInboundMessages?: readonly RepMailboxPriorInboundMessage[];
 }
 
 export interface RepMailboxExtractedProposal {
@@ -62,6 +69,8 @@ export type RepMailboxExtractResult =
 export const REP_MAILBOX_EXTRACT_SUMMARY_MAX = 480;
 export const REP_MAILBOX_EXTRACT_TASK_TITLE_MAX = 200;
 export const REP_MAILBOX_EXTRACT_BODY_SLICE = 2400;
+export const REP_MAILBOX_EXTRACT_PRIOR_BODY_SLICE = 600;
+export const REP_MAILBOX_EXTRACT_MAX_PRIOR_MESSAGES = 4;
 export const REP_MAILBOX_EXTRACT_TIMEOUT_MS = 20_000;
 export const REP_MAILBOX_EXTRACT_MAX_TOKENS = 450;
 
@@ -107,10 +116,22 @@ export function repMailboxExtractPrompt(facts: RepMailboxExtractFacts): string {
     facts.candidateStages.length > 0
       ? facts.candidateStages.slice(0, 20).map((s) => `- ${s.id}: ${oneLine(s.name, 80)}`)
       : ['- none'];
-  const emailLines = [
+  const emailLines: string[] = [];
+  const priorMessages = (facts.priorInboundMessages ?? []).slice(-REP_MAILBOX_EXTRACT_MAX_PRIOR_MESSAGES);
+  if (priorMessages.length > 0) {
+    emailLines.push('Earlier unanswered inbound messages in this thread (oldest to newest):');
+    for (let i = 0; i < priorMessages.length; i += 1) {
+      const m = priorMessages[i]!;
+      emailLines.push(
+        `[${i + 1}] (${m.sentAtIso.slice(0, 10)}) Subject: ${oneLine(m.subject, 160)} | Body: ${oneLine(m.bodyText, REP_MAILBOX_EXTRACT_PRIOR_BODY_SLICE)}`,
+      );
+    }
+    emailLines.push('Latest inbound message:');
+  }
+  emailLines.push(
     `Subject: ${oneLine(facts.subject, 240)}`,
     `Body: ${oneLine(facts.bodyText, REP_MAILBOX_EXTRACT_BODY_SLICE)}`,
-  ];
+  );
   return [
     `Verified CRM context:\n<<<\n${metaLines.join('\n')}\n>>>`,
     `Candidate Stages allowlist (copy ID verbatim only if a stage change is clearly indicated):\n${stageLines.join('\n')}`,

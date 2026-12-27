@@ -181,6 +181,29 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(afterEpochSec).toBeGreaterThanOrEqual(beforeSyncSec - INITIAL_SYNC_LOOKBACK_DAYS * 86_400 - 5);
     expect(afterEpochSec).toBeLessThanOrEqual(afterSyncSec - INITIAL_SYNC_LOOKBACK_DAYS * 86_400 + 5);
 
+    // Empty initial sync window must still advance nextCursor so subsequent ticks switch to incremental sync (#13216).
+    const emptyOutlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: async (url) => ({
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ value: [] })),
+        truncated: false,
+      }),
+    });
+    const emptyInitial = await emptyOutlook.syncDelta({
+      accessToken: 'ms-access-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: null,
+    });
+    expect(emptyInitial.messages).toEqual([]);
+    expect(emptyInitial.nextCursor).not.toBeNull();
+    expect(Number.isNaN(Date.parse(emptyInitial.nextCursor!))).toBe(false);
+
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
       fromEmail: 'rep@sales.example',
@@ -305,6 +328,29 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     const filterMs = Date.parse(filterMatch![1]!);
     expect(filterMs).toBeGreaterThanOrEqual(beforeOutlookMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000 - 5_000);
     expect(filterMs).toBeLessThanOrEqual(afterOutlookMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000 + 5_000);
+
+    // Empty initial sync window must still advance nextCursor so subsequent ticks switch to incremental sync (#13216).
+    const emptyOutlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: async (url) => ({
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ value: [] })),
+        truncated: false,
+      }),
+    });
+    const emptyInitial = await emptyOutlook.syncDelta({
+      accessToken: 'ms-access-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: null,
+    });
+    expect(emptyInitial.messages).toEqual([]);
+    expect(emptyInitial.nextCursor).not.toBeNull();
+    expect(Number.isNaN(Date.parse(emptyInitial.nextCursor!))).toBe(false);
 
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
@@ -2138,11 +2184,19 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     // 1. Kill-switch / AI off -> 0 model calls, 0 fallback cards staged.
     let modelCalled = false;
     const staged: Array<Record<string, unknown>> = [];
-    const makeRuntime = (aiAllowed: boolean) =>
+    let stageReturnProposalId: string | null = '00000000-0000-4000-8000-000000000099';
+    const capturedFacts: Array<Record<string, unknown>> = [];
+    const makeRuntime = (
+      aiAllowed: boolean,
+      priorInboundMessages?: Array<{ subject: string; bodyText: string; sentAtIso: string }>,
+    ) =>
       ({
-        query: async () => ({ ...baseCtx, aiAllowed }),
+        query: async () => ({ ...baseCtx, aiAllowed, ...(priorInboundMessages ? { priorInboundMessages } : {}) }),
         execute: async (name: string, input: Record<string, unknown>) => {
-          if (name === 'crm.rep_mailbox.proposal_stage') staged.push(input);
+          if (name === 'crm.rep_mailbox.proposal_stage') {
+            staged.push(input);
+            return { proposalId: stageReturnProposalId };
+          }
           return {};
         },
       }) as unknown as Runtime;
@@ -2220,24 +2274,33 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(thrownRes).toEqual({ staged: false, origin: 'skipped' });
     expect(staged).toHaveLength(0);
 
-    // 4. Valid AI extraction -> stages exactly one AI proposal.
+    // 4. Valid AI extraction -> forwards prior burst messages and stages exactly one AI proposal.
     const aiOkRes = await runRepMailboxExtractJob(
       {
-        runtime: makeRuntime(true),
+        runtime: makeRuntime(true, [
+          {
+            subject: 'Bao gia goi nam',
+            bodyText: 'Gui giup chi hop dong truoc thu Sau.',
+            sentAtIso: '2026-12-26T09:58:00.000Z',
+          },
+        ]),
         dyBundleWriter: {
           generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
-          extractMailboxNextStep: async () => ({
-            kind: 'proposal' as const,
-            actorOrigin: 'ai' as const,
-            proposal: {
-              kind: 'follow_up_task' as const,
-              summary: 'Khach hang yeu cau bao gia truoc thu Sau.',
-              proposedTaskTitle: 'Gui bao gia goi nam cho Chi Lan',
-              proposedDueDate: '2026-12-28',
-              proposedStageId: null,
-              confidence: 'high' as const,
-            },
-          }),
+          extractMailboxNextStep: async (facts) => {
+            capturedFacts.push(facts as unknown as Record<string, unknown>);
+            return {
+              kind: 'proposal' as const,
+              actorOrigin: 'ai' as const,
+              proposal: {
+                kind: 'follow_up_task' as const,
+                summary: 'Khach hang yeu cau bao gia truoc thu Sau.',
+                proposedTaskTitle: 'Gui bao gia goi nam cho Chi Lan',
+                proposedDueDate: '2026-12-28',
+                proposedStageId: null,
+                confidence: 'high' as const,
+              },
+            };
+          },
         } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
         meter: dummyMeter,
       },
@@ -2247,6 +2310,33 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(staged).toHaveLength(1);
     expect(staged[0]?.actorOrigin).toBe('ai');
     expect(staged[0]?.kind).toBe('follow_up_task');
+    expect(capturedFacts[0]?.priorInboundMessages).toHaveLength(1);
+
+    // 5. If proposal_stage suppresses staging (returns proposalId: null), report skipped cleanly.
+    stageReturnProposalId = null;
+    const suppressedRes = await runRepMailboxExtractJob(
+      {
+        runtime: makeRuntime(true),
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => ({
+            kind: 'proposal' as const,
+            actorOrigin: 'ai' as const,
+            proposal: {
+              kind: 'follow_up_task' as const,
+              summary: 'Follow up',
+              proposedTaskTitle: 'Follow up',
+              proposedDueDate: null,
+              proposedStageId: null,
+              confidence: 'medium' as const,
+            },
+          }),
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: dummyMeter,
+      },
+      job,
+    );
+    expect(suppressedRes).toEqual({ staged: false, origin: 'skipped' });
   });
 
   it('classifies Gmail messages with SENT label from a send-mail-as alias as outbound', async () => {

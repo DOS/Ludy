@@ -84,6 +84,7 @@ interface ExtractContextResult {
   subject: string;
   bodyText: string;
   sentAtIso: string;
+  priorInboundMessages?: Array<{ subject: string; bodyText: string; sentAtIso: string }>;
   aiAllowed?: boolean;
 }
 
@@ -567,7 +568,7 @@ export async function runRepMailboxExtractJob(
     meter: AiMeter | null;
   },
   job: RepMailboxExtractJob,
-): Promise<{ staged: boolean; origin: 'ai' | 'system' | 'skipped' }> {
+): Promise<{ staged: boolean; origin: 'ai' | 'skipped' }> {
   const ctxData = await deps.runtime.query<ExtractContextResult | null>(
     'crm.rep_mailbox.extract_context',
     { messageId: job.messageId },
@@ -590,6 +591,9 @@ export async function runRepMailboxExtractJob(
     subject: ctxData.subject,
     bodyText: ctxData.bodyText,
     sentAtIso: ctxData.sentAtIso,
+    ...(ctxData.priorInboundMessages && ctxData.priorInboundMessages.length > 0
+      ? { priorInboundMessages: ctxData.priorInboundMessages }
+      : {}),
   };
 
   let proposal: RepMailboxExtractedProposal | null = null;
@@ -608,7 +612,7 @@ export async function runRepMailboxExtractJob(
     return { staged: false, origin: 'skipped' };
   }
 
-  await deps.runtime.execute(
+  const stagedRes = await deps.runtime.execute<{ proposalId?: string | null }>(
     'crm.rep_mailbox.proposal_stage',
     {
       messageId: ctxData.messageId,
@@ -623,6 +627,9 @@ export async function runRepMailboxExtractJob(
     { actor: SYSTEM, orgId: job.orgId },
   );
 
+  if (!stagedRes?.proposalId) {
+    return { staged: false, origin: 'skipped' };
+  }
   return { staged: true, origin: 'ai' };
 }
 

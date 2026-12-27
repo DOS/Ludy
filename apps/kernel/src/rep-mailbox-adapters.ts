@@ -1440,8 +1440,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     const collected: GraphMessageItem[] = [];
     const startIso = isoCursor ?? resumeFallbackIso;
     const maxPages = isIncremental ? 4 : 1;
+    const syncStartedAtMs = Date.now();
     const initialLookbackIso = !isIncremental
-      ? new Date(Date.now() - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000).toISOString()
+      ? new Date(syncStartedAtMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000).toISOString()
       : null;
     let pageUrl: string | null =
       resumeLinkCursor ??
@@ -1579,8 +1580,11 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
 
     // Prefer ISO timestamp whenever lastModifiedDateTime advanced (prevents $skip drift when earlier emails
     // are read/flagged between runs); persist @odata.nextLink ONLY when the entire batch shares startIso.
+    // When an initial lookback window returns zero messages, advance to a safe baseline timestamp so future
+    // ticks run incremental sync rather than repeating initial desc mode (#13216).
     const timestampAdvanced = Boolean(latestCursor && (!startIso || latestCursor > startIso));
-    const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor);
+    const emptyInitialCursor = !isIncremental && !latestCursor ? new Date(syncStartedAtMs - 60_000).toISOString() : null;
+    const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor ?? emptyInitialCursor);
     return { messages: out, nextCursor };
   }
 

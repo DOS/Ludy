@@ -2068,9 +2068,8 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
   });
 
   it('coalesces mailbox extraction per thread, skips old/answered threads, supersedes older proposals, and auto-dismisses follow-ups on reply without leaking private outbound text (#13216)', async () => {
-    const { orgId, owner, others } = await createOrg('CRM Mailbox Extract Cost Org', ['member']);
-    const rep = others[0]!;
-    const { stages } = await ensureDefaultPipeline(orgId, owner);
+    const { orgId, owner, repA: rep } = await createTestOrg();
+    const stages = await api.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
     const firstStage = stages[0]!;
     const secondStage = stages[1]!;
 
@@ -2216,7 +2215,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             toEmails: [repEmail],
             subject: 'Re: Trao doi hop dong',
             bodyHtml: null,
-            bodyText: 'Email 3: gui lai ban hop dong cuoi cung trong hom nay nhe.',
+            bodyText: 'Cam on em nhe!',
             sentAt: isoAgo(1 * HOUR),
           },
         ],
@@ -2228,9 +2227,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
 
     const burstOutbox = await adminPool.query<{ payload: { messageId?: string } }>(
       `SELECT payload
-         FROM ludy_kernel.outbox
+         FROM ludy_kernel.outbox_event
         WHERE org_id = $1
-          AND event_type = 'crm.rep_mailbox.message_ingested'
+          AND type = 'crm.rep_mailbox.message_ingested'
         ORDER BY id ASC`,
       [orgId],
     );
@@ -2251,12 +2250,15 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(
       await worker.query('crm.rep_mailbox.extract_context', { messageId: burst2.id }, { actor: systemActor, orgId }),
     ).toBeNull();
-    const burst3Ctx = await worker.query<{ messageId: string } | null>(
-      'crm.rep_mailbox.extract_context',
-      { messageId: burst3.id },
-      { actor: systemActor, orgId },
-    );
+    const burst3Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ subject: string; bodyText: string; sentAtIso: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: burst3.id }, { actor: systemActor, orgId });
     expect(burst3Ctx?.messageId).toBe(burst3.id);
+    // Burst coalescing preserves earlier unanswered inbound messages for the single AI call ("request, then Thanks!").
+    expect(burst3Ctx?.priorInboundMessages).toHaveLength(2);
+    expect(burst3Ctx?.priorInboundMessages[0]?.bodyText).toContain('Email 1');
+    expect(burst3Ctx?.priorInboundMessages[1]?.bodyText).toContain('Email 2');
 
     // 3. Sequential proposal_stage across the 3 inbound emails in th-burst supersedes older pending follow_up_task
     //    cards so at most 1 pending follow_up_task remains, while commitment and deal_stage_change stay pending.
@@ -2319,6 +2321,20 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(outOfOrder.proposalId).toBeNull();
 
+    const commitPropOlder = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: burst1.id,
+        kind: 'commitment',
+        summary: 'Khach hen thanh toan dot 1 vao thu Sau',
+        proposedTaskTitle: 'Nhac thanh toan dot 1',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
     const commitProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
       {
@@ -2358,6 +2374,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(byIdBefore.get(prop1.proposalId!)?.status).toBe('dismissed');
     expect(byIdBefore.get(prop2.proposalId!)?.status).toBe('dismissed');
     expect(byIdBefore.get(prop3.proposalId!)?.status).toBe('pending');
+    expect(byIdBefore.get(commitPropOlder.proposalId!)?.status).toBe('pending');
     expect(byIdBefore.get(commitProp.proposalId!)?.status).toBe('pending');
     expect(byIdBefore.get(stageProp.proposalId!)?.status).toBe('pending');
 
@@ -2466,10 +2483,44 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(syncFollowUp.proposalId).toBeTruthy();
 
+    // Forwarding the thread to a DIFFERENT CRM contact MUST NOT dismiss the original customer's follow_up_task.
+    const otherContactEmail = consumerEmail('forward.partner');
+    await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Doi Tac Forward', email: otherContactEmail },
+      { actor: asUser(owner), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c3-fwd',
+        messages: [
+          {
+            providerMessageId: 'cost-sync-fwd-other-1',
+            threadId: 'th-sync-reply',
+            direction: 'outbound',
+            fromEmail: repEmail,
+            toEmails: [otherContactEmail],
+            subject: 'Fwd: Hoi them ve bao hanh',
+            bodyHtml: null,
+            bodyText: 'Forwarding to partner for check.',
+            sentAt: isoAgo(15 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const afterForwardRow = await adminPool.query<{ status: string }>(
+      'SELECT status FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, syncFollowUp.proposalId],
+    );
+    expect(afterForwardRow.rows[0]?.status).toBe('pending');
+
     // Flip connection defaultVisibility to private_to_rep so the synced outbound reply is private_to_rep.
     await api.execute(
-      'crm.rep_mailbox.settings_update',
-      { connectionId: conn.id, defaultVisibility: 'private_to_rep' },
+      'crm.rep_mailbox.update_settings',
+      { connectionId: conn.id, excludedDomains: [], defaultVisibility: 'private_to_rep' },
       { actor: asUser(rep), orgId },
     );
     const secretOutboundMarker = 'PRIVATE_OUTBOUND_SECRET_DO_NOT_LEAK_13216';
