@@ -31,10 +31,10 @@ test('a multi-org user landing on / or /clients goes straight to their org and s
   });
 
   await test.step('the account popover switches to the other org directly with no All companies link', async () => {
-    const topBar = page.getByRole('banner');
-    await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
-    await topBar.getByRole('button', { name: /^Tổ chức:/ }).click();
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+    await expect(appRail.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
+    await appRail.getByRole('button', { name: /^Tổ chức:/ }).click();
     await page.getByRole('menuitemradio', { name: 'Công ty An Bình' }).click();
     await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
   });

@@ -309,7 +309,7 @@ function NavItemPinMenu({
           type="button"
           data-testid={`nav-pin-trigger-${labelKey}`}
           aria-label={t('pinMenu.actions', { name: itemLabel })}
-          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:size-6 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:opacity-100 motion-reduce:transition-none"
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:pointer-events-none md:absolute md:top-1/2 md:right-1 md:z-10 md:size-6 md:min-h-0 md:min-w-0 md:-translate-y-1/2 md:bg-sidebar/95 md:opacity-0 md:group-hover/nav-item:pointer-events-auto md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:pointer-events-auto md:group-focus-within/nav-item:opacity-100 md:data-popup-open:pointer-events-auto md:data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
         >
           <MoreHorizontalIcon className="size-3.5" />
         </DropdownMenuTrigger>
@@ -333,10 +333,9 @@ function NavItemPinMenu({
   );
 }
 
-// What the desktop 240px single-column sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972):
-// Desktop (>= md) renders a unified 240px column with the App Switcher at top, contextual 2-level submenus (or direct
-// App links on Overview/Notifications/Personal Data) in the middle, and bottom-pinned `Cài đặt` at the foot.
-// Mobile drawer (< md) renders the same single-column App Switcher, Search, `+`, 2-level submenu, Bell, Settings, and
+// What the desktop 224px (w-56) contextual sub-sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972, #13300):
+// Desktop (>= md) renders a unified 224px contextual submenu beside the AppRail.
+// Mobile drawer (< md) renders the single-column App Switcher, Search, `+`, submenu, Bell, Settings, and
 // AccountPopover with >= 44px touch targets.
 export function ShellNav({
   slug,
@@ -1597,8 +1596,8 @@ export function ShellNav({
 
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
-    // On a phone the whole column scrolls as one (#3588); on desktop the unified 240px column scrolls its middle section
-    // while keeping the App Switcher pinned at top and Settings pinned at bottom-left (#7958, #7972).
+    // On a phone the whole column scrolls as one (#3588); on desktop the unified 224px (w-56) column scrolls its middle section
+    // while AppRail hosts the persistent top-level apps and bottom utility cluster (#7958, #7972, #13300).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 max-md:min-h-full md:py-3">
         {isDrawer && (
@@ -2096,7 +2095,7 @@ export function AccountPanel({
   );
 }
 
-// The account menu at the foot of the navigation (#4502): keeps subtle active-org context visible on the trigger and
+// The account menu at the foot of the navigation (#4502, #13300): keeps active-org context visible on the trigger and
 // houses OrgMenu, theme/language segmented controls, support/status links, and sign-out inside a clean Popover.
 export function AccountPopover({
   slug,
@@ -2112,7 +2111,7 @@ export function AccountPopover({
   email: string | undefined;
   identityPending?: boolean | undefined;
   compact?: boolean;
-  variant?: 'sidebar' | 'topbar' | 'drawer';
+  variant?: 'sidebar' | 'topbar' | 'drawer' | 'rail';
   onNavigate?: (() => void) | undefined;
 }) {
   const t = useTranslations('nav');
@@ -2123,102 +2122,182 @@ export function AccountPopover({
   const initial = (email?.trim()[0] ?? orgName.trim()[0] ?? 'L').toUpperCase();
   const compactLabel = email ? `${email} · ${orgName}` : orgName;
   const isTopBar = variant === 'topbar';
-  const showTopBarSkeleton = isTopBar && identityPending && !current && !email;
-  const isCompact = !isTopBar && compact;
+  const isRail = variant === 'rail';
+  const showSkeleton = (isTopBar || isRail) && identityPending && !current && !email;
+  const isCompact = !isTopBar && !isRail && compact;
   const closeAndNavigate = () => {
     setOpen(false);
     onNavigate?.();
   };
+
+  const triggerElement = (
+    <PopoverTrigger
+      data-testid="account-menu-trigger"
+      aria-busy={showSkeleton || undefined}
+      title={isTopBar || isRail || isCompact ? (showSkeleton ? t('account') : compactLabel) : undefined}
+      className={
+        isTopBar
+          ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent lg:min-w-28'
+          : isRail
+            ? compact
+              ? 'group/account flex min-h-[42px] w-full shrink-0 items-center justify-center rounded-xl transition-colors outline-none hover:bg-foreground/[0.06] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset data-popup-open:bg-foreground/[0.08] motion-reduce:transition-none'
+              : 'group/account flex h-10 w-full shrink-0 items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent motion-reduce:transition-none'
+            : isCompact
+              ? 'flex size-9 items-center justify-center rounded-lg outline-none hover:bg-sidebar-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
+              : 'group/account flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent md:min-h-10'
+      }
+    >
+      {isTopBar ? (
+        showSkeleton ? (
+          <>
+            <span className="sr-only">{t('account')}</span>
+            <span
+              aria-hidden="true"
+              data-testid="account-menu-skeleton"
+              className="size-6 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-16 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none lg:inline-block"
+            />
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+            />
+          </>
+        ) : (
+          <>
+            <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
+            <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+              {initial}
+            </span>
+            <span className="hidden min-w-0 flex-1 truncate text-xs font-medium text-foreground lg:inline">
+              {orgName}
+            </span>
+            <span className="sr-only lg:hidden">{orgName}</span>
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+            />
+          </>
+        )
+      ) : isRail ? (
+        compact ? (
+          showSkeleton ? (
+            <>
+              <span className="sr-only">{t('account')}</span>
+              <span
+                aria-hidden="true"
+                data-testid="account-menu-skeleton"
+                className="size-8 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+              />
+            </>
+          ) : (
+            <>
+              <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
+              <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+                {initial}
+              </span>
+            </>
+          )
+        ) : showSkeleton ? (
+          <>
+            <span className="sr-only">{t('account')}</span>
+            <span
+              aria-hidden="true"
+              data-testid="account-menu-skeleton"
+              className="size-7 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+            />
+            <span
+              aria-hidden="true"
+              className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none"
+            />
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+            />
+          </>
+        ) : (
+          <>
+            <span className="sr-only">{t('account')}: </span>
+            <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+              {initial}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium text-foreground">
+                {orgName}
+              </span>
+              {email && (
+                <>
+                  {' '}
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {email}
+                  </span>
+                </>
+              )}
+            </span>
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+            />
+          </>
+        )
+      ) : isCompact ? (
+        <>
+          <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
+          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+            {initial}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="sr-only">{t('account')}: </span>
+          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+            {initial}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-medium text-foreground" title={email}>
+              {email ?? t('account')}
+            </span>{' '}
+            <span className="block truncate text-xs text-muted-foreground" title={orgName}>
+              {orgName}
+            </span>
+          </span>
+          <NavIcon
+            name="expand"
+            className="shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+          />
+        </>
+      )}
+    </PopoverTrigger>
+  );
+
   return (
     <div
       ref={host}
       className={
         isTopBar
           ? 'relative shrink-0'
-          : isCompact
-            ? 'mt-1 flex w-full shrink-0 justify-center border-t pt-1.5'
-            : 'mt-3 shrink-0 border-t pt-2'
+          : isRail
+            ? 'relative w-full shrink-0'
+            : isCompact
+              ? 'mt-1 flex w-full shrink-0 justify-center border-t pt-1.5'
+              : 'mt-3 shrink-0 border-t pt-2'
       }
     >
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          data-testid="account-menu-trigger"
-          aria-busy={showTopBarSkeleton || undefined}
-          title={isTopBar || isCompact ? (showTopBarSkeleton ? t('account') : compactLabel) : undefined}
-          className={
-            isTopBar
-              ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent lg:min-w-28'
-              : isCompact
-                ? 'flex size-9 items-center justify-center rounded-lg outline-none hover:bg-sidebar-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
-                : 'group/account flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent md:min-h-10'
-          }
-        >
-          {isTopBar ? (
-            showTopBarSkeleton ? (
-              <>
-                <span className="sr-only">{t('account')}</span>
-                <span
-                  aria-hidden="true"
-                  data-testid="account-menu-skeleton"
-                  className="size-6 shrink-0 animate-pulse rounded-full bg-muted/70 motion-reduce:animate-none"
-                />
-                <span
-                  aria-hidden="true"
-                  className="hidden h-3.5 w-16 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none lg:inline-block"
-                />
-                <NavIcon
-                  name="expand"
-                  className="ml-auto size-3.5 shrink-0 text-muted-foreground"
-                />
-              </>
-            ) : (
-              <>
-                <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
-                <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                  {initial}
-                </span>
-                <span className="hidden min-w-0 flex-1 truncate text-xs font-medium text-foreground lg:inline">
-                  {orgName}
-                </span>
-                <span className="sr-only lg:hidden">{orgName}</span>
-                <NavIcon
-                  name="expand"
-                  className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
-                />
-              </>
-            )
-          ) : isCompact ? (
-            <>
-              <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
-              <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                {initial}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="sr-only">{t('account')}: </span>
-              <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                {initial}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium text-foreground" title={email}>
-                  {email ?? t('account')}
-                </span>{' '}
-                <span className="block truncate text-xs text-muted-foreground" title={orgName}>
-                  {orgName}
-                </span>
-              </span>
-              <NavIcon
-                name="expand"
-                className="shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
-              />
-            </>
-          )}
-        </PopoverTrigger>
+        {isRail && compact ? (
+          <Tooltip>
+            <TooltipTrigger render={triggerElement} />
+            <TooltipContent side="right">{showSkeleton ? t('account') : compactLabel}</TooltipContent>
+          </Tooltip>
+        ) : (
+          triggerElement
+        )}
         <PopoverContent
           container={host}
-          side={isTopBar ? 'bottom' : isCompact ? 'right' : 'top'}
-          align={isTopBar || isCompact ? 'end' : 'start'}
+          side={isTopBar ? 'bottom' : isRail || isCompact ? 'right' : 'top'}
+          align={isTopBar || isRail || isCompact ? 'end' : 'start'}
           sideOffset={8}
           aria-label={t('account')}
           className="w-72 p-3"

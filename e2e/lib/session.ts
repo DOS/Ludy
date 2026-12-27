@@ -86,9 +86,9 @@ export async function signOut(page: Page): Promise<void> {
   const firstSegment = (new URL(page.url()).pathname.split('/')[1] ?? '').toLowerCase();
   const insideOrg = !NON_ORG_TOP_SEGMENTS.has(firstSegment);
   if (insideOrg) {
-    const topBar = page.getByRole('banner');
-    await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    await topBar.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('button', { name: /^Tài khoản:/ }).click();
+    await appRail.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   } else {
     await page.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   }

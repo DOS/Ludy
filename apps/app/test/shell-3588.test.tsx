@@ -40,6 +40,7 @@ vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
   useLocation: () => ({ pathname: state.pathname }),
   useNavigate: () => () => Promise.resolve(),
+  useRouter: () => ({ preloadRoute: () => Promise.resolve() }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -62,6 +63,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { AccountPanel, ShellNav } = await import('../src/components/app-nav.tsx');
+const { AppRail } = await import('../src/components/app-rail.tsx');
 const { GlobalTopBar } = await import('../src/components/global-top-bar.tsx');
 const { PhoneHeader } = await import('../src/components/phone-header.tsx');
 const { buildQuickCreateItems } = await import('../src/lib/quick-create.ts');
@@ -131,7 +133,6 @@ const topBar = (
     onToggleSecondary?: () => void;
     onOpenQuickCapture?: () => void;
     quickCreate?: typeof defaultQuickCreate;
-    unreadNotices?: string | null;
   },
 ) => {
   state.pathname = pathname;
@@ -153,8 +154,25 @@ const topBar = (
       onOpenVy={() => undefined}
       canUseVy
       gmName="Vy"
-      unreadNotices={extra?.unreadNotices ?? null}
       canViewAiBudgets
+    />,
+  );
+};
+
+const desktopRail = (pathname: string, locale: 'vi' | 'en' = 'vi', unreadNotices: string | null = null) => {
+  state.pathname = pathname;
+  state.links = [];
+  return render(
+    locale,
+    <AppRail
+      slug="acme"
+      apps={apps}
+      currentAppId={appOfPath(pathname)}
+      badges={{}}
+      appDots={{}}
+      canUseVy
+      gmName="Vy"
+      unreadNotices={unreadNotices}
       orgs={[{ orgId: '1', slug: 'acme', name: LONG_NAME }]}
       email="chu.cong.ty@example.com"
     />,
@@ -184,8 +202,9 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     }
   });
 
-  it('marks Notifications in GlobalTopBar and mobile drawer with aria-current="page"', () => {
-    expect(topBar('/acme/notifications')).toMatch(/data-testid="topbar-notifications-link"[^>]*aria-current="page"|aria-current="page"[^>]*data-testid="topbar-notifications-link"/);
+  it('marks Notifications in desktop AppRail and mobile drawer with aria-current="page"', () => {
+    expect(desktopRail('/acme/notifications')).toMatch(/data-testid="rail-notifications-link"[^>]*aria-current="page"|aria-current="page"[^>]*data-testid="rail-notifications-link"/);
+    expect(topBar('/acme/notifications')).not.toContain('data-testid="topbar-notifications-link"');
     expect(shell('/acme/notifications', 'vi', undefined, undefined, { mode: 'drawer' })).toContain('aria-current="page"');
   });
 
@@ -372,20 +391,22 @@ describe('SH-4: 44px targets under the phone breakpoint', () => {
   });
 });
 
-describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org context and segmented toggles (#4502, #4926)', () => {
-  it('places the AccountPopover trigger in GlobalTopBar on desktop across all routes, keeps expanded details in mobile drawer, and omits it from desktop sidebar', () => {
-    const desktopOverview = topBar('/acme/overview');
-    const desktopJournal = topBar('/acme/journal');
-    for (const html of [desktopOverview, desktopJournal]) {
+describe('SH-5: AppRail and drawer AccountPopover preserve active org context and segmented toggles (#4502, #4926, #13300)', () => {
+  it('places the AccountPopover trigger in desktop AppRail across all routes, keeps expanded details in mobile drawer, and omits it from GlobalTopBar and desktop sidebar', () => {
+    const railOverview = desktopRail('/acme/overview');
+    const railJournal = desktopRail('/acme/journal');
+    for (const html of [railOverview, railJournal]) {
       expect(html).toContain('data-testid="account-menu-trigger"');
       expect(html).toContain(`title="chu.cong.ty@example.com · ${LONG_NAME}"`);
-      expect(html).toContain('<span class="sr-only">Tài khoản: chu.cong.ty@example.com · </span>');
-      expect(html).toContain(`<span class="sr-only lg:hidden">${LONG_NAME}</span>`);
+      expect(html).toContain(`<span class="sr-only">Tài khoản: chu.cong.ty@example.com · ${LONG_NAME}</span>`);
       expect(html).not.toMatch(/aria-label="Tài khoản:/);
       expect(html).not.toContain('data-testid="org-menu"');
       expect(html).not.toContain('<details');
       expect(html).not.toContain('<select');
     }
+
+    expect(topBar('/acme/overview')).not.toContain('data-testid="account-menu-trigger"');
+    expect(topBar('/acme/journal')).not.toContain('data-testid="account-menu-trigger"');
 
     const drawerJournal = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'drawer' });
     expect(drawerJournal).toContain('data-testid="account-menu-trigger"');
@@ -507,9 +528,9 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
   });
 });
 
-describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column sidebar (#4519, #4926, #6924, #7972)', () => {
+describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar (#4519, #4926, #6924, #7972, #13300)', () => {
   it.each(['/acme/overview', '/acme/notifications', '/acme/personal-data'])(
-    'keeps %s desktop ShellNav free of duplicate flat app list and Settings footer, while GlobalTopBar omits toggle when hasSecondary is false (#10087)',
+    'keeps %s desktop ShellNav free of duplicate flat app list and Settings footer, while GlobalTopBar omits toggle when hasSecondary is false (#10087, #13300)',
     (path) => {
       const desktopSidebar = shell(path, 'vi', undefined, undefined, {
         mode: 'sidebar',
@@ -525,10 +546,10 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
       expect(desktopSidebar).not.toContain('href="/acme/notifications"');
       expect(desktopSidebar).not.toContain('data-testid="rail-settings-link"');
 
-      // Persistent 48px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, +, Notifications, and AccountPopover.
+      // Slim 40px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, and +.
       const barNoSecondary = topBar(path, 'vi', { hasSecondary: false, onToggleSecondary: () => undefined });
       expect(barNoSecondary).toContain('data-testid="global-top-bar"');
-      expect(barNoSecondary).toContain('h-12');
+      expect(barNoSecondary).toContain('h-10');
       expect(barNoSecondary).toContain('data-testid="topbar-home-link"');
       expect(barNoSecondary).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(barNoSecondary).toContain('data-testid="topbar-search-btn"');
@@ -537,18 +558,17 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
       expect(barNoSecondary).not.toMatch(/aria-label="[^"]*Ctrl K/);
       expect(barNoSecondary).toContain('data-testid="topbar-vy-btn"');
       expect(barNoSecondary).toContain('data-testid="shell-quick-capture-btn"');
-      expect(barNoSecondary).toContain('data-testid="topbar-notifications-link"');
+      expect(barNoSecondary).not.toContain('data-testid="topbar-notifications-link"');
       expect(barNoSecondary).not.toContain('data-testid="topbar-settings-link"');
-      expect(barNoSecondary).toContain('data-testid="account-menu-trigger"');
+      expect(barNoSecondary).not.toContain('data-testid="account-menu-trigger"');
       expect(barNoSecondary).toContain('focus-visible:ring-3');
 
-      // Viewer / no quick-create actions omits `+` cleanly without shifting Logo or Bell.
+      // Viewer / no quick-create actions omits `+` cleanly without shifting Logo.
       const barViewerEn = topBar(path, 'en', { hasSecondary: true, onToggleSecondary: () => undefined, quickCreate: [] });
       expect(barViewerEn).toContain('data-testid="sidebar-toggle-btn"');
       expect(barViewerEn).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(barViewerEn).toContain(`<span class="truncate">${enMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
-      expect(barViewerEn).toContain('<span class="sr-only">Account: chu.cong.ty@example.com · </span>');
-      expect(barViewerEn).toContain(`<span class="sr-only lg:hidden">${LONG_NAME}</span>`);
+      expect(desktopRail(path, 'en')).toContain(`<span class="sr-only">Account: chu.cong.ty@example.com · ${LONG_NAME}</span>`);
     },
   );
 

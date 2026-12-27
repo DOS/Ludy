@@ -88,6 +88,8 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     );
 
     expect(html).toContain('data-testid="route-pending-skeleton"');
+    expect(html).toContain('max-w-none');
+    expect(html).not.toContain('max-w-6xl');
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-busy="true"');
     expect(html).toMatch(/aria-label="[^"]+"/);
