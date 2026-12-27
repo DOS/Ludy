@@ -284,6 +284,7 @@ suite('archived media library files and the attach checks (#1302, #1273)', () =>
     );
     expect(await posts(o)).toBe(before);
     await expect(query(o, o.member, 'social.media.draft_images', { fileIds: [ok, gone] })).rejects.toMatchObject(archivedRefusal(gone));
+    await expect(query(o, o.member, 'social.media.draft_images', { fileIds: [ok.toUpperCase(), gone.toUpperCase()] })).rejects.toMatchObject(archivedRefusal(gone));
     const resolved = await query<Array<{ ref: string; problem: string | null }>>(o, o.member, 'social.media.resolve', { refs: ['luu-tru.jpg', gone, 'duoc.jpg'] });
     expect(resolved.map((r) => r.problem)).toEqual(['FILE_NOT_ALLOWED', 'FILE_NOT_ALLOWED', null]);
 
@@ -313,6 +314,7 @@ suite('archived media library files and the attach checks (#1302, #1273)', () =>
     const second = await connection(o.orgId, o.owner);
     await admin((c) => c.query('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [o.orgId, o.limited, second, o.owner]));
     await expect(exec(o, o.limited, 'social.post.add_channels', { postId, channels: [{ connectionId: second, media: [{ fileId: hidden }] }] })).rejects.toMatchObject(hiddenRefusal(hidden));
+    await expect(query(o, o.limited, 'social.media.draft_images', { fileIds: [hidden.toUpperCase()] })).rejects.toMatchObject(hiddenRefusal(hidden));
 
     // The owner and an unlimited member may use it (no channel scope: mediaHidden is FALSE), and archive it.
     await create(o, o.member, { body: 'Bài', media: [{ fileId: hidden }], channels: [{ connectionId: o.mine }] });

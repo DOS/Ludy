@@ -13,7 +13,7 @@ import { SiteHeader } from './site-header';
 import { Trust } from './trust';
 
 // The landing page (8 visual sections): Hero with rotating headline and interactive OrgChart, 60fps product motion video,
-// 6-app visual Bento grid, 3-step approval flow + keyboard shortcuts, AI team roster + safety rails, open-source proof,
+// 9-app 3x3 core apps grid, 3-step approval flow + keyboard shortcuts, AI team roster + safety rails, open-source proof,
 // Cloud-first Pricing + in-page self-host dock, and concise FAQ + closing CTA.
 export function Landing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   return (
@@ -22,7 +22,7 @@ export function Landing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
       <main id="main">
         <Hero dict={dict} edition={edition} />
         <ProductVideoSection dict={dict} />
-        <AppCards dict={dict} />
+        <AppCards dict={dict} edition={edition} />
         <ProductTour dict={dict} />
         <Agents dict={dict} />
         <Trust dict={dict} />

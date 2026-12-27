@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Desktop appRail secondary-panel collapse state (#4519): persisted per device in localStorage,
-// SSR-safe, storage-error-safe, synced across tabs, and guarded for the `[` focus shortcut.
-import { useSyncExternalStore } from 'react';
+// Desktop appRail collapse state (#4519) and per-org app order (#13236): persisted per device in
+// localStorage, SSR-safe, storage-error-safe, synced across tabs, and guarded for the `[` focus shortcut.
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { APP_ORDER, type AppId } from './apps.ts';
 
 export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
+export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
+
+export type AppRailOrderStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
+  Partial<Pick<Storage, 'key'>> & {
+    readonly length?: number;
+  };
+
+const VALID_APP_IDS: ReadonlySet<string> = new Set(APP_ORDER);
+const EMPTY_APP_ORDER: readonly AppId[] = Object.freeze([]);
 
 const listeners = new Set<() => void>();
 let memoryCollapsed = true;
@@ -105,4 +115,381 @@ function subscribeAppRailCollapsed(listener: () => void): () => void {
 export function useAppRailCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
   const collapsed = useSyncExternalStore(subscribeAppRailCollapsed, readAppRailCollapsed, () => true);
   return [collapsed, setAppRailCollapsed] as const;
+}
+
+const memoryOrderByKey = new Map<string, readonly AppId[]>();
+const orderWriteFailedKeys = new Set<string>();
+const orderSnapshotCache = new Map<string, { raw: string; ids: readonly AppId[] }>();
+const orderListenersByKey = new Map<string, Set<() => void>>();
+let stopOrderStorageListener: (() => void) | null = null;
+
+function isKnownAppId(value: unknown): value is AppId {
+  return typeof value === 'string' && VALID_APP_IDS.has(value);
+}
+
+function normalizeAppOrder(raw: unknown): readonly AppId[] {
+  if (!Array.isArray(raw)) return EMPTY_APP_ORDER;
+  const seen = new Set<AppId>();
+  const out: AppId[] = [];
+  for (const item of raw) {
+    if (!isKnownAppId(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length === 0 ? EMPTY_APP_ORDER : Object.freeze(out);
+}
+
+function parseStoredOrder(raw: string | null): readonly AppId[] {
+  if (raw === null) return EMPTY_APP_ORDER;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return normalizeAppOrder(parsed);
+  } catch {
+    return EMPTY_APP_ORDER;
+  }
+}
+
+function isSameAppIdList(a: readonly AppId[], b: readonly AppId[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+export function appRailOrderStorageKey(orgKey: string | null | undefined): string | null {
+  const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
+  if (!trimmed) return null;
+  return `${APP_RAIL_ORDER_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+/**
+ * Merges a persisted app ID order with the org's currently installed apps:
+ * preserves valid saved IDs in order, appends newly installed apps in default order,
+ * and silently ignores uninstalled or unknown IDs.
+ */
+export function applyAppRailOrder<T extends { id: AppId }>(
+  apps: readonly T[],
+  savedOrder: readonly AppId[],
+): T[] {
+  if (savedOrder.length === 0 || apps.length <= 1) return [...apps];
+  const byId = new Map<AppId, T>();
+  for (const app of apps) {
+    if (!byId.has(app.id)) byId.set(app.id, app);
+  }
+  const seen = new Set<AppId>();
+  const ordered: T[] = [];
+  for (const id of savedOrder) {
+    if (seen.has(id)) continue;
+    const match = byId.get(id);
+    if (match) {
+      seen.add(id);
+      ordered.push(match);
+    }
+  }
+  for (const app of apps) {
+    if (!seen.has(app.id)) {
+      seen.add(app.id);
+      ordered.push(app);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Moves `sourceId` immediately before or after `targetId` within `currentIds`.
+ * Returns a fresh array unchanged when either ID is missing or `sourceId === targetId`.
+ */
+export function reorderAppRailIds(
+  currentIds: readonly AppId[],
+  sourceId: AppId,
+  targetId: AppId,
+  position: 'before' | 'after' = 'before',
+): AppId[] {
+  if (sourceId === targetId) return [...currentIds];
+  if (!currentIds.includes(sourceId) || !currentIds.includes(targetId)) return [...currentIds];
+  const withoutSource = currentIds.filter((id) => id !== sourceId);
+  const targetIndex = withoutSource.indexOf(targetId);
+  if (targetIndex === -1) return [...currentIds];
+  const insertAt = position === 'after' ? targetIndex + 1 : targetIndex;
+  withoutSource.splice(insertAt, 0, sourceId);
+  return withoutSource;
+}
+
+/**
+ * Merges a newly reordered list of currently visible app IDs back into `savedOrder` so any
+ * temporarily hidden apps (module off or role-restricted) keep their relative saved position.
+ */
+export function mergeVisibleAppRailOrder(
+  savedOrder: readonly AppId[],
+  nextVisibleIds: readonly AppId[],
+): AppId[] {
+  if (savedOrder.length === 0) return [...nextVisibleIds];
+  const visibleSet = new Set<AppId>(nextVisibleIds);
+  const merged: AppId[] = [];
+  const emitted = new Set<AppId>();
+  let visibleCursor = 0;
+
+  for (const id of savedOrder) {
+    if (visibleSet.has(id)) {
+      const replacement = nextVisibleIds[visibleCursor];
+      if (replacement !== undefined) {
+        merged.push(replacement);
+        emitted.add(replacement);
+        visibleCursor += 1;
+      }
+    } else if (!emitted.has(id)) {
+      merged.push(id);
+      emitted.add(id);
+    }
+  }
+
+  while (visibleCursor < nextVisibleIds.length) {
+    const remaining = nextVisibleIds[visibleCursor]!;
+    if (!emitted.has(remaining)) {
+      merged.push(remaining);
+      emitted.add(remaining);
+    }
+    visibleCursor += 1;
+  }
+
+  return merged;
+}
+
+/**
+ * Steps a single app ID up or down by one slot within `currentIds`.
+ */
+export function moveAppRailId(
+  currentIds: readonly AppId[],
+  id: AppId,
+  direction: 'up' | 'down',
+): AppId[] {
+  const index = currentIds.indexOf(id);
+  if (index === -1) return [...currentIds];
+  const nextIndex = direction === 'up' ? index - 1 : index + 1;
+  if (nextIndex < 0 || nextIndex >= currentIds.length) return [...currentIds];
+  const next = [...currentIds];
+  next.splice(index, 1);
+  next.splice(nextIndex, 0, id);
+  return next;
+}
+
+function notifyOrderKeyListeners(key: string): void {
+  const set = orderListenersByKey.get(key);
+  if (!set) return;
+  for (const listener of set) listener();
+}
+
+function notifyAllOrderListeners(): void {
+  for (const set of orderListenersByKey.values()) {
+    for (const listener of set) listener();
+  }
+}
+
+export function readAppRailOrder(orgKey: string | null | undefined): readonly AppId[] {
+  const key = appRailOrderStorageKey(orgKey);
+  if (!key) return EMPTY_APP_ORDER;
+  if (orderWriteFailedKeys.has(key)) return memoryOrderByKey.get(key) ?? EMPTY_APP_ORDER;
+  const store = localStorageOrNull();
+  if (!store) return memoryOrderByKey.get(key) ?? EMPTY_APP_ORDER;
+  try {
+    const raw = store.getItem(key);
+    if (raw === null) return EMPTY_APP_ORDER;
+    const cached = orderSnapshotCache.get(key);
+    if (cached && cached.raw === raw) return cached.ids;
+    const ids = parseStoredOrder(raw);
+    orderSnapshotCache.set(key, { raw, ids });
+    return ids;
+  } catch {
+    return memoryOrderByKey.get(key) ?? EMPTY_APP_ORDER;
+  }
+}
+
+export function setAppRailOrder(
+  orgKey: string | null | undefined,
+  ids: readonly AppId[],
+): readonly AppId[] {
+  const key = appRailOrderStorageKey(orgKey);
+  if (!key) return EMPTY_APP_ORDER;
+  const normalized = normalizeAppOrder(ids);
+  memoryOrderByKey.set(key, normalized);
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      if (normalized.length === 0) {
+        store.removeItem(key);
+        orderSnapshotCache.delete(key);
+      } else {
+        const serialized = JSON.stringify(normalized);
+        store.setItem(key, serialized);
+        orderSnapshotCache.set(key, { raw: serialized, ids: normalized });
+      }
+      orderWriteFailedKeys.delete(key);
+    } catch {
+      orderWriteFailedKeys.add(key);
+    }
+  }
+  notifyOrderKeyListeners(key);
+  return normalized;
+}
+
+/**
+ * Resets custom AppRail order for one organization when `orgKey` is passed,
+ * or clears all persisted AppRail orders across every organization when omitted
+ * (used during logout and user-switch cache cleanup).
+ */
+export function resetAppRailOrder(
+  orgKey?: string | null,
+  storage?: AppRailOrderStorageLike | null,
+): void {
+  const useBrowserStore = storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
+  const key = appRailOrderStorageKey(orgKey);
+
+  if (key) {
+    if (useBrowserStore) {
+      memoryOrderByKey.delete(key);
+      orderWriteFailedKeys.delete(key);
+      orderSnapshotCache.delete(key);
+    }
+    if (store) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore blocked storage during reset or logout cleanup.
+      }
+    }
+    if (useBrowserStore) notifyOrderKeyListeners(key);
+    return;
+  }
+
+  const keysToRemove = new Set<string>(useBrowserStore ? memoryOrderByKey.keys() : []);
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (typeof candidate === 'string' && candidate.startsWith(APP_RAIL_ORDER_STORAGE_PREFIX)) {
+          keysToRemove.add(candidate);
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failures.
+    }
+  }
+  if (useBrowserStore) {
+    memoryOrderByKey.clear();
+    orderWriteFailedKeys.clear();
+    orderSnapshotCache.clear();
+  }
+  if (store) {
+    for (const candidate of keysToRemove) {
+      try {
+        store.removeItem(candidate);
+      } catch {
+        // Ignore individual removal errors during cleanup.
+      }
+    }
+  }
+  if (useBrowserStore) notifyAllOrderListeners();
+}
+
+function attachOrderStorageSync(): void {
+  if (stopOrderStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea && event.storageArea !== localStorageOrNull()) return;
+    if (event.key === null) {
+      memoryOrderByKey.clear();
+      orderWriteFailedKeys.clear();
+      orderSnapshotCache.clear();
+      notifyAllOrderListeners();
+      return;
+    }
+    if (!event.key.startsWith(APP_RAIL_ORDER_STORAGE_PREFIX)) return;
+    orderWriteFailedKeys.delete(event.key);
+    memoryOrderByKey.delete(event.key);
+    orderSnapshotCache.delete(event.key);
+    notifyOrderKeyListeners(event.key);
+  };
+  window.addEventListener('storage', onStorage);
+  stopOrderStorageListener = () => {
+    window.removeEventListener('storage', onStorage);
+    stopOrderStorageListener = null;
+  };
+}
+
+export function subscribeAppRailOrder(
+  orgKey: string | null | undefined,
+  listener: () => void,
+): () => void {
+  const key = appRailOrderStorageKey(orgKey);
+  if (!key) return () => {};
+  let set = orderListenersByKey.get(key);
+  if (!set) {
+    set = new Set();
+    orderListenersByKey.set(key, set);
+  }
+  set.add(listener);
+  attachOrderStorageSync();
+  return () => {
+    const currentSet = orderListenersByKey.get(key);
+    currentSet?.delete(listener);
+    if (currentSet && currentSet.size === 0) orderListenersByKey.delete(key);
+    if (orderListenersByKey.size === 0) stopOrderStorageListener?.();
+  };
+}
+
+export interface UseAppRailOrderResult<T extends { id: AppId }> {
+  orderedApps: T[];
+  hasCustomOrder: boolean;
+  reorder: (sourceId: AppId, targetId: AppId, position?: 'before' | 'after') => AppId[];
+  move: (id: AppId, direction: 'up' | 'down') => AppId[];
+  reset: () => void;
+}
+
+export function useAppRailOrder<T extends { id: AppId }>(
+  orgKey: string | null | undefined,
+  apps: readonly T[],
+): UseAppRailOrderResult<T> {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeAppRailOrder(orgKey, listener),
+    [orgKey],
+  );
+  const getSnapshot = useCallback(() => {
+    if (typeof window === 'undefined') return EMPTY_APP_ORDER;
+    return readAppRailOrder(orgKey);
+  }, [orgKey]);
+
+  const savedOrder = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APP_ORDER);
+  const orderedApps = useMemo(() => applyAppRailOrder(apps, savedOrder), [apps, savedOrder]);
+  const defaultIds = useMemo(() => apps.map((app) => app.id), [apps]);
+  const orderedIds = useMemo(() => orderedApps.map((app) => app.id), [orderedApps]);
+  const hasCustomOrder = useMemo(() => !isSameAppIdList(orderedIds, defaultIds), [orderedIds, defaultIds]);
+
+  const commitIds = useCallback(
+    (nextIds: AppId[]): AppId[] => {
+      if (isSameAppIdList(nextIds, orderedIds)) return orderedIds;
+      const mergedIds = mergeVisibleAppRailOrder(savedOrder, nextIds);
+      const hasHiddenSaved = mergedIds.length > nextIds.length;
+      if (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds)) {
+        resetAppRailOrder(orgKey);
+        return nextIds;
+      }
+      setAppRailOrder(orgKey, mergedIds);
+      return nextIds;
+    },
+    [defaultIds, orderedIds, orgKey, savedOrder],
+  );
+
+  const reorder = useCallback(
+    (sourceId: AppId, targetId: AppId, position: 'before' | 'after' = 'before'): AppId[] =>
+      commitIds(reorderAppRailIds(orderedIds, sourceId, targetId, position)),
+    [commitIds, orderedIds],
+  );
+
+  const move = useCallback(
+    (id: AppId, direction: 'up' | 'down'): AppId[] => commitIds(moveAppRailId(orderedIds, id, direction)),
+    [commitIds, orderedIds],
+  );
+
+  const reset = useCallback(() => {
+    resetAppRailOrder(orgKey);
+  }, [orgKey]);
+
+  return { orderedApps, hasCustomOrder, reorder, move, reset };
 }

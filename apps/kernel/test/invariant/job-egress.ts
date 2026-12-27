@@ -77,7 +77,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The campaign drafter of packages/agent (ads W1b, #2295): the model reads a Social post and the account's caps and writes
   // a campaign plan, which the system context stores as a draft for a person to read, edit and submit.
   adsCampaignWriter: ['provider:ai'],
-  // The AI Creative Asset Studio generator of packages/agent (Wave K2, #13207, Step 0): metered image + copy generation with deterministic AI-off fallback.
+  // The AI Creative Asset Studio generator of packages/agent (Wave K2, #13207, graduated from Step 0 #13214): metered image + copy generation with deterministic AI-off fallback.
   adsCreativeWriter: ['provider:ai'],
   // Uy Autopilot metered Vietnamese commentary writer of packages/agent (Wave K4, #13209, graduated from Step 0 #13223): optional numeric-only action explanation through the AI budget meter with deterministic AI-off fallback.
   adsAutopilotNoteWriter: ['provider:ai'],
@@ -209,7 +209,6 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
-  adsCreativeWriter: '#13207',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

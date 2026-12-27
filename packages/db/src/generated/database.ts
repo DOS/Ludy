@@ -20,6 +20,8 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_autopilot_policy': AdsAdAutopilotPolicyTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
+  'ludy_ads.ad_creative_asset': AdsAdCreativeAssetTable;
+  'ludy_ads.ad_creative_request': AdsAdCreativeRequestTable;
   'ludy_ads.ad_flag_setting': AdsAdFlagSettingTable;
   'ludy_ads.ad_invoice': AdsAdInvoiceTable;
   'ludy_ads.ad_launch': AdsAdLaunchTable;
@@ -896,6 +898,44 @@ export interface AdsAdCampaignRequestTable {
   state: Generated<string>;
   code: string | null;
   draft_id: string | null;
+  requested_by: ColumnType<string, string, NotGranted>;
+  requested_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_ads.ad_creative_asset */
+export interface AdsAdCreativeAssetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  file_id: ColumnType<string, string, NotGranted>;
+  aspect_ratio: ColumnType<string, string, NotGranted>;
+  headline: string;
+  primary_text: string;
+  cta: string;
+  copy_variants: ColumnType<unknown, string | undefined, string>;
+  prompt_summary: Generated<string>;
+  origin: ColumnType<string, string | undefined, NotGranted>;
+  status: Generated<string>;
+  style_profile_id: string | null;
+  created_by: ColumnType<string, string, NotGranted>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_ads.ad_creative_request */
+export interface AdsAdCreativeRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  objective: ColumnType<string, string, NotGranted>;
+  aspect_ratio: ColumnType<string, string, NotGranted>;
+  mode: ColumnType<string, string | undefined, NotGranted>;
+  brief: ColumnType<string, string, NotGranted>;
+  source_post_id: ColumnType<string | null, string | null, NotGranted>;
+  style_profile_id: ColumnType<string | null, string | null, NotGranted>;
+  state: Generated<string>;
+  code: string | null;
+  asset_id: string | null;
   requested_by: ColumnType<string, string, NotGranted>;
   requested_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;

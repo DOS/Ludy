@@ -188,6 +188,8 @@ export const QUEUES = {
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
   adsCampaignDraft: 'ads-campaign-draft',
+  // Created by the AI Creative Asset Studio migration (20270611010000, #13207): metered image + copy generation with deterministic AI-off fallback.
+  adsCreative: 'ads-creative',
   // Created by the token revoke migration (20261122050000): a sweep on a schedule with no data at all, that removes at the platform the permissions of a
   // closed ads connection's token from its sealed copy, the copy being opened by a worker-only definer (#2296, W2-1).
   adsRevoke: 'ads-revoke',
@@ -455,6 +457,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.conversationCommentMine]: ['provider:ai'],
   // The model reads a member's brief and writes a campaign's creative part (packages/agent's AdsCampaignWriter): the AI endpoint, nothing else.
   [QUEUES.adsCampaignDraft]: ['provider:ai'],
+  // AI Creative Asset Studio worker (#13207): reaches the deployment's OpenAI-compatible AI endpoint when mode is ai and AI is configured; deterministic AI-off fallback reaches nothing.
+  [QUEUES.adsCreative]: ['provider:ai'],
   // The one revoking call of the ad platform's writer (DELETE /me/permissions), through the narrowed `channels.adRevokers`: nothing else is reachable.
   [QUEUES.adsRevoke]: ['provider:ad_platform'],
   // The calls of a launch of the ad platform's writer (create a campaign, an ad set, a creative and an ad, every one paused; find them by their tag; resolve the

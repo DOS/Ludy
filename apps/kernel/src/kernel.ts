@@ -13,6 +13,7 @@ import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './m
 import {
   AdsAutopilotNoteWriter,
   AdsCampaignWriter,
+  AdsCreativeWriter,
   ConversationWriter,
   DyBundleWriter,
   EmailReplyOptOutWriter,
@@ -309,6 +310,8 @@ export interface KernelAdapters {
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
   // Uy's metered Vietnamese commentary for Uy Autopilot guardrail actions (#13209, Wave K4); null uses deterministic Vietnamese notes with zero model calls.
   adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
+  // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
+  adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // The Inbox's suggested intent and likely contacts (CV3, #2306) through the same endpoint; null: no suggestion, the inbox as it is.
   // The model behind the recorder's Vy summary of a meeting (#2580); the route is on only with MEETINGS_SUMMARY=on as well.
   summaryModel?: ModelPort | null;
@@ -1583,6 +1586,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
     adsAutopilotNoteWriter: adapters.adsAutopilotNoteWriter ?? null,
+    adsCreativeWriter: adapters.adsCreativeWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
     emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
     inboxReader: adapters.inboxReader ?? null,
@@ -1810,7 +1814,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           aiEnabled: resolved.ai !== null,
           aiMeter: (actor) =>
             memberMeter(runtime, actor, {
-              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK },
+              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, imagePerUnit: config.AI_PRICE_IMAGE },
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
                 : SELF_HOST_BILLING_SNAPSHOT,
@@ -2017,6 +2021,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             coworkerVision: config.externalAgentGateway?.visionEnabled === true,
             adsCampaignWriter: resolved.adsCampaignWriter,
             adsAutopilotNoteWriter: resolved.adsAutopilotNoteWriter,
+            adsCreativeWriter: resolved.adsCreativeWriter,
             dyBundleWriter: resolved.dyBundleWriter,
             emailReplyOptOutWriter: resolved.emailReplyOptOutWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
@@ -2050,6 +2055,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK,
               outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK,
               audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN,
+              imagePerUnit: config.AI_PRICE_IMAGE,
               defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null,
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
@@ -2292,6 +2298,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
     adsAutopilotNoteWriter: aiConfig ? new AdsAutopilotNoteWriter(aiConfig) : null,
+    adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,
     inboxReader: aiConfig ? new InboxReader(aiConfig) : null,

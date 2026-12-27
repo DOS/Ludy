@@ -281,10 +281,57 @@ async function refuseUnknownMediaFile(ctx: Db, mediaFileId: string): Promise<voi
   if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc thư viện media của tổ chức này');
 }
 
+async function refuseUnknownCreativeAsset(ctx: Db, creativeAssetId: string, allowArchived = false): Promise<{ id: string; file_id: string }> {
+  let query = ctx.trx
+    .selectFrom('ludy_ads.ad_creative_asset')
+    .select(['id', 'file_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', creativeAssetId);
+  if (!allowArchived) {
+    query = query.where('status', '<>', 'archived');
+  }
+  const asset = await query.executeTakeFirst();
+  if (!asset) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tài sản sáng tạo đã chọn không tồn tại hoặc đã lưu trữ trong tổ chức này');
+  return asset;
+}
+
+async function refuseUnknownVariantReferences(
+  ctx: Db,
+  variants: AdsCampaignPlanDraft['variants'],
+  allowedArchivedAssets?: ReadonlySet<string>,
+): Promise<void> {
+  if (!variants || variants.length === 0) return;
+  const seenMedia = new Set<string>();
+  const assetFileById = new Map<string, string>();
+  for (const variant of variants) {
+    const variantMediaId = variant.mediaFileId?.toLowerCase() ?? null;
+    if (variantMediaId && !seenMedia.has(variantMediaId)) {
+      seenMedia.add(variantMediaId);
+      await refuseUnknownMediaFile(ctx, variantMediaId);
+    }
+    if (variant.creativeAssetId) {
+      const assetKey = variant.creativeAssetId.toLowerCase();
+      let expectedFileId = assetFileById.get(assetKey);
+      if (expectedFileId === undefined) {
+        const asset = await refuseUnknownCreativeAsset(ctx, assetKey, allowedArchivedAssets?.has(assetKey) === true);
+        expectedFileId = asset.file_id.toLowerCase();
+        assetFileById.set(assetKey, expectedFileId);
+      }
+      if (variantMediaId !== expectedFileId) {
+        throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp media của biến thể không khớp với tài sản sáng tạo đã chọn');
+      }
+    }
+  }
+}
+
 // The Page and the media-library file (`source = 'social'`) a plan names are of this org: a foreign key would refuse an unknown one with an error nobody can read,
 // and requiring `source = 'social'` refuses non-media-library files (such as confidential sign attachments or invoice uploads) at draft-save time as well as launch time.
 // (The Social post a plan came from is another module's table: its id is kept as it is, and the screen that offers it offers the org's own posts.)
-async function refuseUnknownReferences(ctx: Db, plan: AdsCampaignPlanDraft): Promise<void> {
+async function refuseUnknownReferences(
+  ctx: Db,
+  plan: AdsCampaignPlanDraft,
+  allowedArchivedAssets?: ReadonlySet<string>,
+): Promise<void> {
   if (plan.pageConnectionId) {
     const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('id').where('org_id', '=', ctx.orgId).where('id', '=', plan.pageConnectionId).executeTakeFirst();
     if (!page) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Kênh hoặc trang đã chọn không thuộc tổ chức này');
@@ -292,6 +339,7 @@ async function refuseUnknownReferences(ctx: Db, plan: AdsCampaignPlanDraft): Pro
   if (plan.mediaFileId) {
     await refuseUnknownMediaFile(ctx, plan.mediaFileId);
   }
+  await refuseUnknownVariantReferences(ctx, plan.variants, allowedArchivedAssets);
 }
 
 // Saves a draft: a new one for an account, or an edit of one that is still a draft with no request waiting. The plan may be incomplete; what is
@@ -313,7 +361,6 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
   const adAccountId = input.adAccountId.toLowerCase();
   const account = await accountOf(ctx, adAccountId);
   const { days, ...columns } = columnsOf(input.plan);
-  await refuseUnknownReferences(ctx, input.plan);
   let draftId = input.draftId?.toLowerCase();
   let learnedStyleHints: string[] = [];
   if (origin === 'ai' && draftId) throw new DomainError('ADS_DRAFT_AI_NEW_ONLY', 422, 'Ứng dụng AI chỉ tạo bản nháp mới, không sửa bản nháp có sẵn');
@@ -328,10 +375,20 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
       throw new DomainError('ADS_DRAFT_STALE', 409, 'Bản nháp đã được người khác sửa từ lúc bạn mở nó; hãy tải lại rồi sửa tiếp');
     }
     const beforePlan = planOf(current);
+    const existingAssets = new Set(
+      (beforePlan.variants ?? [])
+        .map((v) => v.creativeAssetId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map((id) => id.toLowerCase()),
+    );
+    await refuseUnknownReferences(ctx, input.plan, existingAssets);
     const merged: AdsCampaignPlanDraft = { ...beforePlan, ...Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined)) } as AdsCampaignPlanDraft;
     // A partial edit that omits mediaFileId must not silently preserve a legacy non-'social' file; passing mediaFileId: null clears it.
     if (input.plan.mediaFileId === undefined && merged.mediaFileId) {
       await refuseUnknownMediaFile(ctx, merged.mediaFileId);
+    }
+    if (input.plan.variants === undefined && merged.variants) {
+      await refuseUnknownVariantReferences(ctx, merged.variants, existingAssets);
     }
     const maxSpend = merged.dailyBudget && flightDays(merged.startOn, merged.endOn) ? maxSpendOf(merged.dailyBudget, flightDays(merged.startOn, merged.endOn) as number) : null;
     await ctx.trx
@@ -345,6 +402,7 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
       learnedStyleHints = await recordAdStyleEditDelta(ctx, userId, beforePlan, merged);
     }
   } else {
+    await refuseUnknownReferences(ctx, input.plan);
     const merged = input.plan;
     const maxSpend = merged.dailyBudget && days ? maxSpendOf(merged.dailyBudget, days) : null;
     const inserted = await ctx.trx

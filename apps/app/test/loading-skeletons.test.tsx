@@ -45,6 +45,8 @@ const SMALL_REGIONS: Readonly<Record<string, number>> = {
   'components/portal-sync.tsx': 1,
   // A draft request the AI coworker has not answered yet, in its row beside the words that say so.
   'components/ads-campaign-ask.tsx': 1,
+  // Creative Studio generating indicator next to the submit button and inside a pending request row beside its status words (#13207).
+  'components/ads-creative-studio.tsx': 2,
 };
 
 // A spinner that is a component's whole return, or a line of its own (the whole branch of a loading ternary).

@@ -3264,6 +3264,31 @@ export type AdsAdCampaignRequestTable = Refine<
   }
 >;
 
+// AI Creative Asset Studio visual + multi-variant copy assets and async requests (Wave K2, #13207).
+export const AD_CREATIVE_ASPECT_RATIOS = ['1:1', '4:5', '9:16', '1.91:1'] as const;
+export const AD_CREATIVE_CTAS = ['learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message', 'no_button'] as const;
+export const AD_CREATIVE_ORIGINS = ['ai', 'template', 'upload'] as const;
+export const AD_CREATIVE_STATUSES = ['draft', 'approved', 'archived'] as const;
+export const AD_CREATIVE_MODES = ['ai', 'template'] as const;
+export type AdsAdCreativeAssetTable = Refine<
+  G.AdsAdCreativeAssetTable,
+  {
+    aspect_ratio: (typeof AD_CREATIVE_ASPECT_RATIOS)[number];
+    cta: (typeof AD_CREATIVE_CTAS)[number];
+    origin: Generated<(typeof AD_CREATIVE_ORIGINS)[number]>;
+    status: Generated<(typeof AD_CREATIVE_STATUSES)[number]>;
+  }
+>;
+export type AdsAdCreativeRequestTable = Refine<
+  G.AdsAdCreativeRequestTable,
+  {
+    objective: (typeof AD_OBJECTIVES)[number];
+    aspect_ratio: (typeof AD_CREATIVE_ASPECT_RATIOS)[number];
+    mode: Generated<(typeof AD_CREATIVE_MODES)[number]>;
+    state: Generated<(typeof AD_REQUEST_STATES)[number]>;
+  }
+>;
+
 // An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
 // (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
 export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
@@ -6300,6 +6325,8 @@ type Refined = Tables<{
   'ludy_ads.ad_autopilot_policy': AdsAdAutopilotPolicyTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
+  'ludy_ads.ad_creative_asset': AdsAdCreativeAssetTable;
+  'ludy_ads.ad_creative_request': AdsAdCreativeRequestTable;
   'ludy_ads.ad_invoice': AdsAdInvoiceTable;
   'ludy_ads.ad_launch': AdsAdLaunchTable;
   'ludy_ads.ad_manage_change': AdsAdManageChangeTable;

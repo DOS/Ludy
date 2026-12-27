@@ -1,80 +1,122 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Eye, Lock, ShieldCheck, Sparkles, type LucideIcon } from 'lucide-react';
+import {
+  Calculator,
+  FileSignature,
+  Inbox,
+  Lock,
+  Megaphone,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
+import type { CoworkerKey } from '../../content/roster';
 import type { Dictionary } from '../../content/vi';
-import { Section, SectionHead } from './ui';
+import { Chip, Section, SectionHead } from './ui';
 
-const LANE_ICONS: Record<string, LucideIcon> = { self: Sparkles, review: Eye, locked: ShieldCheck };
-
-const LANE_LOOK: Record<string, string> = {
-  self: 'border-dashed border-accent/70 bg-surface',
-  review: 'border-line-strong/60 bg-surface',
-  locked: 'border-warn/50 bg-warn-soft',
+const COWORKER_ICONS: Record<CoworkerKey, LucideIcon> = {
+  gm: Sparkles,
+  finance: Calculator,
+  marketing: Megaphone,
+  sales: Inbox,
+  hr: Users,
+  sign: FileSignature,
+  system: Lock,
 };
 
-// AI team governance: 4 coworker roster cards and a crisp 3-lane human approval rail.
+type MatrixTier = Dictionary['agents']['matrix']['rows'][number]['tier'];
+
+const TIER_META: Record<MatrixTier, { icon: LucideIcon; tone: 'accent' | 'ok' | 'warn' }> = {
+  autonomous: { icon: Sparkles, tone: 'accent' },
+  approval: { icon: ShieldCheck, tone: 'ok' },
+  locked: { icon: Lock, tone: 'warn' },
+};
+
+// AI team governance: compact 6-coworker strip (Vy lead + Ly, Uy, Dy, My, Ty)
+// and a single scannable visual permission/guardrail matrix.
 export function Agents({ dict }: { dict: Dictionary }) {
   const a = dict.agents;
   const m = a.matrix;
+
   return (
     <Section id="agents" labelledBy="agents-title" tinted>
       <SectionHead id="agents-title" title={a.team.title} lead={a.team.lead} />
-      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {a.team.members.map((member) => (
-          <li key={member.name} className="rounded-xl border border-line bg-surface p-4">
-            <div className="flex items-baseline gap-2">
-              <span className="font-display text-lg font-semibold text-fg">{member.name}</span>
-              <span className="text-sm font-medium text-accent-ink">{member.role}</span>
-            </div>
-            <p className="mt-1 text-sm text-muted">{member.scope}</p>
-          </li>
-        ))}
+
+      <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {a.team.members.map((member) => {
+          const Icon = COWORKER_ICONS[member.key] ?? Sparkles;
+          const isLead = member.key === 'gm';
+          return (
+            <li
+              key={member.key}
+              className={`flex min-w-0 flex-col rounded-xl border p-3 sm:p-3.5 ${
+                isLead
+                  ? 'border-accent bg-surface shadow-[inset_0_2px_0_var(--accent)]'
+                  : 'border-dashed border-line-strong/70 bg-surface'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <Icon
+                    className={`size-4 shrink-0 ${isLead ? 'text-accent-ink' : 'text-muted'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="font-display text-base font-semibold text-fg">{member.name}</span>
+                </span>
+                <Chip tone={isLead ? 'accent' : 'neutral'}>{member.domain}</Chip>
+              </div>
+              <p className="mt-1.5 text-xs font-medium text-fg">{member.role}</p>
+              <p className="mt-1 text-xs leading-snug text-muted">{member.scope}</p>
+            </li>
+          );
+        })}
       </ul>
-      <div className="mt-10">
-        <h3 id="agents-rules-title" className="font-display text-xl font-semibold text-fg">
-          {m.title}
-        </h3>
-        <p className="mt-1.5 mb-5 max-w-[60ch] text-sm text-muted">{m.lead}</p>
-        <ol className="grid gap-4 lg:grid-cols-3">
-          {m.lanes.map((lane, i) => {
-            const Icon = LANE_ICONS[lane.key] ?? Sparkles;
+
+      <p className="mt-3 text-xs text-muted">{a.team.leadNote}</p>
+
+      <div className="mt-8 overflow-hidden rounded-xl border border-line bg-surface">
+        <div className="flex flex-col gap-3 border-b border-line bg-surface-2 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <h3 id="agents-rules-title" className="font-display text-lg font-semibold text-fg">
+              {m.title}
+            </h3>
+            <p className="mt-0.5 text-sm text-muted">{m.lead}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(['autonomous', 'approval', 'locked'] as const).map((tier) => {
+              const { icon: TierIcon, tone } = TIER_META[tier];
+              return (
+                <Chip key={tier} tone={tone}>
+                  <TierIcon className="size-3 shrink-0" aria-hidden="true" />
+                  {m.tiers[tier]}
+                </Chip>
+              );
+            })}
+          </div>
+        </div>
+
+        <ul className="divide-y divide-line">
+          {m.rows.map((row) => {
+            const { icon: TierIcon, tone } = TIER_META[row.tier];
             return (
-              <li key={lane.key} className={`flex flex-col rounded-xl border p-4 ${LANE_LOOK[lane.key] ?? 'bg-surface'}`}>
-                <div className="flex items-center gap-2.5">
-                  <Icon className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-                  <h4 className="font-display text-base font-semibold text-fg">
-                    <span className="num mr-1.5 text-muted">{i + 1}.</span>
-                    {lane.title}
-                  </h4>
+              <li
+                key={row.action}
+                className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-sm font-medium text-fg">{row.action}</span>
+                  <span className="text-xs font-medium text-muted">{row.owner}</span>
                 </div>
-                <p className="mt-2 text-sm text-muted">{lane.body}</p>
-                <ul className="mt-3 flex flex-col gap-1.5 border-t border-line pt-2.5 text-xs text-fg">
-                  {lane.examples.map((example) => (
-                    <li key={example} className="flex items-start gap-2">
-                      <span aria-hidden="true" className="mt-1.5 size-1.5 shrink-0 rounded-full bg-line-strong" />
-                      <span>{example}</span>
-                    </li>
-                  ))}
-                </ul>
+                <div className="shrink-0">
+                  <Chip tone={tone}>
+                    <TierIcon className="size-3 shrink-0" aria-hidden="true" />
+                    {m.tiers[row.tier]}
+                  </Chip>
+                </div>
               </li>
             );
           })}
-        </ol>
-      </div>
-      <div className="mt-6 rounded-xl border border-line bg-surface p-4 sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-2 font-display text-base font-semibold text-fg">
-            <Lock className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span>{m.neverTitle}</span>
-          </div>
-          <ul className="grid gap-3 sm:grid-cols-3 lg:flex-1 lg:pl-8">
-            {m.never.map((item) => (
-              <li key={item.title} className="min-w-0 text-xs">
-                <div className="font-semibold text-fg">{item.title}</div>
-                <div className="mt-0.5 text-muted">{item.body}</div>
-              </li>
-            ))}
-          </ul>
-        </div>
+        </ul>
       </div>
     </Section>
   );

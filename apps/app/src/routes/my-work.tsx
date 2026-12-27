@@ -4066,7 +4066,7 @@ export function MyWorkPage() {
   return (
     <div
       className={cn(
-        'space-y-3 px-4 pb-6 md:px-6',
+        'space-y-3 px-4 pt-4 pb-6 md:px-6 md:pt-5',
         writer && 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-6',
       )}
       data-testid="my-work-workspace"

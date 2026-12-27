@@ -187,8 +187,24 @@ suite('Uy Autopilot security invariants (Wave K4, #13209)', () => {
       await c.query(
         `INSERT INTO ludy_ads.ad_object
            (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
-         VALUES ($1, $2, $3, $4, $5, 'ad_set', 'ad_set', $6, $7, 'active')`,
-        [o.orgId, randomUUID(), o.accountId, o.entityId, launchId, adSetExtId, `AdSet ${tag}`],
+         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'active'),
+                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'active'),
+                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'active')`,
+        [
+          o.orgId,
+          randomUUID(),
+          o.accountId,
+          o.entityId,
+          launchId,
+          `camp_${tag}_${randomUUID().slice(0, 6)}`,
+          `Campaign ${tag}`,
+          randomUUID(),
+          adSetExtId,
+          `AdSet ${tag}`,
+          randomUUID(),
+          `${adSetExtId}_ad1`,
+          `Ad ${tag}`,
+        ],
       );
       await c.query('ALTER TABLE ludy_ads.ad_object ENABLE ALWAYS TRIGGER object_guard');
       await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');

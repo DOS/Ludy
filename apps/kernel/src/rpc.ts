@@ -16548,8 +16548,47 @@ export function createRpcHandler(
       campaignDraft: os.ads.campaignDraft.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.draft', input, { actor, orgId }))),
       flights: os.ads.flights.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.flights', input, { actor, orgId }))),
       saveCampaignDraft: os.ads.saveCampaignDraft.handler(({ context, input }) =>
-        inAds(context, (orgId, actor) => {
+        inAds(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          const requestedIds = new Set<string>();
+          if (rest.plan.mediaFileId) requestedIds.add(rest.plan.mediaFileId.toLowerCase());
+          for (const variant of rest.plan.variants ?? []) {
+            if (variant.mediaFileId) requestedIds.add(variant.mediaFileId.toLowerCase());
+          }
+          if (requestedIds.size > 0) {
+            const existingIds = new Set<string>();
+            if (rest.draftId) {
+              const existing = (await runtime
+                .query('ads.campaign.draft', { draftId: rest.draftId }, { actor, orgId })
+                .catch(() => null)) as { plan?: { mediaFileId?: string | null; variants?: Array<{ mediaFileId?: string | null }> } } | null;
+              if (existing?.plan?.mediaFileId) existingIds.add(existing.plan.mediaFileId.toLowerCase());
+              for (const variant of existing?.plan?.variants ?? []) {
+                if (variant.mediaFileId) existingIds.add(variant.mediaFileId.toLowerCase());
+              }
+            }
+            const newlyAdded = [...requestedIds].filter((id) => !existingIds.has(id));
+            for (let i = 0; i < newlyAdded.length; i += 4) {
+              const batch = newlyAdded.slice(i, i + 4);
+              let socialChecked = false;
+              if (social) {
+                try {
+                  // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) on newly attached media.
+                  await runtime.query('social.media.draft_images', { fileIds: batch }, { actor, orgId });
+                  socialChecked = true;
+                } catch (err) {
+                  if (err instanceof DomainError && err.code === 'MEDIA_NOT_FOUND') {
+                    socialChecked = true;
+                  } else if (!(err instanceof DomainError && (err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) {
+                    throw err;
+                  }
+                }
+              }
+              if (!socialChecked) {
+                // Fail closed when Social is off/uninstalled: channel-restricted members may only attach Ads-generated visuals.
+                await runtime.query('ads.creative.media_library', { fileIds: batch, verifyAccess: true }, { actor, orgId });
+              }
+            }
+          }
           return runtime.execute('ads.campaign.draft_save', rest, { actor, orgId, idempotencyKey });
         }),
       ),
@@ -16642,6 +16681,127 @@ export function createRpcHandler(
           } finally {
             ticket.release();
           }
+        }),
+      ),
+      // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
+      creativeAssets: os.ads.creativeAssets.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.list', input, { actor, orgId })),
+      ),
+      creativeRequests: os.ads.creativeRequests.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.requests', input, { actor, orgId })),
+      ),
+      creativeMediaLibrary: os.ads.creativeMediaLibrary.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không dùng được thư viện sáng tạo');
+          }
+          const limit = input.limit ?? 50;
+          if (social) {
+            // Respect Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) via social.media.list.
+            // Filter images in SQL (imagesOnly: true) and paginate across pages so newer videos/GIFs cannot hide usable images.
+            const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+            type SocialLibraryPage = {
+              items: Array<{
+                fileId: string;
+                filename: string;
+                mime: string;
+                sizeBytes: number;
+                width: number | null;
+                height: number | null;
+                createdAt: string;
+              }>;
+              more: boolean;
+            };
+            const collected: Array<{
+              fileId: string;
+              filename: string;
+              contentType: string;
+              sizeBytes: number;
+              imageWidth: number | null;
+              imageHeight: number | null;
+              createdAt: string;
+            }> = [];
+            let before: { createdAt: string; fileId: string } | undefined;
+            try {
+              for (let pageIndex = 0; pageIndex < 5 && collected.length < limit; pageIndex += 1) {
+                const page = await runtime.query<SocialLibraryPage>(
+                  'social.media.list',
+                  { usable: true, imagesOnly: true, limit: Math.min(100, Math.max(limit, 50)), ...(before ? { before } : {}) },
+                  { actor, orgId },
+                );
+                for (const item of page.items) {
+                  if (!allowedImageTypes.has(item.mime)) continue;
+                  collected.push({
+                    fileId: item.fileId,
+                    filename: item.filename,
+                    contentType: item.mime,
+                    sizeBytes: item.sizeBytes,
+                    imageWidth: item.width,
+                    imageHeight: item.height,
+                    createdAt: item.createdAt,
+                  });
+                  if (collected.length >= limit) break;
+                }
+                const last = page.items[page.items.length - 1];
+                if (!page.more || !last) break;
+                before = { createdAt: last.createdAt, fileId: last.fileId };
+              }
+              return collected;
+            } catch (err) {
+              if (!(err instanceof DomainError && (err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) throw err;
+            }
+          }
+          return runtime.query('ads.creative.media_library', { limit }, { actor, orgId });
+        }),
+      ),
+      requestCreative: os.ads.requestCreative.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const ticket = input.mode === 'ai' ? drafts.take(orgId, actor.type === 'user' ? actor.userId : 'system') : null;
+          if (ticket && !ticket.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, ticket.reason === 'busy' ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp' : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút', {
+              retryAfterSeconds: ticket.retryAfterSeconds,
+            });
+          }
+          try {
+            const { idempotencyKey, ...rest } = input;
+            return await runtime.execute('ads.creative.generate_request', rest, { actor, orgId, idempotencyKey });
+          } finally {
+            ticket?.release();
+          }
+        }),
+      ),
+      saveCreativeAsset: os.ads.saveCreativeAsset.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          if (!rest.assetId && rest.fileId) {
+            const fileId = rest.fileId.toLowerCase();
+            let socialChecked = false;
+            if (social) {
+              // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) before binding a library file.
+              try {
+                await runtime.query('social.media.draft_images', { fileIds: [fileId] }, { actor, orgId });
+                socialChecked = true;
+              } catch (err) {
+                if (err instanceof DomainError && err.code === 'MEDIA_NOT_FOUND') {
+                  socialChecked = true;
+                } else if (!(err instanceof DomainError && (err.code === 'APP_OFF' || err.code === 'MODULE_OFF'))) {
+                  throw err;
+                }
+              }
+            }
+            if (!socialChecked) {
+              // Fail closed when Social is off/uninstalled: channel-restricted members may only bind Ads-generated visuals.
+              await runtime.query('ads.creative.media_library', { fileIds: [fileId], verifyAccess: true }, { actor, orgId });
+            }
+          }
+          return runtime.execute('ads.creative.save', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveCreativeAsset: os.ads.archiveCreativeAsset.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.creative.archive', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       committed: os.ads.committed.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.committed', input, { actor, orgId }))),

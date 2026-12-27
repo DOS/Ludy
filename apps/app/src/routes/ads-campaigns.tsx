@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { adProviderDefaultObjective, adProviderRequiresFacebookPage, type AdsCampaignDraftView } from '@ludy/kernel-contract';
+import { adProviderDefaultObjective, adProviderRequiresFacebookPage, type AdsCampaignDraftView, type AdsCreativeAssetView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -19,12 +19,13 @@ import { BoostSuggestions } from '../components/ads-boost.tsx';
 import { CampaignAsk, hasWaitingRequest } from '../components/ads-campaign-ask.tsx';
 import { ManageSuggestions } from '../components/ads-manage.tsx';
 import { CampaignBuilder, type PageChoice } from '../components/ads-campaign-builder.tsx';
+import { AdsCreativeStudio } from '../components/ads-creative-studio.tsx';
 import { PostPicker } from '../components/ads-post-picker.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { adProviderName, isSandboxProvider } from '../lib/ads.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { formForDay, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
+import { formForDay, formFromCreative, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
 import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -90,6 +91,7 @@ export function AdsCampaignsPage() {
   // A post the campaign starts from, and the words the AI coworker is asked with (the post's words go in first; the member edits them).
   // A day picked on the Social calendar (?start=, W5 slice 2, #6575) opens a new plan that starts that day; with ?ask=1 the words for the AI coworker start with it too.
   const [start, setStart] = useState<PostStart | null>(null);
+  const [creativeSeed, setCreativeSeed] = useState<{ asset: AdsCreativeAssetView; variantIndex: number } | null>(null);
   const [brief, setBrief] = useState(() => (search.start && search.ask === true && !search.draft ? t('campaigns.askForDay', { date: f.date(search.start) }) : ''));
   const [fresh, setFresh] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(() => Boolean(search.draft) || (Boolean(search.start) && search.ask !== true));
@@ -97,8 +99,15 @@ export function AdsCampaignsPage() {
   const activeAccount = builderAccount ?? account;
   const defaultObjective = adProviderDefaultObjective(activeAccount?.provider);
   const seed = useMemo(
-    () => (start ? formFromPost(start, defaultObjective, activeAccount?.provider) : dayStart ? formForDay(dayStart, defaultObjective, activeAccount?.provider) : null),
-    [start, dayStart, defaultObjective, activeAccount?.provider],
+    () =>
+      creativeSeed
+        ? formFromCreative(creativeSeed.asset, creativeSeed.variantIndex, defaultObjective, activeAccount?.provider)
+        : start
+          ? formFromPost(start, defaultObjective, activeAccount?.provider)
+          : dayStart
+            ? formForDay(dayStart, defaultObjective, activeAccount?.provider)
+            : null,
+    [creativeSeed, start, dayStart, defaultObjective, activeAccount?.provider],
   );
 
   useEffect(() => {
@@ -112,6 +121,7 @@ export function AdsCampaignsPage() {
   };
   const startNew = () => {
     setStart(null);
+    setCreativeSeed(null);
     setBrief('');
     setFresh((n) => n + 1);
     setSheetOpen(true);
@@ -120,17 +130,27 @@ export function AdsCampaignsPage() {
   const closeSheet = () => {
     setSheetOpen(false);
     setStart(null);
+    setCreativeSeed(null);
     if (search.draft || search.start) go(account ? { account: account.id } : {});
   };
   const picked = (next: PostStart) => {
     setStart(next);
+    setCreativeSeed(null);
     setBrief(next.brief);
+    setFresh((n) => n + 1);
+    setSheetOpen(true);
+    go(account ? { account: account.id } : {});
+  };
+  const attachCreative = (asset: AdsCreativeAssetView, variantIndex: number) => {
+    setStart(null);
+    setCreativeSeed({ asset, variantIndex });
     setFresh((n) => n + 1);
     setSheetOpen(true);
     go(account ? { account: account.id } : {});
   };
   const saved = (draft: AdsCampaignDraftView) => {
     setStart(null);
+    setCreativeSeed(null);
     setSheetOpen(true);
     go({ draft: draft.id });
   };
@@ -198,6 +218,7 @@ export function AdsCampaignsPage() {
           {/* The posts the marketing coworker suggests boosting (W3, #3834): a suggestion only. */}
           <BoostSuggestions slug={slug} />
           {canManage && <ManageSuggestions adAccountId={account.id} canManage={canManage} />}
+          <AdsCreativeStudio account={account} aiOn={aiOn} onAttachToDraft={attachCreative} />
           <section className="space-y-3" aria-labelledby="campaign-drafts-title">
             <h2 id="campaign-drafts-title" className="text-base font-semibold text-foreground">
               {t('campaigns.draftsTitle')}
