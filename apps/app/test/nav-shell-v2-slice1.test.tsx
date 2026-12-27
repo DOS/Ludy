@@ -187,7 +187,8 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
       </QueryClientProvider>,
     );
 
-    expect(html).not.toContain('data-inbox-intro');
+    expect(html).not.toMatch(/<header\b[^>]*data-inbox-intro/);
+    expect(html).not.toContain('<header');
     expect(html).toContain('xl:h-[max(34rem,calc(100dvh-var(--shell-topbar-h)))]');
     expect(html).toContain('data-testid="inbox-facets"');
     expect(html).toContain('data-testid="inbox-facets-header"');

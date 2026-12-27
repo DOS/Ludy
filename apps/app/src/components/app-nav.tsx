@@ -2228,12 +2228,9 @@ export function AccountPopover({
                 {orgName}
               </span>
               {email && (
-                <>
-                  {' '}
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {email}
-                  </span>
-                </>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {email}
+                </span>
               )}
             </span>
             <NavIcon

@@ -150,7 +150,8 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     expect(openHtml).toContain('opacity-100');
     expect(openHtml).toContain('border-l');
     expect(openHtml).toContain('bg-card');
-    expect(openHtml).toContain('sticky top-12');
+    expect(openHtml).toContain('sticky top-10');
+    expect(openHtml).toContain('h-[calc(100dvh-var(--shell-topbar-h))]');
     expect(openHtml).toContain('aria-hidden="false"');
     expect(openHtml).not.toContain(' inert=""');
     expect(openHtml).toContain('data-testid="vy-drawer-close"');

@@ -73,7 +73,7 @@ export function AvailabilityControl({ paused = false, compact = false }: { pause
   const [failed, setFailed] = useState<unknown>(null);
   const switchId = useId();
   const hintId = useId();
-  if (!canWrite || !current.data) return null;
+  if (!canWrite || !current.data?.me) return null;
   const available = current.data.me.status === 'available';
   const hint = available ? t('availableHint') : t('awayHint');
   const change = async (next: boolean) => {
@@ -665,7 +665,7 @@ function InboxFacetRail({
                       className={cn(
                         'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                         isCurrent
-                          ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground'
+                          ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
                           : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
                       )}
                     >

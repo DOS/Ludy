@@ -18,7 +18,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   await page.goto('/onboarding');
   const second = await createOrg(page, 'Công ty Hướng Dương');
   await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
-  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  const appRail = page.getByRole('navigation', { name: /^(Ứng dụng|Apps)$/ });
   const trigger = accountButton(appRail);
 
   await test.step('active org context sits on the bottom-left rail account trigger, not an inline org dropdown', async () => {

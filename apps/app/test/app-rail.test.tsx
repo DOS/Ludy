@@ -10,6 +10,14 @@ import { resetAppRailOrder } from '../src/lib/app-rail-prefs.ts';
 import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
 import { createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api-base.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/api-base.ts')>();
+  return {
+    ...actual,
+    serverOrigin: () => 'https://app.ludy.vn',
+  };
+});
+
 vi.mock('use-intl', () => ({
   useTranslations: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
