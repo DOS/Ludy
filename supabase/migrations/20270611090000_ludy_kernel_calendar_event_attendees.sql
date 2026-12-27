@@ -11,6 +11,36 @@ ALTER TABLE ludy_kernel.calendar_event
   ADD COLUMN IF NOT EXISTS sync_external boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
+CREATE OR REPLACE FUNCTION ludy_kernel.calendar_event_touch_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  NEW.updated_at := pg_catalog.clock_timestamp();
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.calendar_event_touch_updated_at() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.calendar_event_touch_updated_at() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS a_calendar_event_touch_updated_at ON ludy_kernel.calendar_event;
+CREATE TRIGGER a_calendar_event_touch_updated_at
+  BEFORE UPDATE ON ludy_kernel.calendar_event
+  FOR EACH ROW EXECUTE FUNCTION ludy_kernel.calendar_event_touch_updated_at();
+
 DO $$
 BEGIN
   IF NOT EXISTS (

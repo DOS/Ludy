@@ -1521,7 +1521,7 @@ export const calendarLinkRecord = defineCommand({
       const sameWork = existing.synced_hash === input.syncedHash;
       await ctx.trx
         .updateTable('ludy_kernel.calendar_event_link')
-        .set({ state: input.state, synced_hash: input.syncedHash, attempts: input.state === 'error' ? Math.min((sameWork ? existing.attempts : 0) + 1, 1000) : 0, last_error: error, updated_at: ctx.now })
+        .set({ state: input.state, synced_hash: input.syncedHash, attempts: input.state === 'error' ? Math.min((sameWork ? existing.attempts : 0) + 1, 1000) : 0, last_error: error, updated_at: sql<Date>`pg_catalog.clock_timestamp()` })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
@@ -1538,7 +1538,7 @@ export const calendarLinkRecord = defineCommand({
           synced_hash: input.syncedHash,
           attempts: input.state === 'error' ? 1 : 0,
           last_error: error,
-          updated_at: ctx.now,
+          updated_at: sql<Date>`pg_catalog.clock_timestamp()`,
         })
         .execute();
     }

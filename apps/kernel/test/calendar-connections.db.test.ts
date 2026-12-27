@@ -1098,6 +1098,16 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     expect(pastMovePlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert', startsAt: pastStart, endsAt: pastEnd });
     await record(o, c.connectionId, pastMovePlan[0]!, 'written');
     expect(await plan(o, c.connectionId)).toEqual([]);
+    // Direct title reset on a past synced manual event (as triggered by ludy_meetings.reset_next_meeting_block_titles)
+    // automatically bumps updated_at via trigger and re-queues an upsert to overwrite the old Google title.
+    await admin((cl) =>
+      cl.query("UPDATE ludy_kernel.calendar_event SET title = 'Họp tiếp' WHERE org_id = $1 AND id = $2", [o.orgId, syncedEv.id]),
+    );
+    const pastResetPlan = await plan(o, c.connectionId);
+    expect(pastResetPlan).toHaveLength(1);
+    expect(pastResetPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert', summary: 'Họp tiếp' });
+    await record(o, c.connectionId, pastResetPlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
     // Move back into the future window for remaining opt-out / cancel checks
     await o.exec(o.member, 'kernel.calendar.event.update', {
       eventId: syncedEv.id,

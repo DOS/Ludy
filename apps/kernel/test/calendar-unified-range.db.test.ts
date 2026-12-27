@@ -10,7 +10,7 @@
 // - Published social post uses published_at rather than stale scheduled_at
 // - Vietnam statutory + org holiday overrides mapping
 // - Disabled modules (LUDY_MODULES / apps_off)
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -716,5 +716,87 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
         ),
       ),
     ).toBe('CALENDAR_EVENT_IS_MANAGED');
+
+    // HR interview self-booking rejects slots overlapped by an accepted internal invite across
+    // hr.recruiting.interview_booking.create, public_interview_booking_view, and public_interview_booking_consume.
+    const selfBookCandId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage, created_by)
+       VALUES ($1, $2, $3, $4, 'Candidate SelfBook', 'screening', $5)`,
+      [orgA, selfBookCandId, orgALegalEntityId, memberOpeningId, users.owner],
+    );
+    const slotAStart = new Date(Date.now() + 26 * 3_600_000).toISOString();
+    const slotAEnd = new Date(Date.now() + 27 * 3_600_000).toISOString();
+    const slotBStart = new Date(Date.now() + 28 * 3_600_000).toISOString();
+    const slotBEnd = new Date(Date.now() + 29 * 3_600_000).toISOString();
+    const slotCStart = new Date(Date.now() + 30 * 3_600_000).toISOString();
+    const slotCEnd = new Date(Date.now() + 31 * 3_600_000).toISOString();
+    const createdLink = await runtime.execute<{ token: string }>(
+      'hr.recruiting.interview_booking.create',
+      {
+        candidateId: selfBookCandId,
+        interviewerUserId: users.lan,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        expiresInHours: 48,
+        slots: [
+          { startIso: slotAStart, endIso: slotAEnd },
+          { startIso: slotBStart, endIso: slotBEnd },
+          { startIso: slotCStart, endIso: slotCEnd },
+        ],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    // Owner invites Lan to an internal event overlapping slotA and Lan accepts AFTER the booking link was issued
+    const overlapInvite = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: slotAStart,
+        endsAt: slotAEnd,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Internal Sync Blocking Slot A',
+        kind: 'manual',
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: overlapInvite.id, rsvpStatus: 'accepted' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const linkTokenHash = createHash('sha256').update(createdLink.token).digest('hex');
+    const viewRow = await pools[0]!.query<{ view: { slots: Array<{ startIso: string; endIso: string }> } | null }>(
+      `SELECT ludy_hr.public_interview_booking_view($1) AS view`,
+      [linkTokenHash],
+    );
+    expect(viewRow.rows[0]?.view?.slots).toEqual([
+      { startIso: slotBStart, endIso: slotBEnd },
+      { startIso: slotCStart, endIso: slotCEnd },
+    ]);
+    const consumeRow = await pools[0]!.query<{ out: { status: string; code?: string } }>(
+      `SELECT ludy_hr.public_interview_booking_consume($1, $2::timestamptz, $3::timestamptz) AS out`,
+      [linkTokenHash, slotAStart, slotAEnd],
+    );
+    expect(consumeRow.rows[0]?.out).toMatchObject({ status: 'error', code: 'HR_INTERVIEW_SLOT_TAKEN' });
+    // Creating a new link on an already-accepted invite slot is also refused immediately
+    expect(
+      await refuses(
+        runtime.execute(
+          'hr.recruiting.interview_booking.create',
+          {
+            candidateId: selfBookCandId,
+            interviewerUserId: users.lan,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            expiresInHours: 48,
+            slots: [
+              { startIso: slotAStart, endIso: slotAEnd },
+              { startIso: slotBStart, endIso: slotBEnd },
+              { startIso: slotCStart, endIso: slotCEnd },
+            ],
+          },
+          { actor: asUser('owner'), orgId: orgA },
+        ),
+      ),
+    ).toBe('HR_INTERVIEW_SLOT_TAKEN');
   });
 });
