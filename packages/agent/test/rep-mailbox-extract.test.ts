@@ -201,5 +201,10 @@ describe('CRM Wave J4 Dy rep mailbox extraction (#13111)', () => {
     });
     expect(admitted).toEqual(['crm.rep_mailbox_extract']);
     expect(meteredFail).toEqual({ kind: 'none', reason: 'FAILED' });
+
+    const transientFail = await extractRepMailboxNextStep(BASE_CONFIG, BASE_FACTS, undefined, async () => {
+      throw new Error('Upstream 503 timeout');
+    });
+    expect(transientFail).toEqual({ kind: 'none', reason: 'TRANSIENT_ERROR' });
   });
 });

@@ -2188,7 +2188,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     const capturedFacts: Array<Record<string, unknown>> = [];
     const makeRuntime = (
       aiAllowed: boolean,
-      priorInboundMessages?: Array<{ subject: string; bodyText: string; sentAtIso: string }>,
+      priorInboundMessages?: Array<{ id?: string; subject: string; bodyText: string; sentAtIso: string }>,
     ) =>
       ({
         query: async () => ({ ...baseCtx, aiAllowed, ...(priorInboundMessages ? { priorInboundMessages } : {}) }),
@@ -2243,7 +2243,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(modelCalled).toBe(false);
     expect(staged).toHaveLength(0);
 
-    // 3. Refusal / budget failure / empty / thrown error -> 0 fallback cards staged.
+    // 3. Refusal / budget failure / empty -> 0 fallback cards staged; transient errors rethrow for pg-boss retry.
     for (const reason of ['EMPTY', 'FAILED', 'UNSAFE', 'TOO_LONG', 'INVALID_STAGE'] as const) {
       const res = await runRepMailboxExtractJob(
         {
@@ -2258,27 +2258,43 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       );
       expect(res).toEqual({ staged: false, origin: 'skipped' });
     }
-    const thrownRes = await runRepMailboxExtractJob(
-      {
-        runtime: makeRuntime(true),
-        dyBundleWriter: {
-          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
-          extractMailboxNextStep: async () => {
-            throw new Error('Upstream LLM timeout');
-          },
-        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
-        meter: dummyMeter,
-      },
-      job,
-    );
-    expect(thrownRes).toEqual({ staged: false, origin: 'skipped' });
+    await expect(
+      runRepMailboxExtractJob(
+        {
+          runtime: makeRuntime(true),
+          dyBundleWriter: {
+            generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+            extractMailboxNextStep: async () => ({ kind: 'none', reason: 'TRANSIENT_ERROR' }),
+          } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+          meter: dummyMeter,
+        },
+        job,
+      ),
+    ).rejects.toThrow('Transient AI failure');
+    await expect(
+      runRepMailboxExtractJob(
+        {
+          runtime: makeRuntime(true),
+          dyBundleWriter: {
+            generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+            extractMailboxNextStep: async () => {
+              throw new Error('Upstream LLM timeout');
+            },
+          } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+          meter: dummyMeter,
+        },
+        job,
+      ),
+    ).rejects.toThrow('Upstream LLM timeout');
     expect(staged).toHaveLength(0);
 
-    // 4. Valid AI extraction -> forwards prior burst messages and stages exactly one AI proposal.
+    // 4. Valid AI extraction -> forwards prior burst messages + sourceMessageIds and stages one AI proposal.
+    const priorMsgId = '00000000-0000-4000-8000-000000000080';
     const aiOkRes = await runRepMailboxExtractJob(
       {
         runtime: makeRuntime(true, [
           {
+            id: priorMsgId,
             subject: 'Bao gia goi nam',
             bodyText: 'Gui giup chi hop dong truoc thu Sau.',
             sentAtIso: '2026-12-26T09:58:00.000Z',
@@ -2310,6 +2326,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(staged).toHaveLength(1);
     expect(staged[0]?.actorOrigin).toBe('ai');
     expect(staged[0]?.kind).toBe('follow_up_task');
+    expect(staged[0]?.sourceMessageIds).toEqual([priorMsgId]);
     expect(capturedFacts[0]?.priorInboundMessages).toHaveLength(1);
 
     // 5. If proposal_stage suppresses staging (returns proposalId: null), report skipped cleanly.

@@ -24,7 +24,7 @@ import {
   plainLine,
 } from './injection-guards.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
-import { metered, type AiUsageSink } from './meter.ts';
+import { AiBudgetExhaustedError, metered, type AiUsageSink } from './meter.ts';
 import { hasAddress } from './reminder.ts';
 
 export type RepMailboxExtractedKind = 'follow_up_task' | 'deal_stage_change' | 'commitment';
@@ -64,7 +64,7 @@ export interface RepMailboxExtractedProposal {
 
 export type RepMailboxExtractResult =
   | { kind: 'proposal'; proposal: RepMailboxExtractedProposal; actorOrigin: 'ai' }
-  | { kind: 'none'; reason: 'EMPTY' | 'TOO_LONG' | 'UNSAFE' | 'INVALID_STAGE' | 'FAILED' };
+  | { kind: 'none'; reason: 'EMPTY' | 'TOO_LONG' | 'UNSAFE' | 'INVALID_STAGE' | 'FAILED' | 'TRANSIENT_ERROR' };
 
 export const REP_MAILBOX_EXTRACT_SUMMARY_MAX = 480;
 export const REP_MAILBOX_EXTRACT_TASK_TITLE_MAX = 200;
@@ -273,7 +273,10 @@ export async function extractRepMailboxNextStep(
     });
     if (generator && usage) onUsage?.(usage);
     return checkRepMailboxExtractOutput(facts, output);
-  } catch {
-    return { kind: 'none', reason: 'FAILED' };
+  } catch (err) {
+    if (err instanceof AiBudgetExhaustedError) {
+      return { kind: 'none', reason: 'FAILED' };
+    }
+    return { kind: 'none', reason: 'TRANSIENT_ERROR' };
   }
 }

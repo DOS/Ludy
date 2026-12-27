@@ -2579,5 +2579,215 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: systemActor, orgId },
     );
     expect(lateFollowUp.proposalId).toBeNull();
+
+    // 6. Burst visibility propagation, contact isolation in shared threads, and decided-proposal exclusion (#13216):
+    await api.execute(
+      'crm.rep_mailbox.update_settings',
+      { connectionId: conn.id, excludedDomains: [], defaultVisibility: 'shared_with_crm' },
+      { actor: asUser(rep), orgId },
+    );
+    const contactBEmail = consumerEmail('thread.contact.b');
+    const { partyId: contactBId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Chi Linh Contact B', email: contactBEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const multiContactIngest = await worker.execute<{ ingested: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c5',
+        messages: [
+          {
+            providerMessageId: 'cost-mc-a1',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Contact A asks for revised contract.',
+            sentAt: isoAgo(50 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-mc-a2',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: customerEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Cam on em!',
+            sentAt: isoAgo(40 * 60_000),
+          },
+          {
+            providerMessageId: 'cost-mc-b1',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Contact B confirms demo slot.',
+            sentAt: isoAgo(30 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(multiContactIngest.ingested).toBe(3);
+    // Both Contact A (latest = a2) and Contact B (b1) are queued independently without suppressing each other.
+    expect(multiContactIngest.queuedExtract).toBe(2);
+
+    const mcRows = await adminPool.query<{ id: string; provider_message_id: string }>(
+      `SELECT id, provider_message_id
+         FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND thread_id = 'th-multi-contact'`,
+      [orgId],
+    );
+    const mcByProv = new Map(mcRows.rows.map((r) => [r.provider_message_id, r.id]));
+    const mcA1Id = mcByProv.get('cost-mc-a1')!;
+    const mcA2Id = mcByProv.get('cost-mc-a2')!;
+    const mcB1Id = mcByProv.get('cost-mc-b1')!;
+
+    // Contact B's extract_context MUST NOT receive Contact A's messages in priorInboundMessages (PDPL isolation).
+    const mcBCtx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string; bodyText: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB1Id }, { actor: systemActor, orgId });
+    expect(mcBCtx?.messageId).toBe(mcB1Id);
+    expect(mcBCtx?.priorInboundMessages).toEqual([]);
+
+    // Contact A's a2 extract_context includes only a1 (same contact).
+    const mcACtx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string; bodyText: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcA2Id }, { actor: systemActor, orgId });
+    expect(mcACtx?.messageId).toBe(mcA2Id);
+    expect(mcACtx?.priorInboundMessages.map((p) => p.id)).toEqual([mcA1Id]);
+
+    // Stage Contact A follow-up on a2 (derived from a1) and Contact B follow-up on b1 -> B does NOT supersede A.
+    const propA2 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcA2Id,
+        sourceMessageIds: [mcA1Id],
+        kind: 'follow_up_task',
+        summary: 'Gui lai hop dong cho Contact A',
+        proposedTaskTitle: 'Gui hop dong Contact A',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const propB1 = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcB1Id,
+        kind: 'follow_up_task',
+        summary: 'Xac nhan lich demo voi Contact B',
+        proposedTaskTitle: 'Xac nhan demo Contact B',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcProps = await adminPool.query<{ id: string; status: string; visibility: string }>(
+      'SELECT id, status, visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [orgId, [propA2.proposalId!, propB1.proposalId!]],
+    );
+    expect(mcProps.rows.find((r) => r.id === propA2.proposalId)?.status).toBe('pending');
+    expect(mcProps.rows.find((r) => r.id === propB1.proposalId)?.status).toBe('pending');
+    expect(mcProps.rows.find((r) => r.id === propA2.proposalId)?.visibility).toBe('shared_with_crm');
+
+    // Marking a1 private_to_rep MUST also privatize a2's derived proposal (never leave a1-derived text shared)
+    // and attempting to re-share a2 while a1 is still private MUST keep a2's proposal private_to_rep.
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: mcA1Id, visibility: 'private_to_rep' },
+      { actor: asUser(rep), orgId },
+    );
+    const a2PropAfterA1Priv = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, propA2.proposalId],
+    );
+    expect(a2PropAfterA1Priv.rows[0]?.visibility).toBe('private_to_rep');
+
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: mcA2Id, visibility: 'shared_with_crm' },
+      { actor: asUser(rep), orgId },
+    );
+    const a2PropAfterReshareAttempt = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, propA2.proposalId],
+    );
+    expect(a2PropAfterReshareAttempt.rows[0]?.visibility).toBe('private_to_rep');
+
+    // Staging a new proposal on a2 with private sourceMessageIds: [mcA1Id] MUST store private_to_rep.
+    const commitDerivedFromPriv = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: mcA2Id,
+        sourceMessageIds: [mcA1Id],
+        kind: 'commitment',
+        summary: 'Derived while a1 is private',
+        proposedTaskTitle: 'Derived private check',
+        proposedDueDate: null,
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    const commitPrivRow = await adminPool.query<{ visibility: string }>(
+      'SELECT visibility FROM ludy_crm.rep_mailbox_proposal WHERE org_id = $1 AND id = $2',
+      [orgId, commitDerivedFromPriv.proposalId],
+    );
+    expect(commitPrivRow.rows[0]?.visibility).toBe('private_to_rep');
+
+    // Once a rep dismisses/approves Contact B's proposal on b1, a later "Thanks" email from Contact B
+    // MUST NOT include b1 in priorInboundMessages (prevents resurrecting already-handled cards).
+    await api.execute(
+      'crm.rep_mailbox.proposal_dismiss',
+      { proposalId: propB1.proposalId! },
+      { actor: asUser(rep), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cost-c6',
+        messages: [
+          {
+            providerMessageId: 'cost-mc-b2',
+            threadId: 'th-multi-contact',
+            direction: 'inbound',
+            fromEmail: contactBEmail,
+            toEmails: [repEmail],
+            subject: 'Re: Chung chuoi 2 lien he',
+            bodyHtml: null,
+            bodyText: 'Thanks!',
+            sentAt: isoAgo(10 * 60_000),
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const mcB2Row = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id = 'cost-mc-b2'`,
+      [orgId],
+    );
+    const mcB2Ctx = await worker.query<{
+      messageId: string;
+      priorInboundMessages: Array<{ id: string }>;
+    } | null>('crm.rep_mailbox.extract_context', { messageId: mcB2Row.rows[0]!.id }, { actor: systemActor, orgId });
+    expect(mcB2Ctx?.priorInboundMessages).toEqual([]);
+    expect(contactBId).toBeTruthy();
   });
 });

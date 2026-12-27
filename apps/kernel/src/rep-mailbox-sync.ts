@@ -3,6 +3,7 @@
 // disconnect revocation, periodic delta sync sweep, and metered Dy next-step/commitment extraction.
 import { sql } from 'kysely';
 import {
+  AiBudgetExhaustedError,
   withAiScope,
   type AiMeter,
   type DyBundleWriter,
@@ -84,7 +85,7 @@ interface ExtractContextResult {
   subject: string;
   bodyText: string;
   sentAtIso: string;
-  priorInboundMessages?: Array<{ subject: string; bodyText: string; sentAtIso: string }>;
+  priorInboundMessages?: Array<{ id?: string; subject: string; bodyText: string; sentAtIso: string }>;
   aiAllowed?: boolean;
 }
 
@@ -602,20 +603,32 @@ export async function runRepMailboxExtractJob(
       deps.dyBundleWriter!.extractMailboxNextStep!(facts),
     );
     if (aiRes.kind !== 'proposal') {
-      // EMPTY, FAILED (including budget exhaustion), UNSAFE, TOO_LONG, or INVALID_STAGE:
+      if (aiRes.reason === 'TRANSIENT_ERROR') {
+        throw new Error('Transient AI failure during rep mailbox extraction');
+      }
+      // EMPTY, FAILED (budget exhaustion), UNSAFE, TOO_LONG, or INVALID_STAGE:
       // do not stage generic fallback follow-up cards (#13216).
       return { staged: false, origin: 'skipped' };
     }
     proposal = aiRes.proposal;
-  } catch {
-    // Budget exhaustion or transient AI failure: skip cleanly without staging noisy generic fallback cards (#13216).
-    return { staged: false, origin: 'skipped' };
+  } catch (err) {
+    if (err instanceof AiBudgetExhaustedError) {
+      // Budget exhaustion: skip cleanly without retrying or staging noisy fallback cards (#13216).
+      return { staged: false, origin: 'skipped' };
+    }
+    // Rethrow transient upstream/network errors so pg-boss retries up to retryLimit (#13216).
+    throw err;
   }
+
+  const sourceMessageIds = (ctxData.priorInboundMessages ?? [])
+    .map((m) => m.id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
   const stagedRes = await deps.runtime.execute<{ proposalId?: string | null }>(
     'crm.rep_mailbox.proposal_stage',
     {
       messageId: ctxData.messageId,
+      ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {}),
       kind: proposal.kind,
       summary: proposal.summary,
       proposedTaskTitle: proposal.proposedTaskTitle,
