@@ -72,6 +72,7 @@ import {
   assertCurrencyPrecision,
   assertFitsNumeric14_2,
   assertPositiveBasisRate,
+  dayBeforeIso,
   hasPayDiff,
   loadBaselineEmployment,
   mapLifecycleChangeView,
@@ -88,6 +89,7 @@ import { computeKrProgressPct, computeObjectiveProgressPct } from './okr.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 import { assertDraftOrNoPayrollRun, isSoleOwnerOrg, isoTimestamp } from './stage6b-shared.ts';
+import { dateRangesOverlap } from './stage8c-compensation.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -249,28 +251,65 @@ function applyAllowanceChangesInMemory(
 ): WorkingAllowance[] {
   const next = baseline.map((a) => ({ ...a }));
   if (!changes || changes.length === 0) return next;
+  const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(effectiveOn);
+  const payrollBoundary = `${payrollEffectiveMonth}-01`;
+  const defaultDeactivateTo = dayBeforeIso(payrollBoundary);
 
+  // Match applyAllowanceChangesLocked semantics identically so simulations never pick ended history rows.
   for (const item of changes) {
     if (item.op !== 'deactivate') continue;
-    const match = item.allowanceId
-      ? next.find((a) => a.id === item.allowanceId && a.code === item.code)
-      : next.find((a) => a.active && a.code === item.code);
-    if (match) {
-      match.active = false;
-      match.effectiveTo = item.effectiveTo ?? effectiveOn;
+    const rawEffTo = item.effectiveTo ?? defaultDeactivateTo;
+    const targets = item.allowanceId
+      ? next.filter((a) => a.id === item.allowanceId && a.code === item.code)
+      : next.filter((a) => a.active && a.code === item.code);
+    for (const match of targets) {
+      if (match.effectiveTo !== null && match.effectiveTo <= rawEffTo) continue;
+      if (match.effectiveFrom !== null && match.effectiveFrom > rawEffTo) {
+        match.active = false;
+      } else {
+        match.effectiveTo = rawEffTo;
+      }
     }
   }
 
   for (const item of changes) {
     if (item.op !== 'upsert') continue;
-    const effFrom = item.effectiveFrom ?? effectiveOn;
+    const effFrom = item.effectiveFrom ?? payrollBoundary;
     const effTo = item.effectiveTo ?? null;
+    const prevDay = dayBeforeIso(effFrom);
+
     const match = item.allowanceId
-      ? next.find((a) => a.id === item.allowanceId && a.code === item.code)
+      ? next.find(
+          (a) =>
+            a.id === item.allowanceId &&
+            a.code === item.code &&
+            dateRangesOverlap(a.effectiveFrom, a.effectiveTo, effFrom, effTo),
+        )
       : item.code !== 'other'
-        ? next.find((a) => a.active && a.code === item.code)
+        ? next.find(
+            (a) =>
+              a.active &&
+              a.code === item.code &&
+              dateRangesOverlap(a.effectiveFrom, a.effectiveTo, effFrom, effTo),
+          )
         : undefined;
-    if (match) {
+
+    if (match && match.active && (match.effectiveFrom === null || match.effectiveFrom < effFrom)) {
+      match.effectiveTo = prevDay;
+      next.push({
+        id: `sim-${next.length}`,
+        code: item.code,
+        label: item.label,
+        amount: item.amount,
+        taxExemptAmount: item.taxExemptAmount ?? '0.00',
+        namedInContract: item.namedInContract,
+        calcBasis: item.calcBasis,
+        prorateCapDays: item.calcBasis === 'per_worked_day' ? (item.prorateCapDays ?? null) : null,
+        effectiveFrom: effFrom,
+        effectiveTo: effTo,
+        active: true,
+      });
+    } else if (match) {
       match.label = item.label;
       match.amount = item.amount;
       match.taxExemptAmount = item.taxExemptAmount ?? '0.00';
@@ -1444,9 +1483,19 @@ export const performanceCompPropose = defineCommand({
         const addendumNumber =
           input.addendumNumber ??
           `PL-${input.effectiveOn.replaceAll('-', '')}-${addendumId.slice(0, 6).toUpperCase()}`;
+        const allowanceLines = validatedAllowanceChanges.map((item) =>
+          item.op === 'upsert'
+            ? `${item.label} (${item.code}): ${item.amount} ${currency} từ ${item.effectiveFrom ?? input.effectiveOn}`
+            : `Ngưng phụ cấp ${item.code} đến ${item.effectiveTo ?? input.effectiveOn}`,
+        );
         const changeSummary =
           input.addendumSummary ??
-          `Performance review compensation change (${input.changeKind}) effective ${input.effectiveOn}`;
+          [
+            `Điều chỉnh lương thưởng theo đánh giá (${input.changeKind}), hiệu lực từ ${input.effectiveOn}.`,
+            ...(allowanceLines.length > 0 ? [`Phụ cấp: ${allowanceLines.join('; ')}.`] : []),
+          ]
+            .join(' ')
+            .slice(0, 2000);
 
         const insertedAddendum = await ctx.trx
           .insertInto('ludy_hr.contract_addendum')

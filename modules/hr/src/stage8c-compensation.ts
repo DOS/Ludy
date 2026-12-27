@@ -143,6 +143,17 @@ async function resolveScopedEntity(
   return { id: row.id, name: row.name };
 }
 
+export function dateRangesOverlap(
+  aFrom: string | null,
+  aTo: string | null,
+  bFrom: string | null,
+  bTo: string | null,
+): boolean {
+  const aStartsBeforeBEnds = bTo === null || aFrom === null || aFrom <= bTo;
+  const aEndsAfterBStarts = aTo === null || bFrom === null || aTo >= bFrom;
+  return aStartsBeforeBEnds && aEndsAfterBStarts;
+}
+
 export function resolveValidatedAllowanceSplit(
   code: HrRecurringAllowanceCode,
   amountInput: string,
@@ -360,19 +371,27 @@ export const recurringAllowanceCreate = defineCommand({
     const split = resolveValidatedAllowanceSplit(input.code, input.amount, input.taxExemptAmount, refMonth);
 
     if (input.code !== 'other') {
-      const dup = await ctx.trx
+      const existingActive = await ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select('id')
+        .select(['id', 'effective_from', 'effective_to'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', emp.id)
         .where('code', '=', input.code)
         .where('active', '=', true)
-        .executeTakeFirst();
+        .execute();
+      const dup = existingActive.find((r) =>
+        dateRangesOverlap(
+          r.effective_from !== null ? iso(r.effective_from) : null,
+          r.effective_to !== null ? iso(r.effective_to) : null,
+          input.effectiveFrom ?? null,
+          input.effectiveTo ?? null,
+        ),
+      );
       if (dup) {
         throw new DomainError(
           'HR_ALLOWANCE_DUPLICATE_ACTIVE',
           409,
-          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại đang hiệu lực',
+          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại trùng khoảng thời gian hiệu lực',
         );
       }
     }
@@ -547,20 +566,28 @@ export const recurringAllowanceUpdate = defineCommand({
 
     const nextActive = input.active ?? existing.active;
     if (nextActive && !existing.active && existing.code !== 'other') {
-      const dup = await ctx.trx
+      const existingActive = await ctx.trx
         .selectFrom('ludy_hr.recurring_allowance')
-        .select('id')
+        .select(['id', 'effective_from', 'effective_to'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', emp.id)
         .where('code', '=', existing.code)
         .where('active', '=', true)
         .where('id', '!=', existing.id)
-        .executeTakeFirst();
+        .execute();
+      const dup = existingActive.find((r) =>
+        dateRangesOverlap(
+          r.effective_from !== null ? iso(r.effective_from) : null,
+          r.effective_to !== null ? iso(r.effective_to) : null,
+          nextEffectiveFrom,
+          nextEffectiveTo,
+        ),
+      );
       if (dup) {
         throw new DomainError(
           'HR_ALLOWANCE_DUPLICATE_ACTIVE',
           409,
-          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại đang hiệu lực',
+          'Nhân viên này đã có khoản phụ cấp định kỳ cùng loại trùng khoảng thời gian hiệu lực',
         );
       }
     }
