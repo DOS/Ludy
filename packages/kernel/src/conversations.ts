@@ -1639,9 +1639,15 @@ export const conversationWebInquiryIngest = defineCommand({
     const connectionId = await webInquiryConnectionId(ctx);
     const emailClean = input.email?.trim().toLowerCase() ?? '';
     const phoneClean = input.phone?.trim() ?? '';
+    const emailIdentityId = emailClean
+      ? emailClean.length <= 200
+        ? emailClean
+        : `email:${createHash('sha256').update(emailClean).digest('hex')}`
+      : null;
     const contactId =
       (phoneClean ? phoneKey(phoneClean) ?? phoneClean : null) ??
-      (emailClean || `web_inquiry:${input.inquiryId}`);
+      emailIdentityId ??
+      `web_inquiry:${input.inquiryId}`;
     const threadId = `web_inquiry:${input.inquiryId}`;
     const messageId = `web-inquiry-msg:${input.inquiryId}`;
     const contactLines = [`Họ tên: ${input.name}`];

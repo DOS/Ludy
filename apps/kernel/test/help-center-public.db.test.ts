@@ -290,11 +290,11 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
       },
     });
 
-    // Portal disabled -> ?embed=1 keeps frame-ancestors 'none' and X-Frame-Options: DENY; POST inquiry -> opaque 404.
+    // Portal disabled -> ?embed=1 keeps frame-ancestors 'none' and X-Frame-Options: SAMEORIGIN; POST inquiry -> opaque 404.
     const embedDisabledRes = await http.request(`/-/help/${slug}?embed=1`);
     expect(embedDisabledRes.status).toBe(200);
     expect(embedDisabledRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(embedDisabledRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(embedDisabledRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
 
     const inquiryDisabledRes = await http.request(`/api/help-center/${slug}/inquiry`, {
       method: 'POST',
@@ -312,7 +312,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     });
     expect(inquiryDisabledRes.status).toBe(404);
 
-    // Enable portal with embed_enabled = false -> still frame-ancestors 'none' and X-Frame-Options: DENY.
+    // Enable portal with embed_enabled = false -> still frame-ancestors 'none' and X-Frame-Options: SAMEORIGIN.
     await rt.execute<HelpCenterSettings>(
       'crm.help_center.settings_save',
       {
@@ -325,7 +325,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     );
     const embedOffRes = await http.request(`/-/help/${slug}?embed=1`);
     expect(embedOffRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(embedOffRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(embedOffRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
 
     // Enable embed_enabled = true with exact HTTPS allowlist -> ?embed=1 emits exact frame-ancestors, strips X-Frame-Options, sets CORP: cross-origin.
     await rt.execute<HelpCenterSettings>(
@@ -348,7 +348,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     // Non-embed route /-/help/:orgSlug still stays strictly un-embeddable.
     const nonEmbedRes = await http.request(`/-/help/${slug}`);
     expect(nonEmbedRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(nonEmbedRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(nonEmbedRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
 
     // Inquiry validation: missing consent, missing email+phone, unknown orgId -> 422; >4 KB body -> 413.
     const humanHeaders = {
@@ -470,12 +470,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
 
     await runConversationIntake({
       runtime: workerRt,
-      db: workerDb,
-      zalo: null,
-      facebook: null,
-      whatsapp: null,
-      telegram: null,
-      store: {} as never,
+      workerDb,
     });
 
     const inquiryRow = (
@@ -487,19 +482,25 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     expect(inquiryRow?.consent_version).toBe(WEB_INQUIRY_CONSENT_VERSION);
     expect(inquiryRow?.conversation_id).toBeTruthy();
 
+    // Auto-draft sweep skips web_inquiry conversations so one-shot Help Center forms never starve global drafting.
+    const dueDrafts = await workerPool.query<{ conversation_id: string }>(
+      'SELECT conversation_id FROM ludy_kernel.conversation_draft_due(50)',
+    );
+    expect(dueDrafts.rows.some((r) => r.conversation_id === inquiryRow!.conversation_id)).toBe(false);
+
     const detail = await rt.query<ConversationDetail>(
       'kernel.conversation.get',
-      { id: inquiryRow!.conversation_id! },
+      { conversationId: inquiryRow!.conversation_id! },
       { actor, orgId },
     );
     expect(detail.conversation.channel.provider).toBe('web_inquiry');
     expect(detail.conversation.senderUnverified).toBe(true);
-    expect(detail.conversation.partyId).toBeNull();
-    expect(detail.messages[0]?.bodyText).toContain('Trần Minh Anh');
-    expect(detail.messages[0]?.bodyText).toContain('minhanh@example.com');
-    expect(detail.messages[0]?.bodyText).toContain('Đơn hàng #1024');
+    expect(detail.conversation.contact.partyId).toBeNull();
+    expect(detail.messages[0]?.body).toContain('Trần Minh Anh');
+    expect(detail.messages[0]?.body).toContain('minhanh@example.com');
+    expect(detail.messages[0]?.body).toContain('Đơn hàng #1024');
 
-    // Burst past per-IP rate limit -> 429 CHALLENGE_REQUIRED -> solved PoW header succeeds (202).
+    // Burst past per-IP rate limit -> 429 CHALLENGE_REQUIRED -> solved PoW in JSON body succeeds (202).
     const powHttp = makeHttp(rt, {
       inquiryLimits: {
         requests: new RateLimiter({ perMinute: 1 }),
@@ -509,13 +510,14 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
         challengeDifficulty: 8,
       },
     });
-    const validPayload = JSON.stringify({
+    const validObj = {
       name: 'Khách Hai',
       phone: '0909 888 777',
       message: 'Kiểm tra bảo hành',
       consent: true,
       consentVersion: WEB_INQUIRY_CONSENT_VERSION,
-    });
+    };
+    const validPayload = JSON.stringify(validObj);
     expect((await powHttp.request(`/api/help-center/${slug}/inquiry`, { method: 'POST', headers: humanHeaders, body: validPayload })).status).toBe(202);
 
     const challenged = await powHttp.request(`/api/help-center/${slug}/inquiry`, {
@@ -524,13 +526,21 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
       body: validPayload,
     });
     expect(challenged.status).toBe(429);
-    const challengeBody = (await challenged.json()) as { error: { code: string }; challenge: string };
-    expect(challengeBody.error.code).toBe('CHALLENGE_REQUIRED');
-    const solved = solveProofOfWork(challengeBody.challenge);
+    const challengeBody = (await challenged.json()) as {
+      code: string;
+      challenge: { kind: string; token: string; difficulty: number };
+    };
+    expect(challengeBody.code).toBe('CHALLENGE_REQUIRED');
+    expect(challengeBody.challenge.kind).toBe('pow');
+    const solvedNonce = solveProofOfWork(challengeBody.challenge.token, challengeBody.challenge.difficulty);
     const afterPow = await powHttp.request(`/api/help-center/${slug}/inquiry`, {
       method: 'POST',
-      headers: { ...humanHeaders, 'x-ludy-challenge': solved },
-      body: validPayload,
+      headers: humanHeaders,
+      body: JSON.stringify({
+        ...validObj,
+        challengeToken: challengeBody.challenge.token,
+        challengeNonce: solvedNonce,
+      }),
     });
     expect(afterPow.status).toBe(202);
   });

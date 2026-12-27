@@ -15570,11 +15570,8 @@ export function createHttpApp(deps: HttpDeps) {
             ? await resolveRoadmapEmbedFrameAncestors(runtime, roadmapBilling, roadmapRoute.orgSlug, roadmapRoute.boardSlug)
             : null;
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
-      } else if (helpCenterRoute) {
-        const frameAncestors =
-          c.req.query('embed') === '1'
-            ? await resolveHelpCenterEmbedFrameAncestors(runtime, helpCenterRoute.orgSlug)
-            : null;
+      } else if (helpCenterRoute && c.req.query('embed') === '1') {
+        const frameAncestors = await resolveHelpCenterEmbedFrameAncestors(runtime, helpCenterRoute.orgSlug);
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);

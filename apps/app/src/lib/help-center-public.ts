@@ -8,6 +8,7 @@ import {
   HELP_CENTER_PUBLIC_PREFIX,
   HELP_CENTER_SEARCH_QUERY_MAX,
   HELP_CENTER_SLUG_PATTERN,
+  WEB_INQUIRY_CONSENT_VERSION,
   normalizeHelpCenterEmbedOrigin,
   zHelpCenterPublicArticleResponse,
   zHelpCenterPublicInquiryResult,
@@ -110,27 +111,40 @@ export function buildHelpCenterEmbedSnippet(
   title = 'Trung tâm trợ giúp',
 ): string {
   const url = publicHelpCenterEmbedUrl(origin, orgSlug);
-  const safeTitle = title.replaceAll(/["&<>]/g, '').trim() || 'Trung tâm trợ giúp';
+  const safeTitle =
+    title
+      .trim()
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;') || 'Trung tâm trợ giúp';
   return `<iframe src="${url}" title="${safeTitle}" width="100%" height="640" loading="lazy" referrerpolicy="no-referrer" style="border:0;border-radius:12px"></iframe>`;
 }
 
-export function parseHelpCenterEmbedOriginsText(
-  raw: string,
-): { ok: true; origins: string[] } | { ok: false; bad: string; reason: 'invalid' | 'tooMany' } {
+export function parseHelpCenterEmbedOriginsText(raw: string): {
+  origins: string[];
+  invalid: string[];
+  tooMany: boolean;
+} {
   const tokens = raw
     .split(/[\n,]+/)
     .map((s) => s.trim())
     .filter(Boolean);
   const origins: string[] = [];
+  const invalid: string[] = [];
   for (const token of tokens) {
     const normalized = normalizeHelpCenterEmbedOrigin(token);
-    if (!normalized) return { ok: false, bad: token, reason: 'invalid' };
+    if (!normalized) {
+      invalid.push(token);
+      continue;
+    }
     if (!origins.includes(normalized)) origins.push(normalized);
   }
-  if (origins.length > HELP_CENTER_EMBED_ORIGINS_MAX) {
-    return { ok: false, bad: String(origins.length), reason: 'tooMany' };
-  }
-  return { ok: true, origins };
+  return {
+    origins,
+    invalid,
+    tooMany: origins.length > HELP_CENTER_EMBED_ORIGINS_MAX,
+  };
 }
 
 // Deterministic plain-text + URL snippet for Inbox quick-insert across Messenger, Zalo, Instagram, WhatsApp, and Email.
@@ -319,6 +333,7 @@ export async function submitPublicHelpInquiry(
     ...(draft.phone?.trim() ? { phone: draft.phone.trim() } : {}),
     message: draft.message.trim(),
     consent: true as const,
+    consentVersion: WEB_INQUIRY_CONSENT_VERSION,
     ...(draft.website ? { website: draft.website } : {}),
   };
 

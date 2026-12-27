@@ -73,7 +73,8 @@ function PublicHelpHeader({
         <Link
           to="/-/help/$orgSlug"
           params={{ orgSlug }}
-          search={embed ? { embed: '1' } : {}}
+          search={embed ? { embed: 1 } : {}}
+          aria-label={orgName ?? t('pageTitle')}
           className="inline-flex min-h-11 items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {!embed && <Logo />}
@@ -514,7 +515,7 @@ export function PublicHelpCenterView({
                     <Link
                       to="/-/help/$orgSlug/$articleSlug"
                       params={{ orgSlug: data.portal.orgSlug, articleSlug: article.slug }}
-                      search={embed ? { embed: '1' } : {}}
+                      search={embed ? { embed: 1 } : {}}
                       className="flex h-full flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       data-testid={`public-help-article-card-${article.slug}`}
                     >
@@ -598,7 +599,7 @@ export function PublicHelpArticleView({
         <Link
           to="/-/help/$orgSlug"
           params={{ orgSlug }}
-          search={embed ? { embed: '1' } : {}}
+          search={embed ? { embed: 1 } : {}}
           className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="public-help-back-link"
         >
@@ -721,7 +722,7 @@ export function PublicHelpArticleView({
                       <Link
                         to="/-/help/$orgSlug/$articleSlug"
                         params={{ orgSlug: data.portal.orgSlug, articleSlug: rel.slug }}
-                        search={embed ? { embed: '1' } : {}}
+                        search={embed ? { embed: 1 } : {}}
                         className="block min-h-11 rounded-lg border border-border/70 px-3.5 py-2.5 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <p className="text-sm font-medium text-foreground">{rel.title}</p>

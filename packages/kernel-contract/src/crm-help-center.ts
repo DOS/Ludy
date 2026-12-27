@@ -4,6 +4,7 @@
 // - Public FAQ portal payloads (/-/help/:orgSlug, /-/help/:orgSlug/:articleSlug) and helpfulness votes.
 // - Public schemas never carry org_id, drafts, archived collections/articles, or internal updated_by UUIDs.
 import { z } from 'zod';
+import { WEB_INQUIRY_CONSENT_VERSION } from './conversations.ts';
 import { zId } from './schemas.ts';
 
 export const HELP_CENTER_PUBLIC_PREFIX = '/-/help' as const;
@@ -383,6 +384,7 @@ export const zHelpCenterPublicInquiryInput = z
       .optional(),
     message: zSafeText(HELP_CENTER_INQUIRY_MESSAGE_MAX).min(1),
     consent: z.literal(true),
+    consentVersion: z.literal(WEB_INQUIRY_CONSENT_VERSION),
     website: z.string().max(200).optional(),
   })
   .refine(

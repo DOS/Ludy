@@ -10,7 +10,6 @@ import {
   HELP_CENTER_PUBLIC_PREFIX,
   HELP_CENTER_SEARCH_QUERY_MAX,
   HELP_CENTER_SLUG_PATTERN,
-  WEB_INQUIRY_CONSENT_VERSION,
   normalizeHelpCenterEmbedOrigin,
   zHelpCenterPublicArticleResponse,
   zHelpCenterPublicInquiryInput,
@@ -225,8 +224,8 @@ export async function helpCenterPublicInquirySubmit(
 
   const email = parsedInput.data.email ?? '';
   const phone = parsedInput.data.phone ?? '';
-  try {
-    const inquiryId = await runtime.orgless(async (db) => {
+  const inquiryId = await runtime.orgless(async (db) => {
+    try {
       const { rows } = await sql<{ id: string | null }>`
         SELECT ludy_crm.help_center_public_inquiry_submit(
           ${orgSlug},
@@ -234,21 +233,28 @@ export async function helpCenterPublicInquirySubmit(
           ${email},
           ${phone},
           ${parsedInput.data.message},
-          ${WEB_INQUIRY_CONSENT_VERSION}
+          ${parsedInput.data.consentVersion}
         ) AS id
       `.execute(db);
       return rows[0]?.id ?? null;
-    });
-    if (!inquiryId) return null;
-    return { accepted: true };
-  } catch (error) {
-    const pgCode = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
-    if (pgCode === '54000') {
-      throw new DomainError('RATE_LIMITED', 429, 'Trung tâm trợ giúp đang nhận quá nhiều yêu cầu, vui lòng thử lại sau');
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (pgCode === '54000') {
+        throw new DomainError(
+          'RATE_LIMITED',
+          429,
+          'Trung tâm trợ giúp đang nhận quá nhiều yêu cầu, vui lòng thử lại sau',
+        );
+      }
+      if (pgCode === '22023') {
+        throw new DomainError('VALIDATION', 422, 'Thông tin gửi lên chưa hợp lệ, vui lòng kiểm tra lại');
+      }
+      throw error;
     }
-    if (pgCode === '22023') {
-      throw new DomainError('VALIDATION', 422, 'Thông tin gửi lên chưa hợp lệ, vui lòng kiểm tra lại');
-    }
-    throw error;
-  }
+  });
+  if (!inquiryId) return null;
+  return { accepted: true };
 }

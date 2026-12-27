@@ -581,26 +581,26 @@ const feedbackPublicRoute = createRoute({
 const publicHelpCenterRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/-/help/$orgSlug',
-  validateSearch: (search: Record<string, unknown>): { embed?: '1' } =>
-    search.embed === '1' || search.embed === 1 ? { embed: '1' } : {},
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: function PublicHelpCenterRouteView() {
     const { orgSlug } = publicHelpCenterRoute.useParams();
     const { embed } = publicHelpCenterRoute.useSearch();
-    return <PublicHelpCenterPage orgSlug={orgSlug} embed={embed === '1'} />;
+    return <PublicHelpCenterPage orgSlug={orgSlug} embed={embed === 1} />;
   },
 });
 
 const publicHelpArticleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/-/help/$orgSlug/$articleSlug',
-  validateSearch: (search: Record<string, unknown>): { embed?: '1' } =>
-    search.embed === '1' || search.embed === 1 ? { embed: '1' } : {},
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: function PublicHelpArticleRouteView() {
     const { orgSlug, articleSlug } = publicHelpArticleRoute.useParams();
     const { embed } = publicHelpArticleRoute.useSearch();
-    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} embed={embed === '1'} />;
+    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} embed={embed === 1} />;
   },
 });
 

@@ -41,7 +41,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       children?: ReactNode;
       to: string;
       params?: Record<string, string>;
-      search?: Record<string, string | undefined>;
+      search?: Record<string, string | number | undefined>;
       'data-testid'?: string;
       className?: string;
     }) => {
@@ -50,7 +50,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
         : to;
       const qs = search
         ? new URLSearchParams(
-            Object.entries(search).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+            Object.entries(search)
+              .filter((entry): entry is [string, string | number] => entry[1] !== undefined)
+              .map(([k, v]) => [k, String(v)]),
           ).toString()
         : '';
       const href = qs ? `${base}?${qs}` : base;
@@ -119,22 +121,21 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     expect(parsed.invalid).toEqual(['http://bad.example.com', 'https://*.wild.com', 'https://ok.vn/path']);
     expect(parsed.tooMany).toBe(false);
 
-    // 429 CHALLENGE_REQUIRED automatically solves SHA-256 PoW and retries with x-ludy-challenge header.
+    // 429 CHALLENGE_REQUIRED automatically solves SHA-256 PoW and retries with challengeToken/challengeNonce in JSON body.
     let calls = 0;
-    let challengeHeader: string | null = null;
+    let secondBody: Record<string, unknown> | null = null;
     const powFetch = vi.fn(async (_url: string, init?: RequestInit) => {
       calls += 1;
-      const headers = new Headers(init?.headers);
-      challengeHeader = headers.get('x-ludy-challenge');
       if (calls === 1) {
         return new Response(
           JSON.stringify({
-            error: { code: 'CHALLENGE_REQUIRED' },
-            challenge: 'v1.4.9999999999.aabbcc.deadbeef',
+            code: 'CHALLENGE_REQUIRED',
+            challenge: { kind: 'pow', token: 'v1.4.9999999999.aabbcc.deadbeef', difficulty: 4 },
           }),
           { status: 429, headers: { 'content-type': 'application/json' } },
         );
       }
+      secondBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       return new Response(JSON.stringify({ accepted: true }), {
         status: 202,
         headers: { 'content-type': 'application/json' },
@@ -153,7 +154,10 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     );
     expect(result).toEqual({ kind: 'ok' });
     expect(calls).toBe(2);
-    expect(challengeHeader).toMatch(/^v1\.4\.9999999999\.aabbcc\.deadbeef\.[0-9a-f]+$/);
+    expect(secondBody?.challengeToken).toBe('v1.4.9999999999.aabbcc.deadbeef');
+    expect(typeof secondBody?.challengeNonce).toBe('string');
+    expect((secondBody?.challengeNonce as string).length).toBeGreaterThan(0);
+    expect(secondBody?.consentVersion).toBe('v1');
   });
 });
 
@@ -271,7 +275,7 @@ describe('Public Help Center SSR & security rendering (#13306)', () => {
         />,
       ),
     );
-    expect(html).toContain('data-embed="true"');
+    expect(html).toContain('data-embed="1"');
     expect(html).toContain('/-/help/shop-abc/chinh-sach-doi-tra?embed=1');
     expect(html).toContain('data-testid="public-help-inquiry-form"');
     expect(html).toContain('data-testid="public-help-inquiry-consent"');
