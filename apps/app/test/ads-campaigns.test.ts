@@ -521,6 +521,8 @@ describe('multi-platform campaign builder helpers and copy (W6d, #9085)', () => 
         expect(text, `${locale}:${item.code}`).not.toContain('x_ads');
       }
       expect(launchReasonText('link_url_required', t)).not.toBe('link_url_required');
+      expect(launchReasonText('link_url_invalid', t)).not.toBe('link_url_invalid');
+      expect(launchReasonText('call_to_action_unsupported', t)).not.toBe('call_to_action_unsupported');
       const live = { state: 'live' } as AdsLaunchView;
       for (const s of ['ENABLED', 'ELIGIBLE', 'LIMITED', 'NOT_ELIGIBLE', 'MISCONFIGURED', 'PENDING', 'DRAFT', 'ENDED', 'REMOVED', 'CAMPAIGN_STATUS_DELIVERY_OK', 'ADGROUP_STATUS_NOT_START', 'AD_STATUS_DELETE']) {
         const obj: AdsLaunchObjectView = { slot: 'ad_1', level: 'ad', externalId: '1', name: 'x', effectiveStatus: s, reviewReason: null };

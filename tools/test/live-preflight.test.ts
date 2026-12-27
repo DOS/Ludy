@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  auditMetaAdsOAuthCallbacks,
   checkAgentGateway,
   checkFrontendUrls,
   checkOAuthHubConsistency,
@@ -567,5 +568,176 @@ describe('live-preflight', () => {
   it('contains no file-writing calls (read-only guarantee)', () => {
     const source = readFileSync(SCRIPT_PATH, 'utf8');
     expect(source).not.toMatch(/\b(writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|mkdirSync)\b/);
+  });
+
+  it('audits Meta Ads OAuth callbacks in direct and hub modes including /connect Location alignment (#13206)', async () => {
+    // Neither meta_ads nor metawrite_ads configured -> returns empty array
+    expect(await auditMetaAdsOAuthCallbacks({ env: { APP_URL: 'https://app.example.invalid' } })).toEqual([]);
+
+    // Direct self-hosted mode (AGPL default): pure PASS with exact callback URIs
+    const directRes = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_META_ADS_APP_ID: '1234567890',
+        CHANNEL_META_ADS_APP_SECRET: 'meta-read-secret-sentinel',
+        CHANNEL_META_ADS_WRITE_APP_ID: '9876543210',
+        CHANNEL_META_ADS_WRITE_APP_SECRET: 'meta-write-secret-sentinel',
+      },
+    });
+    expect(directRes).toEqual([
+      {
+        id: 'oauth_callback_meta_ads',
+        status: 'PASS',
+        detail: 'mode=direct; meta_callback=https://app.example.invalid/channels/oauth/meta_ads/callback; app_callback=https://app.example.invalid/channels/oauth/meta_ads/callback',
+      },
+      {
+        id: 'oauth_callback_metawrite_ads',
+        status: 'PASS',
+        detail: 'mode=direct; meta_callback=https://app.example.invalid/channels/oauth/metawrite_ads/callback; app_callback=https://app.example.invalid/channels/oauth/metawrite_ads/callback',
+      },
+    ]);
+    expect(JSON.stringify(directRes)).not.toContain('meta-read-secret-sentinel');
+    expect(JSON.stringify(directRes)).not.toContain('meta-write-secret-sentinel');
+
+    // Direct mode validation failures: partial pair & non-numeric app id
+    const directBad = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_META_ADS_APP_ID: 'not-digits',
+        CHANNEL_META_ADS_APP_SECRET: 'meta-read-secret-sentinel',
+        CHANNEL_META_ADS_WRITE_APP_ID: '9876543210',
+      },
+    });
+    expect(directBad.map((r) => [r.id, r.status])).toEqual([
+      ['oauth_callback_meta_ads', 'FAIL'],
+      ['oauth_callback_metawrite_ads', 'FAIL'],
+    ]);
+
+    // Hub mode: verifies /oauth/<slug>/connect redirect_uri alignment without sending API key
+    const seenHeaders: unknown[] = [];
+    const seenUrls: string[] = [];
+    const alignedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      seenHeaders.push(init?.headers);
+      expect(init?.redirect).toBe('manual');
+      const slug = url.includes('/metawrite-ads/connect') ? 'metawrite-ads' : 'meta-ads';
+      const metaLoc = new URL('https://www.facebook.com/v24.0/dialog/oauth');
+      metaLoc.searchParams.set('client_id', '123456');
+      metaLoc.searchParams.set('redirect_uri', `https://hub.example.invalid/oauth/${slug}/callback`);
+      return new Response(null, { status: 302, headers: { location: metaLoc.toString() } });
+    }) as typeof fetch;
+
+    const hubOk = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads,metawrite_ads',
+      },
+      fetchImpl: alignedFetch,
+    });
+    expect(hubOk).toEqual([
+      {
+        id: 'oauth_callback_meta_ads',
+        status: 'PASS',
+        detail: 'mode=hub; meta_callback=https://hub.example.invalid/oauth/meta-ads/callback; app_callback=https://app.example.invalid/channels/oauth/meta_ads/callback; location_redirect_uri=aligned',
+      },
+      {
+        id: 'oauth_callback_metawrite_ads',
+        status: 'PASS',
+        detail: 'mode=hub; meta_callback=https://hub.example.invalid/oauth/metawrite-ads/callback; app_callback=https://app.example.invalid/channels/oauth/metawrite_ads/callback; location_redirect_uri=aligned',
+      },
+    ]);
+    expect(seenUrls).toHaveLength(2);
+    expect(seenUrls[0]).toContain('/oauth/meta-ads/connect?');
+    expect(seenUrls[1]).toContain('/oauth/metawrite-ads/connect?');
+    for (const h of seenHeaders) expect(h).toBeUndefined();
+    expect(JSON.stringify(hubOk)).not.toContain(TEST_HUB_API_KEY);
+
+    // Hub mode: detects redirect_uri mismatch on Location header
+    const mismatchFetch = (async () => {
+      const metaLoc = new URL('https://www.facebook.com/v24.0/dialog/oauth');
+      metaLoc.searchParams.set('redirect_uri', 'https://wrong-hub.example.invalid/oauth/meta-ads/callback?secret=leak123');
+      return new Response(null, { status: 302, headers: { location: metaLoc.toString() } });
+    }) as typeof fetch;
+    const hubMismatch = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+      },
+      fetchImpl: mismatchFetch,
+    });
+    expect(hubMismatch[0]?.status).toBe('FAIL');
+    expect(hubMismatch[0]?.detail).toContain('redirect_uri mismatch');
+    expect(hubMismatch[0]?.detail).not.toContain('leak123');
+
+    // Hub mode: rejects non-Meta Location host, non-default port/path, loopback hub on public app, hybrid half-pair, and non-3xx status
+    const badHostFetch = (async () => new Response(null, { status: 302, headers: { location: 'https://evil.example.invalid/oauth' } })) as typeof fetch;
+    const hubBadHost = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+      },
+      fetchImpl: badHostFetch,
+    });
+    expect(hubBadHost[0]?.status).toBe('FAIL');
+    expect(hubBadHost[0]?.detail).toContain('Location target not allowed');
+
+    const badPathFetch = (async () =>
+      new Response(null, { status: 302, headers: { location: 'https://www.facebook.com:8443/unrelated?redirect_uri=https://hub.example.invalid/oauth/meta-ads/callback' } })) as typeof fetch;
+    const hubBadPath = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+      },
+      fetchImpl: badPathFetch,
+    });
+    expect(hubBadPath[0]?.status).toBe('FAIL');
+    expect(hubBadPath[0]?.detail).toContain('Location target not allowed');
+
+    const hubLoopbackOnPublic = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://localhost:9000',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+      },
+      fetchImpl: alignedFetch,
+    });
+    expect(hubLoopbackOnPublic[0]?.status).toBe('FAIL');
+    expect(hubLoopbackOnPublic[0]?.detail).toContain('loopback');
+
+    const hybridHalfPair = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+        CHANNEL_META_ADS_APP_SECRET: 'orphan-secret-sentinel',
+      },
+      fetchImpl: alignedFetch,
+    });
+    expect(hybridHalfPair[0]?.status).toBe('FAIL');
+    expect(hybridHalfPair[0]?.detail).toContain('CHANNEL_META_ADS_APP_ID');
+
+    const nonRedirectFetch = (async () => new Response('ok', { status: 200 })) as typeof fetch;
+    const hubNonRedirect = await auditMetaAdsOAuthCallbacks({
+      env: {
+        APP_URL: 'https://app.example.invalid',
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads',
+      },
+      fetchImpl: nonRedirectFetch,
+    });
+    expect(hubNonRedirect[0]?.status).toBe('FAIL');
+    expect(hubNonRedirect[0]?.detail).toContain('HTTP 200');
   });
 });
