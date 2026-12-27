@@ -518,7 +518,7 @@ async function computeBudgetImpactForScope(
       const foreignByEmp = new Map(scopedEmps.map((e) => [e.id, e.is_foreign]));
       const mStart = monthStart(spec.targetMonth);
       const mEnd = monthEnd(spec.targetMonth);
-      const [termsRows, allowanceRows] = await Promise.all([
+      const [termsRows, allowanceRows, approvedKpiRows] = await Promise.all([
         trx
           .selectFrom('ludy_hr.payroll_employment')
           .distinctOn('employee_id')
@@ -563,7 +563,19 @@ async function computeBudgetImpactForScope(
           .where('employee_id', 'in', scopedIds)
           .where('active', '=', true)
           .execute(),
+        trx
+          .selectFrom('ludy_hr.kpi_commission_entry')
+          .select(['amount'])
+          .where('org_id', '=', orgId)
+          .where('legal_entity_id', '=', spec.legalEntityId)
+          .where('period_month', '=', spec.targetMonth)
+          .where('status', '=', 'approved')
+          .where('employee_id', 'in', scopedIds)
+          .execute(),
       ]);
+      for (const k of approvedKpiRows) {
+        committed = committed.plus(money(k.amount));
+      }
       const allowancesByEmp = new Map<string, WorkingAllowance[]>();
       for (const a of allowanceRows) {
         if (a.effective_from !== null && iso(a.effective_from) > mEnd) continue;
