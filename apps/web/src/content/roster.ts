@@ -46,18 +46,18 @@ export const ROSTER: Readonly<Record<CoworkerKey, Coworker>> = {
     domain: { vi: 'Marketing', en: 'Marketing' },
     scope: { vi: 'Đăng bài đa kênh, quảng cáo và email marketing', en: 'Social publishing, ads and email marketing' },
   },
-  // Ludy HRM: staff records, timekeeping, and payroll checks.
+  // Ludy HRM: dedicated HR specialist rolling out (covered by Ly today in app and pricing).
   hr: {
     name: 'My',
     title: { vi: 'Nhân sự', en: 'HR & Payroll' },
-    domain: { vi: 'HRM', en: 'HR' },
+    domain: { vi: 'HRM · Sắp ra', en: 'HR · Next' },
     scope: { vi: 'Hồ sơ nhân sự, chấm công và rà bảng lương', en: 'Staff records, timekeeping and payroll checks' },
   },
-  // Ludy eSign: contract drafting, clause checks, and signing follow-ups.
+  // Ludy eSign: dedicated eSign specialist rolling out (covered by Vy today in app).
   sign: {
     name: 'Ty',
     title: { vi: 'Ký số', en: 'eSign' },
-    domain: { vi: 'eSign', en: 'eSign' },
+    domain: { vi: 'eSign · Sắp ra', en: 'eSign · Next' },
     scope: { vi: 'Soạn hợp đồng, rà điều khoản và theo dõi ký', en: 'Contract drafts, clause checks and signing status' },
   },
   // Reserved: no scope, so the site does not list it.

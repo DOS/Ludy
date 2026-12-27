@@ -478,9 +478,9 @@ export const en: Dictionary = {
     edgeLabel: 'AI proposes, you approve',
     team: {
       title: '6 AI coworkers across every department',
-      lead: `${N.gm} is the single Q&A and task-dispatch lead; 5 operational coworkers run domain work and wait for your approval.`,
+      lead: `${N.gm} is the single Q&A and task-dispatch lead; domain coworkers run background work and wait for approval.`,
       members: team('en'),
-      leadNote: `${N.gm} coordinates all 9 core apps; ${N.finance}, ${N.marketing}, ${N.sales}, ${N.hr}, and ${N.sign} work inside domain screens and approval queues rather than separate chat boxes.`,
+      leadNote: `${N.gm} coordinates all 9 core apps; ${N.finance}, ${N.marketing}, and ${N.sales} are active in current plans (${N.hr} and ${N.sign} are rolling out next, covered by ${N.finance} and ${N.gm} today).`,
     },
     matrix: {
       title: 'Permission and guardrail matrix',
@@ -492,9 +492,9 @@ export const en: Dictionary = {
       },
       rows: [
         { action: 'Parse XML/PDF invoices, run 5 checks, and draft entries', owner: `${N.finance}`, tier: 'autonomous' as const },
-        { action: 'Triage inbox threads, flag payroll variances, and review clauses', owner: `${N.sales} · ${N.hr} · ${N.sign}`, tier: 'autonomous' as const },
+        { action: 'Triage inbox threads, flag payroll variances, and review clauses', owner: `${N.sales} · ${N.finance} · ${N.gm}`, tier: 'autonomous' as const },
         { action: 'Send customer replies, email campaigns, and social posts (1-click)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
-        { action: 'Post journal entries to ledger and close payroll (2FA)', owner: `${N.finance} · ${N.hr}`, tier: 'approval' as const },
+        { action: 'Post journal entries to ledger and close payroll (2FA)', owner: `${N.finance}`, tier: 'approval' as const },
         { action: 'Edit or delete posted books and sealed contracts', owner: 'Kernel', tier: 'locked' as const },
         { action: 'Invite members, alter roles, raise budget, or disable kill switch', owner: 'Kernel', tier: 'locked' as const },
       ],
