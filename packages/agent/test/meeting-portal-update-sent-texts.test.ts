@@ -33,6 +33,7 @@ describe('meetingPortalUpdateSentTexts', () => {
     );
     expect(sent.decisions).toEqual(['Xem bảng giá tại acme.com', '234567 nếu cần']);
     expect(sent.items).toEqual(['Gọi 0901 (target_date=2026-12-18)']);
+    expect(sent.itemTitles).toEqual(['Gọi 0901']);
     expect(sent.summary).toBe('Tóm tắt\nxem acme.com');
   });
 
@@ -42,12 +43,13 @@ describe('meetingPortalUpdateSentTexts', () => {
         decisions: ['', 'a < b >>> c'],
         items: [
           { title: '   ', whenDate: null },
-          { title: 'Soạn <hợp đồng>', whenDate: null },
+          { title: 'Soạn <hợp đồng>', whenDate: '2026-12-20' },
         ],
       }),
     );
     expect(sent.decisions).toEqual(['', 'a &lt; b &gt; &gt; &gt; c']);
-    expect(sent.items).toEqual(['', 'Soạn &lt;hợp đồng&gt;']);
+    expect(sent.items).toEqual(['', 'Soạn &lt;hợp đồng&gt; (target_date=2026-12-20)']);
+    expect(sent.itemTitles).toEqual(['', 'Soạn &lt;hợp đồng&gt;']);
   });
 
   it('reads at most what the prompt reads, and the prompt gives exactly these texts', () => {

@@ -58,6 +58,35 @@ describe('meeting-portal-update-ai sent-sequence security invariants (#9110)', (
     expect(deep.items).toEqual([]);
   });
 
+  it('holds split contacts across adjacent action items when the preceding item carries a whenDate', () => {
+    const datedPhone = guardPortalDraftFacts(
+      facts({
+        items: [item('Gọi 0901', '2026-12-20'), item('234 567', null), item('Soạn hợp đồng', '2026-12-22')],
+      }),
+    );
+    expect(datedPhone.items).toEqual([item('Soạn hợp đồng', '2026-12-22')]);
+
+    const datedControlDomain = guardPortalDraftFacts(
+      facts({
+        items: [item('Xem acme', '2026-12-20'), item('.v\u0001n/gia-noi-bo', null), item('Gửi biên bản', null)],
+      }),
+    );
+    expect(datedControlDomain.items).toEqual([item('Gửi biên bản', null)]);
+
+    // Cascading convergence: removing an inner held item brings outer dated contact halves together on round 2.
+    const cascading = guardPortalDraftFacts(
+      facts({
+        items: [
+          item('Gọi 0901', '2026-12-20'),
+          item('Xem acme\u0001.com', '2026-12-21'),
+          item('234 567', null),
+          item('Hoàn tất nghiệm thu', '2026-12-25'),
+        ],
+      }),
+    );
+    expect(cascading.items).toEqual([item('Hoàn tất nghiệm thu', '2026-12-25')]);
+  });
+
   it('returns empty BEFORE taking a budget ticket or invoking the model when all facts are invisible-only or held', async () => {
     expect(
       portalDraftHasNothingToSend(
@@ -130,6 +159,24 @@ describe('meeting-portal-update-ai sent-sequence security invariants (#9110)', (
       }),
     );
     expect(splitHeld).toEqual({ ai: 'empty', title: null, bodyMd: null, tainted: true });
+
+    const datedDomainSplit = await draftMeetingPortalUpdateWithVy(
+      ai,
+      '00000000-0000-4000-8000-0000000000aa',
+      '00000000-0000-4000-8000-0000000000bb',
+      baseSource({
+        title: 'Họp tuần',
+        date: '2026-12-15',
+        language: 'vi',
+        summary: '',
+        decisions: [],
+        items: [
+          { id: '00000000-0000-4000-8000-000000000011', title: 'Xem acme', whenDate: '2026-12-20' },
+          { id: '00000000-0000-4000-8000-000000000012', title: '.v\u0001n/gia-noi-bo', whenDate: null },
+        ],
+      }),
+    );
+    expect(datedDomainSplit).toEqual({ ai: 'empty', title: null, bodyMd: null, tainted: true });
     expect(budgetTakes).toBe(0);
     expect(modelCalls).toBe(0);
   });

@@ -82,26 +82,49 @@ function resolvePortalTarget(
   return { projectName: firstProject.projectName, portalLabel: firstLink.label };
 }
 
+const PORTAL_GUARD_ROUNDS_MAX = 6;
+
 /**
  * Guards the exact strings `meetingPortalUpdateDraftPrompt` would place in `<summary>`, `<decisions>`, and `<items>`
  * against contact details formed alone or across neighbours (including after `stripStealthControls` deletes invisible or control characters; #9110).
- * Drops blank or invisible-only entries too so counts and target dates stay aligned with what is actually sent.
+ * Runs a bounded dual-pass convergence loop over both full item lines (with `target_date`) and bare sanitized item titles (without `target_date`),
+ * failing closed if still unsettled after `PORTAL_GUARD_ROUNDS_MAX` rounds, and drops blank or invisible-only entries so counts and target dates stay aligned.
  */
 export function guardPortalDraftFacts(facts: MeetingPortalUpdateDraftFacts): MeetingPortalUpdateDraftFacts {
-  const sent = meetingPortalUpdateSentTexts(facts);
-  const decisionsIn = facts.decisions.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
-  const itemsIn = facts.items.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
-  const held = heldInSentSequence([sent.summary, ...sent.decisions, ...sent.items]);
-  const summary = sent.summary.trim() === '' || held[0] === true ? '' : facts.summary;
-  const decisionsOffset = 1;
-  const itemsOffset = 1 + sent.decisions.length;
-  const decisions = decisionsIn.filter(
-    (_, index) => (sent.decisions[index]?.trim() ?? '') !== '' && held[decisionsOffset + index] !== true,
-  );
-  const items = itemsIn.filter(
-    (_, index) => (sent.items[index]?.trim() ?? '') !== '' && held[itemsOffset + index] !== true,
-  );
-  return { ...facts, summary, decisions, items };
+  let summary = facts.summary;
+  let decisions = facts.decisions.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  let items = facts.items.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
+
+  for (let round = 0; round < PORTAL_GUARD_ROUNDS_MAX; round += 1) {
+    const sent = meetingPortalUpdateSentTexts({ summary, decisions, items });
+    const heldFull = heldInSentSequence([sent.summary, ...sent.decisions, ...sent.items]);
+    const heldTitles = heldInSentSequence([sent.summary, ...sent.decisions, ...sent.itemTitles]);
+    const isHeld = (index: number): boolean => heldFull[index] === true || heldTitles[index] === true;
+
+    const nextSummary = sent.summary.trim() === '' || isHeld(0) ? '' : summary;
+    const decisionsOffset = 1;
+    const itemsOffset = 1 + sent.decisions.length;
+    const nextDecisions = decisions.filter(
+      (_, index) => (sent.decisions[index]?.trim() ?? '') !== '' && !isHeld(decisionsOffset + index),
+    );
+    const nextItems = items.filter(
+      (_, index) => (sent.items[index]?.trim() ?? '') !== '' && !isHeld(itemsOffset + index),
+    );
+
+    const changed =
+      nextSummary !== summary || nextDecisions.length !== decisions.length || nextItems.length !== items.length;
+    summary = nextSummary;
+    decisions = nextDecisions;
+    items = nextItems;
+    if (!changed) {
+      return { ...facts, summary, decisions, items };
+    }
+    if (summary === '' && decisions.length === 0 && items.length === 0) {
+      return { ...facts, summary: '', decisions: [], items: [] };
+    }
+  }
+
+  return { ...facts, summary: '', decisions: [], items: [] };
 }
 
 /** True when nothing remains to send to the model after prompt sanitization and the sent-sequence guard (#9110). */

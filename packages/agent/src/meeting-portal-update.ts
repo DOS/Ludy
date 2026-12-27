@@ -95,24 +95,31 @@ const promptSummary = (raw: string): string =>
 
 /**
  * The exact strings `meetingPortalUpdateDraftPrompt` places into `<summary>`, `<decisions>`, and `<items>`,
- * one per input entry (empty string when an entry is dropped by `plainLine` or `stripStealthControls`),
- * so callers can run the neighbour guard on the exact texts the model will read (#9110).
+ * plus sanitized `itemTitles` without ` (target_date=...)`, one per input entry (empty string when an entry
+ * is dropped by `plainLine` or `stripStealthControls`), so callers can run dual-pass neighbour guards on the
+ * exact texts the model will read (#9110).
  */
 export function meetingPortalUpdateSentTexts(
   facts: Pick<MeetingPortalUpdateDraftFacts, 'summary' | 'decisions' | 'items'>,
-): { summary: string; decisions: string[]; items: string[] } {
+): { summary: string; decisions: string[]; items: string[]; itemTitles: string[] } {
   const summary = sanitizeUntrustedBlock(promptSummary(facts.summary));
   const decisions = facts.decisions.slice(0, MEETING_PORTAL_DRAFT_DECISIONS_MAX).map((d) => {
     const line = plainLine(d, DECISION_PROMPT_CHARS);
     return line ? sanitizeUntrustedBlock(line) : '';
   });
+  const itemTitles: string[] = [];
   const items = facts.items.slice(0, MEETING_PORTAL_DRAFT_ITEMS_MAX).map((item) => {
     const title = plainLine(item.title, ITEM_PROMPT_CHARS);
-    if (!title) return '';
+    if (!title) {
+      itemTitles.push('');
+      return '';
+    }
+    const cleanTitle = sanitizeUntrustedBlock(title);
+    itemTitles.push(cleanTitle);
     const due = item.whenDate ? ` (target_date=${sanitizeUntrustedBlock(plainLine(item.whenDate, 20))})` : '';
-    return `${sanitizeUntrustedBlock(title)}${due}`;
+    return `${cleanTitle}${due}`;
   });
-  return { summary, decisions, items };
+  return { summary, decisions, items, itemTitles };
 }
 
 export function meetingPortalUpdateDraftPrompt(
