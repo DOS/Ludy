@@ -8,6 +8,7 @@ import type { AdsChange } from '@ludy/kernel-contract';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { adsChangePlan, type AdsPlanView, type ClampedText } from '../lib/ads-change.ts';
+import { CreativeFilePreview } from './ads-creative-studio.tsx';
 
 // The plan of a change that carries one, worded for the reader: the amounts and the dates in their locale, a country by its name (its code when unknown).
 export function useAdsPlanView(change: AdsChange | null): AdsPlanView | null {
@@ -104,6 +105,11 @@ export function AdsPlanPreview({ plan, nested = false }: { plan: AdsPlanView; ne
           {plan.ads.map((ad, index) => (
             <li key={index} className="space-y-1 rounded-md border border-border p-3" data-testid="ads-plan-ad">
               <p className="text-xs font-medium text-muted-foreground">{t('ad', { number: String(index + 1) })}</p>
+              {ad.mediaFileId && (
+                <div className="py-1">
+                  <CreativeFilePreview fileId={ad.mediaFileId} alt={`${t('ad', { number: String(index + 1) })}: ${ad.headline.shown}`} />
+                </div>
+              )}
               <Clamped text={ad.headline} label={`${t('ad', { number: String(index + 1) })}, ${t('headline')}`} className="font-semibold text-foreground" />
               <Clamped text={ad.primaryText} label={`${t('ad', { number: String(index + 1) })}, ${t('text')}`} className="text-foreground" />
               <p className="text-xs text-muted-foreground">

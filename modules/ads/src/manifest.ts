@@ -39,6 +39,14 @@ export const adsManifest = defineModule({
       // A member's request to the AI coworker for a campaign draft (W1b, #2295): the member's brief (their own words about what to promote, never a
       // customer's, so internal), the state and, when there is no draft, the code that says why.
       ad_campaign_request: columns(['org_id', 'id', 'ad_account_id', 'legal_entity_id', 'objective', 'brief', 'source_post_id', 'state', 'code', 'draft_id', 'requested_by', 'requested_at', 'settled_at']),
+      // AI Creative Asset Studio visual + multi-variant copy assets (Wave K2, #13207): business marketing copy and file references, never customer personal data.
+      ad_creative_asset: columns([
+        'org_id', 'id', 'file_id', 'aspect_ratio', 'headline', 'primary_text', 'cta', 'copy_variants', 'prompt_summary', 'origin', 'status', 'style_profile_id', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      // Async member request for AI or deterministic template creative generation (Wave K2, #13207): member's marketing brief and settlement state.
+      ad_creative_request: columns([
+        'org_id', 'id', 'objective', 'aspect_ratio', 'mode', 'brief', 'source_post_id', 'style_profile_id', 'state', 'code', 'asset_id', 'requested_by', 'requested_at', 'settled_at',
+      ]),
       // The org's thresholds of the spend flags (#2378): org-wide, no legal entity; a NULL threshold is the default.
       ad_flag_setting: columns(['org_id', 'id', 'pace_min_days', 'day_factor', 'cpr_factor', 'cpr_min_results', 'cpr_min_history_days', 'set_by', 'updated_at']),
       // Platform-issued monthly billing invoices per ad account (Ads slice D, #6735): ids, billing month, dates, amount, currency, optional PDF URL and stored file link.
@@ -134,6 +142,9 @@ export const adsManifest = defineModule({
     // The automatic Boost rule, which its run names as its audit target (W6).
     { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
+    // AI Creative Asset Studio assets and async generation requests (Wave K2, #13207).
+    { type: 'ads.ad_creative_asset', table: 'ad_creative_asset', legalEntityScoped: false, audit: 'command' },
+    { type: 'ads.ad_creative_request', table: 'ad_creative_request', legalEntityScoped: false, audit: 'command' },
     // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },
     // The change of a running ad, which the manage job's two commands name as their audit target (W4).
