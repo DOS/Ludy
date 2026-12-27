@@ -555,6 +555,11 @@ export function VyChatComposer({
     }
   }, [isWorkspace, value, textareaRef]);
 
+  const syncWorkspaceComposerHeightRef = useRef(syncWorkspaceComposerHeight);
+  useEffect(() => {
+    syncWorkspaceComposerHeightRef.current = syncWorkspaceComposerHeight;
+  }, [syncWorkspaceComposerHeight]);
+
   useIsomorphicLayoutEffect(() => {
     syncWorkspaceComposerHeight();
   }, [syncWorkspaceComposerHeight]);
@@ -567,11 +572,11 @@ export function VyChatComposer({
     const observer = new ResizeObserver(() => {
       if (el.clientWidth === lastWidth) return;
       lastWidth = el.clientWidth;
-      syncWorkspaceComposerHeight();
+      syncWorkspaceComposerHeightRef.current();
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [isWorkspace, textareaRef, syncWorkspaceComposerHeight]);
+  }, [isWorkspace, textareaRef]);
 
   const handleDragEnter = (event: DragEvent<HTMLElement>) => {
     if (!hasFileDragData(event)) return;

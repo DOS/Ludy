@@ -425,10 +425,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   }, [threads, activeThreadId, draftNewThread]);
 
   useEffect(() => {
-    if (layout !== 'workspace' || threads.length === 0 || notifiedExistingThreadsRef.current) return;
+    if (!orgId || layout !== 'workspace' || threads.length === 0 || notifiedExistingThreadsRef.current) return;
     notifiedExistingThreadsRef.current = true;
     onChatActivityRef.current?.();
-  }, [layout, threads.length]);
+  }, [orgId, layout, threads.length]);
 
   const eventsQuery = useQuery({
     queryKey: ['coworker-chat', 'events', orgId, VY_COWORKER_KEY, activeThreadId],

@@ -161,6 +161,11 @@ test('an item that sells faster than it lasts shows as running low, with the sup
 
   await test.step('Home counts the item for the people who can act', async () => {
     await openApp(page, 'Vy');
+    const briefToggle = page.getByTestId('vy-brief-toggle');
+    await expect(briefToggle).toBeVisible();
+    if ((await briefToggle.getAttribute('aria-expanded')) === 'false') {
+      await briefToggle.click();
+    }
     await expect(page.getByText('1 mặt hàng sắp hết, nên đặt thêm').first()).toBeVisible();
   });
 });
