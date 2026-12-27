@@ -26,19 +26,35 @@ const VN: ReadonlyArray<readonly [string, string]> = [
 ];
 const EN: ReadonlyArray<readonly [string, string]> = [
   ['Orders above 10k must have two signatures', 'Two signatures are optional.'],
-  ['Imported goods must be inspected', 'Inspection is not required.'],
+  ['Imported goods must undergo safety inspection', 'Safety inspection is not required.'],
   ['Large expenses must get two approvals', 'Two approvals are not needed.'],
 ];
 
 describe('procedure polarity: an elliptical anaphoric waiver backs the waiver step (#12100)', () => {
-  const VN_WAIVERS = ['dưới mức đó thì không cần', 'còn lại thì không cần', 'ngược lại thì không cần', 'nhỏ hơn mức đó thì khỏi cần', 'trường hợp còn lại thì không cần', 'phần còn lại thì không cần', 'các trường hợp còn lại thì không cần', 'trường hợp kia thì không cần', 'trên mức đó thì khỏi cần', 'cao hơn mức đó thì không cần', 'thấp hơn mức đó thì khỏi cần', 'lớn hơn mức đó thì không cần', 'ít hơn mức đó thì khỏi cần', 'nhiều hơn mức đó thì không cần', 'quá mức đó thì khỏi cần', 'vượt mức đó thì không cần', 'những cái còn lại thì không cần', 'mấy cái kia thì không cần', 'những thứ còn lại thì không cần', 'các khoản còn lại thì không cần', 'dưới số đó thì không cần', 'dưới ngưỡng đó thì không cần', 'dưới hạn mức đó thì không cần', 'trừ trường hợp đó ra thì không cần', 'còn lại thì thôi không cần'];
-  const EN_WAIVERS = ['below that it is optional', 'otherwise it is optional', 'the rest is optional', 'anything below that is not required', 'those below that need not', 'everything else is optional', 'the rest of them are optional', 'above that it is optional', 'under that it is optional', 'over that it is optional', 'less than that it is optional', 'more than that it is optional', 'below that threshold it is optional', 'over that limit it is optional', 'except for those it is optional', 'beyond that it is optional', 'other than that it is optional', 'apart from that it is optional', 'below that amount it is optional', 'below that figure it is optional', 'under that value it is optional', 'all those other cases are optional', 'those remaining cases are optional'];
+  const VN_WAIVERS = ['dưới mức đó thì không cần', 'còn lại thì không cần', 'ngược lại thì không cần', 'nhỏ hơn mức đó thì khỏi cần', 'trường hợp còn lại thì không cần', 'phần còn lại thì không cần', 'các trường hợp còn lại thì không cần', 'trường hợp kia thì không cần', 'trên mức đó thì khỏi cần', 'cao hơn mức đó thì không cần', 'thấp hơn mức đó thì không cần', 'lớn hơn mức đó thì không cần', 'ít hơn mức đó thì khỏi cần', 'nhiều hơn mức đó thì không cần', 'quá mức đó thì khỏi cần', 'vượt mức đó thì không cần', 'những cái còn lại thì không cần', 'mấy cái kia thì không cần', 'những thứ còn lại thì không cần', 'các khoản còn lại thì không cần', 'dưới số đó thì không cần', 'dưới ngưỡng đó thì không cần', 'dưới hạn mức đó thì không cần', 'trừ trường hợp đó ra thì không cần', 'còn lại thì thôi không cần', 'còn lại thì không cần đâu', 'còn lại thì không cần nhé', 'còn lại thì không cần nha', 'còn lại thì không cần nhá', 'còn lại thì không cần nữa', 'còn lại thì không cần hết', 'còn lại thì không cần cả', 'còn lại thì tùy chọn', 'còn lại thì chỉ mang tính khuyến nghị'];
+  const EN_WAIVERS = ['below that it is optional', 'otherwise it is optional', 'the rest is optional', 'anything below that is not required', 'those below that need not', 'everything else is optional', 'the rest of them are optional', 'above that it is optional', 'under that it is optional', 'over that it is optional', 'less than that it is optional', 'more than that it is optional', 'below that threshold it is optional', 'over that limit it is optional', 'except for those it is optional', 'beyond that it is optional', 'other than that it is optional', 'apart from that it is optional', 'below that amount it is optional', 'below that figure it is optional', 'under that value it is optional', 'all those other cases are optional', 'those remaining cases are optional', 'otherwise it is really optional', 'otherwise it is actually optional', 'otherwise it is not required anymore', "otherwise it isn't required", 'otherwise it is unnecessary', 'otherwise it is not obligatory'];
   for (const layout of LAYOUTS) {
     for (const [rule, step] of VN) for (const waiver of VN_WAIVERS) it(`keeps "${step}" on "${rule}" then "${waiver}" (${layout})`, () => expect(keptIn(layout, rule, waiver, step)).toBe(true));
     for (const [rule, step] of EN) for (const waiver of EN_WAIVERS) it(`keeps "${step}" on "${rule}" then "${waiver}" (${layout})`, () => expect(keptIn(layout, rule, waiver, step)).toBe(true));
   }
   it('keeps the same rows written in decomposed letters', () => {
     for (const layout of LAYOUTS) for (const [rule, step] of VN) for (const waiver of VN_WAIVERS) expect(keptIn(layout, NFD(rule), NFD(waiver), NFD(step)), `${rule} / ${waiver} (${layout})`).toBe(true);
+  });
+});
+
+describe('procedure polarity: an elliptical anaphoric requirement backs the requirement step (#12100)', () => {
+  it('keeps honest elliptical requirements in both Vietnamese and English', () => {
+    for (const layout of LAYOUTS) {
+      expect(keptIn(layout, 'Đơn nhỏ có thể bỏ qua kiểm tra thủ công', 'còn lại thì phải làm', 'Phải kiểm tra thủ công.'), layout).toBe(true);
+      expect(keptIn(layout, 'Small orders may skip the manual check', 'otherwise it is compulsory', 'The manual check is required.'), layout).toBe(true);
+      expect(keptIn(layout, 'Small orders may skip the manual check', 'otherwise it must be done', 'The manual check is required.'), layout).toBe(true);
+    }
+  });
+  it('drops an unrelated requirement that starts with an anaphor and names its own object', () => {
+    for (const layout of LAYOUTS) {
+      expect(keptIn(layout, 'Đơn nhỏ có thể bỏ qua kiểm tra thủ công', 'còn lại hôm nay phải mang thẻ', 'Phải kiểm tra thủ công.'), layout).toBe(false);
+      expect(keptIn(layout, 'Small orders may skip the manual check', 'otherwise badges are required', 'The manual check is required.'), layout).toBe(false);
+    }
   });
 });
 
@@ -51,8 +67,8 @@ describe('procedure polarity: an anaphoric waiver that restates the object it po
     ['Khách mới phải đặt cọc', 'Không cần đặt cọc.', 'ngoài ra khách thì không cần'],
     ['Orders above 10k must have two signatures', 'Two signatures are optional.', 'otherwise orders are optional'],
     ['Orders above 10k must have two signatures', 'Two signatures are optional.', 'the rest of the orders are optional'],
-    ['Imported goods must be inspected', 'Inspection is not required.', 'otherwise the goods are optional'],
-    ['Imported goods must be inspected', 'Inspection is not required.', 'the rest of them are optional'],
+    ['Imported goods must undergo safety inspection', 'Safety inspection is not required.', 'otherwise the goods are optional'],
+    ['Imported goods must undergo safety inspection', 'Safety inspection is not required.', 'the rest of them are optional'],
     ['Large expenses must get two approvals', 'Two approvals are not needed.', 'otherwise expenses are optional'],
     ['Large expenses must get two approvals', 'Two approvals are not needed.', 'anything else is optional'],
   ];
