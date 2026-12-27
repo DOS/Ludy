@@ -14,6 +14,8 @@ import {
   SECTION_HINT_MAX,
   SECTION_TITLE_MAX,
   TEMPLATE_NAME_MAX,
+  zMinutesTemplateCreate,
+  zMinutesTemplateUpdate,
   type MinutesTemplateView,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
@@ -765,5 +767,309 @@ describe('MinutesTemplatesCard interactive hardening (#11642)', () => {
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCaf;
     }
+  });
+
+  it('disables all form inputs, section controls, and Cancel while pending, keeps Edit focusable yet guarded, and sends strict-schema payloads (#10070)', async () => {
+    const { container } = await mountNode(<MinutesTemplatesCard />);
+    await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 3, 'templates rendered');
+
+    // 1. Create form: add a second section so move/remove/add/cancel controls are all active before pending.
+    await act(async () => {
+      clickNode(findButtonByText(container, en.minutesTemplates.create));
+    });
+    const createForm = container.querySelector('form')!;
+    await act(async () => {
+      clickNode(findButtonByText(createForm, en.minutesTemplates.addSection));
+    });
+    const createNameInput = createForm.querySelector('input')!;
+    const createSections = createForm.querySelectorAll('[data-testid="minutes-template-section"]');
+    expect(createSections).toHaveLength(2);
+    await act(async () => {
+      typeControl(createNameInput, 'Weekly Standup');
+      typeControl(createSections[0]!.querySelector('input')!, 'Wins');
+      typeControl(createSections[0]!.querySelector('textarea')!, 'Highlight outcomes');
+      typeControl(createSections[1]!.querySelector('input')!, 'Blockers');
+      typeControl(createSections[1]!.querySelector('textarea')!, 'Flag risks');
+    });
+
+    state.createGate = deferred<void>();
+    state.createNextError = new Error('create failed mid-flight');
+    await act(async () => {
+      submitForm(createForm);
+    });
+    expect(state.createCalls).toHaveLength(1);
+    expect(zMinutesTemplateCreate.safeParse(state.createCalls[0]).success).toBe(true);
+
+    // Every input, textarea, section move/remove button, add section, submit, and cancel must be disabled while pending.
+    await waitUntil(() => createNameInput.disabled, 'create form inputs disabled while pending');
+    expect(findButtonByText(createForm, en.minutesTemplates.addSection).disabled).toBe(true);
+    expect(findButtonByText(createForm, en.minutesTemplates.createSubmit).disabled).toBe(true);
+    const createCancelBtn = findButtonByText(createForm, en.minutesTemplates.cancel);
+    expect(createCancelBtn.disabled).toBe(true);
+    for (const sec of createForm.querySelectorAll('[data-testid="minutes-template-section"]')) {
+      expect(sec.querySelector('input')!.disabled).toBe(true);
+      expect(sec.querySelector('textarea')!.disabled).toBe(true);
+      for (const btn of sec.querySelectorAll('button')) {
+        expect(btn.disabled).toBe(true);
+      }
+    }
+
+    // Attempting to cancel mid-save cannot unmount the form.
+    await act(async () => {
+      clickNode(createCancelBtn);
+    });
+    expect(container.querySelector('form')).toBe(createForm);
+
+    // Settle failure -> controls re-enable cleanly, and Cancel + reopen clears the stale error.
+    await act(async () => {
+      state.createGate!.resolve();
+      state.createGate = null;
+    });
+    await waitUntil(
+      () => container.textContent.includes('create failed mid-flight') && !createNameInput.disabled,
+      'create error shown and controls re-enabled',
+    );
+    expect(createCancelBtn.disabled).toBe(false);
+    expect(findButtonByText(createForm, en.minutesTemplates.addSection).disabled).toBe(false);
+    await act(async () => {
+      clickNode(createCancelBtn);
+    });
+    await act(async () => {
+      clickNode(findButtonByText(container, en.minutesTemplates.create));
+    });
+    expect(container.textContent).not.toContain('create failed mid-flight');
+    await act(async () => {
+      clickNode(findButtonByText(container.querySelector('form')!, en.minutesTemplates.cancel));
+    });
+
+    // 2. Edit form: disabled while update is pending, Edit toggle stays focusable yet cannot unmount mid-save, payload strips uid.
+    const firstRow = container.querySelectorAll('[data-testid="minutes-template"]')[0]!;
+    const editBtn = findButtonByText(firstRow, en.minutesTemplates.edit);
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    const editForm = firstRow.querySelector('form')!;
+    await act(async () => {
+      clickNode(findButtonByText(editForm, en.minutesTemplates.addSection));
+    });
+    const editSections = editForm.querySelectorAll('[data-testid="minutes-template-section"]');
+    await act(async () => {
+      typeControl(editSections[1]!.querySelector('input')!, 'Next Steps');
+    });
+
+    state.updateGate = deferred<void>();
+    await act(async () => {
+      submitForm(editForm);
+    });
+    expect(state.updateCalls).toHaveLength(1);
+    const parsedUpdate = zMinutesTemplateUpdate.safeParse(state.updateCalls[0]);
+    expect(parsedUpdate.success).toBe(true);
+
+    const editNameInput = editForm.querySelector('input')!;
+    await waitUntil(() => editNameInput.disabled, 'edit form inputs disabled while pending');
+    expect(findButtonByText(editForm, en.minutesTemplates.cancel).disabled).toBe(true);
+    expect(findButtonByText(editForm, en.minutesTemplates.addSection).disabled).toBe(true);
+    for (const sec of editForm.querySelectorAll('[data-testid="minutes-template-section"]')) {
+      expect(sec.querySelector('input')!.disabled).toBe(true);
+      expect(sec.querySelector('textarea')!.disabled).toBe(true);
+      for (const btn of sec.querySelectorAll('button')) {
+        expect(btn.disabled).toBe(true);
+      }
+    }
+    // Edit toggle stays focusable during its own save (#12092) while ignoring clicks mid-save (#10070).
+    expect(editBtn.disabled).toBe(false);
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    expect(firstRow.querySelector('form')).toBe(editForm);
+
+    await act(async () => {
+      state.updateGate!.resolve();
+      state.updateGate = null;
+    });
+    await waitUntil(() => firstRow.querySelector('form') === null, 'edit form closed after save');
+  });
+
+  it('prevents Vietnamese IME Enter keydown (isComposing and keyCode 229) and counts astral code points accurately (#10070)', async () => {
+    const { container } = await mountNode(<MinutesTemplatesCard />);
+    await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 3, 'templates rendered');
+
+    await act(async () => {
+      clickNode(findButtonByText(container, en.minutesTemplates.create));
+    });
+    const form = container.querySelector('form')!;
+    const inputs = form.querySelectorAll('input');
+    const submitBtn = findButtonByText(form, en.minutesTemplates.createSubmit);
+
+    // Keydown Enter during IME composition calls preventDefault (dispatchEvent returns false).
+    let composingAllowed = true;
+    let keyCode229Allowed = true;
+    let normalEnterAllowed = false;
+    await act(async () => {
+      composingAllowed = inputs[0]!.dispatchEvent({
+        type: 'keydown',
+        key: 'Enter',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      keyCode229Allowed = inputs[0]!.dispatchEvent({
+        type: 'keydown',
+        key: 'Enter',
+        keyCode: 229,
+        bubbles: true,
+        cancelable: true,
+      });
+      normalEnterAllowed = inputs[0]!.dispatchEvent({
+        type: 'keydown',
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(composingAllowed).toBe(false);
+    expect(keyCode229Allowed).toBe(false);
+    expect(normalEnterAllowed).toBe(true);
+
+    // Astral Unicode characters count as 1 code point each (TEMPLATE_NAME_MAX passes, +1 disables Save).
+    await act(async () => {
+      typeControl(inputs[0]!, '😀'.repeat(TEMPLATE_NAME_MAX));
+      typeControl(inputs[1]!, 'Kết quả');
+    });
+    expect(submitBtn.disabled).toBe(false);
+
+    await act(async () => {
+      typeControl(inputs[0]!, '😀'.repeat(TEMPLATE_NAME_MAX + 1));
+    });
+    expect(submitBtn.disabled).toBe(true);
+    await act(async () => {
+      submitForm(form);
+    });
+    expect(state.createCalls).toHaveLength(0);
+  });
+
+  it('clears stale row errors on cancel/reopen and new actions, closes edit mode on archive success, and preserves unsaved section DOM identity on move/remove (#10070)', async () => {
+    const { container, unmount } = await mountNode(<MinutesTemplatesCard />);
+    await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 3, 'templates rendered');
+
+    // 1. Reordering and removing unsaved sections preserves exact DOM node identity (no array-index bleed).
+    await act(async () => {
+      clickNode(findButtonByText(container, en.minutesTemplates.create));
+    });
+    const createForm = container.querySelector('form')!;
+    const addSectionBtn = findButtonByText(createForm, en.minutesTemplates.addSection);
+    await act(async () => {
+      clickNode(addSectionBtn);
+      clickNode(addSectionBtn);
+    });
+    const sectionsBefore = createForm.querySelectorAll('[data-testid="minutes-template-section"]');
+    expect(sectionsBefore).toHaveLength(3);
+    const titleNodeA = sectionsBefore[0]!.querySelector('input')!;
+    const hintNodeA = sectionsBefore[0]!.querySelector('textarea')!;
+    const titleNodeB = sectionsBefore[1]!.querySelector('input')!;
+    const hintNodeB = sectionsBefore[1]!.querySelector('textarea')!;
+    const titleNodeC = sectionsBefore[2]!.querySelector('input')!;
+    const hintNodeC = sectionsBefore[2]!.querySelector('textarea')!;
+    await act(async () => {
+      typeControl(createForm.querySelector('input')!, 'Keyed Draft');
+      typeControl(titleNodeA, 'Alpha');
+      typeControl(hintNodeA, 'Hint A');
+      typeControl(titleNodeB, 'Beta');
+      typeControl(hintNodeB, 'Hint B');
+      typeControl(titleNodeC, 'Gamma');
+      typeControl(hintNodeC, 'Hint C');
+    });
+
+    // Move section 2 ('Beta') up to index 0 -> DOM nodes swap with their values intact.
+    await act(async () => {
+      clickNode(sectionsBefore[1]!.querySelectorAll('button')[0]!);
+    });
+    const sectionsAfterMove = createForm.querySelectorAll('[data-testid="minutes-template-section"]');
+    expect(sectionsAfterMove[0]!.querySelector('input')).toBe(titleNodeB);
+    expect(sectionsAfterMove[0]!.querySelector('textarea')).toBe(hintNodeB);
+    expect(sectionsAfterMove[1]!.querySelector('input')).toBe(titleNodeA);
+    expect(sectionsAfterMove[1]!.querySelector('textarea')).toBe(hintNodeA);
+    expect(sectionsAfterMove[2]!.querySelector('input')).toBe(titleNodeC);
+    expect(titleNodeB.value).toBe('Beta');
+    expect(titleNodeA.value).toBe('Alpha');
+
+    // Remove index 0 ('Beta') -> remaining nodes are strictly [titleNodeA, titleNodeC].
+    await act(async () => {
+      clickNode(sectionsAfterMove[0]!.querySelectorAll('button')[2]!);
+    });
+    const sectionsAfterRemove = createForm.querySelectorAll('[data-testid="minutes-template-section"]');
+    expect(sectionsAfterRemove).toHaveLength(2);
+    expect(sectionsAfterRemove[0]!.querySelector('input')).toBe(titleNodeA);
+    expect(sectionsAfterRemove[1]!.querySelector('input')).toBe(titleNodeC);
+    expect(sectionsAfterRemove[0]!.querySelector('textarea')).toBe(hintNodeA);
+    expect(sectionsAfterRemove[1]!.querySelector('textarea')).toBe(hintNodeC);
+    await act(async () => {
+      clickNode(findButtonByText(createForm, en.minutesTemplates.cancel));
+    });
+
+    // 2. Stale update error clears on cancel/reopen, stale archive error clears on new row action, and archive success closes open edit form.
+    const firstRow = container.querySelectorAll('[data-testid="minutes-template"]')[0]!;
+    const editBtn = findButtonByText(firstRow, en.minutesTemplates.edit);
+    const confirmAccept = firstRow.querySelector('[data-testid="mock-confirm-accept"]')!;
+    const dupBtn = firstRow.querySelector('[data-testid="minutes-templates-duplicate"]')!;
+
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    state.updateNextError = new Error('stale update boom');
+    await act(async () => {
+      submitForm(firstRow.querySelector('form')!);
+    });
+    await waitUntil(
+      () => firstRow.textContent.includes('stale update boom') && !findButtonByText(firstRow.querySelector('form')!, en.minutesTemplates.cancel).disabled,
+      'update error rendered and form unlocked',
+    );
+
+    await act(async () => {
+      clickNode(findButtonByText(firstRow.querySelector('form')!, en.minutesTemplates.cancel));
+    });
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    expect(firstRow.textContent).not.toContain('stale update boom');
+
+    // Fail archive -> error renders -> starting Duplicate clears the stale archive error.
+    state.archiveNextError = new Error('stale archive boom');
+    await act(async () => {
+      clickNode(confirmAccept);
+    });
+    await waitUntil(() => firstRow.textContent.includes('stale archive boom') && !dupBtn.disabled, 'archive error rendered and settled');
+
+    await act(async () => {
+      clickNode(dupBtn);
+    });
+    await waitUntil(() => state.toastCalls.some((item) => item.message === en.minutesTemplates.duplicated) && !dupBtn.disabled, 'duplicate succeeded and settled');
+    expect(firstRow.textContent).not.toContain('stale archive boom');
+
+    // Archive success while Edit form is open closes edit mode.
+    expect(firstRow.querySelector('form')).not.toBeNull();
+    await act(async () => {
+      clickNode(confirmAccept);
+    });
+    await waitUntil(() => firstRow.querySelector('form') === null, 'archive closed open edit form');
+    expect(state.toastCalls.some((item) => item.message === en.minutesTemplates.archivedDone)).toBe(true);
+
+    // 3. Unmounting mid-mutation does not fire toasts or throw.
+    const secondRow = container.querySelectorAll('[data-testid="minutes-template"]')[1]!;
+    state.toastCalls = [];
+    state.createGate = deferred<void>();
+    await act(async () => {
+      clickNode(secondRow.querySelector('[data-testid="minutes-templates-duplicate"]')!);
+    });
+    expect(state.createCalls).toHaveLength(2);
+    await unmount();
+    await act(async () => {
+      state.createGate!.resolve();
+      state.createGate = null;
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+    expect(state.toastCalls).toEqual([]);
   });
 });
