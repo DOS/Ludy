@@ -76,6 +76,8 @@ export function tryChunkReloadOnce(deps: TryChunkReloadOnceDeps = {}): boolean {
 export interface BootAppDeps<TRouter> {
   loadConfig: () => Promise<{ brandName?: string | undefined }>;
   ensureLocaleLoaded?: (() => Promise<unknown>) | undefined;
+  hydrateQueryCache?: (() => Promise<unknown>) | undefined;
+  verifyHydratedSession?: (() => Promise<void>) | undefined;
   setBrandName: (name: unknown) => void;
   onBrandReady?: (() => void) | undefined;
   discardHostedLogin: () => void;
@@ -89,10 +91,12 @@ export interface BootAppDeps<TRouter> {
 }
 
 export async function bootApp<TRouter>(deps: BootAppDeps<TRouter>): Promise<void> {
-  // Fetch the active locale catalog in parallel with /api/config so initial render never waits on a serial waterfall (#8173).
+  // Fetch the active locale catalog and hydrate allowlisted IndexedDB query cache in parallel with /api/config
+  // so initial render never waits on a serial waterfall (#8173, #13280).
   const localePromise = deps.ensureLocaleLoaded ? deps.ensureLocaleLoaded() : Promise.resolve();
   // Attach a no-op rejection handler so an early chunk failure never triggers an unhandled rejection while loadConfig() settles.
   localePromise.catch(() => {});
+  const queryCachePromise = deps.hydrateQueryCache ? deps.hydrateQueryCache().catch(() => {}) : Promise.resolve();
   let config: { brandName?: string | undefined };
   try {
     config = await deps.loadConfig();
@@ -124,10 +128,11 @@ export async function bootApp<TRouter>(deps: BootAppDeps<TRouter>): Promise<void
       return loadedRouterPromise;
     };
 
-    // Start importing the router chunk in parallel with locale + workspace auth boot to eliminate a serial startup waterfall (#11741).
+    // Start importing the router chunk in parallel with locale + workspace auth boot + IDB query hydration (#11741, #13280).
     const routerPromise = loadRouter();
     await Promise.all([
       localePromise,
+      queryCachePromise,
       deps.bootWorkspaceAuthSession({
         prepareNavigation: async () => {
           const router = await loadRouter();
@@ -135,6 +140,9 @@ export async function bootApp<TRouter>(deps: BootAppDeps<TRouter>): Promise<void
         },
       }),
     ]);
+    if (deps.verifyHydratedSession) {
+      await deps.verifyHydratedSession().catch(() => {});
+    }
     const router = await routerPromise;
     deps.renderRouter(router);
   } catch (error) {

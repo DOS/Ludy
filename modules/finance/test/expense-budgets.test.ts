@@ -219,6 +219,81 @@ describe('expense-budgets domain engine', () => {
     expect(closedYear.periodState).toBe('closed');
     expect(closedYear.elapsedDays).toBeNull();
     expect(closedYear.totalDays).toBe(365);
+
+    // Future periods clamp toDate to asOf so SQL readers never include post-asOf entries
+    const futureMonth = resolveBudgetRollupPeriod('2026-08', '2026-06-15');
+    expect(futureMonth.periodState).toBe('future');
+    expect(futureMonth.toDate).toBe('2026-06-15');
+    expect(futureMonth.periodEndDate).toBe('2026-08-31');
+
+    const futureQuarter = resolveBudgetRollupPeriod('2026-Q4', '2026-06-15');
+    expect(futureQuarter.periodState).toBe('future');
+    expect(futureQuarter.toDate).toBe('2026-06-15');
+    expect(futureQuarter.periodEndDate).toBe('2026-12-31');
+
+    const futureYear = resolveBudgetRollupPeriod('2027', '2026-06-15');
+    expect(futureYear.periodState).toBe('future');
+    expect(futureYear.toDate).toBe('2026-06-15');
+    expect(futureYear.periodEndDate).toBe('2027-12-31');
+  });
+
+  it('guards periodState === future in evaluateBudgetStatus and buildBudgetRollup', () => {
+    expect(evaluateBudgetStatus(new Decimal('15000'), new Decimal('10000'), 80, 'future').status).toBe('ok');
+    expect(evaluateBudgetStatus(new Decimal('5000'), new Decimal('0'), 80, 'future').status).toBe('ok');
+
+    const books = [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    const futureRollup = buildBudgetRollup({
+      period: '2026-08',
+      today: '2026-04-15',
+      books,
+      booksStart: '2025-10-01',
+      manualEntries: [
+        { periodYm: '2026-08', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'rent', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'payroll_bhxh', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'ads', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'saas_software', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'utilities', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'logistics', budgetAmount: '10000000', warningPct: 80 },
+        { periodYm: '2026-08', category: 'office_other', budgetAmount: '10000000', warningPct: 80 },
+      ],
+      monthlyLedger: [
+        { month: '2026-08', revenue: '10000000', cogs: '90000000', opexRows: [{ accountCode: '6421', net: '50000000' }] },
+      ],
+    });
+    expect(futureRollup.periodState).toBe('future');
+    expect(futureRollup.toDate).toBe('2026-04-15');
+    expect(futureRollup.summary.revenue.status).toBe('ok');
+    expect(futureRollup.summary.cogs.status).toBe('ok');
+    expect(futureRollup.opexCategories.find((c) => c.category === 'ads')!.status).toBe('ok');
+    expect(futureRollup.summary.opexTotal.status).toBe('ok');
+    expect(futureRollup.alerts).toHaveLength(0);
+  });
+
+  it('resolves active month regime from effectiveTo when a mid-month switch occurs after asOf', () => {
+    const books = [
+      { regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' },
+      { regime: 'tt99', chartVersion: '2026.1', effectiveFrom: '2026-04-20' },
+    ];
+    // On 2026-04-15 the active books are still TT133, so 6421 maps to ads and prior TT133 months stay eligible.
+    const defaults = usableDefaultMonths('2026-04', '2026-04-15', books, '2026-01-01');
+    expect(defaults.regime).toBe('tt133');
+    expect(defaults.months).toEqual(['2026-01', '2026-02', '2026-03']);
+
+    const rollup = buildBudgetRollup({
+      period: '2026-04',
+      today: '2026-04-15',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [],
+      monthlyLedger: [
+        { month: '2026-04', revenue: '0', cogs: '0', opexRows: [{ accountCode: '6421', net: '5000000' }] },
+      ],
+    });
+    expect(rollup.regime).toBe('tt133');
+    expect(rollup.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('5000000');
+    expect(rollup.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('0');
   });
 
   it('evaluates revenue targets with exact pacing in active periods and shortfall in closed periods', () => {

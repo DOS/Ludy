@@ -13,6 +13,14 @@ const api = process.env.LUDY_API_URL ?? 'http://localhost:8080';
 // /version and asks for a reload on a mismatch. Unset (the kernel's own image serves the matching bundle, and a Preview
 // is no release): no comparison.
 const build = process.env.VITE_BUILD ?? (process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_GIT_COMMIT_SHA : undefined) ?? '';
+// Always-non-empty build tag for IndexedDB query cache busting across both Vercel and self-hosted kernel builds (#13280).
+// Kept separate from VITE_BUILD so kernel-served bundles leave VITE_BUILD === '' and /version behavior stays unchanged.
+const cacheBuildTag =
+  process.env.VITE_QUERY_CACHE_BUILD ||
+  build ||
+  process.env.LUDY_BUILD ||
+  process.env.VERCEL_GIT_COMMIT_SHA ||
+  `b${Date.now().toString(36)}`;
 
 // In browser dev/build, swap the synchronous Node/test catalog source for the dynamic-import browser loader so users
 // only download the active locale chunk instead of both vi.ts and en.ts (#8173).
@@ -50,7 +58,10 @@ function manualChunks(id: string): string | undefined {
 
 export default defineConfig({
   plugins: [browserLocaleCatalogPlugin(), i18nSplitPlugin(appRootDir), react(), tailwindcss(), cspMeta(process.env)],
-  define: { 'import.meta.env.VITE_BUILD': JSON.stringify(build) },
+  define: {
+    'import.meta.env.VITE_BUILD': JSON.stringify(build),
+    'import.meta.env.VITE_QUERY_CACHE_BUILD': JSON.stringify(cacheBuildTag),
+  },
   server: {
     port: 5173,
     proxy: { '/api': api, '/auth': api },

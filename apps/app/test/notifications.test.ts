@@ -147,6 +147,26 @@ describe('notificationKinds', () => {
     expect(vi.notifications.detail.actions.bankNumbers).toBeTruthy();
     expect(en.notifications.detail.actions.bankNumbers).toBeTruthy();
     expect(en.notifications.detail.titles.finance_bank_number_changed).toBeTruthy();
+
+    // Uy Autopilot pause and escalation notices (#13256): required (cannot be muted), routed to marketing / ads, named in both languages.
+    for (const kind of ['ads.autopilot_paused', 'ads.autopilot_escalated'] as const) {
+      expect(isKnownKind(kind)).toBe(true);
+      expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain(kind);
+      expect(notificationApp(kind)).toBe('marketing');
+      expect(notificationTarget({ kind, subjectId: '00000000-0000-4000-8000-000000000001', detail: {} })).toEqual({ to: 'ads' });
+    }
+    for (const messages of [en, vi]) {
+      expect(messages.notifications.detail.titles.ads_autopilot_paused).toBeTruthy();
+      expect(messages.notifications.detail.titles.ads_autopilot_escalated).toBeTruthy();
+      expect(messages.notifications.detail.actions.ads).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_paused_cap).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_paused_zero_result).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_paused_cpa).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_paused_other).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_escalated_cap).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_escalated_fatigue).toBeTruthy();
+      expect(messages.notifications.text.ads_autopilot_escalated_other).toBeTruthy();
+    }
   });
 });
 

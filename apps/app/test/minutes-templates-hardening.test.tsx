@@ -397,7 +397,8 @@ describe('MinutesTemplatesCard interactive hardening (#11642)', () => {
     const confirmWrap = firstRow.querySelector('[data-testid="mock-confirm-dialog"]')!;
     const confirmAccept = firstRow.querySelector('[data-testid="mock-confirm-accept"]')!;
     const archiveTrigger = findButtonByText(confirmWrap, en.minutesTemplates.archive);
-    expect(archiveTrigger.disabled).toBe(false);
+    // The row's actions exclude each other, so the trigger waits for the duplicate to settle.
+    await waitUntil(() => !archiveTrigger.disabled, 'duplicate settled');
 
     state.archiveGate = deferred<void>();
     state.archiveNextError = new Error('archive network error');
@@ -423,6 +424,44 @@ describe('MinutesTemplatesCard interactive hardening (#11642)', () => {
     });
     expect(state.archiveCalls).toHaveLength(2);
     await waitUntil(() => state.toastCalls.some((item) => item.message === en.minutesTemplates.archivedDone), 'archived toast fired');
+  });
+
+  it('excludes the other actions of a row while one is in flight, and keeps the preview when the template is archived under an open editor (#11007)', async () => {
+    const { container } = await mountNode(<MinutesTemplatesCard />);
+    await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 3, 'templates rendered');
+
+    const firstRow = container.querySelectorAll('[data-testid="minutes-template"]')[0]!;
+    const dupBtn = firstRow.querySelector('[data-testid="minutes-templates-duplicate"]')!;
+    const editBtn = findButtonByText(firstRow, en.minutesTemplates.edit);
+    const confirmAccept = firstRow.querySelector('[data-testid="mock-confirm-accept"]')!;
+
+    state.createGate = deferred<void>();
+    await act(async () => {
+      clickNode(dupBtn);
+      clickNode(confirmAccept);
+    });
+    expect(state.createCalls).toHaveLength(1);
+    expect(state.archiveCalls).toHaveLength(0);
+    await waitUntil(() => editBtn.disabled, 'edit disabled while duplicating');
+    await act(async () => {
+      state.createGate!.resolve();
+      state.createGate = null;
+    });
+    await waitUntil(() => !editBtn.disabled, 'edit enabled again');
+
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    expect(firstRow.querySelector('form')).not.toBeNull();
+
+    state.templates = [makeTemplate(TPL_1, 'Weekly Sync', [{ key: 's1', title: 'Outcomes', hint: 'Key updates' }], true)];
+    await act(async () => {
+      await state.queryClient.invalidateQueries({ queryKey: ['meetings', 'template'] });
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 1, 'archived list rendered');
+    const archivedRow = container.querySelector('[data-testid="minutes-template"]')!;
+    expect(archivedRow.querySelector('form')).toBeNull();
+    expect(archivedRow.textContent).toContain('Outcomes');
   });
 
   it('blocks form submission during IME composition and enforces code-point max lengths in ready', async () => {

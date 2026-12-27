@@ -375,6 +375,11 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
 
     // Internal countersigner sees the item on Hôm nay (/<slug>) and signs immediately via "Ký đối ứng ngay".
     await page.goto(`/${slug}`);
+    const briefToggle = page.getByTestId('vy-brief-toggle');
+    await expect(briefToggle).toBeVisible({ timeout: 30_000 });
+    if ((await briefToggle.getAttribute('aria-expanded')) === 'false') {
+      await briefToggle.click();
+    }
     const todayLink = page.getByText('Một hồ sơ ký kết từ cổng công khai đang chờ bạn ký đối ứng').first();
     await expect(todayLink).toBeVisible({ timeout: 30_000 });
     await todayLink.click();

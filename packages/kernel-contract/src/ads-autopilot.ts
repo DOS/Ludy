@@ -106,7 +106,7 @@ export const zAdsAutopilotPolicyProposeInput = z
     const weekly = parseScaledInt(v.weeklyCap, 2);
     const monthly = parseScaledInt(v.monthlyCap, 2);
     return weekly !== null && monthly !== null && monthly >= weekly;
-  }, { message: 'Hạn mức tháng phải lớn hơn hoặc bằng hạn mức tuần', path: ['monthlyCap'] });
+  }, { message: 'Mức tháng phải lớn hơn hoặc bằng mức tuần', path: ['monthlyCap'] });
 export type AdsAutopilotPolicyProposeInput = z.infer<typeof zAdsAutopilotPolicyProposeInput>;
 
 export const zAdsAutopilotPolicyActivatePayload = z.strictObject({
@@ -162,6 +162,8 @@ export const zAdsAutopilotPolicyView = z.object({
   approvedBy: zId.nullable(),
   approvedAt: z.string().nullable(),
   expiresAt: z.string().nullable(),
+  syncedThrough: z.string().nullable(),
+  figuresStale: z.boolean(),
   updatedAt: z.string(),
 });
 export type AdsAutopilotPolicyView = z.infer<typeof zAdsAutopilotPolicyView>;

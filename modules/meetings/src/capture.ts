@@ -40,6 +40,9 @@ const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
 const MAX_VALID_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
 const EVENT_TITLE_MAX = 200;
+// The longest DNS name; a longer host is no real call address.
+const HOST_MAX_LENGTH = 253;
+const HAS_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 interface CaptureMeetingRow {
   recorder_user_id: string;
@@ -187,9 +190,10 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
     eventKey = event.join_url === null ? null : captureKeyOf(ctx.orgId, event.join_url);
     if ((joinUrl === null || captureCallOf(joinUrl) === null) && event.join_url !== null) joinUrl = event.join_url;
   } else if (start?.agendaId !== undefined) {
-    // The member's own event only (their row security shows no other); an id that is not theirs, or is gone, is left out rather than refused.
+    // The member's own event only (their row security shows no other, and a user caller's id is matched too); an id that is not theirs, or is gone, is left out rather than refused.
+    const owner = ctx.actor.type === 'user' ? sql`AND user_id = ${ctx.actor.userId}::uuid` : sql``;
     const { rows } = await sql<{ id: string; join_url: string | null }>`
-      SELECT id, join_url FROM ludy_meetings.calendar_agenda WHERE org_id = ${ctx.orgId}::uuid AND id = ${start.agendaId}::uuid`.execute(ctx.trx);
+      SELECT id, join_url FROM ludy_meetings.calendar_agenda WHERE org_id = ${ctx.orgId}::uuid AND id = ${start.agendaId}::uuid ${owner}`.execute(ctx.trx);
     const event = rows[0];
     if (event) {
       agendaId = event.id;
@@ -227,13 +231,15 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
 /**
  * Ends the capture of a meeting, if it has one. Called where a meeting's recording ends: its media is recorded, or it is reported stopped. A capture already ended as lost is finished with the real reason, so
  * a late heartbeat cannot take the call back for a recording that is over. A no-op for a meeting with no capture, or one that already ended for a real reason.
+ * Returns whether a live or lost capture was ended.
  */
-export async function endCapture(ctx: CommandContext, meetingId: string, reason: CaptureEndedReason): Promise<void> {
+export async function endCapture(ctx: CommandContext, meetingId: string, reason: CaptureEndedReason): Promise<boolean> {
   const now = clockNow(ctx);
-  await sql`
+  const result = await sql`
     UPDATE ludy_meetings.capture_session
        SET ended_at = COALESCE(ended_at, ${now}::timestamptz), ended_reason = ${reason}::text
      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid AND (ended_at IS NULL OR ended_reason = 'lost')`.execute(ctx.trx);
+  return Number(result.numAffectedRows ?? 0) > 0;
 }
 
 export const meetingCaptureHeartbeat = defineCommand({
@@ -250,8 +256,8 @@ export const meetingCaptureHeartbeat = defineCommand({
     const now = clockNow(ctx);
     await lockCaptureMeeting(ctx.trx, ctx.orgId, input.meetingId, ctx.actor, now, 'Only the meeting recorder may send its heartbeat');
     if (input.end === true) {
-      await endCapture(ctx, input.meetingId, 'stopped');
-      ctx.audit({ meetingId: input.meetingId, ended: true });
+      const ended = await endCapture(ctx, input.meetingId, 'stopped');
+      ctx.audit({ meetingId: input.meetingId, ended });
       return zCaptureHeartbeatDone.parse({ open: false });
     }
     const { rows } = await sql<{ open: boolean }>`SELECT ludy_meetings.capture_beat(${input.meetingId}::uuid) AS open`.execute(ctx.trx);
@@ -264,30 +270,45 @@ export const meetingCaptureHeartbeat = defineCommand({
 interface NearEvent {
   id: string;
   title: string;
-  starts_at: Date | string;
-  ends_at: Date | string;
+  starts_at: Date;
+  ends_at: Date;
   join_url: string | null;
 }
 
 // The recorder's own events that overlap (from, to): from a connection that reads events now, not already linked to a meeting, and at most CAPTURE_EVENT_MAX_HOURS long (a whole-day block is nobody's call).
 async function eventsNear(ctx: Pick<CommandContext, 'trx' | 'orgId'>, userId: string, from: Date, to: Date, limit: number): Promise<NearEvent[]> {
-  const { rows } = await sql<NearEvent>`
+  const bounded = Number.isFinite(limit) ? Math.min(AGENDA_NEXT_MAX, Math.max(1, Math.trunc(limit))) : AGENDA_NEXT_MAX;
+  const { rows } = await sql<{ id: string; title: unknown; starts_at: Date | string; ends_at: Date | string; join_url: string | null }>`
     SELECT a.id, a.title, a.starts_at, a.ends_at, a.join_url
     FROM ludy_meetings.calendar_agenda a
     JOIN ludy_kernel.calendar_connection c ON c.org_id = a.org_id AND c.id = a.connection_id
     WHERE a.org_id = ${ctx.orgId}::uuid AND a.user_id = ${userId}::uuid AND c.status = 'active' AND c.read_events
       AND a.all_day = false AND a.rsvp_status <> 'declined'
-      AND a.meeting_id IS NULL AND a.ends_at - a.starts_at <= ${`${CAPTURE_EVENT_MAX_HOURS} hours`}::interval
+      AND a.meeting_id IS NULL AND a.ends_at > a.starts_at AND a.ends_at - a.starts_at <= ${`${CAPTURE_EVENT_MAX_HOURS} hours`}::interval
       AND a.starts_at < ${to}::timestamptz AND a.ends_at > ${from}::timestamptz
-    ORDER BY a.starts_at, a.id LIMIT ${limit}::integer`.execute(ctx.trx);
-  return rows;
+    ORDER BY a.starts_at, a.id LIMIT ${bounded}::integer`.execute(ctx.trx);
+  // Skip corrupt rows whose timestamps are not real dates or do not span a positive interval rather than failing the whole list.
+  const events: NearEvent[] = [];
+  for (const row of rows) {
+    const startsAt = parseValidTimestamp(row.starts_at);
+    const endsAt = parseValidTimestamp(row.ends_at);
+    if (startsAt === null || endsAt === null || endsAt.getTime() <= startsAt.getTime()) continue;
+    events.push({
+      id: row.id,
+      title: sanitizeEventTitle(row.title),
+      starts_at: startsAt,
+      ends_at: endsAt,
+      join_url: row.join_url,
+    });
+  }
+  return events;
 }
 
-/** Extracts a lowercased, sanitized http(s) hostname (no embedded credentials, no trailing dots, max 100 chars), or null for any other URL. */
-export function hostOf(url: string | null): string | null {
+/** Extracts a lowercased, sanitized http(s) hostname (no embedded credentials, no trailing dots, DNS-bounded, max 100 chars), or null for any other URL. */
+export function hostOf(url: string | null | undefined): string | null {
   if (typeof url !== 'string') return null;
   const trimmed = url.trim();
-  if (trimmed === '' || /[\p{Cc}]/u.test(trimmed)) return null;
+  if (trimmed === '' || /[\p{Cc}]/u.test(trimmed) || HAS_LONE_SURROGATE_RE.test(trimmed)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -296,7 +317,9 @@ export function hostOf(url: string | null): string | null {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
-  const host = stripUnsafeUnicode(parsed.hostname).toLowerCase().replace(/\.+$/, '').slice(0, 100).replace(/\.+$/, '');
+  const normalized = stripUnsafeUnicode(parsed.hostname).toLowerCase().replace(/\.+$/, '');
+  if (normalized === '' || normalized.length > HOST_MAX_LENGTH || /\s/u.test(normalized)) return null;
+  const host = normalized.slice(0, 100).replace(/\.+$/, '');
   return host === '' ? null : host;
 }
 
@@ -318,30 +341,17 @@ export const meetingCaptureSuggest = defineQuery({
       SELECT EXISTS (SELECT 1 FROM ludy_kernel.calendar_connection c WHERE c.org_id = ${ctx.orgId}::uuid AND c.user_id = ${ctx.actor.userId}::uuid AND c.status = 'active' AND c.read_events) AS connected`.execute(ctx.trx);
     if (connected[0]?.connected !== true) return zCaptureSuggest.parse({ enabled: false, events: [], suggestedId: null });
     const now = clockNow(ctx);
-    const rawEvents = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
-    const validEvents: Array<{ id: string; title: string; startsAtDate: Date; endsAtDate: Date; joinUrl: string | null }> = [];
-    for (const e of rawEvents) {
-      const startsAtDate = parseValidTimestamp(e.starts_at);
-      const endsAtDate = parseValidTimestamp(e.ends_at);
-      if (!startsAtDate || !endsAtDate) continue;
-      validEvents.push({
-        id: e.id,
-        title: sanitizeEventTitle(e.title),
-        startsAtDate,
-        endsAtDate,
-        joinUrl: e.join_url,
-      });
-    }
+    const events = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
     const suggestCutoff = now.getTime() + CAPTURE_SUGGEST_MINUTES * 60_000;
-    const soon = validEvents.filter((e) => e.startsAtDate.getTime() < suggestCutoff);
+    const soon = events.filter((e) => e.starts_at.getTime() < suggestCutoff);
     return zCaptureSuggest.parse({
       enabled: true,
-      events: validEvents.map((e) => ({
+      events: events.map((e) => ({
         id: e.id,
         title: e.title,
-        startsAt: e.startsAtDate.toISOString(),
-        endsAt: e.endsAtDate.toISOString(),
-        joinHost: hostOf(e.joinUrl),
+        startsAt: e.starts_at.toISOString(),
+        endsAt: e.ends_at.toISOString(),
+        joinHost: hostOf(e.join_url),
       })),
       suggestedId: soon.length === 1 && soon[0] ? soon[0].id : null,
     });
@@ -362,6 +372,10 @@ export const meetingCaptureDetachEvent = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<CaptureDetached> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+    // Only Ludy Desktop and the app take an event off (as meetings.capture.suggest): a browser extension token never attached one.
+    if (ctx.actor.extension && ctx.actor.extension.client !== 'desktop') {
+      throw new DomainError('FORBIDDEN', 403, 'Only Ludy Desktop and the app can do this');
+    }
     const now = clockNow(ctx);
     await lockCaptureMeeting(ctx.trx, ctx.orgId, input.meetingId, ctx.actor, now, 'Only the meeting recorder may do this');
     const { rows } = await sql<{ done: boolean }>`SELECT ludy_meetings.capture_detach(${input.meetingId}::uuid) AS done`.execute(ctx.trx);

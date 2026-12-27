@@ -344,14 +344,14 @@ const PUBLIC: Record<string, string> = {
     'POST only optional signed internal billing cache-invalidation route (#12738, Slice 1D, graduated from Step 0 #13029): returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset (default self-host); when enabled, enforces per-IP rate limit, 4 KB body cap, active/previous kid HMAC-SHA256 signature verification, +-300s replay window, and canonical UUID orgId before emitting PG NOTIFY ludy_billing_invalidate',
   '/api/projects/portal/rfi-submittal/decide':
     'Client Portal RFI & Submittal sign-off decision endpoint (#13145, Wave 45B Slice 1, graduated from Step 0 #13133): POST JSON with 43-char 256-bit portal capability token in x-portal-token header only, per-IP and per-token-hash rate limits before 16 KB body cap, publicPageAllowed (org_app_on(projects) + billing entitlement) -> opaque 404, OTP check when allowed_emails is configured, and tainted append-only portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide',
+  '/api/channels/oauth/return-origin':
+    'dual-domain OAuth callback return-origin lookup (#13286, graduated from Step 0 #13291): POST only, 1 KB body cap, per-IP rate limit (60/min), Cache-Control: no-store, takes only { provider, state } (43-char base64url hashed via SHA-256 against a dedicated ChannelOAuthAttempt record in definer-only ludy_kernel.oauth_record, isolated from MCP records and never consuming ludy_kernel.oauth_state), returns ONLY { returnOrigin: string | null } strictly re-validated against appOrigins(config) (APP_URL + APP_URL_ALIASES, no https->http downgrade), and exposes zero org, user, or tenant PII',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/channels/oauth/return-origin':
-    "dual-domain OAuth callback return-origin lookup (#13286, Step 0): POST only, 1 KB body cap, per-IP rate limit (60/min), Cache-Control: no-store, takes only { provider, state } (43-char base64url hashed via SHA-256 against a dedicated ChannelOAuthAttempt record in definer-only ludy_kernel.oauth_record, isolated from MCP records and never consuming ludy_kernel.oauth_state), returns ONLY { returnOrigin: string | null } strictly re-validated against appOrigins(config) (APP_URL + APP_URL_ALIASES, no https->http downgrade), and exposes zero org, user, or tenant PII",
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -478,8 +478,9 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     for (const route of registered) expect(route.method, `/api/internal/billing/invalidate must be POST-only, found ${route.method}`).toBe('POST');
   });
 
-  it('keeps /api/channels/oauth/return-origin POST-only once registered (#13286)', () => {
+  it('keeps /api/channels/oauth/return-origin POST-only (#13286)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/channels/oauth/return-origin');
+    expect(registered.length).toBe(1);
     for (const route of registered) {
       expect(route.method, `/api/channels/oauth/return-origin must be POST-only, found ${route.method}`).toBe('POST');
     }

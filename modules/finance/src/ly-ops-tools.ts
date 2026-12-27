@@ -587,11 +587,28 @@ async function runBudgetVariance(
           return covered >= inPeriod;
         });
 
+  const isTargetIncomplete = (line: Record<string, unknown>): boolean => {
+    if (Object.keys(line).length === 0) return false;
+    const inPeriod = typeof line['monthsInPeriod'] === 'number' ? line['monthsInPeriod'] : 1;
+    const withManual = typeof line['monthsWithManual'] === 'number' ? line['monthsWithManual'] : inPeriod;
+    return withManual < inPeriod;
+  };
+
   const rawSummary = asRecord(rec['summary']);
+  const rawRevenue = asRecord(rawSummary['revenue']);
+  const rawCogs = asRecord(rawSummary['cogs']);
   const rawOpexTotal = asRecord(rawSummary['opexTotal']);
+  const revenueIncomplete = isTargetIncomplete(rawRevenue);
+  const cogsIncomplete = isTargetIncomplete(rawCogs);
+  const opexTotalIncomplete = !opexCoverageComplete && Object.keys(rawOpexTotal).length > 0;
   const summary =
-    !opexCoverageComplete && Object.keys(rawOpexTotal).length > 0
-      ? { ...rawSummary, opexTotal: { ...rawOpexTotal, status: null } }
+    Object.keys(rawSummary).length > 0 && (revenueIncomplete || cogsIncomplete || opexTotalIncomplete)
+      ? {
+          ...rawSummary,
+          ...(revenueIncomplete ? { revenue: { ...rawRevenue, status: null } } : {}),
+          ...(cogsIncomplete ? { cogs: { ...rawCogs, status: null } } : {}),
+          ...(opexTotalIncomplete ? { opexTotal: { ...rawOpexTotal, status: null } } : {}),
+        }
       : (rec['summary'] ?? null);
 
   const payload = {

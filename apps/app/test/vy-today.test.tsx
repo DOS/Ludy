@@ -288,5 +288,85 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     );
     expect(html).toContain('data-testid="vy-brief-error"');
     expect(html).not.toContain('data-testid="vy-brief-day1"');
+    // Error alert must stay visible outside any hidden container even when brief starts collapsed (#13266).
+    expect(html).toContain('data-collapsed="true"');
+    expect(html).not.toMatch(/<div[^>]*\bhidden\b[^>]*>[\s\S]*data-testid="vy-brief-error"/);
+  });
+
+  it('defaults to a compact collapsed bar and caps expanded desktop height without lg:max-h-none (#13266)', () => {
+    const items: TodayItem[] = [
+      makeTodayItem({ id: 'f1', app: 'finance', kind: 'flag', severity: 'block', href: '/inbox', amount: '500000' }),
+    ];
+    const defaultHtml = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        userName="Minh"
+        orgName="Acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={true}
+        todayItems={items}
+        coworkers={COWORKERS}
+        todayPending={false}
+        openTaskCount={1}
+        financeOn={true}
+        resolveTodayTitle={(i) => `Item ${i.id}`}
+        now={new Date(2026, 11, 20, 9, 30)}
+      />,
+      'vi',
+    );
+    expect(defaultHtml).toContain('data-collapsed="true"');
+    expect(defaultHtml).toContain('aria-expanded="false"');
+    expect(defaultHtml).not.toContain('lg:max-h-none');
+    expect(defaultHtml).not.toContain('lg:overflow-visible');
+    expect(defaultHtml).not.toContain('data-testid="vy-brief-ai-host"');
+
+    const expandedHtml = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        userName="Minh"
+        orgName="Acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={true}
+        todayItems={items}
+        coworkers={COWORKERS}
+        todayPending={false}
+        openTaskCount={1}
+        financeOn={true}
+        resolveTodayTitle={(i) => `Item ${i.id}`}
+        now={new Date(2026, 11, 20, 9, 30)}
+        collapsed={false}
+      />,
+      'vi',
+    );
+    expect(expandedHtml).toContain('data-collapsed="false"');
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain('max-h-[28vh]');
+    expect(expandedHtml).toContain('overflow-y-auto');
+    expect(expandedHtml).not.toContain('lg:max-h-none');
+    expect(expandedHtml).toContain('data-testid="vy-brief-ai-host"');
+  });
+
+  it('renders a reserved-height skeleton while todayPending is true instead of Day-1 empty flash (#13280)', () => {
+    const html = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={false}
+        todayItems={[]}
+        coworkers={COWORKERS}
+        todayPending={true}
+        openTaskCount={0}
+        financeOn={true}
+        resolveTodayTitle={(i) => i.id}
+        now={new Date(2026, 11, 20, 9, 0)}
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="vy-brief-skeleton"');
+    expect(html).toContain('min-h-28');
+    expect(html).not.toContain('data-testid="vy-brief-day1"');
   });
 });

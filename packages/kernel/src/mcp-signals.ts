@@ -12,7 +12,7 @@
 import { z } from 'zod';
 import { zTodayItem, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { checkContactAttention, checkConversationUnanswered, checkDealWithoutInvoice, checkReceivableWithOpenDeal, checkSupplierBankChanged, type RuleCheck } from './signals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -27,6 +27,24 @@ export interface McpSignals {
   unchecked: Array<{ rule: SignalRuleKey; reason: SignalUncheckedReason }>;
 }
 
+export async function runMcpSignals(ctx: QueryContext): Promise<McpSignals> {
+  const runs: Array<[SignalRuleKey, () => Promise<RuleCheck>]> = [
+    ['deal_without_invoice', () => checkDealWithoutInvoice(ctx)],
+    ['receivable_with_open_deal', () => checkReceivableWithOpenDeal(ctx)],
+    ['supplier_bank_changed', () => checkSupplierBankChanged(ctx)],
+    ['conversation_unanswered', () => checkConversationUnanswered(ctx)],
+    ['contact_attention', () => checkContactAttention(ctx)],
+  ];
+  const out: McpSignals = { items: [], checked: [], unchecked: [] };
+  for (const [rule, run] of runs) {
+    const found = await run();
+    for (const raw of found.items) out.items.push(zTodayItem.parse(raw));
+    if (found.status === 'ok') out.checked.push(rule);
+    else out.unchecked.push({ rule, reason: found.status === 'partial' ? 'partial_view' : 'not_available' });
+  }
+  return out;
+}
+
 export const mcpSignals = defineQuery({
   name: 'kernel.mcp.signals',
   input: z.strictObject({}),
@@ -35,20 +53,6 @@ export const mcpSignals = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<McpSignals> => {
     if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
-    const runs: Array<[SignalRuleKey, () => Promise<RuleCheck>]> = [
-      ['deal_without_invoice', () => checkDealWithoutInvoice(ctx)],
-      ['receivable_with_open_deal', () => checkReceivableWithOpenDeal(ctx)],
-      ['supplier_bank_changed', () => checkSupplierBankChanged(ctx)],
-      ['conversation_unanswered', () => checkConversationUnanswered(ctx)],
-      ['contact_attention', () => checkContactAttention(ctx)],
-    ];
-    const out: McpSignals = { items: [], checked: [], unchecked: [] };
-    for (const [rule, run] of runs) {
-      const found = await run();
-      for (const raw of found.items) out.items.push(zTodayItem.parse(raw));
-      if (found.status === 'ok') out.checked.push(rule);
-      else out.unchecked.push({ rule, reason: found.status === 'partial' ? 'partial_view' : 'not_available' });
-    }
-    return out;
+    return runMcpSignals(ctx);
   },
 });

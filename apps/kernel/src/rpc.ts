@@ -126,6 +126,12 @@ import {
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
+  destroyChannelOAuthAttemptMeta,
+  findChannelOAuthAttemptMeta,
+  resolveAllowedReturnOrigin,
+  saveChannelOAuthAttemptMeta,
+} from './auth-oauth-attempt.ts';
+import {
   parseGitItemUrl,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
@@ -987,6 +993,7 @@ export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
   acceptLanguage?: string | null;
+  requestOrigin?: string | null;
   resHeaders?: Headers;
 }
 
@@ -1332,6 +1339,8 @@ export interface RpcChannels {
   // The web app's address (kernel.ts hands over APP_URL, else PUBLIC_URL, #2261): the provider sends the browser back to
   // <it>/channels/oauth/:provider/callback, a page of the app that posts the code to the API. Named publicUrl for history.
   publicUrl?: string;
+  // All allowlisted frontend origins (APP_URL + APP_URL_ALIASES, #11158, #13286) eligible for dual-domain OAuth callback bounce.
+  allowedAppOrigins?: readonly string[];
   // Stock photos from Pexels for the media library (#1106, MEDIA_PEXELS_API_KEY); unset: off, and no Pexels call is
   // made. Not a channel: it rides on this object because the HTTP edge hands it to the RPC handler unchanged, so the
   // feature needs no change to http.ts.
@@ -1735,6 +1744,8 @@ export function createRpcHandler(
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
+  // Per-user cap on authenticated orgless OAuth cross-tab recovery probes (#13286).
+  const oauthResolvePerUser = new RateLimiter({ perMinute: 20, ...connectClock });
   const defaultTaxLookupLimiter = getSharedTaxLookupLimiter(runtime);
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -3955,6 +3966,13 @@ export function createRpcHandler(
     });
   };
   const oauthRedirectUri = (provider: string) => `${(channels?.publicUrl ?? '').replace(/\/$/, '')}/channels/oauth/${provider}/callback`;
+  const canonicalOAuthAppOrigin = channels?.publicUrl && URL.canParse(channels.publicUrl) ? new URL(channels.publicUrl).origin : null;
+  const allowedOAuthAppOrigins: readonly string[] =
+    channels?.allowedAppOrigins && channels.allowedAppOrigins.length > 0
+      ? channels.allowedAppOrigins
+      : canonicalOAuthAppOrigin
+        ? [canonicalOAuthAppOrigin]
+        : [];
 
   const router = os.router({
     me: {
@@ -10207,6 +10225,13 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: attempt.stateHash, codeVerifier: attempt.codeVerifier },
             { actor, orgId },
           );
+          await saveChannelOAuthAttemptMeta(runtime, {
+            state: attempt.state,
+            provider: input.provider,
+            orgId,
+            userId: actor.userId,
+            returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+          });
           const authorizeUrl = connector.authorizeUrl({
             state: attempt.state,
             redirectUri: oauthRedirectUri(input.provider),
@@ -10214,6 +10239,32 @@ export function createRpcHandler(
             ...(input.comments ? { comments: true } : {}),
           });
           return { authorizeUrl, state: attempt.state, expiresAt: begun.expiresAt };
+        }),
+      ),
+      // Authenticated orgless cross-tab recovery (#13286): recovers the orgSlug of an active unexpired OAuth attempt
+      // strictly for the signed-in user who started it (and is still an active owner/admin of that org).
+      oauthResolveAttempt: os.channels.oauthResolveAttempt.handler(({ context, input }) =>
+        guard(async () => {
+          if (context.user.extension) {
+            throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+          }
+          const ticket = oauthResolvePerUser.take(context.user.userId);
+          if (!ticket.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, 'Bạn thao tác quá nhanh, hãy thử lại sau ít phút', { retryAfterSeconds: ticket.retryAfterSeconds });
+          }
+          const orgs = await runtime.forUser(actorOf(context.user), (db) =>
+            sessionOrgs(db, context.user.userId, context.user.sessionId ?? null),
+          );
+          const needsOwner = isAdWriteProviderId(input.provider);
+          const eligibleOrgs = orgs.filter((o) => (needsOwner ? o.role === 'owner' : o.role === 'owner' || o.role === 'admin'));
+          if (eligibleOrgs.length === 0) return { orgSlug: null };
+          const meta = await findChannelOAuthAttemptMeta(runtime, input.state);
+          if (!meta || meta.consumedAt !== null || meta.provider !== input.provider || meta.userId !== context.user.userId) {
+            return { orgSlug: null };
+          }
+          const org = eligibleOrgs.find((o) => o.orgId === meta.orgId);
+          if (!org) return { orgSlug: null };
+          return { orgSlug: org.slug };
         }),
       ),
       // The attempt is consumed before the code is exchanged, so a code and state work once even if the exchange
@@ -10228,6 +10279,7 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: oauthStateHash(input.state) },
             { actor, orgId },
           );
+          await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           if (connector.pkce && !codeVerifier) throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối này không hợp lệ hoặc không phải của bạn, hãy bắt đầu lại');
           // A reading connection of an ad account whose token also holds a permission to change campaigns is accepted only while the org's
           // switch for running ads is on, and only from an owner (ADR-0043, #2294): with the one Meta app that serves reading and writing,
@@ -18610,6 +18662,13 @@ export function createRpcHandler(
               },
               { actor, orgId },
             );
+            await saveChannelOAuthAttemptMeta(runtime, {
+              state: nonce,
+              provider: 'github_app',
+              orgId,
+              userId: actor.userId,
+              returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+            });
             const authorizeUrl = current.appSlug
               ? `https://github.com/apps/${encodeURIComponent(current.appSlug)}/installations/new?state=${encodeURIComponent(nonce)}`
               : `https://github.com/login/oauth/authorize?${new URLSearchParams({
@@ -18639,6 +18698,7 @@ export function createRpcHandler(
               { provider: 'github_app', stateHash: githubOAuthStateDigest(input.state, input.projectId) },
               { actor, orgId },
             );
+            await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
             const userAccessToken = await channels.github
               .exchangeOAuthCode({
                 code: input.code,

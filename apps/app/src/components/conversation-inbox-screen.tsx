@@ -37,6 +37,7 @@ import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
+import { useSuppressVyDock } from '../lib/vy-floating-dock.ts';
 import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -462,6 +463,7 @@ function InboxBulkActionBar({
   const ti = useTranslations('conversations.inbox');
   const barRef = useRef<HTMLDivElement>(null);
   useScrollRoom(barRef, 'bottom');
+  useSuppressVyDock(true);
   return (
     <StickyActionBar
       ref={barRef}

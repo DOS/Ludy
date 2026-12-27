@@ -6,15 +6,18 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { HomeAgendaPrep, HomeViewState } from '../src/capture/ui/home-model.ts';
+import type { HomeAgendaPrep, HomeUpcomingEvent, HomeViewState } from '../src/capture/ui/home-model.ts';
 import {
+  MAX_COLLAPSED_AGENDA_IDS,
   MAX_RAW_TEXT_SCAN,
   MAX_RENDER_SCAN,
+  bindDisclosureToggle,
   bindHomeKeyboardShortcuts,
   bootHomeUi,
   buildPrepCard,
   cleanInlineTextLocal,
   createHomeApplier,
+  createVisibilityCountdownTicker,
   defaultCopyPrepText,
   safeRead,
   safeStringifyKey,
@@ -831,6 +834,387 @@ describe('home-ui.ts bootHomeUi bridge guards, keyboard shortcut guards, and foc
       if (prevNavigator) Object.defineProperty(g, 'navigator', prevNavigator);
       else delete g.navigator;
       g.document = prevDocument;
+    }
+  });
+});
+
+describe('home-ui.ts disclosure focus rescue, prep a11y, clipboard guard, org-switch reset, locale fallback, ticker isolation, and double-boot guard (#11237)', () => {
+  type DocArg = Pick<Document, 'createElement' | 'activeElement'>;
+
+  const makePrep = (agendaId: string): HomeAgendaPrep =>
+    ({
+      agendaId,
+      previousMeetingId: `m-${agendaId}`,
+      previousMeetingTitle: 'Họp tuần',
+      previousMeetingDate: '2026-12-15',
+      openActions: [{ title: 'Gửi báo giá', dueDate: '2026-12-30' }],
+      decisions: ['Chốt giá'],
+    }) as unknown as HomeAgendaPrep;
+
+  const makeEvent = (i: number, prep?: HomeAgendaPrep): HomeUpcomingEvent =>
+    ({
+      id: `ev-${i}`,
+      title: `Sự kiện ${i}`,
+      joinHost: null,
+      startsAt: '2026-12-22T09:00:00+07:00',
+      endsAt: '2026-12-22T10:00:00+07:00',
+      ...(prep ? { prep } : {}),
+    }) as unknown as HomeUpcomingEvent;
+
+  const applierFor = (
+    env: ReturnType<typeof createFakeDom>,
+    callbacks: Parameters<typeof createHomeApplier>[1] = () => undefined,
+  ) => {
+    const e = env.elements;
+    return createHomeApplier(
+      {
+        dot: e.dot,
+        statusSection: e.statusSection,
+        statusList: e.statusList as unknown as HTMLElement,
+        primaryBox: e.primaryBox as unknown as HTMLElement,
+        secondaryBox: e.secondaryBox as unknown as HTMLElement,
+        upcomingSection: e.upcomingSection as unknown as HTMLElement,
+        upcomingList: e.upcomingList as unknown as HTMLElement,
+        upcomingEmpty: e.upcomingEmpty as unknown as HTMLElement,
+        recentSection: e.recentSection as unknown as HTMLElement,
+        recentFilters: e.recentFilters as unknown as HTMLElement,
+        recentList: e.recentList as unknown as HTMLElement,
+        recentEmpty: e.recentEmpty as unknown as HTMLElement,
+        macPermsSection: e.macPermsSection as unknown as HTMLElement,
+        macPermsList: e.macPermsList as unknown as HTMLElement,
+      },
+      callbacks,
+      env.doc as unknown as DocArg,
+      () => Date.parse('2026-12-22T02:00:00.000Z'),
+    );
+  };
+
+  it('disclosure: wires aria-controls, syncs aria-hidden + inert, rescues focus and ignores post-dispose calls', () => {
+    const env = createFakeDom();
+    const toggle = env.elements.upcomingToggle;
+    const body = env.elements.upcomingBody;
+    const inner = env.doc.createElement('button');
+    body.appendChild(inner);
+    toggle.setAttribute('aria-expanded', 'true');
+    const handle = bindDisclosureToggle({
+      toggle: toggle as never,
+      body: body as never,
+      label: 'Cuộc họp sắp tới',
+      getActiveElement: () => env.doc.activeElement,
+    });
+    expect(toggle.getAttribute('aria-controls')).toBe('home-upcoming-body');
+    expect(body.getAttribute('aria-hidden')).toBeNull();
+
+    inner.focus();
+    expect(handle(false)).toBe(false);
+    expect(env.doc.activeElement).toBe(toggle);
+    expect(body.getAttribute('aria-hidden')).toBe('true');
+    expect(body.getAttribute('inert')).toBe('');
+
+    expect(handle(true)).toBe(true);
+    expect(body.getAttribute('aria-hidden')).toBeNull();
+    expect(body.getAttribute('inert')).toBeNull();
+
+    handle.dispose();
+    expect(handle(false)).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    // An existing valid aria-controls is kept; a whitespace id is never wired.
+    const t2 = env.doc.createElement('button');
+    t2.setAttribute('aria-controls', 'custom-region');
+    const b2 = env.doc.createElement('div');
+    b2.id = 'other-body';
+    bindDisclosureToggle({ toggle: t2 as never, body: b2 as never, label: 'x', getActiveElement: () => null });
+    expect(t2.getAttribute('aria-controls')).toBe('custom-region');
+    const t3 = env.doc.createElement('button');
+    const b3 = env.doc.createElement('div');
+    b3.id = '  ';
+    bindDisclosureToggle({ toggle: t3 as never, body: b3 as never, label: 'x', getActiveElement: () => null });
+    expect(t3.getAttribute('aria-controls')).toBeNull();
+  });
+
+  it('prep card collapse: aria-controls, aria-hidden + inert, focus rescue, bounded collapsedAgendaIds, and hidden empty card on invalid prep', () => {
+    const env = createFakeDom();
+    const collapsed = new Set<string>();
+    for (let i = 0; i < MAX_COLLAPSED_AGENDA_IDS + 20; i += 1) collapsed.add(`old-${i}`);
+    const card = buildPrepCard(
+      makePrep('a 1/x'),
+      collapsed,
+      undefined,
+      env.doc as unknown as DocArg,
+      Date.now(),
+    ) as unknown as FakeElement;
+    const nodes = walk(card);
+    const toggle = nodes.find((n) => n.className === 'home-prep-toggle')!;
+    const body = nodes.find((n) => n.className === 'home-prep-body')!;
+    const copyBtn = nodes.find((n) => n.className.includes('home-prep-copy'))!;
+    expect(body.id).toMatch(/^home-prep-body-a-1-x-[0-9a-z]+$/);
+    const otherCard = buildPrepCard(
+      makePrep('a-1-x'),
+      new Set(),
+      undefined,
+      env.doc as unknown as DocArg,
+      Date.now(),
+    ) as unknown as FakeElement;
+    const otherBody = walk(otherCard).find((n) => n.className === 'home-prep-body')!;
+    expect(otherBody.id).not.toBe(body.id);
+    expect(toggle.getAttribute('aria-controls')).toBe(body.id);
+
+    copyBtn.focus();
+    toggle.listeners.click?.[0]?.();
+    expect(env.doc.activeElement).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body.getAttribute('aria-hidden')).toBe('true');
+    expect(body.getAttribute('inert')).toBe('');
+    expect(collapsed.size).toBeLessThanOrEqual(MAX_COLLAPSED_AGENDA_IDS);
+    expect(collapsed.has('a 1/x')).toBe(true);
+
+    toggle.listeners.click?.[0]?.();
+    expect(body.getAttribute('aria-hidden')).toBeNull();
+    expect(body.getAttribute('inert')).toBeNull();
+
+    // Null/non-object prep never throws and yields a hidden empty card.
+    for (const bad of [null, 'x', 42, []]) {
+      const badCard = buildPrepCard(
+        bad as unknown as HomeAgendaPrep,
+        new Set(),
+        undefined,
+        env.doc as unknown as DocArg,
+        Date.now(),
+      ) as unknown as FakeElement;
+      expect(badCard.hidden).toBe(true);
+      expect(badCard.children).toHaveLength(0);
+    }
+  });
+
+  it('detached copy button refuses to write stale prep text to the clipboard', async () => {
+    const env = createFakeDom();
+    const writes: string[] = [];
+    const card = buildPrepCard(
+      makePrep('a1'),
+      new Set(),
+      undefined,
+      env.doc as unknown as DocArg,
+      Date.now(),
+      async (text) => {
+        writes.push(text);
+      },
+    ) as unknown as FakeElement;
+    const copyBtn = walk(card).find((n) => n.className.includes('home-prep-copy'))!;
+    copyBtn.isConnected = false;
+    copyBtn.listeners.click?.[0]?.();
+    await flush();
+    expect(writes).toEqual([]);
+    expect(copyBtn.disabled).toBe(false);
+    copyBtn.isConnected = true;
+    copyBtn.listeners.click?.[0]?.();
+    await flush();
+    expect(writes).toHaveLength(1);
+  });
+
+  it('org switch and disconnect reset all render keys and notify onSessionReset once per transition', () => {
+    const env = createFakeDom();
+    let resets = 0;
+    const apply = applierFor(env, {
+      onAction: () => undefined,
+      onSessionReset: () => {
+        resets += 1;
+      },
+    });
+    apply(makeBaseState({ statusLines: ['Đã đăng nhập (org-a)'], upcomingEvents: [makeEvent(1)] }));
+    expect(resets).toBe(0);
+    const firstRow = env.elements.upcomingList.children[0];
+    const firstPrimaryBtn = env.elements.primaryBox.children[0];
+    apply(makeBaseState({ statusLines: ['Đã đăng nhập (org-b)'], upcomingEvents: [makeEvent(1)] }));
+    expect(resets).toBe(1);
+    // Same payload is fully re-rendered after the switch, so no prior-org DOM node survives.
+    expect(env.elements.upcomingList.children[0]).not.toBe(firstRow);
+    expect(env.elements.primaryBox.children[0]).not.toBe(firstPrimaryBtn);
+    apply(makeBaseState({ icon: 'signed-out', statusLines: ['Chưa đăng nhập'] }));
+    apply(makeBaseState({ icon: 'signed-out', statusLines: ['Chưa đăng nhập'] }));
+    expect(resets).toBe(2);
+    expect(env.elements.upcomingList.children).toHaveLength(0);
+  });
+
+  it('falls back to UTC+7 HH:mm and DD/MM HH:mm when locale formatting throws', () => {
+    const env = createFakeDom();
+    const apply = applierFor(env);
+    const origTime = Date.prototype.toLocaleTimeString;
+    const origString = Date.prototype.toLocaleString;
+    Date.prototype.toLocaleTimeString = () => {
+      throw new RangeError('broken ICU');
+    };
+    Date.prototype.toLocaleString = () => {
+      throw new RangeError('broken ICU');
+    };
+    try {
+      expect(() =>
+        apply(
+          makeBaseState({
+            upcomingEvents: [
+              {
+                ...makeEvent(1),
+                startsAt: '2026-12-22T02:05:00Z',
+                endsAt: '2026-12-22T03:30:00Z',
+              } as HomeUpcomingEvent,
+            ],
+            recentMeetings: [
+              {
+                meetingId: 'm1',
+                title: 'Họp',
+                recordedAtMs: Date.parse('2026-12-20T17:45:00.000Z'),
+                lengthSeconds: 120,
+                status: 'completed',
+              },
+            ] as never,
+          }),
+        ),
+      ).not.toThrow();
+    } finally {
+      Date.prototype.toLocaleTimeString = origTime;
+      Date.prototype.toLocaleString = origString;
+    }
+    const upcomingText = walk(env.elements.upcomingList)
+      .map((n) => n.textContent)
+      .join('|');
+    expect(upcomingText).toContain('09:05 - 10:30');
+    const recentText = walk(env.elements.recentList)
+      .map((n) => n.textContent)
+      .join('|');
+    expect(recentText).toContain('21/12 00:45');
+  });
+
+  it('ticker isolates throwing predicates and disposers so dispose always completes', () => {
+    const cleared: unknown[] = [];
+    let removed = false;
+    const ticker = createVisibilityCountdownTicker({
+      isHidden: () => false,
+      hasUpcoming: () => true,
+      onTick: () => undefined,
+      addVisibilityListener: () => () => {
+        removed = true;
+        throw new Error('remove failed');
+      },
+      setIntervalFn: () => 7 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: (id) => {
+        cleared.push(id);
+        throw new Error('clear failed');
+      },
+    });
+    ticker.sync();
+    expect(ticker.isRunning()).toBe(true);
+    expect(() => ticker.dispose()).not.toThrow();
+    expect(ticker.isRunning()).toBe(false);
+    expect(cleared).toEqual([7]);
+    expect(removed).toBe(true);
+
+    let visCb: () => void = () => undefined;
+    const throwing = createVisibilityCountdownTicker({
+      isHidden: () => {
+        throw new Error('hidden failed');
+      },
+      hasUpcoming: () => {
+        throw new Error('upcoming failed');
+      },
+      onTick: () => undefined,
+      addVisibilityListener: (cb) => {
+        visCb = cb;
+        return () => undefined;
+      },
+      setIntervalFn: () => 1 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    expect(() => throwing.sync()).not.toThrow();
+    expect(() => visCb()).not.toThrow();
+    expect(throwing.isRunning()).toBe(false);
+    throwing.dispose();
+  });
+
+  it('repeated bootHomeUi disposes prior listeners and token-guards in-flight IPC across org switch', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const hadWindow = Object.hasOwn(g, 'window');
+    const hadDocument = Object.hasOwn(g, 'document');
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      const env = createFakeDom();
+      let subscriptions = 0;
+      let unsubscribes = 0;
+      const pushers: Array<(s: HomeViewState) => void> = [];
+      const actionResolvers: Array<() => void> = [];
+      let actionCalls = 0;
+      env.win.ludyDesktopBridge = {
+        homeInit: async () => [makeBaseState()],
+        homeAction: () => {
+          actionCalls += 1;
+          return new Promise<boolean>((resolve) => {
+            actionResolvers.push(() => resolve(true));
+          });
+        },
+        homeRefreshAgenda: async () => [],
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRefreshPermissions: async () => null,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        onHomeState: (cb: (s: HomeViewState) => void) => {
+          subscriptions += 1;
+          pushers.push(cb);
+          return () => {
+            unsubscribes += 1;
+          };
+        },
+      };
+      g.window = env.win;
+      g.document = env.doc;
+      bootHomeUi();
+      await flush();
+      // Array homeInit payload is rejected.
+      expect(env.elements.dot.dataset.state).toBeUndefined();
+      const clickCountAfterFirst = env.elements.upcomingRefresh.listeners.click?.length ?? 0;
+      const keydownAfterFirst = env.winListeners.keydown?.length ?? 0;
+      bootHomeUi();
+      await flush();
+      expect(subscriptions).toBe(2);
+      expect(unsubscribes).toBe(1);
+      expect(env.elements.upcomingRefresh.listeners.click?.length ?? 0).toBe(clickCountAfterFirst);
+      expect(env.winListeners.keydown?.length ?? 0).toBe(keydownAfterFirst);
+      expect(env.docListeners.visibilitychange?.length ?? 0).toBe(1);
+      // Array pushes are ignored by the live instance.
+      pushers[1]!([makeBaseState()] as unknown as HomeViewState);
+      expect(env.elements.dot.dataset.state).toBeUndefined();
+
+      // Token-guarded inFlightIpc: stale org-a settle cannot clear org-b's active lock.
+      pushers[1]!(makeBaseState({ statusLines: ['Đã đăng nhập (org-a)'] }));
+      const orgABtn = env.elements.primaryBox.children[0]!;
+      orgABtn.listeners.click?.[0]?.();
+      expect(actionCalls).toBe(1);
+
+      // Switch to org-b: session reset clears inFlightIpc so org-b can fire immediately.
+      pushers[1]!(makeBaseState({ statusLines: ['Đã đăng nhập (org-b)'] }));
+      const orgBBtn = env.elements.primaryBox.children[0]!;
+      orgBBtn.listeners.click?.[0]?.();
+      expect(actionCalls).toBe(2);
+
+      // Stale org-a promise settles: must NOT unlock org-b's in-flight call.
+      actionResolvers[0]!();
+      await flush();
+      orgBBtn.listeners.click?.[0]?.();
+      expect(actionCalls).toBe(2);
+
+      // Org-b promise settles: unlocks cleanly.
+      actionResolvers[1]!();
+      await flush();
+      orgBBtn.listeners.click?.[0]?.();
+      expect(actionCalls).toBe(3);
+
+      env.win.dispatch('pagehide');
+      expect(unsubscribes).toBe(2);
+    } finally {
+      if (hadWindow) g.window = prevWindow;
+      else delete g.window;
+      if (hadDocument) g.document = prevDocument;
+      else delete g.document;
     }
   });
 });

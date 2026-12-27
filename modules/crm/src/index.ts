@@ -810,6 +810,7 @@ export {
   type RestockWaitlistDraftSource,
 } from './restock-waitlist.ts';
 export {
+  EXTRACT_MAX_AGE_DAYS,
   REP_MAILBOX_DISCONNECT_REQUESTED_EVENT,
   REP_MAILBOX_MESSAGE_INGESTED_EVENT,
   REP_MAILBOX_OAUTH_ATTEMPT_SECONDS,

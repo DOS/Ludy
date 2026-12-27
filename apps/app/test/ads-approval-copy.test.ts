@@ -193,7 +193,7 @@ describe('the approval card of a change to a running ad (W4, #3835)', () => {
     expect(vi.adsManageSubtitle).toContain('sau khi duyệt');
   });
 
-  it('words the Uy Autopilot R3 policy activation card clearly with caps and lower-first guardrails (#13209)', () => {
+  it('words the Uy Autopilot R3 policy activation card clearly with caps and lower-first guardrails (#13209, #13256)', () => {
     const policyChange: AdsChange = {
       change: 'autopilot_policy',
       adAccountId: 'a1',
@@ -214,11 +214,85 @@ describe('the approval card of a change to a running ad (W4, #3835)', () => {
     expect(vi.title).toContain('Shop');
     expect(vi.detail).toContain('5000000 VND');
     expect(vi.detail).toContain('15000000 VND');
+    expect(vi.detail).toContain('toàn bộ chiến dịch đang chạy do Ludy khởi tạo');
+    expect(vi.detail).toContain('tự bật lại');
+    expect(vi.detail).toContain('chiến dịch tạo ngoài Ludy');
     expect(adsChangeLine(policyChange, translatorFor('vi'), money, date)).toContain('15000000 VND');
     expect(isAdsManageChange(policyChange)).toBe(false);
     const en = adsChangeText(policyChange, translatorFor('en'), money, date);
     expect(en.title).toContain('Shop');
     expect(en.detail).toContain('5000000 VND');
     expect(en.detail).toContain('15000000 VND');
+    expect(en.detail).toContain('pauses all running campaigns launched by Ludy');
+    expect(en.detail).toContain('resumes them manually');
+    expect(en.detail).toContain('outside Ludy');
+
+    // Explicit auto-pause disclosure on card & form hint in both languages.
+    const viAuto = catalog('vi').ads.autopilot;
+    const enAuto = catalog('en').ads.autopilot;
+    expect(viAuto.autoPauseCapDisclaimer).toContain('toàn bộ chiến dịch đang chạy do Ludy khởi tạo');
+    expect(viAuto.autoPauseCapDisclaimer).toContain('bật lại thủ công');
+    expect(viAuto.autoPauseHint).toContain('dừng mọi chiến dịch Ludy');
+    expect(enAuto.autoPauseCapDisclaimer).toContain('pauses all running campaigns launched by Ludy');
+    expect(enAuto.autoPauseCapDisclaimer).toContain('resumes them manually');
+    expect(enAuto.autoPauseHint).toContain('all running Ludy-launched campaigns');
+  });
+
+  it('never presents weekly or monthly caps as a spend limit when autoPauseEnabled is false (#13256)', () => {
+    const noAutoPauseChange: AdsChange = {
+      change: 'autopilot_policy',
+      adAccountId: 'a1',
+      adAccountName: 'Shop',
+      currency: 'VND',
+      resultKind: 'purchase',
+      weeklyCap: '5000000',
+      monthlyCap: '15000000',
+      targetCpa: '120000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: false,
+      autoRebalanceEnabled: true,
+      maxShiftPct: '20',
+      expiresAt: null,
+    };
+    const forbiddenSpendLimit = /trần chi tiêu|hạn mức chi tiêu|trần tuần|trần tháng|spend cap|spend limit|weekly cap|monthly cap/i;
+
+    const viText = adsChangeText(noAutoPauseChange, translatorFor('vi'), money, date);
+    const enText = adsChangeText(noAutoPauseChange, translatorFor('en'), money, date);
+    expect(viText.detail).not.toMatch(forbiddenSpendLimit);
+    expect(viText.detail).toContain('không tự tắt chiến dịch');
+    expect(enText.detail).not.toMatch(forbiddenSpendLimit);
+    expect(enText.detail).toContain('do not pause campaigns');
+
+    for (const locale of ['vi', 'en'] as const) {
+      const auto = catalog(locale).ads.autopilot;
+      const noAutoPauseCopy = [
+        auto.weeklyRebalanceCapLabel,
+        auto.monthlyRebalanceCapLabel,
+        auto.weeklyRebalanceCapInline,
+        auto.noAutoPauseCapNote,
+        auto.pendingBannerNoAutoPause,
+        auto.activeSummaryNoAutoPause,
+        auto.staleFiguresSummaryNoAutoPause,
+        auto.needsReapprovalSummaryNoAutoPause,
+        auto.pausedSummaryNoAutoPause,
+        auto.errors.invalidAmountsNoAutoPause,
+        auto.errors.monthlyBelowWeeklyNoAutoPause,
+      ];
+      for (const text of noAutoPauseCopy) {
+        expect(text, locale).toBeTruthy();
+        expect(text, `${locale}: ${text}`).not.toMatch(forbiddenSpendLimit);
+      }
+    }
+  });
+
+  it('keeps Autopilot activity log labels honest and never claims a nonexistent proposal (#13256)', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const auto = catalog(locale).ads.autopilot;
+      for (const label of [auto.actionKind.escalate_cap_raise, auto.actionState.escalated, auto.logSubtitle]) {
+        expect(label, locale).toBeTruthy();
+        expect(label, `${locale}: ${label}`).not.toMatch(/đề xuất|proposal/i);
+      }
+    }
   });
 });

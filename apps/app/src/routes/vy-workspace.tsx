@@ -18,6 +18,7 @@ import { useOrgPermissions } from '../lib/permissions.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { useVyBriefCollapsed } from '../lib/shell-cache.ts';
 import { todayPath } from '../lib/today.ts';
 import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { HR_WATCH_ID_PREFIX, hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
@@ -81,6 +82,9 @@ export function VyWorkspacePage() {
 
   const [filter, setFilter] = useState<VyRailFilter>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
+  const [briefCollapsed, setBriefCollapsed] = useVyBriefCollapsed();
+  // Respect an already-persisted expanded preference across reloads/remounts (default is collapsed=true).
+  const [briefPinnedOpen, setBriefPinnedOpen] = useState(() => !briefCollapsed);
 
   // Strict cross-org state isolation when slug changes.
   const [prevSlug, setPrevSlug] = useState(slug);
@@ -88,7 +92,22 @@ export function VyWorkspacePage() {
     setPrevSlug(slug);
     setFilter('all');
     setSelectedTask(null);
+    setBriefPinnedOpen(!briefCollapsed);
   }
+
+  const handleToggleBrief = useCallback(
+    (nextCollapsed: boolean) => {
+      setBriefPinnedOpen(!nextCollapsed);
+      setBriefCollapsed(nextCollapsed);
+    },
+    [setBriefCollapsed],
+  );
+
+  const handleChatActivity = useCallback(() => {
+    if (!briefPinnedOpen && !briefCollapsed) {
+      setBriefCollapsed(true);
+    }
+  }, [briefPinnedOpen, briefCollapsed, setBriefCollapsed]);
 
   const todayQuery = useQuery({
     ...orpc.today.list.queryOptions(),
@@ -273,7 +292,7 @@ export function VyWorkspacePage() {
       <ScreenTitle name={t('title', { name: gmName })} />
       {/* Main Duet canvas: calm Today Brief card + CoworkerChatPanel */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="shrink-0 px-4 pt-4 md:px-6">
+        <div className="shrink-0 px-4 pt-2 md:px-6">
           <div className="mx-auto w-full max-w-4xl">
             <VyTodayBriefCard
               key={orgId || slug}
@@ -285,16 +304,18 @@ export function VyWorkspacePage() {
               aiOn={aiOn}
               todayItems={todayItems}
               coworkers={coworkers}
-              todayPending={Boolean(orgId) && todayQuery.isPending}
+              todayPending={(!orgId && me.isPending) || (Boolean(orgId) && todayQuery.isPending)}
               todayError={todayQuery.isError ? todayQuery.error : undefined}
               openTaskCount={realTasks.length}
               financeOn={financeOn}
               resolveTodayTitle={resolveTodayTitle}
+              collapsed={briefCollapsed}
+              onToggleCollapsed={handleToggleBrief}
             />
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3 md:px-6">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-1.5 md:px-6 md:py-2">
           <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
             {orgId ? (
               <CoworkerChatPanel
@@ -309,6 +330,7 @@ export function VyWorkspacePage() {
                 layout="workspace"
                 starterPrompts={starterPrompts}
                 hideComposer={false}
+                onChatActivity={handleChatActivity}
               />
             ) : me.isPending ? (
               <div
