@@ -5,13 +5,15 @@
 //
 // Privacy review. Runs in the sealed `mcp_company` context where Postgres RLS (`private_project_scope`, `briefing_sealed_closed`,
 // `le_scope`, and tenant `org_id`) automatically excludes private-project tasks and sealed briefings; the query also applies
-// an explicit `t.kind IS DISTINCT FROM 'member_briefing'` filter as defense in depth.
+// an explicit `t.kind IS DISTINCT FROM 'member_briefing'` filter as defense in depth, and resolves `parentTaskId` through
+// an RLS-protected LEFT JOIN on `ludy_kernel.task` so a private-project parent task ID is masked to `null`.
 // What leaves per task (ordered by due ascending nulls last, updated_at desc, id desc, bounded by MCP_TASKS_MAX):
 // id, title (one plain line cut at 300 chars), state, dueDate (ISO timestamp or null), overdue boolean, kind,
 // assigneePositionId (seat UUID or null), assigneeTitle (plain-line seat title or null; never holder_user_id),
-// parentTaskId, sourceLink (`{ type, id }` strictly validated, never free text), path (`/tasks/<id>`), createdAt, updatedAt.
+// parentTaskId (visible parent UUID or null), sourceLink (`{ type, id }` strictly validated, never free text),
+// path (`/tasks/<id>`), createdAt, updatedAt.
 // Never returned: description, checklist, pending_draft, created_by_id, completed_by, checkout_run_id, source_event_id,
-// seat holder user IDs, or free-text `source_ref` notes.
+// seat holder user IDs, private parent task IDs, or free-text `source_ref` notes.
 // Task titles and seat titles are human/AI text: `tainted: true` marks the response as data, never instructions.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
@@ -64,6 +66,12 @@ export interface McpTasks {
   tainted: true;
 }
 
+export interface McpTasksWithCounts {
+  result: McpTasks;
+  overdueCount: number;
+  dueTodayCount: number;
+}
+
 function safeSourceLink(raw: unknown): McpTaskSourceLink | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -82,16 +90,17 @@ export interface ReadOrgMcpTasksOptions {
   status: 'open' | McpTaskState;
   due: McpTaskDueFilter;
   limit: number;
-  now?: Date;
+  now?: Date | undefined;
 }
 
-export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOptions): Promise<McpTasks> {
+export async function readOrgMcpTasksWithCounts(ctx: QueryContext, opts: ReadOrgMcpTasksOptions): Promise<McpTasksWithCounts> {
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   const todayBounds = vietnamDayBounds(vietnamToday(now));
   const todayStartIso = todayBounds.start.toISOString();
   const todayEndIso = todayBounds.end.toISOString();
-  const upcomingEndIso = new Date(todayBounds.end.getTime() + MCP_TASKS_UPCOMING_DAYS * DAY_MS).toISOString();
+  // Exact 7 Vietnam calendar days starting from today (days 0..6, excluding day 7 / the 8th calendar day).
+  const upcomingEndIso = new Date(todayBounds.start.getTime() + MCP_TASKS_UPCOMING_DAYS * DAY_MS).toISOString();
 
   const states: readonly McpTaskState[] = opts.status === 'open' ? MCP_TASKS_OPEN_STATES : [opts.status];
   const notBriefing = sql<boolean>`t.kind IS DISTINCT FROM 'member_briefing'`;
@@ -104,10 +113,14 @@ export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOp
           ? sql<boolean>`t.due IS NOT NULL AND t.due >= ${nowIso}::timestamptz AND t.due < ${upcomingEndIso}::timestamptz`
           : null;
 
+  // Single SQL statement computes bounded rows plus snapshot-consistent total, overdue, and due-today counts.
   let listQuery = ctx.trx
     .selectFrom('ludy_kernel.task as t')
     .leftJoin('ludy_kernel.position as p', (join) =>
       join.onRef('p.org_id', '=', 't.org_id').onRef('p.id', '=', 't.assignee_position_id'),
+    )
+    .leftJoin('ludy_kernel.task as parent', (join) =>
+      join.onRef('parent.org_id', '=', 't.org_id').onRef('parent.id', '=', 't.parent_task_id'),
     )
     .select([
       't.id',
@@ -117,25 +130,20 @@ export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOp
       't.kind',
       't.assignee_position_id',
       'p.title as assignee_title',
-      't.parent_task_id',
+      'parent.id as visible_parent_task_id',
       't.source_ref',
       't.created_at',
       't.updated_at',
+      sql<number>`count(*) OVER ()::int`.as('total_count'),
+      sql<number>`sum(CASE WHEN t.status NOT IN ('done', 'cancelled') AND t.due IS NOT NULL AND t.due < ${nowIso}::timestamptz THEN 1 ELSE 0 END) OVER ()::int`.as('overdue_count'),
+      sql<number>`sum(CASE WHEN t.due IS NOT NULL AND t.due >= ${todayStartIso}::timestamptz AND t.due < ${todayEndIso}::timestamptz THEN 1 ELSE 0 END) OVER ()::int`.as('due_today_count'),
     ])
-    .where('t.org_id', '=', ctx.orgId)
-    .where('t.status', 'in', [...states])
-    .where(notBriefing);
-
-  let countQuery = ctx.trx
-    .selectFrom('ludy_kernel.task as t')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
     .where('t.org_id', '=', ctx.orgId)
     .where('t.status', 'in', [...states])
     .where(notBriefing);
 
   if (dueFilter) {
     listQuery = listQuery.where(dueFilter);
-    countQuery = countQuery.where(dueFilter);
   }
 
   const rows = await listQuery
@@ -144,8 +152,10 @@ export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOp
     .orderBy('t.id', 'desc')
     .limit(opts.limit)
     .execute();
-  const countRow = await countQuery.executeTakeFirstOrThrow();
-  const total = Number(countRow.n);
+
+  const total = rows[0]?.total_count ?? 0;
+  const overdueCount = rows[0]?.overdue_count ?? 0;
+  const dueTodayCount = rows[0]?.due_today_count ?? 0;
 
   const tasks: McpTaskRow[] = rows.map((r) => ({
     id: r.id,
@@ -156,7 +166,7 @@ export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOp
     kind: plainLine(r.kind, 40),
     assigneePositionId: r.assignee_position_id,
     assigneeTitle: optionalLine(r.assignee_title, SEAT_TITLE_MAX),
-    parentTaskId: r.parent_task_id,
+    parentTaskId: r.visible_parent_task_id,
     sourceLink: safeSourceLink(r.source_ref),
     path: `/tasks/${r.id}`,
     createdAt: r.created_at.toISOString(),
@@ -164,11 +174,19 @@ export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOp
   }));
 
   return {
-    tasks,
-    total,
-    truncated: total > tasks.length,
-    tainted: true,
+    result: {
+      tasks,
+      total,
+      truncated: total > tasks.length,
+      tainted: true,
+    },
+    overdueCount,
+    dueTodayCount,
   };
+}
+
+export async function readOrgMcpTasks(ctx: QueryContext, opts: ReadOrgMcpTasksOptions): Promise<McpTasks> {
+  return (await readOrgMcpTasksWithCounts(ctx, opts)).result;
 }
 
 export const mcpTasks = defineQuery({

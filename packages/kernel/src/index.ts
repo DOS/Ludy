@@ -90,7 +90,7 @@ export {
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
 export type { McpMyTasks } from './mcp-my-tasks.ts';
-export type { McpProposalRow, McpProposals } from './mcp-proposals.ts';
+export type { McpProposalRequestedByKind, McpProposalRow, McpProposals } from './mcp-proposals.ts';
 export type { McpTaskRow, McpTasks } from './mcp-tasks.ts';
 export type { McpToday, McpTodayConversation, McpTodayCounts } from './mcp-today.ts';
 export { emitProposalDecided } from './proposal-decided.ts';

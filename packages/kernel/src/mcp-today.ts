@@ -8,15 +8,14 @@
 // Privacy review. Strictly gated to owner/admin company MCP grants holding `ludy.read` (refuses member-bound grants
 // and browser sessions). Runs in the sealed `mcp_company` context where Postgres RLS enforces tenant isolation,
 // `le_scope`, `private_project_scope`, `briefing_sealed_closed`, and `conversation_scope_read`.
-// Strips raw proposal payloads and approver/decider user IDs, strips task descriptions/checklists/user IDs,
-// explicitly filters `t.kind IS DISTINCT FROM 'member_briefing'`, and strips conversation bodies, internal notes,
-// drafts, and raw external account IDs. Every text field is scrubbed via `plainLine` and marked `tainted: true`.
+// Strips raw proposal payloads and approver/decider user IDs, strips task descriptions/checklists/user IDs and
+// private parent task IDs, explicitly filters `t.kind IS DISTINCT FROM 'member_briefing'`, and strips conversation
+// bodies, internal notes, drafts, and raw external account IDs. Every text field is scrubbed via `plainLine` and
+// marked `tainted: true`.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
-  MCP_TASKS_OPEN_STATES,
   plainLine,
-  vietnamDayBounds,
   vietnamToday,
   zMcpTodayInput,
   type McpTodayInput,
@@ -24,7 +23,7 @@ import {
 import { defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { readOrgMcpProposals, type McpProposalRow } from './mcp-proposals.ts';
 import { runMcpSignals, type McpSignals } from './mcp-signals.ts';
-import { readOrgMcpTasks, type McpTaskRow } from './mcp-tasks.ts';
+import { readOrgMcpTasksWithCounts, type McpTaskRow } from './mcp-tasks.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const NAME_MAX = 200;
@@ -75,10 +74,6 @@ export const mcpToday = defineQuery({
     requireMcpGrant(ctx, { companyOnly: true });
     const now = new Date();
     const today = vietnamToday(now);
-    const todayBounds = vietnamDayBounds(today);
-    const nowIso = now.toISOString();
-    const todayStartIso = todayBounds.start.toISOString();
-    const todayEndIso = todayBounds.end.toISOString();
 
     // Single primary-key tenant lookup shared with proposal filtering.
     const tenant = await ctx.trx
@@ -89,7 +84,7 @@ export const mcpToday = defineQuery({
     const appsOff = tenant?.apps_off ?? [];
     const baseCurrency = tenant?.base_currency ?? 'VND';
 
-    // 1. Pending Approval Inbox proposals (excluding switched-off apps, raw payloads and approver IDs stripped).
+    // 1. Pending Approval Inbox proposals (single snapshot query: excluding switched-off apps, raw payloads and approver IDs stripped).
     const proposalSlice = await readOrgMcpProposals(ctx, {
       status: 'pending',
       limit: input.limit,
@@ -97,35 +92,15 @@ export const mcpToday = defineQuery({
       baseCurrency,
     });
 
-    // 2. Open org-visible and standalone tasks (private-project tasks & member_briefing excluded).
-    const taskSlice = await readOrgMcpTasks(ctx, {
+    // 2. Open org-visible and standalone tasks + overdue/dueToday counts (single snapshot query; private-project tasks & member_briefing excluded).
+    const taskSlice = await readOrgMcpTasksWithCounts(ctx, {
       status: 'open',
       due: 'all',
       limit: input.limit,
       now,
     });
-    const taskCountsRow = await ctx.trx
-      .selectFrom('ludy_kernel.task as t')
-      .select([
-        sql<number>`count(*) FILTER (WHERE t.due IS NOT NULL AND t.due < ${nowIso}::timestamptz)::int`.as('overdue'),
-        sql<number>`count(*) FILTER (WHERE t.due IS NOT NULL AND t.due >= ${todayStartIso}::timestamptz AND t.due < ${todayEndIso}::timestamptz)::int`.as('due_today'),
-      ])
-      .where('t.org_id', '=', ctx.orgId)
-      .where('t.status', 'in', [...MCP_TASKS_OPEN_STATES])
-      .where(sql<boolean>`t.kind IS DISTINCT FROM 'member_briefing'`)
-      .executeTakeFirstOrThrow();
-    const overdueTasks = taskCountsRow.overdue;
-    const dueTodayTasks = taskCountsRow.due_today;
 
-    // 3. Waiting Inbox conversations (status = 'new', metadata summary only: zero bodies, notes, or drafts).
-    const convCountRow = await sql<{ n: number }>`
-      SELECT count(*)::int AS n
-      FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.status = 'new'
-    `.execute(ctx.trx);
-    const waitingConversations = convCountRow.rows[0]?.n ?? 0;
-
+    // 3. Waiting Inbox conversations (single snapshot query: status = 'new', metadata summary only: zero bodies, notes, or drafts).
     const convRows = await sql<{
       id: string;
       kind: string;
@@ -136,6 +111,7 @@ export const mcpToday = defineQuery({
       subject: string | null;
       last_inbound_at: Date | null;
       reply_window_until: Date | null;
+      total_count: number;
     }>`
       SELECT
         c.id,
@@ -146,7 +122,8 @@ export const mcpToday = defineQuery({
         i.display_name AS identity_name,
         c.subject,
         c.last_inbound_at,
-        c.reply_window_until
+        c.reply_window_until,
+        count(*) OVER ()::int AS total_count
       FROM ludy_kernel.conversation c
       JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
       LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
@@ -157,6 +134,7 @@ export const mcpToday = defineQuery({
       LIMIT ${input.limit}
     `.execute(ctx.trx);
 
+    const waitingConversations = convRows.rows[0]?.total_count ?? 0;
     const conversations: McpTodayConversation[] = convRows.rows.map((r) => ({
       id: r.id,
       kind: plainLine(r.kind, 40),
@@ -176,14 +154,14 @@ export const mcpToday = defineQuery({
       date: today,
       counts: {
         pendingProposals: proposalSlice.total,
-        openTasks: taskSlice.total,
-        overdueTasks,
-        dueTodayTasks,
+        openTasks: taskSlice.result.total,
+        overdueTasks: taskSlice.overdueCount,
+        dueTodayTasks: taskSlice.dueTodayCount,
         waitingConversations,
         signals: signals.items.length,
       },
       proposals: proposalSlice.proposals,
-      tasks: taskSlice.tasks,
+      tasks: taskSlice.result.tasks,
       conversations,
       signals,
       tainted: true,

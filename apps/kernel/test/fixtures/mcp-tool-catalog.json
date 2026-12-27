@@ -1025,7 +1025,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "456af9a142a99fdc3471380da71a855df3daa5b385a33a683234058256909cbf",
-      "outputSchemaSha256": "641c271dcc157b339c569699ce6608486319d99a6d63eef704e4232b6f6122c1"
+      "outputSchemaSha256": "25f7d3b674cf3ae52ddb72693ac1dd0ef84481c20d4db7a896bddae1fb6daf20"
     },
     {
       "name": "ludy_quote",
@@ -1389,7 +1389,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ea39a57d1b9f7bec01023a01f6218e613fa725b7f72da67685ff0120ed9c964a",
-      "outputSchemaSha256": "b262bb462b9c3bd426fe63e92e3438f3cae9551e27837dbee34c3cdeca272bf0"
+      "outputSchemaSha256": "4307467007a1fcd6c74e8c24f5db51c5c575a8f85b3a0466f66c2e443f75ca57"
     },
     {
       "name": "ludy_whatsapp_template_status",
@@ -4069,7 +4069,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "456af9a142a99fdc3471380da71a855df3daa5b385a33a683234058256909cbf",
-      "outputSchemaSha256": "641c271dcc157b339c569699ce6608486319d99a6d63eef704e4232b6f6122c1"
+      "outputSchemaSha256": "25f7d3b674cf3ae52ddb72693ac1dd0ef84481c20d4db7a896bddae1fb6daf20"
     },
     {
       "name": "ludy_propose_bundle",
@@ -4901,7 +4901,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ea39a57d1b9f7bec01023a01f6218e613fa725b7f72da67685ff0120ed9c964a",
-      "outputSchemaSha256": "b262bb462b9c3bd426fe63e92e3438f3cae9551e27837dbee34c3cdeca272bf0"
+      "outputSchemaSha256": "4307467007a1fcd6c74e8c24f5db51c5c575a8f85b3a0466f66c2e443f75ca57"
     },
     {
       "name": "ludy_variant_schedule",

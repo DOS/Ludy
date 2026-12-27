@@ -111,15 +111,18 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
   let standaloneOverdueTaskA = '';
   let orgProjectTodayTaskA = '';
   let upcomingTaskA = '';
+  let beyondUpcomingTaskA = '';
   let privateProjectTaskA = '';
+  let delegatedFromPrivateTaskA = '';
   let doneTaskA = '';
   let validSourceRefId = '';
   let pendingFinanceProposalA = '';
   let pendingMcpProposalA = '';
+  let pendingSystemProposalA = '';
   let approvedProposalA = '';
   let disabledAppProposalA = '';
   let waitingConvA = '';
-  let closedConvA = '';
+  let resolvedConvA = '';
   let orgBProposal = '';
   let orgBTask = '';
   let orgBConv = '';
@@ -155,7 +158,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     userId: string,
     kind: 'company' | 'member',
     scopes: readonly string[] = ['ludy.read'],
-    dbScopes: readonly string[] = scopes.length > 0 ? scopes : ['ludy.member.read'],
+    dbScopes: readonly string[] = kind === 'company' ? ['ludy.read'] : ['ludy.read', 'ludy.member.read'],
   ): Promise<UserActor> {
     const id = randomUUID();
     grantSeq += 1;
@@ -172,8 +175,14 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     };
   }
 
-  const asMcp = async (who: RoleKey, kind: 'company' | 'member' = 'company', scopes: readonly string[] = ['ludy.read'], org = orgA) => ({
-    actor: await makeGrantActor(org, users[who], kind, scopes),
+  const asMcp = async (
+    who: RoleKey,
+    kind: 'company' | 'member' = 'company',
+    scopes: readonly string[] = ['ludy.read'],
+    org = orgA,
+    dbScopes?: readonly string[],
+  ) => ({
+    actor: await makeGrantActor(org, users[who], kind, scopes, dbScopes),
     orgId: org,
   });
 
@@ -262,26 +271,32 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     const overdueAt = new Date(todayBounds.start.getTime() - 2 * 3600_000);
     // Inside today's Vietnam day and after now (so due today, not overdue).
     const todayMid = new Date(Math.min(todayBounds.end.getTime() - 1_000, Math.max(now.getTime() + 60_000, todayBounds.start.getTime() + 60_000)));
-    const upcomingAt = new Date(todayBounds.end.getTime() + 2 * 86_400_000);
+    const upcomingAt = new Date(todayBounds.start.getTime() + 2 * 86_400_000);
+    // Day 8 (outside the 7-day Vietnam calendar window starting from today).
+    const beyondUpcomingAt = new Date(todayBounds.start.getTime() + 7 * 86_400_000 + 3600_000);
 
     standaloneOverdueTaskA = randomUUID();
     orgProjectTodayTaskA = randomUUID();
     upcomingTaskA = randomUUID();
+    beyondUpcomingTaskA = randomUUID();
     privateProjectTaskA = randomUUID();
+    delegatedFromPrivateTaskA = randomUUID();
     doneTaskA = randomUUID();
     orgBTask = randomUUID();
 
     await sqlAdmin(
       `INSERT INTO ludy_kernel.task (
-         org_id, id, title, description, kind, assignee_position_id, source, source_ref,
+         org_id, id, title, description, kind, assignee_position_id, parent_task_id, source, source_ref,
          created_by_type, created_by_id, status, due, checklist, pending_draft
        ) VALUES
-         ($1, $2, $3, $4, 'general', $5, 'human', $6::jsonb, 'user', $7, 'todo', $8, $9::jsonb, $10::jsonb),
-         ($1, $11, 'Org project milestone task', $4, 'delegation', NULL, 'human', $12::jsonb, 'user', $7, 'in_progress', $13, '[]'::jsonb, NULL),
-         ($1, $14, 'Upcoming org task', NULL, 'general', NULL, 'human', NULL, 'user', $7, 'todo', $15, '[]'::jsonb, NULL),
-         ($1, $16, $17, $4, 'general', $5, 'human', NULL, 'user', $7, 'todo', $8, $9::jsonb, $10::jsonb),
-         ($1, $18, 'Already completed task', $4, 'general', NULL, 'human', NULL, 'user', $7, 'done', $8, '[]'::jsonb, NULL),
-         ($19, $20, $21, 'org b secret', 'general', NULL, 'human', NULL, 'user', $22, 'todo', $8, '[]'::jsonb, NULL)`,
+         ($1, $2, $3, $4, 'general', $5, NULL, 'human', $6::jsonb, 'user', $7, 'todo', $8, $9::jsonb, $10::jsonb),
+         ($1, $11, 'Org project milestone task', $4, 'delegation', NULL, NULL, 'human', $12::jsonb, 'user', $7, 'in_progress', $13, '[]'::jsonb, NULL),
+         ($1, $14, 'Upcoming org task', NULL, 'general', NULL, NULL, 'human', NULL, 'user', $7, 'todo', $15, '[]'::jsonb, NULL),
+         ($1, $16, 'Day-8 boundary org task', NULL, 'general', NULL, NULL, 'human', NULL, 'user', $7, 'todo', $17, '[]'::jsonb, NULL),
+         ($1, $18, $19, $4, 'general', $5, NULL, 'human', NULL, 'user', $7, 'todo', $8, $9::jsonb, $10::jsonb),
+         ($1, $20, 'Delegated follow-up with private parent', NULL, 'delegation', NULL, $18, 'human', NULL, 'user', $7, 'waiting', NULL, '[]'::jsonb, NULL),
+         ($1, $21, 'Already completed task', $4, 'general', NULL, NULL, 'human', NULL, 'user', $7, 'done', $8, '[]'::jsonb, NULL),
+         ($22, $23, $24, 'org b secret', 'general', NULL, NULL, 'human', NULL, 'user', $25, 'todo', $8, '[]'::jsonb, NULL)`,
       [
         orgA,
         standaloneOverdueTaskA,
@@ -291,15 +306,18 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
         JSON.stringify({ note: CANARIES.taskFreeSourceRef }),
         users.owner,
         overdueAt.toISOString(),
-        JSON.stringify([{ id: 'c1', text: CANARIES.taskChecklist, done: false }]),
+        JSON.stringify([{ text: CANARIES.taskChecklist, done: false }]),
         JSON.stringify({ text: CANARIES.taskPendingDraft }),
         orgProjectTodayTaskA,
         JSON.stringify({ type: 'project.milestone', id: validSourceRefId }),
         todayMid.toISOString(),
         upcomingTaskA,
         upcomingAt.toISOString(),
+        beyondUpcomingTaskA,
+        beyondUpcomingAt.toISOString(),
         privateProjectTaskA,
         CANARIES.privateTaskTitle,
+        delegatedFromPrivateTaskA,
         doneTaskA,
         orgB,
         orgBTask,
@@ -315,13 +333,14 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       [orgA, randomUUID(), orgProjectA, orgProjectTodayTaskA, users.owner, randomUUID(), privateProjectA, privateProjectTaskA],
     );
 
-    // Seed proposals in Org A (finance pending, MCP pending, approved/executed, disabled-app) and Org B.
+    // Seed proposals in Org A (finance pending, MCP pending, system pending, approved/executed, disabled-app) and Org B.
     const standingMcpGrant = await makeGrantActor(orgA, users.owner, 'company', ['ludy.read']);
     const standingGrantId = standingMcpGrant.mcp?.grantId as string;
     await sqlAdmin(`UPDATE ludy_kernel.agent_grant SET coworker = 'sales' WHERE org_id = $1 AND id = $2`, [orgA, standingGrantId]);
 
     pendingFinanceProposalA = randomUUID();
     pendingMcpProposalA = randomUUID();
+    pendingSystemProposalA = randomUUID();
     approvedProposalA = randomUUID();
     disabledAppProposalA = randomUUID();
     orgBProposal = randomUUID();
@@ -336,11 +355,13 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
           NULL, NULL, $8, $9::jsonb, $10::jsonb, NULL, NULL, NULL, NULL, true, now() - interval '1 hour'),
          ($1, $11, 'engage.twin', 'kernel.conversation.reply', 'Ignored raw title', $12::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, $13, 'Vy Test Client', 'vy.example.com', 'sales', true, now() - interval '2 hours'),
-         ($1, $14, 'finance.supplier_payment', 'finance.payment.post', 'Thanh toán NCC', $15::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'executed',
+         ($1, $14, 'crm.retainer', 'crm.retainer.renewal_approve', 'Gia hạn gói dịch vụ định kỳ', '{}'::jsonb, ARRAY[$5]::uuid[], $15::jsonb, 'pending',
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '2 hours 30 minutes'),
+         ($1, $16, 'finance.supplier_payment', 'finance.payment.post', 'Thanh toán NCC', $17::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'executed',
           $5, now() - interval '30 minutes', $8, $9::jsonb, NULL, NULL, NULL, NULL, NULL, true, now() - interval '3 hours'),
-         ($1, $16, 'ads.budget', 'ads.campaign.pause', $17, $18::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
+         ($1, $18, 'ads.budget', 'ads.campaign.pause', $19, $20::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '10 minutes'),
-         ($19, $20, 'finance.voucher', 'finance.voucher.post', $21, $4::jsonb, ARRAY[$22]::uuid[], '[]'::jsonb, 'pending',
+         ($21, $22, 'finance.voucher', 'finance.voucher.post', $23, $4::jsonb, ARRAY[$24]::uuid[], '[]'::jsonb, 'pending',
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, now() - interval '5 minutes')`,
       [
         orgA,
@@ -361,6 +382,8 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
         pendingMcpProposalA,
         JSON.stringify({ secret: CANARIES.proposalPayload }),
         standingGrantId,
+        pendingSystemProposalA,
+        JSON.stringify([{ type: 'system', component: 'scheduler' }]),
         approvedProposalA,
         JSON.stringify({ amount: '3500000', currency: 'VND', secret: CANARIES.proposalPayload }),
         disabledAppProposalA,
@@ -373,13 +396,13 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       ],
     );
 
-    // Seed waiting (status = 'new') and closed Inbox conversations in Org A, plus a waiting conversation in Org B.
+    // Seed waiting (status = 'new') and resolved Inbox conversations in Org A, plus a waiting conversation in Org B.
     const partyA = randomUUID();
     const partyB = randomUUID();
     const connA = randomUUID();
     const connB = randomUUID();
     waitingConvA = randomUUID();
-    closedConvA = randomUUID();
+    resolvedConvA = randomUUID();
     orgBConv = randomUUID();
 
     await sqlAdmin(
@@ -395,10 +418,10 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       [orgA, connA, `ext-a-${connA}`, `Page${ZWSP}${BEL} Chính`, users.owner, orgB, connB, `ext-b-${connB}`, users.foreign],
     );
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, sender_unverified, status, subject, last_seq, last_message_at, last_inbound_at)
-       VALUES ($1, $2, $3, 'direct', $4, $5, false, 'new', $6, 1, now(), now()),
-              ($1, $7, $3, 'direct', $8, $5, false, 'closed', 'Closed thread', 1, now(), now()),
-              ($9, $10, $11, 'direct', $12, $13, false, 'new', $14, 1, now(), now())`,
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, sender_unverified, status, resolved_at, subject, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'direct', $4, $5, false, 'new', NULL, $6, 1, now(), now()),
+              ($1, $7, $3, 'direct', $8, $5, false, 'resolved', now(), 'Resolved thread', 1, now(), now()),
+              ($9, $10, $11, 'direct', $12, $13, false, 'new', NULL, $14, 1, now(), now())`,
       [
         orgA,
         waitingConvA,
@@ -406,8 +429,8 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
         `th-open-${waitingConvA}`,
         partyA,
         `Hỏi giá${ZWSP}${BEL} gói dịch vụ`,
-        closedConvA,
-        `th-closed-${closedConvA}`,
+        resolvedConvA,
+        `th-resolved-${resolvedConvA}`,
         orgB,
         orgBConv,
         connB,
@@ -456,7 +479,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     const memberAdminGrant = await asMcp('admin', 'member', ['ludy.read', 'ludy.member.read']);
     const nonGrantorMember = await asMcp('member', 'company', ['ludy.read']);
     const nonGrantorViewer = await asMcp('viewer', 'company', ['ludy.read']);
-    const noReadScopeGrant = await asMcp('owner', 'company', ['ludy.member.read']);
+    const noReadScopeGrant = await asMcp('owner', 'company', ['ludy.social.draft'], orgA, ['ludy.read']);
     const browserOwner = browser('owner');
     const crossOrgCtx = { actor: ownerCompany.actor, orgId: orgB };
 
@@ -482,9 +505,9 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
 
     expect(Object.keys(pending).sort()).toEqual(PROPOSAL_RESPONSE_KEYS);
     expect(pending.tainted).toBe(true);
-    expect(pending.total).toBe(2);
+    expect(pending.total).toBe(3);
     expect(pending.truncated).toBe(false);
-    expect(pending.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA]);
+    expect(pending.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA, pendingSystemProposalA]);
 
     for (const row of pending.proposals) {
       expect(Object.keys(row).sort()).toEqual(PROPOSAL_ROW_KEYS);
@@ -517,6 +540,15 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       coworker: 'sales',
     });
 
+    const sysProp = pending.proposals.find((p) => p.id === pendingSystemProposalA);
+    expect(sysProp).toMatchObject({
+      id: pendingSystemProposalA,
+      kind: 'crm.retainer',
+      state: 'pending',
+      requestedByKind: 'system',
+      coworker: null,
+    });
+
     const approved = await runtime.query<McpProposals>('kernel.mcp.proposals', { status: 'approved' }, ctx);
     expect(approved.total).toBe(1);
     expect(approved.proposals[0]).toMatchObject({
@@ -532,7 +564,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     expect(filteredByKind.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA]);
 
     const limited = await runtime.query<McpProposals>('kernel.mcp.proposals', { status: 'pending', limit: 1 }, ctx);
-    expect(limited.total).toBe(2);
+    expect(limited.total).toBe(3);
     expect(limited.truncated).toBe(true);
     expect(limited.proposals).toHaveLength(1);
 
@@ -566,13 +598,23 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
 
     expect(Object.keys(open).sort()).toEqual(TASK_RESPONSE_KEYS);
     expect(open.tainted).toBe(true);
-    expect(open.total).toBe(3);
+    expect(open.total).toBe(5);
     expect(open.truncated).toBe(false);
-    expect(open.tasks.map((t) => t.id)).toEqual([standaloneOverdueTaskA, orgProjectTodayTaskA, upcomingTaskA]);
+    expect(open.tasks.map((t) => t.id)).toEqual([
+      standaloneOverdueTaskA,
+      orgProjectTodayTaskA,
+      upcomingTaskA,
+      beyondUpcomingTaskA,
+      delegatedFromPrivateTaskA,
+    ]);
 
     for (const row of open.tasks) {
       expect(Object.keys(row).sort()).toEqual(TASK_ROW_KEYS);
     }
+
+    // Delegated child task whose parent belongs to a private project must mask parentTaskId to null via RLS join.
+    const delegatedChild = open.tasks.find((t) => t.id === delegatedFromPrivateTaskA);
+    expect(delegatedChild?.parentTaskId).toBeNull();
 
     const standalone = open.tasks.find((t) => t.id === standaloneOverdueTaskA);
     expect(standalone).toMatchObject({
@@ -605,13 +647,15 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     const upcomingOnly = await runtime.query<McpTasks>('kernel.mcp.tasks', { due: 'upcoming' }, ctx);
     expect(upcomingOnly.tasks.map((t) => t.id)).toContain(upcomingTaskA);
     expect(upcomingOnly.tasks.map((t) => t.id)).not.toContain(standaloneOverdueTaskA);
+    // Day 8 task sits outside the 7-day Vietnam calendar window starting from today.
+    expect(upcomingOnly.tasks.map((t) => t.id)).not.toContain(beyondUpcomingTaskA);
 
     const doneOnly = await runtime.query<McpTasks>('kernel.mcp.tasks', { status: 'done' }, ctx);
     expect(doneOnly.total).toBe(1);
     expect(doneOnly.tasks.map((t) => t.id)).toEqual([doneTaskA]);
 
     const limited = await runtime.query<McpTasks>('kernel.mcp.tasks', { limit: 2 }, ctx);
-    expect(limited.total).toBe(3);
+    expect(limited.total).toBe(5);
     expect(limited.truncated).toBe(true);
     expect(limited.tasks).toHaveLength(2);
 
@@ -669,15 +713,21 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     expect(Object.keys(today.counts).sort()).toEqual(TODAY_COUNTS_KEYS);
     expect(today.tainted).toBe(true);
     expect(today.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(today.counts.pendingProposals).toBe(2);
-    expect(today.counts.openTasks).toBe(3);
+    expect(today.counts.pendingProposals).toBe(3);
+    expect(today.counts.openTasks).toBe(5);
     expect(today.counts.overdueTasks).toBe(1);
     expect(today.counts.dueTodayTasks).toBeGreaterThanOrEqual(1);
     expect(today.counts.waitingConversations).toBe(1);
     expect(today.counts.signals).toBe(today.signals.items.length);
 
-    expect(today.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA]);
-    expect(today.tasks.map((t) => t.id)).toEqual([standaloneOverdueTaskA, orgProjectTodayTaskA, upcomingTaskA]);
+    expect(today.proposals.map((p) => p.id)).toEqual([pendingFinanceProposalA, pendingMcpProposalA, pendingSystemProposalA]);
+    expect(today.tasks.map((t) => t.id)).toEqual([
+      standaloneOverdueTaskA,
+      orgProjectTodayTaskA,
+      upcomingTaskA,
+      beyondUpcomingTaskA,
+      delegatedFromPrivateTaskA,
+    ]);
     expect(today.conversations).toHaveLength(1);
     expect(Object.keys(today.conversations[0] ?? {}).sort()).toEqual(TODAY_CONV_KEYS);
     expect(today.conversations[0]).toMatchObject({
@@ -692,8 +742,8 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
 
     // Respects limit across all highlight slices while keeping exact org-scoped counts.
     const compact = await runtime.query<McpToday>('kernel.mcp.today', { limit: 1 }, ctx);
-    expect(compact.counts.pendingProposals).toBe(2);
-    expect(compact.counts.openTasks).toBe(3);
+    expect(compact.counts.pendingProposals).toBe(3);
+    expect(compact.counts.openTasks).toBe(5);
     expect(compact.proposals).toHaveLength(1);
     expect(compact.tasks).toHaveLength(1);
     expect(compact.conversations).toHaveLength(1);
@@ -720,7 +770,7 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
       CANARIES.orgBConvSubject,
       privateProjectTaskA,
       disabledAppProposalA,
-      closedConvA,
+      resolvedConvA,
       orgBProposal,
       orgBTask,
       orgBConv,
@@ -755,7 +805,9 @@ suite('Vy company-grant MCP workspace reads: ludy_today, ludy_proposals_list, lu
     expect(propState.rows[0]?.status).toBe('pending');
     expect(taskState.rows[0]?.status).toBe('todo');
 
-    const approveErr = await refusal(runtime.execute('kernel.proposal.approve', { proposalId: pendingFinanceProposalA }, ctx));
-    expect([401, 403]).toContain(approveErr.status);
+    const approveErr = await refusal(runtime.execute('kernel.proposal.approve', { id: pendingFinanceProposalA, revision: 1 }, ctx));
+    expect(approveErr.status).toBe(403);
+    expect(approveErr.code).toBe('FORBIDDEN');
+    expect(approveErr.details).toMatchObject({ rule: 'mcp_scope' });
   });
 });

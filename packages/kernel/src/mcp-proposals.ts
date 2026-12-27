@@ -5,7 +5,7 @@
 // Privacy review. What leaves per proposal (newest first, bounded by MCP_PROPOSALS_MAX, excluding disabled apps):
 // id, kind, command, title (one plain line cut at 200 chars), state (pending, approved, rejected, expired, failed),
 // optional amount (strictly validated decimal string, never a JS number) and 3-letter currency code when present,
-// requestedByKind (human, agent, or mcp), optional linked coworker key, createdAt, createdOn (Vietnam calendar day),
+// requestedByKind (human, agent, mcp, or system), optional linked coworker key, createdAt, createdOn (Vietnam calendar day),
 // decidedOn (Vietnam calendar day or null), and relative path (`/inbox/<id>`).
 // Never returned: raw proposal `payload` internals, `result`, `request_input`, `eligible_approvers`, `authors`, `co_authors`,
 // `decided_by`, `decided_by_agent`, `decision_note`, `requested_by_agent`, `requested_by_grant`, `mcp_client_host`, or any user IDs.
@@ -38,6 +38,8 @@ const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const PURCHASE_KIND = 'finance.purchase';
 const CURRENCY_RE = /^[A-Z]{3}$/;
 
+export type McpProposalRequestedByKind = 'human' | 'agent' | 'mcp' | 'system';
+
 export interface McpProposalRow {
   id: string;
   kind: string;
@@ -46,7 +48,7 @@ export interface McpProposalRow {
   state: McpProposalState;
   amount: string | null;
   currency: string | null;
-  requestedByKind: 'human' | 'agent' | 'mcp';
+  requestedByKind: McpProposalRequestedByKind;
   coworker: GrantCoworkerKey | null;
   createdAt: string;
   createdOn: string;
@@ -81,10 +83,10 @@ function mapCoworkerKey(raw: string | null): GrantCoworkerKey | null {
 
 export interface ReadOrgMcpProposalsOptions {
   status: McpProposalState;
-  kind?: string;
+  kind?: string | undefined;
   limit: number;
-  appsOff?: readonly string[];
-  baseCurrency?: string;
+  appsOff?: readonly string[] | undefined;
+  baseCurrency?: string | undefined;
 }
 
 export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpProposalsOptions): Promise<McpProposals> {
@@ -105,6 +107,7 @@ export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpPro
   const wantedStatuses: ProposalStatus[] = opts.status === 'approved' ? ['executed', 'approved'] : [opts.status];
   const offFilter = appsOff.length > 0 ? sql<boolean>`NOT (${proposalOfApp(appsOff)})` : null;
 
+  // Single SQL statement computes both the bounded page and the snapshot-consistent total via window count.
   let listQuery = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select([
@@ -116,19 +119,23 @@ export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpPro
       'created_at',
       'decided_at',
       'mcp_coworker',
+      sql<number>`count(*) OVER ()::int`.as('total_count'),
       sql<boolean>`requested_by_grant IS NOT NULL`.as('has_grant'),
-      sql<boolean>`requested_by_agent IS NOT NULL`.as('has_agent'),
+      sql<boolean>`requested_by_agent IS NOT NULL OR COALESCE(authors -> 0 ->> 'type' = 'agent', false)`.as('has_agent'),
+      sql<boolean>`COALESCE(authors -> 0 ->> 'type' = 'system', false)`.as('is_system'),
       // Extract only bounded scalar money/currency strings in SQL so raw payload JSON never leaves the database.
       sql<string | null>`left(
-        COALESCE(
-          CASE
-            WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total'
-            WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount'
-            ELSE payload #>> '{invoice,total}'
-          END,
-          payload ->> 'maxSpend',
-          payload ->> 'total',
-          payload ->> 'amount'
+        btrim(
+          COALESCE(
+            CASE
+              WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total'
+              WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount'
+              ELSE payload #>> '{invoice,total}'
+            END,
+            payload ->> 'maxSpend',
+            payload ->> 'total',
+            payload ->> 'amount'
+          )
         ),
         30
       )`.as('raw_amount'),
@@ -146,29 +153,26 @@ export async function readOrgMcpProposals(ctx: QueryContext, opts: ReadOrgMcpPro
     .where('org_id', '=', ctx.orgId)
     .where('status', 'in', wantedStatuses);
 
-  let countQuery = ctx.trx
-    .selectFrom('ludy_kernel.proposal')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('org_id', '=', ctx.orgId)
-    .where('status', 'in', wantedStatuses);
-
   if (offFilter) {
     listQuery = listQuery.where(offFilter);
-    countQuery = countQuery.where(offFilter);
   }
   if (opts.kind !== undefined) {
     listQuery = listQuery.where('kind', '=', opts.kind);
-    countQuery = countQuery.where('kind', '=', opts.kind);
   }
 
   const rows = await listQuery.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(opts.limit).execute();
-  const countRow = await countQuery.executeTakeFirstOrThrow();
-  const total = Number(countRow.n);
+  const total = rows[0]?.total_count ?? 0;
 
   const proposals: McpProposalRow[] = rows.map((r) => {
-    const parsedAmount = r.raw_amount !== null && zMoney.safeParse(r.raw_amount.trim()).success ? r.raw_amount.trim() : null;
+    const parsedAmount = r.raw_amount !== null && zMoney.safeParse(r.raw_amount).success ? r.raw_amount : null;
     const currency = parsedAmount !== null ? (normalizeCurrency(r.raw_currency) ?? orgBaseCurrency) : null;
-    const requestedByKind: McpProposalRow['requestedByKind'] = r.has_grant ? 'mcp' : r.has_agent ? 'agent' : 'human';
+    const requestedByKind: McpProposalRequestedByKind = r.has_grant
+      ? 'mcp'
+      : r.has_agent
+        ? 'agent'
+        : r.is_system
+          ? 'system'
+          : 'human';
     return {
       id: r.id,
       kind: plainLine(r.kind, MCP_PROPOSALS_KIND_MAX),
