@@ -22,6 +22,7 @@ export const QUERY_CACHE_MAX_BYTES_PER_SCOPE = 3 * 1024 * 1024;
 export const QUERY_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
 export const QUERY_CACHE_CHANNEL_NAME = 'ludy-cache-sync';
 export const QUERY_CACHE_STORAGE_SYNC_KEY = 'ludy-cache-sync-v1';
+export const QUERY_CACHE_PENDING_WIPE_KEY = 'ludy-query-cache-wipe-pending-v1';
 
 export const USER_CACHE_SCOPE = '__user__';
 const AUTH_LOCAL_STORAGE_KEY = 'ludy-auth';
@@ -612,11 +613,102 @@ function idbRequestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function idbTransactionComplete(tx: IDBTransaction): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  const promise = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction error'));
   });
+  // Attach a no-op rejection handler so an earlier request await throwing into catch cannot
+  // leave txDone as an unhandled rejection when a transaction aborts (e.g. quota exceeded) (#13280).
+  promise.catch(() => undefined);
+  return promise;
+}
+
+interface PendingWipeMarker {
+  all: boolean;
+  orgIds: string[];
+}
+
+function readPendingWipeMarker(deps?: QueryCacheRuntimeDeps): PendingWipeMarker | null {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultLocalStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const all = rec['all'] === true;
+    const orgIds = Array.isArray(rec['orgIds'])
+      ? rec['orgIds'].filter((item): item is string => typeof item === 'string' && item !== '')
+      : [];
+    if (!all && orgIds.length === 0) return null;
+    return { all, orgIds };
+  } catch {
+    return null;
+  }
+}
+
+function recordPendingWipeMarker(orgId: string | undefined, deps?: QueryCacheRuntimeDeps): void {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultLocalStorage();
+  if (!storage) return;
+  try {
+    const existing = readPendingWipeMarker(deps);
+    const next: PendingWipeMarker =
+      !orgId || existing?.all
+        ? { all: true, orgIds: [] }
+        : {
+            all: false,
+            orgIds: Array.from(new Set([...(existing?.orgIds ?? []), orgId])),
+          };
+    storage.setItem(QUERY_CACHE_PENDING_WIPE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
+function clearPendingWipeMarker(orgId: string | undefined, deps?: QueryCacheRuntimeDeps): void {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultLocalStorage();
+  if (!storage) return;
+  try {
+    if (!orgId) {
+      storage.removeItem(QUERY_CACHE_PENDING_WIPE_KEY);
+      return;
+    }
+    const existing = readPendingWipeMarker(deps);
+    if (!existing || existing.all) return;
+    const remaining = existing.orgIds.filter((id) => id !== orgId);
+    if (remaining.length === 0) {
+      storage.removeItem(QUERY_CACHE_PENDING_WIPE_KEY);
+    } else {
+      storage.setItem(QUERY_CACHE_PENDING_WIPE_KEY, JSON.stringify({ all: false, orgIds: remaining }));
+    }
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
+async function drainPendingWipeMarker(
+  marker: PendingWipeMarker,
+  startGeneration: number,
+  deps?: QueryCacheRuntimeDeps,
+): Promise<boolean> {
+  const db = await openCacheDatabase(deps);
+  if (!db) return false;
+  if (marker.all) {
+    await clearIndexedDbEntries(db);
+    if (wipeGeneration === startGeneration) {
+      clearPendingWipeMarker(undefined, deps);
+    }
+    return true;
+  }
+  for (const orgId of marker.orgIds) {
+    await clearIndexedDbEntries(db, orgId);
+    if (wipeGeneration === startGeneration) {
+      clearPendingWipeMarker(orgId, deps);
+    }
+  }
+  return true;
 }
 
 async function readScopeEntries(
@@ -724,37 +816,35 @@ export async function purgeOtherUsersQueryCache(options: {
   if (!trimmed || isCeremonyBlocked(options.deps)) return 0;
   const keepFingerprint = fingerprintCacheUserId(trimmed);
   const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
-  return runCancellableWithTimeout(
-    async (isCancelled): Promise<number> => {
-      const db = await openCacheDatabase(options.deps);
-      if (!db || isCancelled()) return 0;
-      try {
-        const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
-        const txDone = idbTransactionComplete(tx);
-        const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
-        const allRaw = await idbRequestToPromise(store.getAll());
-        const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
-        let removed = 0;
-        for (const item of all) {
-          if (item.userFingerprint !== keepFingerprint) {
-            store.delete(item.id);
-            removed += 1;
-          }
+  const purgeWork = (async (): Promise<number> => {
+    const db = await openCacheDatabase(options.deps);
+    if (!db) return 0;
+    try {
+      const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
+      const txDone = idbTransactionComplete(tx);
+      const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
+      const allRaw = await idbRequestToPromise(store.getAll());
+      const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
+      let removed = 0;
+      for (const item of all) {
+        if (item.userFingerprint !== keepFingerprint) {
+          store.delete(item.id);
+          removed += 1;
         }
-        await txDone;
-        return removed;
-      } catch {
-        return 0;
       }
-    },
-    timeoutMs,
-    0,
-  );
+      await txDone;
+      return removed;
+    } catch {
+      return 0;
+    }
+  })();
+  return raceWithTimeout(purgeWork, timeoutMs, 0);
 }
 
-async function putEntryAndEnforceBounds(
+async function putScopeBatchAndEnforceBounds(
   db: IDBDatabase,
-  entry: PersistedQueryEntry,
+  scopeKey: string,
+  batchEntries: readonly PersistedQueryEntry[],
   options: {
     now: number;
     maxEntries?: number | undefined;
@@ -762,6 +852,7 @@ async function putEntryAndEnforceBounds(
     ttlMs?: number | undefined;
   },
 ): Promise<void> {
+  if (batchEntries.length === 0) return;
   const maxEntries = options.maxEntries ?? QUERY_CACHE_MAX_ENTRIES_PER_SCOPE;
   const maxBytes = options.maxBytes ?? QUERY_CACHE_MAX_BYTES_PER_SCOPE;
   const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
@@ -770,14 +861,20 @@ async function putEntryAndEnforceBounds(
     const tx = db.transaction(QUERY_CACHE_STORE_NAME, 'readwrite');
     const txDone = idbTransactionComplete(tx);
     const store = tx.objectStore(QUERY_CACHE_STORE_NAME);
-    store.put(entry);
+    const batchById = new Map<string, PersistedQueryEntry>();
+    for (const entry of batchEntries) {
+      store.put(entry);
+      batchById.set(entry.id, entry);
+    }
 
     const index = store.index('by_scope');
-    const existingRaw = await idbRequestToPromise(index.getAll(entry.scopeKey));
+    const existingRaw = await idbRequestToPromise(index.getAll(scopeKey));
     const entries = (Array.isArray(existingRaw) ? (existingRaw as PersistedQueryEntry[]) : []).filter(
-      (item) => item.id !== entry.id,
+      (item) => !batchById.has(item.id),
     );
-    entries.push(entry);
+    for (const entry of batchById.values()) {
+      entries.push(entry);
+    }
 
     const toDelete = new Set<string>();
     const kept: PersistedQueryEntry[] = [];
@@ -786,17 +883,18 @@ async function putEntryAndEnforceBounds(
         item.version !== QUERY_CACHE_VERSION ||
         options.now - item.dataUpdatedAt > ttlMs ||
         item.dataUpdatedAt > options.now + 60_000;
-      if (expired && item.id !== entry.id) {
+      if (expired && !batchById.has(item.id)) {
         toDelete.add(item.id);
       } else {
         kept.push(item);
       }
     }
 
-    // Sort oldest-accessed first for LRU eviction, keeping the freshly written entry last.
+    // Sort oldest-accessed first for LRU eviction, keeping freshly written batch entries last.
     kept.sort((a, b) => {
-      if (a.id === entry.id) return 1;
-      if (b.id === entry.id) return -1;
+      const aFresh = batchById.has(a.id);
+      const bFresh = batchById.has(b.id);
+      if (aFresh !== bFresh) return aFresh ? 1 : -1;
       if (a.lastAccessedAt !== b.lastAccessedAt) return a.lastAccessedAt - b.lastAccessedAt;
       return a.persistedAt - b.persistedAt;
     });
@@ -804,8 +902,9 @@ async function putEntryAndEnforceBounds(
     let totalBytes = kept.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
     let remainingCount = kept.length;
     for (const item of kept) {
-      if (item.id === entry.id) continue;
       if (remainingCount <= maxEntries && totalBytes <= maxBytes) break;
+      // Preserve at least the newest single entry in this batch even if a single entry is near the cap.
+      if (remainingCount <= 1) break;
       toDelete.add(item.id);
       remainingCount -= 1;
       totalBytes -= item.approxBytes || 0;
@@ -932,6 +1031,35 @@ function resolveOrgIdFromMeCache(queryClient: QueryClient, orgSlug: string | nul
   return null;
 }
 
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  if (timeoutMs <= 0) return promise;
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      },
+    );
+  });
+}
+
 function runCancellableWithTimeout<T>(
   work: (isCancelled: () => boolean) => Promise<T>,
   timeoutMs: number,
@@ -1013,10 +1141,24 @@ export async function hydrateQueryCacheForBoot(options: {
   const parsedPath = parseOrgPathname(pathname);
   const orgSlug = parsedPath?.slug ?? null;
 
+  const pendingWipe = readPendingWipeMarker(runtimeDeps);
   const timeoutMs = options.timeoutMs ?? QUERY_CACHE_BOOT_TIMEOUT_MS;
+  if (pendingWipe?.all) {
+    // A previous wipe did not finish before navigation: never hydrate stale pre-wipe data;
+    // drain the wipe in the background (uncancellable) while respecting the boot timeout (#13280).
+    await raceWithTimeout(drainPendingWipeMarker(pendingWipe, startGeneration, runtimeDeps), timeoutMs, false);
+    return { userFingerprint, orgSlug, orgId: null, hydratedCount: 0, timedOut: false };
+  }
+
   return runCancellableWithTimeout(
     async (isCancelled): Promise<HydrateBootResult> => {
       const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
+      if (pendingWipe && pendingWipe.orgIds.length > 0) {
+        await drainPendingWipeMarker(pendingWipe, startGeneration, runtimeDeps);
+        if (aborted()) {
+          return { userFingerprint, orgSlug, orgId: null, hydratedCount: 0, timedOut: false };
+        }
+      }
       const db = await openCacheDatabase(runtimeDeps);
       if (!db || aborted()) {
         return { userFingerprint, orgSlug, orgId: null, hydratedCount: 0, timedOut: false };
@@ -1101,10 +1243,20 @@ export async function hydrateOrgQueryCache(options: {
   const startEpoch = hydrationEpoch;
   const now = (options.deps?.now ?? Date.now)();
   const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
+  const pendingWipe = readPendingWipeMarker(options.deps);
+  const timeoutMs = options.timeoutMs ?? QUERY_CACHE_BOOT_TIMEOUT_MS;
+  if (pendingWipe?.all) {
+    await raceWithTimeout(drainPendingWipeMarker(pendingWipe, startGeneration, options.deps), timeoutMs, false);
+    return 0;
+  }
 
   return runCancellableWithTimeout(
     async (isCancelled): Promise<number> => {
       const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
+      if (pendingWipe && pendingWipe.orgIds.length > 0) {
+        await drainPendingWipeMarker(pendingWipe, startGeneration, options.deps);
+        if (aborted()) return 0;
+      }
       const db = await openCacheDatabase(options.deps);
       if (!db || aborted()) return 0;
 
@@ -1203,10 +1355,21 @@ export function attachQueryCachePersister(options: {
   deps?: QueryCacheRuntimeDeps | undefined;
 }): () => void {
   const pendingByEntryId = new Map<string, PersistedQueryEntry>();
+  const persistedUpdatedAtByEntryId = new Map<string, number>();
+  let trackedWipeGeneration = wipeGeneration;
   let scheduled = false;
+
+  const syncWipeGeneration = () => {
+    if (trackedWipeGeneration !== wipeGeneration) {
+      trackedWipeGeneration = wipeGeneration;
+      persistedUpdatedAtByEntryId.clear();
+      pendingByEntryId.clear();
+    }
+  };
 
   const flush = async () => {
     scheduled = false;
+    syncWipeGeneration();
     if (pendingByEntryId.size === 0 || activeWipeCount > 0) {
       pendingByEntryId.clear();
       return;
@@ -1223,14 +1386,29 @@ export function attachQueryCachePersister(options: {
     if (!db || wipeGeneration !== startGeneration || activeWipeCount > 0) return;
 
     const now = (options.deps?.now ?? Date.now)();
+    const byScope = new Map<string, PersistedQueryEntry[]>();
     for (const entry of batch) {
+      const list = byScope.get(entry.scopeKey);
+      if (list) {
+        list.push(entry);
+      } else {
+        byScope.set(entry.scopeKey, [entry]);
+      }
+    }
+
+    for (const [scopeKey, scopeEntries] of byScope) {
       if (wipeGeneration !== startGeneration || activeWipeCount > 0) return;
-      await putEntryAndEnforceBounds(db, entry, {
+      await putScopeBatchAndEnforceBounds(db, scopeKey, scopeEntries, {
         now,
         maxEntries: options.maxEntriesPerScope,
         maxBytes: options.maxBytesPerScope,
         ttlMs: options.ttlMs,
       });
+      if (wipeGeneration === startGeneration) {
+        for (const entry of scopeEntries) {
+          persistedUpdatedAtByEntryId.set(entry.id, entry.dataUpdatedAt);
+        }
+      }
     }
   };
 
@@ -1238,6 +1416,7 @@ export function attachQueryCachePersister(options: {
     query: { queryKey: QueryKey; queryHash: string; state: { data: unknown; dataUpdatedAt: number } },
     userFingerprint: string,
   ): void => {
+    syncWipeGeneration();
     const data = query.state.data;
     if (data === undefined) return;
 
@@ -1261,13 +1440,21 @@ export function attachQueryCachePersister(options: {
       orgScope = activeOrgId;
     }
 
+    const queryHash = query.queryHash || hashKey(query.queryKey);
+    const entryId = makeEntryId(userFingerprint, orgScope, QUERY_CACHE_VERSION, queryHash);
+    const updatedAt = query.state.dataUpdatedAt;
+    // Skip re-persisting unchanged queries (e.g. during me.get refetches) so we avoid
+    // unnecessary scope scans and preserve LRU lastAccessedAt order (#13280).
+    if (updatedAt > 0 && persistedUpdatedAtByEntryId.get(entryId) === updatedAt) {
+      return;
+    }
+
     const approxBytes = estimateCloneableBytes(data);
     if (approxBytes === null) return;
 
     const now = (options.deps?.now ?? Date.now)();
-    const queryHash = query.queryHash || hashKey(query.queryKey);
     const entry: PersistedQueryEntry = {
-      id: makeEntryId(userFingerprint, orgScope, QUERY_CACHE_VERSION, queryHash),
+      id: entryId,
       scopeKey: makeScopeKey(userFingerprint, orgScope),
       userFingerprint,
       orgScope,
@@ -1275,7 +1462,7 @@ export function attachQueryCachePersister(options: {
       queryHash,
       queryKey: query.queryKey,
       data,
-      dataUpdatedAt: query.state.dataUpdatedAt || now,
+      dataUpdatedAt: updatedAt || now,
       persistedAt: now,
       lastAccessedAt: now,
       approxBytes,
@@ -1379,9 +1566,13 @@ export async function wipeQueryCache(options: {
   deps?: QueryCacheRuntimeDeps | undefined;
 }): Promise<void> {
   wipeGeneration += 1;
+  const startGeneration = wipeGeneration;
   hydrationEpoch += 1;
   activeWipeCount += 1;
   bootHydratedState = null;
+  // Record a durable pending-wipe marker before opening IDB so even if a slow open outlasts
+  // navigation or the caller's timeout, the next boot completes the wipe before hydrating (#13280).
+  recordPendingWipeMarker(options.orgId, options.deps);
 
   try {
     if (options.queryClient) {
@@ -1407,16 +1598,21 @@ export async function wipeQueryCache(options: {
     }
 
     const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
-    await runCancellableWithTimeout(
-      async (isCancelled) => {
+    const wipeWork = (async () => {
+      try {
         const db = await openCacheDatabase(options.deps);
-        if (db && !isCancelled()) {
+        if (db) {
           await clearIndexedDbEntries(db, options.orgId);
+          if (wipeGeneration === startGeneration) {
+            clearPendingWipeMarker(options.orgId, options.deps);
+          }
         }
-      },
-      timeoutMs,
-      undefined,
-    );
+      } catch {
+        // Pending wipe marker stays set so the next boot finishes wiping IndexedDB.
+      }
+    })();
+    // Limit only the caller's wait; never cancel the IndexedDB delete when open is slow (#13280).
+    await raceWithTimeout(wipeWork, timeoutMs, undefined);
   } finally {
     activeWipeCount = Math.max(0, activeWipeCount - 1);
   }
@@ -1472,8 +1668,10 @@ export function startQueryCacheSync(options: {
     const message = parseSyncMessage(raw);
     if (!message || message.senderId === localSenderId) return;
     wipeGeneration += 1;
+    const startGeneration = wipeGeneration;
     hydrationEpoch += 1;
     bootHydratedState = null;
+    recordPendingWipeMarker(message.orgId, options.deps);
 
     if (message.reason === 'org_revoked' && message.orgId) {
       const activeOrgId = resolveOrgIdFromMeCache(options.queryClient, options.getActiveOrgSlug?.() ?? null);
@@ -1496,16 +1694,19 @@ export function startQueryCacheSync(options: {
     }
 
     options.onRemoteWipe?.(message);
-    void runCancellableWithTimeout(
-      async (isCancelled) => {
+    void (async () => {
+      try {
         const db = await openCacheDatabase(options.deps);
-        if (db && !isCancelled()) {
+        if (db) {
           await clearIndexedDbEntries(db, message.orgId);
+          if (wipeGeneration === startGeneration) {
+            clearPendingWipeMarker(message.orgId, options.deps);
+          }
         }
-      },
-      QUERY_CACHE_WIPE_TIMEOUT_MS,
-      undefined,
-    );
+      } catch {
+        // Pending wipe marker stays set until the next boot drains it.
+      }
+    })();
   };
 
   let channel: BroadcastChannelLike | null = null;

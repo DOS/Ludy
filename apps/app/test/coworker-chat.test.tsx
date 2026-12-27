@@ -1593,4 +1593,255 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(requestedUrls.some((u) => u.startsWith('POST ') && u.endsWith(`/threads/${THREAD_GM_ID}/messages`))).toBe(true);
     expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('DOS Claw san sang');
   });
+
+  it('refetches recent turns on remount after sending a message despite 24h persisted gcTime (#13280)', async () => {
+    const serverEvents: Array<Record<string, unknown>> = [
+      {
+        type: 'user.message',
+        sessionId: 'sess-remount',
+        messageId: 'm-u1',
+        role: 'user',
+        text: 'Tin nhan luot 1',
+      },
+      {
+        type: 'agent.message',
+        sessionId: 'sess-remount',
+        messageId: 'm-a1',
+        role: 'assistant',
+        text: 'Phan hoi luot 1',
+      },
+    ];
+    let eventsFetchCount = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-remount',
+                title: 'Remount test',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        eventsFetchCount += 1;
+        return new Response(JSON.stringify({ events: [...serverEvents], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        serverEvents.push(
+          { type: 'user.message', sessionId: 'sess-remount', messageId: 'm-u2', role: 'user', text: 'Tin nhan luot 2' },
+          { type: 'agent.message', sessionId: 'sess-remount', messageId: 'm-a2', role: 'assistant', text: 'Phan hoi luot 2' },
+        );
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: agent.message\ndata: {"type":"agent.message","sessionId":"sess-remount","messageId":"m-a2","role":"assistant","text":"Phan hoi luot 2"}\n\n',
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    const renderPanel = () => (
+      <QueryClientProvider client={apiState.queryClient}>
+        <I18nProvider>
+          <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root.render(renderPanel());
+    });
+    await waitUntil(() => textContentOf(container).includes('Phan hoi luot 1'), 'initial turn 1 rendered');
+    expect(eventsFetchCount).toBe(1);
+
+    // Send turn 2 and wait for live reply.
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
+    const form = findByTestId(container, 'coworker-chat-form')!;
+    await act(async () => {
+      typeInput(textarea, 'Tin nhan luot 2');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => textContentOf(container).includes('Phan hoi luot 2'), 'live turn 2 rendered');
+
+    // Unmount and remount with the same QueryClient (simulating leaving /vy and returning).
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <div />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      root.render(renderPanel());
+    });
+
+    await waitUntil(() => eventsFetchCount >= 2 && textContentOf(container).includes('Phan hoi luot 2'), 'remount fetched turn 2');
+    expect(textContentOf(container)).toContain('Phan hoi luot 1');
+    expect(textContentOf(container)).toContain('Phan hoi luot 2');
+  });
+
+  it('reconciles missed earlier turns when sending while background event revalidation is still in flight (#13280)', async () => {
+    const eventsKey = ['coworker-chat', 'events', ORG_ID, 'gm', THREAD_GM_ID] as const;
+    // Pre-seed stale IndexedDB-like snapshot (turn 1 only) and mark invalidated like hydrateQueryCacheForBoot.
+    apiState.queryClient.setQueryData(eventsKey, {
+      events: [
+        { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
+        { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 tu cache' },
+      ],
+      nextCursor: null,
+    });
+    await apiState.queryClient.invalidateQueries({ queryKey: eventsKey, exact: true, refetchType: 'none' });
+
+    const serverHistory: Array<Record<string, unknown>> = [
+      { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u1', role: 'user', text: 'Luot 1 tu cache' },
+      { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a1', role: 'assistant', text: 'Tra loi 1 tu cache' },
+      { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u2', role: 'user', text: 'Luot 2 bi thieu trong cache' },
+      { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a2', role: 'assistant', text: 'Tra loi 2 tu may chu' },
+    ];
+
+    let eventsCallIndex = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-reval',
+                title: 'Reval send test',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        eventsCallIndex += 1;
+        if (eventsCallIndex === 1) {
+          // Hold initial pre-send revalidation (which only knows turns 1 & 2) until aborted on send.
+          const preSendSnapshot = [...serverHistory];
+          await new Promise<void>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const timer = setTimeout(resolve, 5_000);
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+          return new Response(JSON.stringify({ events: preSendSnapshot, nextCursor: null }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ events: [...serverHistory], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        serverHistory.push(
+          { type: 'user.message', sessionId: 'sess-reval', messageId: 'm-u3', role: 'user', text: 'Luot 3 gui som' },
+          { type: 'agent.message', sessionId: 'sess-reval', messageId: 'm-a3', role: 'assistant', text: 'Tra loi 3 live' },
+        );
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: agent.message\ndata: {"type":"agent.message","sessionId":"sess-reval","messageId":"m-a3","role":"assistant","text":"Tra loi 3 live"}\n\n',
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Cached turn 1 renders immediately on Frame 1 while initial revalidation is still in flight.
+    await waitUntil(() => textContentOf(container).includes('Tra loi 1 tu cache'), 'cached turn 1 rendered immediately');
+    await waitUntil(() => eventsCallIndex === 1, 'initial background revalidation started');
+
+    // User sends turn 3 BEFORE the initial revalidation finishes.
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
+    const form = findByTestId(container, 'coworker-chat-form')!;
+    await act(async () => {
+      typeInput(textarea, 'Luot 3 gui som');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    // Post-send resync cancels the pre-send request, runs a fresh post-stream fetch, and restores turn 2 alongside turn 3.
+    await waitUntil(
+      () =>
+        eventsCallIndex >= 2 &&
+        textContentOf(container).includes('Tra loi 2 tu may chu') &&
+        textContentOf(container).includes('Tra loi 3 live'),
+      'post-send resync restored missed turn 2 alongside turn 3',
+    );
+    expect(textContentOf(container)).toContain('Tra loi 1 tu cache');
+    expect(textContentOf(container)).toContain('Tra loi 2 tu may chu');
+    expect(textContentOf(container)).toContain('Tra loi 3 live');
+  });
 });

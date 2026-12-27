@@ -8,6 +8,7 @@ import {
   QUERY_CACHE_CHANNEL_NAME,
   QUERY_CACHE_DB_NAME,
   QUERY_CACHE_MAX_ENTRY_BYTES,
+  QUERY_CACHE_PENDING_WIPE_KEY,
   QUERY_CACHE_STORAGE_SYNC_KEY,
   QUERY_CACHE_STORE_NAME,
   QUERY_CACHE_TTL_MS,
@@ -764,6 +765,24 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     const paths = Array.from(fakeIdb.records.values()).map((r) => classifyPersistableQuery(r.queryKey)?.path).sort();
     expect(paths).toEqual(['me.get', 'org.apps']);
 
+    // Subsequent me.get refetch must NOT rewrite unchanged org queries or reset their LRU timestamps (#13280).
+    const orgAppsRecord = Array.from(fakeIdb.records.values()).find(
+      (r) => classifyPersistableQuery(r.queryKey)?.path === 'org.apps',
+    )!;
+    const putsBeforeMeRefetch = fakeIdb.putLog.length;
+    qc.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      {
+        userId: 'user-race',
+        orgs: [{ orgId: 'org-race', slug: 'acme', name: 'Acme' }],
+      },
+      { updatedAt: now + 5_000 },
+    );
+    await flushAsync();
+    // Only me.get (1 entry) was written; org.apps was skipped.
+    expect(fakeIdb.putLog.length - putsBeforeMeRefetch).toBe(1);
+    expect(fakeIdb.records.get(orgAppsRecord.id)?.lastAccessedAt).toBe(orgAppsRecord.lastAccessedAt);
+
     // Seed another user's entry and an expired entry in an untouched org scope.
     fakeIdb.records.set(`${fpOther}:org-x:v1:today`, {
       id: `${fpOther}:org-x:v1:today`,
@@ -967,5 +986,73 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         deps: { indexedDB: throwingIdb.factory, createChannel: null, storage },
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('completes wipe after a slow IndexedDB open past timeoutMs and honors pending wipe marker on next boot (#13280)', async () => {
+    const slowIdb = createFakeIndexedDB({ openDelayMs: 45 });
+    const storage = makeAuthStorage('user-slow-wipe');
+    const fp = fingerprintCacheUserId('user-slow-wipe');
+    const now = 1_750_000_000_000;
+    slowIdb.records.set(`${fp}:org-1:v${QUERY_CACHE_VERSION}:events`, {
+      id: `${fp}:org-1:v${QUERY_CACHE_VERSION}:events`,
+      scopeKey: `${fp}:org-1`,
+      userFingerprint: fp,
+      orgScope: 'org-1',
+      version: QUERY_CACHE_VERSION,
+      queryHash: 'events',
+      queryKey: ['coworker-chat', 'events', 'org-1', 'gm', 'th-1'],
+      data: { events: [{ type: 'agent.message', text: 'private' }] },
+      dataUpdatedAt: now,
+      persistedAt: now,
+      lastAccessedAt: now,
+      approxBytes: 90,
+    });
+
+    const qc = new QueryClient();
+    const start = Date.now();
+    await wipeQueryCache({
+      reason: 'logout',
+      queryClient: qc,
+      timeoutMs: 10,
+      deps: { indexedDB: slowIdb.factory, createChannel: null, storage, now: () => now },
+    });
+    expect(Date.now() - start).toBeLessThan(200);
+    // Marker stays durably recorded while slow open is still pending.
+    expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).not.toBeNull();
+
+    // Once the slow IndexedDB open completes, wipe finishes on disk and clears the pending marker.
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(slowIdb.records.size).toBe(0);
+    expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).toBeNull();
+
+    // Simulate navigation cutting off the previous tab before IDB opened: marker still set with stale records on disk.
+    resetQueryCacheRuntimeForTest();
+    const nextTabIdb = createFakeIndexedDB();
+    nextTabIdb.records.set(`${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:me`, {
+      id: `${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:me`,
+      scopeKey: `${fp}:${USER_CACHE_SCOPE}`,
+      userFingerprint: fp,
+      orgScope: USER_CACHE_SCOPE,
+      version: QUERY_CACHE_VERSION,
+      queryHash: 'me',
+      queryKey: [['me', 'get'], { type: 'query' }],
+      data: { userId: 'user-slow-wipe', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
+      dataUpdatedAt: now,
+      persistedAt: now,
+      lastAccessedAt: now,
+      approxBytes: 90,
+    });
+    storage.setItem(QUERY_CACHE_PENDING_WIPE_KEY, JSON.stringify({ all: true, orgIds: [] }));
+
+    const nextQc = new QueryClient();
+    const bootRes = await hydrateQueryCacheForBoot({
+      queryClient: nextQc,
+      pathname: '/acme/vy',
+      deps: { indexedDB: nextTabIdb.factory, storage, now: () => now, isIsolated: () => false },
+    });
+    expect(bootRes.hydratedCount).toBe(0);
+    expect(nextQc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
+    expect(nextTabIdb.records.size).toBe(0);
+    expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).toBeNull();
   });
 });

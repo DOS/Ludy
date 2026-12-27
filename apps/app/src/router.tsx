@@ -990,9 +990,13 @@ function cachedChosenEntityId(slug: string): string | null | undefined {
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
 // network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
 let appsLoadedFor: string | null = null;
-async function readOrgApps(slug: string) {
+async function readOrgApps(slug: string, forceRefresh = false) {
   try {
-    const answer = await queryClient.fetchQuery({ ...orpc.org.apps.queryOptions(), staleTime: 30_000, retry: false });
+    const answer = await queryClient.fetchQuery({
+      ...orpc.org.apps.queryOptions(),
+      staleTime: forceRefresh ? 0 : 30_000,
+      retry: false,
+    });
     if (getCurrentOrg() !== slug) return;
     setOrgModules(effectiveModules(getConfig().modules, answer.apps));
     appsLoadedFor = slug;
@@ -1001,27 +1005,39 @@ async function readOrgApps(slug: string) {
     if (appsLoadedFor !== slug) setOrgModules(null);
   }
 }
-async function loadOrgApps(slug: string) {
+async function loadOrgApps(slug: string): Promise<boolean> {
   if (appsLoadedFor === slug) {
     void readOrgApps(slug);
-    return;
+    return true;
   }
   const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
   if (cached && Array.isArray(cached.apps)) {
     setOrgModules(effectiveModules(getConfig().modules, cached.apps));
     appsLoadedFor = slug;
     void readOrgApps(slug);
-    return;
+    return true;
   }
   await readOrgApps(slug);
+  return false;
 }
 
 // A screen of a module this deployment leaves out (LUDY_MODULES) sends you to the overview (ADR-0031 §3, #3225). The module of
 // every screen comes from the manifests (#1652), so a new module's screens are guarded without a line here. The screen
 // is the matched route's own path ('/$slug/journal' for /acme/JOURNAL), not the address as typed.
-function requireInstalledScreen(slug: string, matches: readonly { fullPath: unknown }[]) {
+async function requireInstalledScreen(
+  slug: string,
+  matches: readonly { fullPath: unknown }[],
+  verifyFreshOnMiss = false,
+) {
   const screen = matches.at(-1)?.fullPath;
-  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/vy', params: { slug } });
+  if (typeof screen !== 'string') return;
+  if (screenInstalled(installedModules(), screen)) return;
+  if (verifyFreshOnMiss) {
+    // Cached org.apps may predate a newly-enabled app: confirm with the server before redirecting (#13280).
+    await readOrgApps(slug, true);
+    if (screenInstalled(installedModules(), screen)) return;
+  }
+  throw redirect({ to: '/$slug/vy', params: { slug } });
 }
 
 // Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
@@ -1080,8 +1096,8 @@ export const orgRoute = createRoute({
     prefetchActiveOrg(params.slug, orpc.me.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
-    await loadOrgApps(params.slug);
-    requireInstalledScreen(params.slug, matches);
+    const usedCachedApps = await loadOrgApps(params.slug);
+    await requireInstalledScreen(params.slug, matches, usedCachedApps);
   },
   component: OrgLayout,
   notFoundComponent: OrgNotFoundPage,
