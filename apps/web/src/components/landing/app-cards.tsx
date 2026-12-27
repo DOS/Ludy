@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ArrowRight, Check } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
-import { appPagePath, type AppPageKey } from '../../content/site';
+import { appCardHref, isAppPageKey } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { Section, SectionHead } from './ui';
 import { APP_LOGOS } from './app-logos';
 
-export function AppCards({ dict }: { dict: Dictionary }) {
+export function AppCards({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   const { appCards } = dict;
-  
+  const { signUpUrl } = appUrlsForEdition(edition);
+
   return (
     <Section id="apps" labelledBy="apps-heading">
       <SectionHead id="apps-heading" title={appCards.title} lead={appCards.desc} />
-      
-      <div className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+
+      <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
         {appCards.apps.map((app) => {
-          const Logo = APP_LOGOS[app.key as keyof typeof APP_LOGOS];
+          const Logo = APP_LOGOS[app.key];
+          const href = appCardHref(app.key, { signUpHref: signUpUrl });
+          const ctaLabel = isAppPageKey(app.key) || app.key === 'ai' ? appCards.details : appCards.tryCta;
           return (
-            <article 
+            <article
               key={app.key}
               className="group flex flex-col justify-between gap-6 rounded-2xl border border-line bg-surface p-7 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-line-strong hover:shadow-lg motion-reduce:transform-none motion-reduce:transition-none motion-reduce:shadow-none"
             >
@@ -34,12 +38,12 @@ export function AppCards({ dict }: { dict: Dictionary }) {
                   ))}
                 </ul>
               </div>
-              <div className="flex items-center justify-between gap-3 border-t border-dashed border-line-strong pt-5">
-                <a 
-                  href={appPagePath(app.key as AppPageKey)} 
-                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-fg"
+              <div className="flex items-center justify-between gap-3 border-t border-dashed border-line-strong pt-3">
+                <a
+                  href={href}
+                  className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-fg transition-colors hover:text-accent"
                 >
-                  <span>{appCards.details}</span>
+                  <span>{ctaLabel}</span>
                   <ArrowRight className="size-4 transition-transform duration-200 ease-out group-hover:translate-x-1 motion-reduce:transform-none motion-reduce:transition-none" aria-hidden="true" />
                 </a>
                 <span className="text-xs text-subtle">

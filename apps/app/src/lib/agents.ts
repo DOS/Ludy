@@ -1,8 +1,9 @@
 // What the AI agents screens decide on their own (ADR-0029, issue #258): the chart as a tree, who may use which
 // control, and how far a budget is spent. The server enforces every rule; these only hide what can never succeed.
 import { z } from 'zod';
-import { COWORKER_BY_MODULE, COWORKER_ROSTER, todoDueInstant } from '@ludy/kernel-contract';
+import { COWORKER_BY_MODULE, COWORKER_ROSTER, todoDueInstant, type AiPriceCurrency } from '@ludy/kernel-contract';
 import type { Role } from './members.ts';
+import { groupMoneyInput, parseMoneyInput } from './money-input.ts';
 import { readSearch, type Defined } from './search.ts';
 
 export interface ChartNode<P> {
@@ -107,6 +108,31 @@ export function agentPermissions(role: Role | null | undefined): AgentPermission
 // A non-negative amount with up to 6 decimals, the budget limit the server accepts.
 export function isBudgetAmount(value: string): boolean {
   return /^\d{1,12}(\.\d{1,6})?$/.test(value.trim());
+}
+
+// Parse a monthly AI budget limit into the canonical decimal string accepted by the server, or null (#7351).
+// - VND: accepts Vietnamese and standard thousands grouping via parseMoneyInput ("1.500" -> "1500", "5.000.000" -> "5000000", "20,5" -> "20.5").
+// - USD or unset (null/undefined): fails closed to plain dot-decimal (up to 6 decimal places, normalizing trailing zeros so "1.500" -> "1.5" and never 1000x's a USD cap).
+export function parseBudgetLimitInput(value: string, currency: AiPriceCurrency | null | undefined): string | null {
+  if (currency === 'VND') {
+    const canonical = parseMoneyInput(value);
+    if (canonical === null || !isBudgetAmount(canonical)) return null;
+    return canonical;
+  }
+  const trimmed = value.trim();
+  if (!isBudgetAmount(trimmed)) return null;
+  const [whole = '0', frac] = trimmed.split('.');
+  const normWhole = whole.replace(/^0+(?=\d)/, '');
+  if (frac === undefined) return normWhole;
+  const normFrac = frac.replace(/0+$/, '');
+  return normFrac === '' ? normWhole : `${normWhole}.${normFrac}`;
+}
+
+// Tidy a monthly AI budget input on blur (#7351): formats valid VND amounts with Vietnamese grouping and leaves USD/unset or invalid inputs untouched.
+export function tidyBudgetLimitInput(value: string, currency: AiPriceCurrency | null | undefined): string {
+  if (currency !== 'VND') return value;
+  const canonical = parseBudgetLimitInput(value, 'VND');
+  return canonical === null ? value : groupMoneyInput(canonical);
 }
 
 // Amounts in millionths, exactly (never a JS number for money).
@@ -259,6 +285,7 @@ export interface CoworkerBudgetSummary {
   spent: string;
   warnPercent: number;
   hardStop: boolean;
+  currency: AiPriceCurrency | null;
 }
 
 export type CoworkerStopState = 'running' | 'partial' | 'stopped';
@@ -286,7 +313,7 @@ export function activeCoworkers(input: {
   agents: ReadonlyArray<{ id: string; templateKey: string; displayName: string; status: string }>;
   templateModules: ReadonlyMap<string, string>;
   killSwitches: ReadonlyArray<{ scope: string; target: string }>;
-  budgets?: ReadonlyArray<{ scope: string; target: string; monthlyLimit: string; spent: string; warnPercent: number; hardStop: boolean }> | undefined;
+  budgets?: ReadonlyArray<{ scope: string; target: string; monthlyLimit: string; spent: string; warnPercent: number; hardStop: boolean; currency?: AiPriceCurrency | null | undefined }> | undefined;
 }): CoworkerOverview[] {
   const installed = new Set(input.modules);
   const out: CoworkerOverview[] = [];
@@ -338,6 +365,7 @@ export function activeCoworkers(input: {
             spent: b.spent,
             warnPercent: b.warnPercent,
             hardStop: b.hardStop,
+            currency: b.currency ?? null,
           },
         });
       }

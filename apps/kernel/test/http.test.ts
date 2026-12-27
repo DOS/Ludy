@@ -1264,6 +1264,34 @@ describe('ZIP uploads (bulk intake, #314)', () => {
     expect((await post(zip, 'bien-ban.zip', 'agreement')).status).toBe(415);
     expect(executed.length).toBe(count);
   });
+
+  it('stores a standalone TK 141 receipt as source expense_receipt for PDF or image only (#13193)', async () => {
+    const pdf = new Uint8Array([...new TextEncoder().encode('%PDF-1.4\n'), 4, 5, 6]);
+    const ok = await post(pdf, 'hoa-don-taxi.pdf', 'expense_receipt');
+    expect(ok.status).toBe(200);
+    const ingest = executed.at(-1);
+    expect(ingest?.name).toBe('kernel.file.ingest');
+    expect(ingest?.input).toMatchObject({
+      contentType: 'application/pdf',
+      source: 'expense_receipt',
+      sizeBytes: pdf.byteLength,
+    });
+    // Photos and scans of receipts are accepted based on sniffed bytes regardless of filename extension.
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89]);
+    const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x1a, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0, 0, 0, 0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 7, 0]);
+    for (const [bytes, type] of [[jpg, 'image/jpeg'], [png, 'image/png'], [webp, 'image/webp']] as const) {
+      expect((await post(bytes, 'receipt.bin', 'expense_receipt')).status).toBe(200);
+      expect(executed.at(-1)?.input).toMatchObject({ contentType: type, source: 'expense_receipt' });
+    }
+    // XML and archives are rejected as standalone receipts, and nothing is ingested.
+    const count = executed.length;
+    const xml = await post(FIXTURE, 'hd.xml', 'expense_receipt');
+    expect(xml.status).toBe(415);
+    expect(await xml.json()).toMatchObject({ code: 'UNSUPPORTED_TYPE' });
+    expect((await post(zip, 'receipts.zip', 'expense_receipt')).status).toBe(415);
+    expect(executed.length).toBe(count);
+  });
 });
 
 describe('the org upload cap on POST /api/files and the staged completion (#7253)', () => {

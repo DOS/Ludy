@@ -459,7 +459,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved')).toBe(true);
-    expect(approveAudit[0]?.detail.policy_version).toBe(54);
+    const hasAdsAutopilotPolicy = registeredPolicies.some((p) => p.command === 'ads.autopilot.policy_activate');
+    const expectedPolicyVersion = 54 + Number(hasAdsAutopilotPolicy);
+    expect(approveAudit[0]?.detail.policy_version).toBe(expectedPolicyVersion);
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

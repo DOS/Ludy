@@ -425,7 +425,7 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
 
     const file = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'upload_entity_id', 'original_deleted_at'])
+      .select(['id', 'source', 'upload_entity_id', 'original_deleted_at', 'promoted_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .executeTakeFirst();
@@ -433,7 +433,8 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
     if (
       !file ||
       file.original_deleted_at !== null ||
-      !['upload', 'email', 'social'].includes(file.source) ||
+      !['upload', 'email', 'social', 'expense_receipt'].includes(file.source) ||
+      (file.source === 'expense_receipt' && file.promoted_at === null) ||
       (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId)
     ) {
       throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp chứng từ hợp lệ trong pháp nhân đang chọn');

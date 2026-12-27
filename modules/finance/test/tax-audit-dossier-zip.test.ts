@@ -31,6 +31,7 @@ import {
   claimTaxAuditDossierOriginalFiles,
   collectPeriodMissingSourceFindings,
   detectTrackedAccountsFromExplanation,
+  isAllowedTaxDossierOriginalFileSource,
   normalizeExplanationPeriodYm,
   taxFilingPeriodsForMonths,
   withTaxAuditDossierOriginalFiles,
@@ -700,5 +701,14 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     // total CIT exposure = 20% * (10M + 20M) = 6,000,000, NOT 8,000,000!
     expect(cols[2]).toBe('2');
     expect(cols[10]).toBe('6000000');
+  });
+
+  it('includes promoted expense_receipt files in tax-audit dossier original file source allowlist while blocking isolated sources (#13193)', () => {
+    for (const allowed of ['upload', 'email', 'import', 'expense_receipt']) {
+      expect(isAllowedTaxDossierOriginalFileSource(allowed)).toBe(true);
+    }
+    for (const blocked of ['agreement', 'sign_document', 'sign_sealed', 'sign_certificate', 'social', 'meeting_audio', 'meeting_video']) {
+      expect(isAllowedTaxDossierOriginalFileSource(blocked)).toBe(false);
+    }
   });
 });
