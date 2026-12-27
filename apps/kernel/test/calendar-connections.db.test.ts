@@ -1008,4 +1008,143 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     // No login role but the worker may list them.
     await expect(appPool.query('SELECT * FROM ludy_kernel.calendar_sync_due(NULL, NULL, 10)')).rejects.toThrow();
   });
+
+  it('writes back manual events only when sync_external is opted in (Google only, including allDay) and deletes external copy on opt-out or cancel (#13257)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const c = await connectWriter(o, o.member);
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
+
+    // A Microsoft connection with write_back enabled must NOT receive manual event upserts
+    const msAccount = `${randomUUID().slice(0, 8)}@outlook.test`;
+    const msSealed = vault.seal(JSON.stringify({ accessToken: 'ms-access', refreshToken: 'ms-refresh' }), calendarBinding(o.orgId, 'microsoft', msAccount));
+    const msConn = await o.exec<{ connectionId: string }>(o.member, 'kernel.calendar.connect', {
+      provider: 'microsoft',
+      externalAccount: msAccount,
+      displayName: msAccount,
+      scopes: [MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE],
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      credential: { keyId: msSealed.keyId, envelope: msSealed.envelope.toString('base64') },
+    });
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: msConn.connectionId, enabled: true });
+
+    // 1. Non-opted-in manual event (default syncExternal = false) NEVER appears in writeback_plan
+    const privateEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 540),
+      endsAt: at(day, 600),
+      timeZone: VN,
+      title: 'Private Internal Only',
+      kind: 'manual',
+    });
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 2. Opted-in manual event (syncExternal = true) produces a deterministic upsert action on Google only
+    const syncedEv = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 660),
+      endsAt: at(day, 720),
+      timeZone: VN,
+      title: 'Synced Team Review',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    expect(await plan(o, msConn.connectionId)).toEqual([]);
+    const firstPlan = await plan(o, c.connectionId);
+    expect(firstPlan).toHaveLength(1);
+    expect(firstPlan[0]).toMatchObject({
+      eventId: syncedEv.id,
+      externalId: writeBackEventId(o.orgId, syncedEv.id, c.connectionId),
+      kind: 'upsert',
+      summary: 'Synced Team Review',
+      conference: false,
+    });
+    expect(firstPlan.some((a) => a.eventId === privateEv.id)).toBe(false);
+
+    // Recording the written link makes the plan idempotent (empty)
+    await record(o, c.connectionId, firstPlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 3. Updating title/time/allDay emits a fresh upsert with allDay + timeZone and a new content hash
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      title: 'Synced Team Review (All Day)',
+      startsAt: at(day, 0),
+      endsAt: at(day, 1440),
+      allDay: true,
+    });
+    const updatePlan = await plan(o, c.connectionId);
+    expect(updatePlan).toHaveLength(1);
+    expect(updatePlan[0]).toMatchObject({
+      eventId: syncedEv.id,
+      kind: 'upsert',
+      summary: 'Synced Team Review (All Day)',
+      allDay: true,
+      timeZone: VN,
+    });
+    expect(updatePlan[0]!.hash).not.toBe(firstPlan[0]!.hash);
+    await record(o, c.connectionId, updatePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 3b. Moving an already-synced manual event to more than a day in the past still updates Google's copy via owed links
+    const pastStart = new Date(Date.now() - 3 * DAY).toISOString();
+    const pastEnd = new Date(Date.now() - 3 * DAY + 3_600_000).toISOString();
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      startsAt: pastStart,
+      endsAt: pastEnd,
+      allDay: false,
+    });
+    const pastMovePlan = await plan(o, c.connectionId);
+    expect(pastMovePlan).toHaveLength(1);
+    expect(pastMovePlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert', startsAt: pastStart, endsAt: pastEnd });
+    await record(o, c.connectionId, pastMovePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+    // Direct title reset on a past synced manual event (as triggered by ludy_meetings.reset_next_meeting_block_titles)
+    // automatically bumps updated_at via trigger and re-queues an upsert to overwrite the old Google title.
+    await admin((cl) =>
+      cl.query("UPDATE ludy_kernel.calendar_event SET title = 'Họp tiếp' WHERE org_id = $1 AND id = $2", [o.orgId, syncedEv.id]),
+    );
+    const pastResetPlan = await plan(o, c.connectionId);
+    expect(pastResetPlan).toHaveLength(1);
+    expect(pastResetPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert', summary: 'Họp tiếp' });
+    await record(o, c.connectionId, pastResetPlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+    // Move back into the future window for remaining opt-out / cancel checks
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      startsAt: at(day, 720),
+      endsAt: at(day, 780),
+      allDay: false,
+    });
+    const backFuturePlan = await plan(o, c.connectionId);
+    expect(backFuturePlan).toHaveLength(1);
+    await record(o, c.connectionId, backFuturePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 4. Toggling syncExternal back to false emits a delete action and stays empty once removed
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      syncExternal: false,
+    });
+    const optOutPlan = await plan(o, c.connectionId);
+    expect(optOutPlan).toHaveLength(1);
+    expect(optOutPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'delete' });
+    await record(o, c.connectionId, optOutPlan[0]!, 'removed');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
+    // 5. Re-enabling syncExternal then cancelling emits delete cleanly and becomes empty once removed
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      syncExternal: true,
+    });
+    const reSyncPlan = await plan(o, c.connectionId);
+    expect(reSyncPlan).toHaveLength(1);
+    expect(reSyncPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert' });
+    await record(o, c.connectionId, reSyncPlan[0]!, 'written');
+    await o.exec(o.member, 'kernel.calendar.event.cancel', { eventId: syncedEv.id });
+    const cancelPlan = await plan(o, c.connectionId);
+    expect(cancelPlan).toHaveLength(1);
+    expect(cancelPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'delete' });
+    await record(o, c.connectionId, cancelPlan[0]!, 'removed');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+  });
 });

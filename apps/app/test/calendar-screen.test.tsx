@@ -6,7 +6,7 @@
 //   dashed border + explicit status label for tentative/needs_action, mobile 375px agenda view,
 //   sole 1-click Google Calendar connect CTA + passive Outlook badge, and zero "Hỏi <name>" chatbot triggers.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ON_CALENDAR_LAYERS,
@@ -22,6 +22,8 @@ import {
   nonWorkingBandsForDay,
   packDayOverlaps,
   readCalendarLayerPrefs,
+  resolveDragMinuteRange,
+  snapOffsetToQuarterMinute,
   visibleRangeForView,
   writeCalendarLayerPrefs,
 } from '../src/components/calendar/calendar-layout.ts';
@@ -33,10 +35,18 @@ const state = vi.hoisted(() => ({
   search: { view: 'week' as 'day' | 'week' | 'month', date: '2026-06-10' },
   navigateCalls: [] as Array<{ to: string; search?: { view?: string; date?: string } }>,
   connectStartCalls: [] as Array<Record<string, unknown>>,
+  addEventCalls: [] as Array<Record<string, unknown>>,
+  updateEventCalls: [] as Array<Record<string, unknown>>,
+  cancelEventCalls: [] as Array<Record<string, unknown>>,
+  rsvpEventCalls: [] as Array<Record<string, unknown>>,
   unifiedRangeCalls: [] as Array<Record<string, unknown>>,
   items: [] as CalendarGridItem[],
   connections: [] as CalendarConnectionView[],
   providers: ['google_calendar'] as Array<'google_calendar' | 'microsoft_calendar'>,
+  members: [
+    { userId: '00000000-0000-4000-8000-0000000000u1', email: 'lan@acme.test', displayName: 'Nguyen Thi Lan', role: 'owner' },
+    { userId: '00000000-0000-4000-8000-0000000000u2', email: 'nam@acme.test', displayName: 'Tran Van Nam', role: 'member' },
+  ],
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -61,6 +71,77 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ legalEntityId: undefined, ready: true, entities: [] }),
 }));
+
+// Render dialogs, switches, and checkboxes inline in FakeDOM (without Base UI/Radix portals).
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const pass =
+    (tag: string) =>
+    ({ children, ...rest }: Props) =>
+      h(tag, rest, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? h('div', null, children) : null),
+    DialogContent: ({ children, closeLabel: _closeLabel, ...rest }: Props) => h('div', { role: 'dialog', ...rest }, children),
+    DialogHeader: pass('div'),
+    DialogTitle: pass('h2'),
+    DialogDescription: pass('p'),
+    DialogFooter: pass('div'),
+  };
+});
+
+vi.mock('@ludy/ui/components/switch', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Switch: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(Boolean(checked)),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('input', {
+        type: 'checkbox',
+        checked: Boolean(checked),
+        disabled: Boolean(disabled),
+        onChange: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -100,6 +181,7 @@ vi.mock('../src/lib/api.ts', async () => {
     }
     if (key === 'calendar.connections') return [...state.connections];
     if (key === 'calendar.providers') return [...state.providers];
+    if (key === 'org.get') return { orgId: '00000000-0000-4000-8000-0000000000a1', members: [...state.members] };
     return {};
   };
 
@@ -126,6 +208,48 @@ vi.mock('../src/lib/api.ts', async () => {
             authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=test-state',
             state: 'test-state',
             expiresAt: '2026-06-10T12:00:00.000Z',
+          };
+        },
+        addEvent: async (input: Record<string, unknown>) => {
+          state.addEventCalls.push(input);
+          return {
+            id: '00000000-0000-4000-8000-0000000000e9',
+            startsAt: String(input.startsAt),
+            endsAt: String(input.endsAt),
+            timeZone: String(input.timeZone),
+            title: (input.title as string | null) ?? null,
+            kind: 'manual',
+            allDay: Boolean(input.allDay),
+            joinUrl: (input.joinUrl as string | null) ?? null,
+            syncExternal: Boolean(input.syncExternal),
+            attendees: [],
+          };
+        },
+        updateEvent: async (input: Record<string, unknown>) => {
+          state.updateEventCalls.push(input);
+          return {
+            id: String(input.eventId),
+            startsAt: String(input.startsAt ?? '2026-06-10T02:00:00.000Z'),
+            endsAt: String(input.endsAt ?? '2026-06-10T03:00:00.000Z'),
+            timeZone: String(input.timeZone ?? 'Asia/Ho_Chi_Minh'),
+            title: (input.title as string | null) ?? null,
+            kind: 'manual',
+            allDay: Boolean(input.allDay),
+            joinUrl: (input.joinUrl as string | null) ?? null,
+            syncExternal: Boolean(input.syncExternal),
+            attendees: [],
+          };
+        },
+        cancelEvent: async (input: Record<string, unknown>) => {
+          state.cancelEventCalls.push(input);
+          return { eventId: String(input.eventId), cancelled: true };
+        },
+        rsvpEvent: async (input: Record<string, unknown>) => {
+          state.rsvpEventCalls.push(input);
+          return {
+            eventId: String(input.eventId),
+            rsvpStatus: String(input.rsvpStatus),
+            respondedAt: '2026-06-10T02:00:00.000Z',
           };
         },
       },
@@ -295,6 +419,14 @@ describe('calendar-layout pure helpers (#13243)', () => {
       ...DEFAULT_ON_CALENDAR_LAYERS,
     ]);
   });
+
+  it('snaps 15-minute click-drag offsets cleanly for downward, upward, and single-click interactions (#13257)', () => {
+    expect(snapOffsetToQuarterMinute(9 * 48 + 4, 48, 'floor')).toBe(540); // 09:00
+    expect(snapOffsetToQuarterMinute(9.75 * 48, 48, 'round')).toBe(585); // 09:45
+    expect(resolveDragMinuteRange(540, 585)).toEqual({ startMinute: 540, endMinute: 585 });
+    expect(resolveDragMinuteRange(600, 540)).toEqual({ startMinute: 540, endMinute: 600 });
+    expect(resolveDragMinuteRange(540, 540)).toEqual({ startMinute: 540, endMinute: 570 });
+  });
 });
 
 describe('CalendarPage mounted DOM (#13243)', () => {
@@ -311,6 +443,10 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     state.search = { view: 'week', date: '2026-06-10' };
     state.navigateCalls = [];
     state.connectStartCalls = [];
+    state.addEventCalls = [];
+    state.updateEventCalls = [];
+    state.cancelEventCalls = [];
+    state.rsvpEventCalls = [];
     state.unifiedRangeCalls = [];
     state.providers = ['google_calendar'];
     state.connections = [
@@ -502,5 +638,191 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(state.connectStartCalls).toEqual([
       { provider: 'google_calendar', writeBack: true, readEvents: true },
     ]);
+  });
+
+  it('opens create modal from header CTA and 15-min click-drag, defaults Google write-back off, and submits addEvent (#13257)', async () => {
+    state.connections = [
+      {
+        id: '00000000-0000-4000-8000-0000000000c1',
+        provider: 'google',
+        displayName: 'lan@gmail.test',
+        status: 'active',
+        statusReason: null,
+        lastSyncedAt: '2026-06-10T01:00:00.000Z',
+        writeBack: true,
+        canWriteBack: true,
+        writeBackTodos: false,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-06-01T00:00:00.000Z',
+      },
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. 15-min click-drag on Wednesday 2026-06-10 from 09:00 (432px) to 10:15 (492px) opens modal pre-filled
+    const wedCol = container.querySelector('[data-testid="calendar-day-col-2026-06-10"]');
+    expect(wedCol).not.toBeNull();
+    await act(async () => {
+      wedCol!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientY: 9 * 48, bubbles: true });
+    });
+    await act(async () => {
+      wedCol!.dispatchEvent({ type: 'pointermove', pointerId: 1, clientY: 10.25 * 48, bubbles: true });
+    });
+    const preview = container.querySelector('[data-testid="calendar-drag-preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute('data-start-minute')).toBe('540');
+    expect(preview?.getAttribute('data-end-minute')).toBe('615');
+
+    await act(async () => {
+      wedCol!.dispatchEvent({ type: 'pointerup', pointerId: 1, clientY: 10.25 * 48, bubbles: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const modal = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    expect(modal).not.toBeNull();
+
+    // Google Calendar write-back toggle is rendered with confirmation copy and UNCHECKED by default
+    const syncSection = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-sync-external-section"]',
+    ) as FakeDomNode | null;
+    const syncSwitch = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-sync-external-switch"]',
+    ) as FakeDomNode | null;
+    expect(syncSection?.textContent ?? '').toContain('Google Calendar');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
+
+    // Submit form directly -> verifies addEvent called with syncExternal: false and 75-minute dragged duration
+    const form = modal!.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.addEventCalls).toHaveLength(1);
+    expect(state.addEventCalls[0]).toMatchObject({
+      kind: 'manual',
+      allDay: false,
+      syncExternal: false,
+    });
+    const call = state.addEventCalls[0]!;
+    expect(Date.parse(String(call.endsAt)) - Date.parse(String(call.startsAt))).toBe(75 * 60_000);
+
+    // Zero coworker chatbot triggers anywhere on the calendar or modal
+    expect((globalThis.document.body.textContent ?? '')).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+  });
+
+  it('supports inline RSVP, edit modal, and confirmed cancel on internal events (#13257)', async () => {
+    const ownEventId = '00000000-0000-4000-8000-0000000000e1';
+    const invitedEventId = '00000000-0000-4000-8000-0000000000e2';
+    state.items = [
+      makeItem({
+        id: `ev:${ownEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Internal Review',
+        startsAt: '2026-06-10T02:00:00.000Z',
+        endsAt: '2026-06-10T03:00:00.000Z',
+        rsvpStatus: undefined,
+        editable: true,
+        syncExternal: true,
+        attendees: [
+          {
+            userId: '00000000-0000-4000-8000-0000000000u2',
+            displayName: 'Tran Van Nam',
+            rsvpStatus: 'pending',
+          },
+        ],
+        myRsvpStatus: null,
+      }),
+      makeItem({
+        id: `ev:${invitedEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Invited All Hands',
+        startsAt: '2026-06-10T04:00:00.000Z',
+        endsAt: '2026-06-10T05:00:00.000Z',
+        rsvpStatus: 'needs_action',
+        status: 'needs_action',
+        editable: false,
+        syncExternal: false,
+        attendees: [
+          {
+            userId: '00000000-0000-4000-8000-0000000000u1',
+            displayName: 'Nguyen Thi Lan',
+            rsvpStatus: 'pending',
+          },
+        ],
+        myRsvpStatus: 'pending',
+      }),
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. Open invited event -> click inline RSVP "Chấp nhận"
+    const invitedCard = container.querySelector(`[data-testid="calendar-event-card-ev:${invitedEventId}"]`);
+    expect(invitedCard).not.toBeNull();
+    await act(async () => {
+      clickNode(invitedCard!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const acceptBtn = globalThis.document.body.querySelector(
+      '[data-testid="calendar-rsvp-btn-accepted"]',
+    ) as FakeDomNode | null;
+    expect(acceptBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(acceptBtn!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.rsvpEventCalls).toEqual([{ eventId: invitedEventId, rsvpStatus: 'accepted' }]);
+
+    // 2. Open editable own event -> verify cancel requires confirmation before calling cancelEvent
+    const ownCard = container.querySelector(`[data-testid="calendar-event-card-ev:${ownEventId}"]`);
+    expect(ownCard).not.toBeNull();
+    await act(async () => {
+      clickNode(ownCard!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const cancelBtn = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-cancel-btn"]',
+    ) as FakeDomNode | null;
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(cancelBtn!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.cancelEventCalls).toHaveLength(0);
+    const confirmCancelBtn = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-cancel-confirm-btn"]',
+    ) as FakeDomNode | null;
+    expect(confirmCancelBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(confirmCancelBtn!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.cancelEventCalls).toEqual([{ eventId: ownEventId }]);
   });
 });

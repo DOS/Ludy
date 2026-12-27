@@ -30,7 +30,8 @@ export const kernelManifest = defineModule({
       calendar_connection: columns(['org_id', 'id', 'user_id', 'provider', 'scopes', 'status', 'status_reason', 'expires_at', 'last_synced_at', 'write_back', 'write_back_todos', 'todo_write_back_titles', 'read_events', 'connected_at', 'updated_at'], { external_account: 'contact', display_name: 'contact', url_hash: 'sensitive' }),
       calendar_credential: columns(['org_id', 'id', 'key_id', 'created_at', 'sealed_at'], { envelope: 'sensitive' }),
       // A booking's event is titled "<event type>: <visitor name>", so the title is personal data (the erasure puts the event type's title back).
-      calendar_event: columns(['org_id', 'id', 'user_id', 'starts_at', 'ends_at', 'time_zone', 'kind', 'status', 'created_by', 'created_at', 'cancelled_by', 'cancelled_at', 'source_id', 'external_id', 'conference'], { title: 'pii' }),
+      calendar_event: columns(['org_id', 'id', 'user_id', 'starts_at', 'ends_at', 'time_zone', 'kind', 'status', 'created_by', 'created_at', 'cancelled_by', 'cancelled_at', 'source_id', 'external_id', 'conference', 'all_day', 'sync_external', 'updated_at'], { title: 'pii', join_url: 'sensitive' }),
+      calendar_event_attendee: columns(['org_id', 'id', 'event_id', 'user_id', 'rsvp_status', 'invited_by', 'responded_at', 'created_at', 'updated_at']),
       calendar_event_link: columns(['org_id', 'id', 'connection_id', 'event_id', 'user_id', 'external_id', 'state', 'synced_hash', 'attempts', 'last_error', 'updated_at']),
       channel_access: columns(['org_id', 'id', 'user_id', 'channel_connection_id', 'created_by', 'created_at']),
       // chat_hook (#3132) is the capability half of a Telegram webhook's address: sensitive, so an export never carries it. chat_business (#3191) holds
@@ -265,6 +266,7 @@ export const kernelManifest = defineModule({
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.calendar_event', table: 'calendar_event', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.channel_connection', table: 'channel_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_point', table: 'contact_point', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_share_consent', table: 'contact_share_consent', legalEntityScoped: false, audit: 'command' },

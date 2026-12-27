@@ -371,7 +371,7 @@ export interface MinuteBand {
   readonly end: number;
 }
 
-function localWallTimeUtcMs(ymd: string, minuteOfDay: number, timeZone: string): number {
+export function localWallTimeUtcMs(ymd: string, minuteOfDay: number, timeZone: string): number {
   if (minuteOfDay <= 0) return localMidnightUtcMs(ymd, timeZone);
   if (minuteOfDay >= 1440) return localMidnightUtcMs(addDaysYmd(ymd, 1), timeZone);
   const parts = parseYmd(ymd);
@@ -386,6 +386,50 @@ function localWallTimeUtcMs(ymd: string, minuteOfDay: number, timeZone: string):
     guess += baseUtc - zonedAsUtc;
   }
   return guess;
+}
+
+export function localWallTimeUtcIso(ymd: string, minuteOfDay: number, timeZone: string): string {
+  return new Date(localWallTimeUtcMs(ymd, minuteOfDay, timeZone)).toISOString();
+}
+
+/**
+ * Snaps a vertical pixel offset inside a 24-hour day column to a 15-minute increment (#13257).
+ */
+export function snapOffsetToQuarterMinute(
+  offsetY: number,
+  hourHeightPx: number,
+  mode: 'floor' | 'round' = 'floor',
+): number {
+  if (!Number.isFinite(offsetY) || !Number.isFinite(hourHeightPx) || hourHeightPx <= 0) return 0;
+  const quarters = (offsetY / hourHeightPx) * 4;
+  const snapped = (mode === 'round' ? Math.round(quarters) : Math.floor(quarters)) * 15;
+  const maxMinute = mode === 'floor' ? 1425 : 1440;
+  return Math.max(0, Math.min(maxMinute, snapped));
+}
+
+/**
+ * Resolves a 15-minute click-drag selection into a normalized [startMinute, endMinute] range.
+ * Simple clicks (drag delta < 15 min) default to a 30-minute slot clamped at 24:00.
+ */
+export function resolveDragMinuteRange(
+  anchorMinute: number,
+  currentMinute: number,
+): { readonly startMinute: number; readonly endMinute: number } {
+  const clampedAnchor = Math.max(0, Math.min(1425, Math.floor(anchorMinute / 15) * 15));
+  const clampedCurrent = Math.max(0, Math.min(1440, Math.round(currentMinute / 15) * 15));
+  const minMinute = Math.min(clampedAnchor, clampedCurrent);
+  const maxMinute = Math.max(clampedAnchor, clampedCurrent);
+  if (maxMinute - minMinute >= 15) {
+    return { startMinute: minMinute, endMinute: Math.min(1440, maxMinute) };
+  }
+  return { startMinute: clampedAnchor, endMinute: Math.min(1440, clampedAnchor + 30) };
+}
+
+export function formatMinuteClock(minute: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(minute)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 function projectWorkWindowToDisplayDay(

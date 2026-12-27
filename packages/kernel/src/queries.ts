@@ -102,6 +102,7 @@ import {
   buildCalendarQueries,
   type CalendarHolidayOverridesProvider,
   type CalendarLayerProvider,
+  type ManagedCalendarEventsResolver,
 } from './calendar.ts';
 import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
@@ -1357,6 +1358,7 @@ export function kernelQueries(
     overview?: readonly OverviewContribution[];
     calendarLayers?: readonly CalendarLayerProvider[] | undefined;
     calendarHolidayOverrides?: CalendarHolidayOverridesProvider | undefined;
+    calendarManagedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
     // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
     now?: (() => Date) | undefined;
@@ -1378,6 +1380,7 @@ export function kernelQueries(
   const calQueries = buildCalendarQueries({
     ...(options.calendarLayers !== undefined ? { providers: options.calendarLayers } : {}),
     ...(options.calendarHolidayOverrides !== undefined ? { holidayOverrides: options.calendarHolidayOverrides } : {}),
+    ...(options.calendarManagedEvents !== undefined ? { managedEvents: options.calendarManagedEvents } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const agentQs = buildAgentQueries({ aiPriceCurrency: options.aiPriceCurrency });

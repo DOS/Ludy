@@ -23,7 +23,7 @@ import {
   type CalendarUnifiedRangeInput,
   type CalendarUnifiedRangeResult,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeQueries } from '@ludy/mod-finance';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
@@ -35,6 +35,7 @@ import {
   calendarLayerProviders,
   readUnifiedCalendarRange,
 } from '../../src/calendar-layers.ts';
+import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import {
   createDbPool,
   createRawPool,
@@ -49,6 +50,15 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const SYSTEM = { type: 'system' as const, component: 'invariant.unified_calendar' };
 const suite = ADMIN ? describe : describe.skip;
 const DAY_MS = 86_400_000;
+const noBlobs: BlobStore = {
+  put: async () => {
+    throw new Error('not used');
+  },
+  get: async () => {
+    throw new Error('not used');
+  },
+  delete: async () => {},
+};
 
 suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
   const dbName = `ludy_inv_ucal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -124,7 +134,9 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     };
     const readAuditKey = randomBytes(32);
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register(fullRegistry);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, readAuditKey }).register(fullRegistry);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, readAuditKey })
+      .register(fullRegistry)
+      .register({ commands: [orgPurgeCommand({ store: noBlobs })] });
 
     for (const key of ['owner', 'admin', 'lan', 'nam', 'unlinked', 'viewer', 'orgBUser']) {
       users[key] = await upsertIdentity(createDb(appPool), {
@@ -158,6 +170,7 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgA]);
@@ -400,5 +413,131 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
       'Allowed Social Variant',
       'Restricted Social Variant',
     ]);
+  });
+
+  it('enforces cross-org RLS on calendar_event_attendee, self-only RSVP, and org_purge cleanup (#13257)', async () => {
+    const startMs = Date.now() + 2 * 3_600_000;
+    const endMs = startMs + 3_600_000;
+    const rangeFrom = new Date(startMs - DAY_MS).toISOString();
+    const rangeTo = new Date(endMs + DAY_MS).toISOString();
+
+    const created = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(startMs).toISOString(),
+        endsAt: new Date(endMs).toISOString(),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Org A Private Event',
+        kind: 'manual',
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+
+    // Org B cannot see Org A's event or RSVP to it
+    const orgBRes = await query(
+      'orgBUser',
+      { from: rangeFrom, to: rangeTo, timeZone: 'Asia/Ho_Chi_Minh', layers: ['my_calendar'] },
+      orgB,
+    );
+    expect(orgBRes.items).toEqual([]);
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.rsvp',
+        { eventId: created.id, rsvpStatus: 'accepted' },
+        { actor: asUser('orgBUser'), orgId: orgB },
+      ),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Uninvited peer (nam) cannot RSVP; viewer gets 403; invited member (lan) updates only her own row
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.rsvp',
+        { eventId: created.id, rsvpStatus: 'accepted' },
+        { actor: asUser('nam'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.rsvp',
+        { eventId: created.id, rsvpStatus: 'accepted' },
+        { actor: asUser('viewer'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.rsvp',
+        { eventId: created.id, rsvpStatus: 'tentative' },
+        { actor: asUser('lan'), orgId: orgA },
+      ),
+    ).resolves.toMatchObject({ eventId: created.id, rsvpStatus: 'tentative' });
+
+    // Dedicated throwaway org verifies ludy_kernel.org_purge deletes calendar_event_attendee ahead of calendar_event
+    const purgeOrgId = (await createOrg(runtime, asUser('owner'), 'Cong Ty Purge Cal')).orgId;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [purgeOrgId, users.lan],
+    );
+    await runtime.execute(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(startMs).toISOString(),
+        endsAt: new Date(endMs).toISOString(),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Purgeable Event',
+        kind: 'manual',
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: purgeOrgId },
+    );
+
+    const adminClient = new pg.Client({ connectionString: adminUrl });
+    await adminClient.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL session_replication_role = replica');
+      await adminClient.query(
+        "UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1 AND status = 'active'",
+        [purgeOrgId],
+      );
+      await adminClient.query('COMMIT');
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+        [
+          purgeOrgId,
+          new Date(Date.now() - 40 * DAY_MS),
+          users.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * DAY_MS),
+          randomUUID(),
+        ],
+      );
+    } finally {
+      await adminClient.end();
+    }
+
+    const purgeOutcome = await purgeOrg(worker, 30, { ref: purgeOrgId, reason: 'test' });
+    expect(purgeOutcome).toMatchObject({
+      kind: 'purged',
+      orgId: purgeOrgId,
+    });
+    if (purgeOutcome.kind === 'purged') {
+      expect(purgeOutcome.result.counts.deleted['ludy_kernel.calendar_event_attendee']).toBe(1);
+      expect(purgeOutcome.result.counts.deleted['ludy_kernel.calendar_event']).toBe(1);
+    }
+
+    const remainingAttendees = await sqlAdmin<{ n: string }>(
+      'SELECT COUNT(*)::text AS n FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1',
+      [purgeOrgId],
+    );
+    expect(remainingAttendees.rows[0]?.n).toBe('0');
+    const remainingEvents = await sqlAdmin<{ n: string }>(
+      'SELECT COUNT(*)::text AS n FROM ludy_kernel.calendar_event WHERE org_id = $1',
+      [purgeOrgId],
+    );
+    expect(remainingEvents.rows[0]?.n).toBe('0');
   });
 });

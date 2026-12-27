@@ -10,13 +10,13 @@
 // - Published social post uses published_at rather than stale scheduled_at
 // - Vietnam statutory + org holiday overrides mapping
 // - Disabled modules (LUDY_MODULES / apps_off)
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   GOOGLE_CALENDAR_EVENTS_READ_SCOPE,
   MODULE_IDS,
@@ -34,6 +34,7 @@ import { socialQueries } from '@ludy/mod-social';
 import {
   calendarHolidayOverridesFor,
   calendarLayerProviders,
+  managedCalendarEventsFor,
   readUnifiedCalendarRange,
 } from '../src/calendar-layers.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -98,13 +99,21 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     pools.push(appPool, workerPool);
 
     const allModules = [...MODULE_IDS];
+    const managedCalendarEvents = managedCalendarEventsFor(allModules);
     const fullRegistry = {
-      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands, ...crmCommands, ...hrCommands],
+      commands: [
+        ...buildKernelCommands({ calendarManagedEvents: managedCalendarEvents }),
+        ...meetingsCommands,
+        ...notesCommands,
+        ...crmCommands,
+        ...hrCommands,
+      ],
       queries: [
         ...kernelQueries({
           inboundDomain: null,
           calendarLayers: calendarLayerProviders(allModules),
           calendarHolidayOverrides: calendarHolidayOverridesFor(allModules),
+          calendarManagedEvents: managedCalendarEvents,
         }),
         ...meetingsQueries,
         ...notesQueries,
@@ -161,6 +170,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_link WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgA]);
@@ -460,6 +470,22 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(ownerRes.items.some((i) => i.title.includes('Cancelled Role'))).toBe(false);
     expect(ownerRes.items.some((i) => i.id === `ev:${ivEvId}`)).toBe(false);
 
+    // Even when hr_events layer is turned off, the HR-managed interview event stays non-editable and refuses direct edits
+    const myCalOnlyRes = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(myCalOnlyRes.items.find((i) => i.id === `ev:${ivEvId}`)?.editable).toBe(false);
+    await expect(
+      runtime.execute(
+        'kernel.calendar.event.update',
+        { eventId: ivEvId, title: 'Hijacked Interview' },
+        { actor: asUser('owner'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_IS_MANAGED' });
+
     // Published social post scheduled before rangeFrom but published inside [rangeFrom, rangeTo] uses published_at
     const chId = randomUUID();
     const postId = randomUUID();
@@ -520,5 +546,257 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     });
     expect(appsOffRes.layerMeta.hr_events.available).toBe(false);
     expect(appsOffRes.items).toEqual([]);
+  });
+
+  it('exposes Slice 2 internal event metadata, attendees, editable flag, and inline RSVP state in unifiedRange (#13257)', async () => {
+    const startMs = Date.now() + 3 * 3_600_000;
+    const endMs = startMs + 3_600_000;
+    const rangeFrom = new Date(startMs - DAY_MS).toISOString();
+    const rangeTo = new Date(endMs + DAY_MS).toISOString();
+
+    const created = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(startMs).toISOString(),
+        endsAt: new Date(endMs).toISOString(),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Sprint Planning Internal',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/xyz-abcd-efg',
+        syncExternal: true,
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+
+    // Organizer sees editable=true, joinUrl, syncExternal, attendees, myRsvpStatus=null
+    const ownerRes = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    const ownerItem = ownerRes.items.find((i) => i.id === `ev:${created.id}`);
+    expect(ownerItem).toMatchObject({
+      title: 'Sprint Planning Internal',
+      allDay: false,
+      joinUrl: 'https://meet.google.com/xyz-abcd-efg',
+      syncExternal: true,
+      editable: true,
+      myRsvpStatus: null,
+    });
+    expect(ownerItem?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'pending' },
+    ]);
+
+    // Invited attendee sees the event with editable=false, myRsvpStatus='pending', rsvpStatus='needs_action'
+    const lanBefore = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    const lanItemBefore = lanBefore.items.find((i) => i.id === `ev:${created.id}`);
+    expect(lanItemBefore).toMatchObject({
+      title: 'Sprint Planning Internal',
+      editable: false,
+      myRsvpStatus: 'pending',
+      rsvpStatus: 'needs_action',
+      status: 'needs_action',
+    });
+
+    // Uninvited peer (admin) does NOT see the event on their personal my_calendar layer
+    const adminRes = await query('admin', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(adminRes.items.some((i) => i.id === `ev:${created.id}`)).toBe(false);
+
+    // After Lan RSVPs accepted, both Lan and organizer see updated status
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: created.id, rsvpStatus: 'accepted' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const lanAfter = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanAfter.items.find((i) => i.id === `ev:${created.id}`)).toMatchObject({
+      myRsvpStatus: 'accepted',
+      rsvpStatus: 'accepted',
+      status: 'confirmed',
+    });
+    const ownerAfter = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(ownerAfter.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'accepted' },
+    ]);
+
+    // After Lan declines, the event stays visible muted (declined) so Lan can change RSVP in-place,
+    // while organizer also sees 'declined'.
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: created.id, rsvpStatus: 'declined' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const lanDeclined = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanDeclined.items.find((i) => i.id === `ev:${created.id}`)).toMatchObject({
+      myRsvpStatus: 'declined',
+      rsvpStatus: 'declined',
+      editable: false,
+    });
+    const ownerAfterDecline = await query('owner', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(ownerAfterDecline.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
+      { userId: users.lan, displayName: 'lan', rsvpStatus: 'declined' },
+    ]);
+
+    // Plain member interviewer on an HR interview event sees editable=false on my_calendar AND cannot edit via update
+    // even though ludy_hr.candidate is owner/admin RLS-gated (enforced via ludy_hr.managed_interview_event_ids).
+    const memberIvEvId = randomUUID();
+    const memberOpeningId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, title, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Interviewer Slot', $6)`,
+      [orgA, memberIvEvId, users.lan, new Date(startMs), new Date(endMs), users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, created_by)
+       VALUES ($1, $2, $3, 'Frontend Engineer', $4)`,
+      [orgA, memberOpeningId, orgALegalEntityId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, interview_event_id, interview_starts_at, interview_ends_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Candidate Member Interviewer', $5, $6, $7, $8)`,
+      [
+        orgA,
+        randomUUID(),
+        orgALegalEntityId,
+        memberOpeningId,
+        memberIvEvId,
+        new Date(startMs),
+        new Date(endMs),
+        users.owner,
+      ],
+    );
+    const lanManagedView = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanManagedView.items.find((i) => i.id === `ev:${memberIvEvId}`)).toMatchObject({
+      editable: false,
+    });
+    expect(
+      await refuses(
+        runtime.execute(
+          'kernel.calendar.event.update',
+          { eventId: memberIvEvId, title: 'Mutated Interview' },
+          { actor: asUser('lan'), orgId: orgA },
+        ),
+      ),
+    ).toBe('CALENDAR_EVENT_IS_MANAGED');
+
+    // HR interview self-booking rejects slots overlapped by an accepted internal invite across
+    // hr.recruiting.interview_booking.create, public_interview_booking_view, and public_interview_booking_consume.
+    const selfBookCandId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage, created_by)
+       VALUES ($1, $2, $3, $4, 'Candidate SelfBook', 'screening', $5)`,
+      [orgA, selfBookCandId, orgALegalEntityId, memberOpeningId, users.owner],
+    );
+    const slotAStart = new Date(Date.now() + 26 * 3_600_000).toISOString();
+    const slotAEnd = new Date(Date.now() + 27 * 3_600_000).toISOString();
+    const slotBStart = new Date(Date.now() + 28 * 3_600_000).toISOString();
+    const slotBEnd = new Date(Date.now() + 29 * 3_600_000).toISOString();
+    const slotCStart = new Date(Date.now() + 30 * 3_600_000).toISOString();
+    const slotCEnd = new Date(Date.now() + 31 * 3_600_000).toISOString();
+    const createdLink = await runtime.execute<{ token: string }>(
+      'hr.recruiting.interview_booking.create',
+      {
+        candidateId: selfBookCandId,
+        interviewerUserId: users.lan,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        expiresInHours: 48,
+        slots: [
+          { startIso: slotAStart, endIso: slotAEnd },
+          { startIso: slotBStart, endIso: slotBEnd },
+          { startIso: slotCStart, endIso: slotCEnd },
+        ],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    // Owner invites Lan to an internal event overlapping slotA and Lan accepts AFTER the booking link was issued
+    const overlapInvite = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: slotAStart,
+        endsAt: slotAEnd,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Internal Sync Blocking Slot A',
+        kind: 'manual',
+        attendeeUserIds: [users.lan],
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    await runtime.execute(
+      'kernel.calendar.event.rsvp',
+      { eventId: overlapInvite.id, rsvpStatus: 'accepted' },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+    const linkTokenHash = createHash('sha256').update(createdLink.token).digest('hex');
+    const viewRow = await pools[0]!.query<{ view: { slots: Array<{ startIso: string; endIso: string }> } | null }>(
+      `SELECT ludy_hr.public_interview_booking_view($1) AS view`,
+      [linkTokenHash],
+    );
+    expect(viewRow.rows[0]?.view?.slots).toEqual([
+      { startIso: slotBStart, endIso: slotBEnd },
+      { startIso: slotCStart, endIso: slotCEnd },
+    ]);
+    const consumeRow = await pools[0]!.query<{ out: { status: string; code?: string } }>(
+      `SELECT ludy_hr.public_interview_booking_consume($1, $2::timestamptz, $3::timestamptz) AS out`,
+      [linkTokenHash, slotAStart, slotAEnd],
+    );
+    expect(consumeRow.rows[0]?.out).toMatchObject({ status: 'error', code: 'HR_INTERVIEW_SLOT_TAKEN' });
+    // Creating a new link on an already-accepted invite slot is also refused immediately
+    expect(
+      await refuses(
+        runtime.execute(
+          'hr.recruiting.interview_booking.create',
+          {
+            candidateId: selfBookCandId,
+            interviewerUserId: users.lan,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            expiresInHours: 48,
+            slots: [
+              { startIso: slotAStart, endIso: slotAEnd },
+              { startIso: slotBStart, endIso: slotBEnd },
+              { startIso: slotCStart, endIso: slotCEnd },
+            ],
+          },
+          { actor: asUser('owner'), orgId: orgA },
+        ),
+      ),
+    ).toBe('HR_INTERVIEW_SLOT_TAKEN');
   });
 });

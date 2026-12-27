@@ -29,6 +29,7 @@ import type {
   CalendarLayerReadInput,
   CalendarLayerReadResult,
   CoveredAgendaInterval,
+  ManagedCalendarEventsResolver,
 } from '@ludy/kernel';
 import { DomainError, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 
@@ -825,6 +826,26 @@ export function calendarLayerProviders(enabledModules: readonly ModuleId[]): Cal
 
 export function calendarHolidayOverridesFor(enabledModules: readonly ModuleId[]): CalendarHolidayOverridesProvider | undefined {
   return enabledModules.includes('hr') ? hrHolidayOverridesProvider : undefined;
+}
+
+export const hrManagedCalendarEventsResolver: ManagedCalendarEventsResolver = {
+  module: 'hr',
+  async findManagedIds(ctx, eventIds): Promise<ReadonlySet<string>> {
+    if (eventIds.length === 0) return new Set();
+    const res = await sql<{ event_id: string }>`
+      SELECT event_id
+      FROM ludy_hr.managed_interview_event_ids(${[...eventIds]}::uuid[])
+    `.execute(ctx.trx);
+    const out = new Set<string>();
+    for (const row of res.rows) {
+      if (row.event_id) out.add(row.event_id);
+    }
+    return out;
+  },
+};
+
+export function managedCalendarEventsFor(enabledModules: readonly ModuleId[]): ManagedCalendarEventsResolver[] {
+  return enabledModules.includes('hr') ? [hrManagedCalendarEventsResolver] : [];
 }
 
 /**

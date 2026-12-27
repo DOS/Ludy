@@ -10,7 +10,7 @@ import type { HashAnchorProvider } from '@ludy/sign';
 import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
-import { calendarHolidayOverridesFor, calendarLayerProviders } from './calendar-layers.ts';
+import { calendarHolidayOverridesFor, calendarLayerProviders, managedCalendarEventsFor } from './calendar-layers.ts';
 import {
   AdsAutopilotNoteWriter,
   AdsCampaignWriter,
@@ -568,6 +568,7 @@ export function moduleDefinitions(
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader =
         homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      const calendarManagedEvents = managedCalendarEventsFor(config.LUDY_MODULES);
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -587,6 +588,7 @@ export function moduleDefinitions(
           billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
           publicOrigin: config.PUBLIC_URL,
+          calendarManagedEvents,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -595,6 +597,7 @@ export function moduleDefinitions(
           ...(calendarHolidayOverridesFor(config.LUDY_MODULES) !== undefined
             ? { calendarHolidayOverrides: calendarHolidayOverridesFor(config.LUDY_MODULES) }
             : {}),
+          calendarManagedEvents,
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,

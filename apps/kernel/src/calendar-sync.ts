@@ -739,7 +739,15 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
   const call = (a: WriteBackAction, secret: string) =>
     a.kind === 'delete' || a.summary === null || a.startsAt === null || a.endsAt === null
       ? b.adapter.removeEvent(secret, a.externalId)
-      : b.adapter.writeEvent(secret, { externalId: a.externalId, summary: a.summary, startsAt: a.startsAt, endsAt: a.endsAt, ...(a.conference ? { conference: true } : {}) });
+      : b.adapter.writeEvent(secret, {
+          externalId: a.externalId,
+          summary: a.summary,
+          startsAt: a.startsAt,
+          endsAt: a.endsAt,
+          ...(a.allDay ? { allDay: true } : {}),
+          ...(a.timeZone ? { timeZone: a.timeZone } : {}),
+          ...(a.conference ? { conference: true } : {}),
+        });
   const record = (a: WriteBackAction, state: 'written' | 'removed' | 'error', error: string) =>
     b.runtime.execute(
       'kernel.calendar.link.record',

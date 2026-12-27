@@ -92,6 +92,9 @@ import {
   zCalendarConnectionView,
   zCalendarEventAdd,
   zCalendarEventCancel,
+  zCalendarEventRsvp,
+  zCalendarEventRsvpResult,
+  zCalendarEventUpdate,
   zCalendarEventView,
   zCalendarOAuthProvider,
   zCalendarRange,
@@ -319,7 +322,9 @@ export const coreContractParts = {
     slots: oc.input(zCalendarSlotsQuery).output(z.array(zCalendarSlot)),
     saveHours: oc.input(zWorkingHours).output(z.strictObject({ hours: zWorkingHours, saved: z.boolean() })),
     addEvent: oc.input(zCalendarEventAdd).output(zCalendarEventView),
+    updateEvent: oc.input(zCalendarEventUpdate).output(zCalendarEventView),
     cancelEvent: oc.input(zCalendarEventCancel).output(z.strictObject({ eventId: zId, cancelled: z.literal(true) })),
+    rsvpEvent: oc.input(zCalendarEventRsvp).output(zCalendarEventRsvpResult),
     // Outside calendars (#2123): the OAuth providers this server offers (empty without the app credentials), the
     // member's own connections, and connect and disconnect. Start returns where to send the browser; the provider
     // sends it back to /calendar/oauth/:provider/callback, whose screen finishes the attempt with the code and state.

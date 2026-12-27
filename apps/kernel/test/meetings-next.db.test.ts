@@ -605,12 +605,12 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     const id = await meeting('attendees', [], 'Tiêu đề kín ppyy');
     const day = vnDay(7);
     await item(id, 'Họp lại với khách kín rrtt', day);
-    const auditRows = async (command: string): Promise<string[]> =>
-      (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = $2`, [orgId, command])).rows.map((r) => r.row);
-    const before = new Set(await auditRows('kernel.calendar.event.add'));
+    const auditRows = async (): Promise<string[]> =>
+      (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1`, [orgId])).rows.map((r) => r.row);
+    const before = new Set(await auditRows());
     await confirm('rec', id, day);
-    const added = (await auditRows('kernel.calendar.event.add')).filter((row) => !before.has(row));
-    // The nested command is audited (so the check below reads something), and holds the fixed words of the block, never the private title or an item's words.
+    const added = (await auditRows()).filter((row) => !before.has(row));
+    // Every audit row written while adding the block is checked, and holds only safe metadata, never the private title or an item's words.
     expect(added.length).toBeGreaterThan(0);
     for (const row of added) {
       expect(row).not.toContain('ppyy');

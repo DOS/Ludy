@@ -294,8 +294,65 @@ describe('GoogleCalendarAdapter', () => {
     const { fetchImpl, calls } = google({ [EVENTS]: [exists, exists], [ONE]: [{ body: {} }, { status: 404, body: { error: { code: 404, message: 'Not Found' } } }] });
     const adapter = new GoogleCalendarAdapter(APP, fetchImpl);
     expect(await adapter.writeEvent(SECRET, EVENT)).toEqual({ ok: true });
-    expect(calls[1]?.body).toMatchObject({ summary: 'Tư vấn: Lan', visibility: 'private', transparency: 'opaque', status: 'confirmed' });
+    expect(calls[1]?.body).toMatchObject({
+      summary: 'Tư vấn: Lan',
+      visibility: 'private',
+      transparency: 'opaque',
+      start: { dateTime: EVENT.startsAt, timeZone: 'UTC', date: null },
+      end: { dateTime: EVENT.endsAt, timeZone: 'UTC', date: null },
+      status: 'confirmed',
+    });
     expect(await adapter.writeEvent(SECRET, EVENT)).toEqual({ gone: true });
+  });
+
+  it('writes all-day events as date-only on insert and clears opposite start/end fields on 409 PATCH transitions (#13257)', async () => {
+    const ALL_DAY = {
+      externalId: EVENT.externalId,
+      summary: 'Nghỉ phép nhóm',
+      startsAt: '2026-11-03T17:00:00.000Z',
+      endsAt: '2026-11-04T17:00:00.000Z',
+      allDay: true,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    };
+    const exists = { status: 409, body: { error: { code: 409, message: 'duplicate' } } };
+    const { fetchImpl, calls } = google({
+      [EVENTS]: [{ body: { id: ALL_DAY.externalId } }, exists, exists],
+      [ONE]: [{ body: {} }, { body: {} }],
+    });
+    const adapter = new GoogleCalendarAdapter(APP, fetchImpl);
+
+    // Fresh insert sends clean date-only start/end
+    expect(await adapter.writeEvent(SECRET, ALL_DAY)).toEqual({ ok: true });
+    expect(calls[0]?.body).toEqual({
+      id: ALL_DAY.externalId,
+      summary: 'Nghỉ phép nhóm',
+      visibility: 'private',
+      transparency: 'opaque',
+      start: { date: '2026-11-04' },
+      end: { date: '2026-11-05' },
+    });
+
+    // Timed -> All-day 409 PATCH explicitly nulls dateTime/timeZone so Google does not return 400
+    expect(await adapter.writeEvent(SECRET, ALL_DAY)).toEqual({ ok: true });
+    expect(calls[2]?.body).toEqual({
+      summary: 'Nghỉ phép nhóm',
+      visibility: 'private',
+      transparency: 'opaque',
+      start: { date: '2026-11-04', dateTime: null, timeZone: null },
+      end: { date: '2026-11-05', dateTime: null, timeZone: null },
+      status: 'confirmed',
+    });
+
+    // All-day -> Timed 409 PATCH explicitly nulls date so Google does not return 400
+    expect(await adapter.writeEvent(SECRET, EVENT)).toEqual({ ok: true });
+    expect(calls[4]?.body).toEqual({
+      summary: 'Tư vấn: Lan',
+      visibility: 'private',
+      transparency: 'opaque',
+      start: { dateTime: EVENT.startsAt, timeZone: 'UTC', date: null },
+      end: { dateTime: EVENT.endsAt, timeZone: 'UTC', date: null },
+      status: 'confirmed',
+    });
   });
 
   it('answers a refused token, a missing permission and a passing failure as what the worker acts on', async () => {

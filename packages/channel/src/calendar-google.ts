@@ -59,6 +59,10 @@ export interface CalendarEventWrite {
   summary: string;
   startsAt: string;
   endsAt: string;
+  // Write as a date-only all-day event when true (Google Calendar manual event write-back, #13257).
+  allDay?: boolean;
+  // Original IANA time zone for computing date-only all-day boundaries accurately.
+  timeZone?: string;
   // Ask the provider to make a conference for the event, a Google Meet (C7, #1375): the answer carries its join link.
   conference?: boolean;
 }
@@ -461,9 +465,45 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const s = googleCalendarSecretOf(secret);
     if (!s) return { refused: 'NO_ACCESS_TOKEN' };
     // private and opaque: people the member shares their calendar with see a busy block, never the visitor's name.
-    const plain = { summary: event.summary, visibility: 'private', transparency: 'opaque', start: { dateTime: event.startsAt, timeZone: 'UTC' }, end: { dateTime: event.endsAt, timeZone: 'UTC' } };
+    const toLocalYmd = (iso: string, tz: string): string => {
+      const d = new Date(iso);
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+      } catch {
+        return d.toISOString().slice(0, 10);
+      }
+    };
+    const nextDayYmd = (ymd: string): string => {
+      const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+      return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+    };
+    const insertTimeRange = event.allDay
+      ? (() => {
+          const tz = event.timeZone ?? 'UTC';
+          const startYmd = toLocalYmd(event.startsAt, tz);
+          const rawEndYmd = toLocalYmd(event.endsAt, tz);
+          const endYmd = rawEndYmd > startYmd ? rawEndYmd : nextDayYmd(startYmd);
+          return { start: { date: startYmd }, end: { date: endYmd } };
+        })()
+      : { start: { dateTime: event.startsAt, timeZone: 'UTC' }, end: { dateTime: event.endsAt, timeZone: 'UTC' } };
+    // Google Calendar merges nested start/end objects on PATCH, so switching between timed and all-day must explicitly
+    // null out the opposite fields or Google rejects the event with HTTP 400.
+    const patchTimeRange = event.allDay
+      ? {
+          start: { date: (insertTimeRange.start as { date: string }).date, dateTime: null, timeZone: null },
+          end: { date: (insertTimeRange.end as { date: string }).date, dateTime: null, timeZone: null },
+        }
+      : {
+          start: { dateTime: event.startsAt, timeZone: 'UTC', date: null },
+          end: { dateTime: event.endsAt, timeZone: 'UTC', date: null },
+        };
+    const baseFields = { summary: event.summary, visibility: 'private', transparency: 'opaque' };
     const conference = event.conference === true;
-    const body = conference ? { ...plain, conferenceData: { createRequest: { requestId: event.externalId, conferenceSolutionKey: { type: 'hangoutsMeet' } } } } : plain;
+    const conferenceFields = conference
+      ? { conferenceData: { createRequest: { requestId: event.externalId, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }
+      : {};
+    const insertBody = { ...baseFields, ...insertTimeRange, ...conferenceFields };
+    const patchBody = { ...baseFields, ...patchTimeRange, ...conferenceFields };
     const query = conference ? '?conferenceDataVersion=1' : '';
     const base = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
     const itemUrl = `${base}/${encodeURIComponent(event.externalId)}`;
@@ -481,7 +521,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       return { ok: true, meetUrl: seen.url };
     };
     try {
-      return await result(await this.call('POST', `${base}${query}`, s.accessToken, { id: event.externalId, ...body }));
+      return await result(await this.call('POST', `${base}${query}`, s.accessToken, { id: event.externalId, ...insertBody }));
     } catch (error) {
       if (!(error instanceof GoogleCalendarError)) return this.writeFailure(error);
       if (error.status === 400 && conference) {
@@ -491,7 +531,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       if (error.status !== 409) return this.writeFailure(error);
     }
     try {
-      return await result(await this.call('PATCH', `${itemUrl}${query}`, s.accessToken, { ...body, status: 'confirmed' }));
+      return await result(await this.call('PATCH', `${itemUrl}${query}`, s.accessToken, { ...patchBody, status: 'confirmed' }));
     } catch (error) {
       if (error instanceof GoogleCalendarError && (error.status === 404 || error.status === 410)) return { gone: true };
       return this.writeFailure(error);

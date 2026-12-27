@@ -60,16 +60,20 @@ export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export {
+  buildCalendarCommands,
   buildCalendarQueries,
   buildCalendarUnifiedRangeQuery,
   busyOf,
+  insertInternalCalendarEvent,
   workingHoursOf,
+  type CalendarCommandsOptions,
   type CalendarHolidayOverridesProvider,
   type CalendarLayerProvider,
   type CalendarLayerReadInput,
   type CalendarLayerReadResult,
   type CalendarUnifiedOptions,
   type CoveredAgendaInterval,
+  type ManagedCalendarEventsResolver,
 } from './calendar.ts';
 export { acquireAdvisoryXactLock, acquireAdvisoryXactLockShared, acquireNoteVyLock, advisoryLockKey, hostCalendarLockKey, hubGrantLockKey, noteVyLockKey } from './advisory-lock.ts';
 export { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, TODO_WRITEBACK_GENERIC_SUMMARY, busyPieces, caldavUrlHashes, cutOut, writeBackBackoffMs, writeBackEventId, writeBackHash, type InboundTodoLink, type SealedCalendarCredential, type WriteBackAction } from './calendar-connections.ts';

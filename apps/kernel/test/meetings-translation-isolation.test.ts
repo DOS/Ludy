@@ -573,6 +573,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_ads_autopilot.sql',
       // #13278 (Vy Workspace v2 Slice 2): org_purge restates the full table list adding ludy_kernel.vy_activity_step ahead of external_mcp_action_proposal, task, and proposal, preserving the meetings translation policy intact.
       'ludy_kernel_vy_activity_step.sql',
+      // #13257 (Unified Calendar Slice 2): org_purge restates the full table list adding ludy_kernel.calendar_event_attendee ahead of ludy_kernel.calendar_event, preserving the meetings translation policy intact.
+      'ludy_kernel_calendar_event_attendees.sql',
     ]);
   });
 });
