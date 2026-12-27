@@ -457,7 +457,7 @@ export const adsLaunchBegin = defineCommand({
         headline: variant.headline,
         primaryText: variant.primaryText,
         callToAction: variant.callToAction,
-        mediaFileId: plan.mediaFileId,
+        mediaFileId: variant.mediaFileId ?? plan.mediaFileId,
       };
     } else {
       request = { level, name, adSetId: idOf.get('ad_set') as string, creativeId: idOf.get(`creative_${stepVariant(next)}`) as string };

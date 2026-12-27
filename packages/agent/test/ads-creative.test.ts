@@ -5,16 +5,18 @@
 // - Deterministic AI-off fallback (valid PNGs for all 4 aspect ratios + 3 grounded Vietnamese copy variants, 0 AI calls)
 // - Metered OpenAI-compatible /v1/images/generations + AiMeter decimal.js image pricing + AiBudgetExhaustedError enforcement
 import { describe, expect, it } from 'vitest';
-import { ADS_CREATIVE_ASPECT_RATIOS, ADS_CREATIVE_LIMITS } from '@ludy/kernel-contract';
 import {
   AdsCreativeWriter,
   AiBudgetExhaustedError,
+  CREATIVE_ASPECT_RATIOS,
+  CREATIVE_LIMITS,
+  UNMETERED,
   aiCost,
   generateDeterministicCreative,
   renderTemplateBannerPng,
   validateCreativeCopyVariants,
   validateCreativeImageBytes,
-  withAiMeter,
+  withAiScope,
   type AiMeter,
   type AiUsage,
 } from '../src/index.ts';
@@ -77,7 +79,7 @@ describe('validateCreativeImageBytes (tainted visual guard)', () => {
   it('rejects empty, oversized, non-raster (SVG/HTML/GIF), and out-of-range dimension images', () => {
     expect(validateCreativeImageBytes(new Uint8Array(0))).toEqual({ ok: false, code: 'IMAGE_EMPTY' });
 
-    const tooLarge = new Uint8Array(ADS_CREATIVE_LIMITS.maxImageBytes + 1);
+    const tooLarge = new Uint8Array(CREATIVE_LIMITS.maxImageBytes + 1);
     expect(validateCreativeImageBytes(tooLarge)).toEqual({ ok: false, code: 'IMAGE_TOO_LARGE' });
 
     const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
@@ -142,7 +144,7 @@ describe('validateCreativeCopyVariants (anti-hallucination and injection guards)
 
 describe('generateDeterministicCreative (AI-off fallback)', () => {
   it('generates valid PNG visuals and 3 grounded Vietnamese variants for every aspect ratio with zero AI calls', () => {
-    for (const ratio of ADS_CREATIVE_ASPECT_RATIOS) {
+    for (const ratio of CREATIVE_ASPECT_RATIOS) {
       const creative = generateDeterministicCreative({
         objective: 'traffic',
         aspectRatio: ratio,
@@ -165,20 +167,21 @@ describe('generateDeterministicCreative (AI-off fallback)', () => {
 describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
   it('computes exact image cost using decimal.js without floating-point drift', () => {
     const cost = aiCost(
-      { inputTokens: 0, outputTokens: 0, imageCount: 3 },
+      [{ inputTokens: 0, outputTokens: 0, imageCount: 3 }],
       { inputPerMTok: '1', outputPerMTok: '2', imagePerUnit: '0.04' },
     );
-    expect(cost).toBe('0.12');
+    expect(cost).toBe('0.120000');
   });
 
   it('meters both ads.creative_copy and ads.creative_image and validates returned b64_json image bytes', async () => {
     const validPng = renderTemplateBannerPng('4:5', 'engagement', 'ai-mock');
     const calls: Array<{ feature: string; usage: AiUsage }> = [];
     const meter: AiMeter = {
-      check: async () => undefined,
-      record: async (feature, usage) => {
-        calls.push({ feature, usage });
+      admit: async () => undefined,
+      record: async (call, usage) => {
+        calls.push({ feature: call.feature, usage });
       },
+      release: async () => undefined,
     };
 
     const fetchRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
@@ -208,7 +211,7 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
       },
     });
 
-    const result = await withAiMeter(meter, () =>
+    const result = await withAiScope({ orgId: 'org-1', meter }, () =>
       writer.generate({ objective: 'engagement', aspectRatio: '4:5', brief: BRIEF, orgName: 'Cà phê Mộc' }),
     );
     expect(result.kind).toBe('creative');
@@ -219,7 +222,7 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     }
     expect(fetchRequests).toHaveLength(1);
     expect(fetchRequests[0]?.url).toBe('https://ai.example.test/v1/images/generations');
-    expect(fetchRequests[0]?.body).toMatchObject({ model: 'gpt-image-test', size: '1024x1280', response_format: 'b64_json' });
+    expect(fetchRequests[0]?.body).toMatchObject({ model: 'gpt-image-test', size: '1024x1536', response_format: 'b64_json' });
     expect(calls.map((c) => c.feature)).toEqual(['ads.creative_copy', 'ads.creative_image']);
     expect(calls[1]?.usage).toEqual({ inputTokens: 0, outputTokens: 0, imageCount: 1 });
   });
@@ -246,17 +249,20 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
         }),
     });
 
-    const res = await writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF });
+    const res = await withAiScope({ orgId: 'org-1', meter: UNMETERED }, () =>
+      writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF }),
+    );
     expect(res).toEqual({ kind: 'none', code: 'IMAGE_INVALID_TYPE' });
   });
 
   it('stops before calling the image provider when AiMeter reports budget exhausted', async () => {
     let imageCalled = false;
     const meter: AiMeter = {
-      check: async (feature) => {
-        if (feature === 'ads.creative_image') throw new AiBudgetExhaustedError();
+      admit: async (call) => {
+        if (call.feature === 'ads.creative_image') throw new AiBudgetExhaustedError('ads.creative_image', 'ads');
       },
       record: async () => undefined,
+      release: async () => undefined,
     };
     const writer = new AdsCreativeWriter({
       baseURL: 'https://ai.example.test/v1',
@@ -278,7 +284,7 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     });
 
     await expect(
-      withAiMeter(meter, () => writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF })),
+      withAiScope({ orgId: 'org-1', meter }, () => writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF })),
     ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
     expect(imageCalled).toBe(false);
   });

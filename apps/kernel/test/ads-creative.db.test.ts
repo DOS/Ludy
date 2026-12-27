@@ -7,7 +7,7 @@
 // - Media library binding (social image only; refuses finance files)
 // - Per-variant creativeAssetId/mediaFileId validation in ads.campaign.draft_save (active org asset allowed; archived/cross-org refused)
 // - Request timeout sweep and org_purge cleanup
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +27,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   AdsCampaignDraftView,
   AdsCreativeAssetView,
-  AdsCreativeRequestAsked,
+  AdsCreativeGenerateAsked,
   AdsCreativeRequestView,
 } from '@ludy/kernel-contract';
 import { LocalDiskStore, Runtime } from '@ludy/kernel-runtime';
@@ -88,13 +88,14 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     return { orgId, owner, member, viewer, accountId };
   }
 
-  async function seedFile(o: Org, source: 'social' | 'upload'): Promise<string> {
+  async function seedFile(o: Org, source: 'social' | 'upload', contentType = 'image/png'): Promise<string> {
     const id = randomUUID();
     const key = `test/${o.orgId}/${id}.png`;
+    const sha256 = createHash('sha256').update(id).digest('hex');
     await rows(
-      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, content_type, size_bytes, uploaded_by, source)
-       VALUES ($1, $2, $3, $4, 'banner.png', 'image/png', 1024, $5, $6)`,
-      [o.orgId, id, key, 'a'.repeat(64), o.member, source],
+      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, content_type, size_bytes, created_by, source)
+       VALUES ($1, $2, $3, $4, 'banner.png', $5, 1024, $6, $7)`,
+      [o.orgId, id, key, sha256, contentType, o.member, source],
     );
     return id;
   }
@@ -143,7 +144,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       rt.execute('ads.creative.generate_request', { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF }, { actor: asUser(o.viewer), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const asked = await rt.execute<AdsCreativeRequestAsked>(
+    const asked = await rt.execute<AdsCreativeGenerateAsked>(
       'ads.creative.generate_request',
       { objective: 'traffic', aspectRatio: '4:5', mode: 'template', brief: BRIEF },
       { actor: asUser(o.member), orgId: o.orgId },
@@ -157,12 +158,12 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
 
     const outcome = await runAdsCreative(
       { runtime: worker, store, writer: null, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
-      { orgId: o.orgId, requestId: asked.id },
+      { orgId: o.orgId, requestId: asked.requestId },
     );
     expect(outcome).toBe('written');
 
     const reqs = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
-    expect(reqs[0]).toMatchObject({ id: asked.id, state: 'written', code: null });
+    expect(reqs[0]).toMatchObject({ id: asked.requestId, state: 'written', code: null });
     const assets = await rt.query<AdsCreativeAssetView[]>('ads.creative.list', {}, { actor: asUser(o.member), orgId: o.orgId });
     expect(assets).toHaveLength(1);
     expect(assets[0]).toMatchObject({ id: reqs[0]?.assetId, aspectRatio: '4:5', origin: 'template', status: 'draft' });
@@ -200,14 +201,14 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       },
     };
 
-    const asked = await rt.execute<AdsCreativeRequestAsked>(
+    const asked = await rt.execute<AdsCreativeGenerateAsked>(
       'ads.creative.generate_request',
       { objective: 'messenger', aspectRatio: '9:16', mode: 'ai', brief: BRIEF },
       { actor: asUser(o.member), orgId: o.orgId },
     );
     const outcome = await runAdsCreative(
       { runtime: worker, store, writer: goodWriter, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
-      { orgId: o.orgId, requestId: asked.id },
+      { orgId: o.orgId, requestId: asked.requestId },
     );
     expect(outcome).toBe('written');
 
@@ -215,7 +216,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     expect(aiUsage.map((u) => u.feature)).toContain('ads.creative_image');
 
     // Tainted SVG bytes returned by writer must be rejected before ingesting a file or creative asset.
-    const badAsked = await rt.execute<AdsCreativeRequestAsked>(
+    const badAsked = await rt.execute<AdsCreativeGenerateAsked>(
       'ads.creative.generate_request',
       { objective: 'traffic', aspectRatio: '1:1', mode: 'ai', brief: BRIEF },
       { actor: asUser(o.member), orgId: o.orgId },
@@ -237,27 +238,36 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     };
     const badOutcome = await runAdsCreative(
       { runtime: worker, store, writer: badWriter, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
-      { orgId: o.orgId, requestId: badAsked.id },
+      { orgId: o.orgId, requestId: badAsked.requestId },
     );
-    expect(badOutcome).toBe('refused:AI_INVALID');
+    expect(badOutcome).toBe('none');
     const reqs = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
-    expect(reqs.find((r) => r.id === badAsked.id)).toMatchObject({ state: 'none', code: 'AI_INVALID', assetId: null });
+    expect(reqs.find((r) => r.id === badAsked.requestId)).toMatchObject({ state: 'none', code: 'IMAGE_INVALID_TYPE', assetId: null });
   });
 
   it('binds media library social images only, enforces RLS across orgs, validates draft variants, sweeps stale requests, and purges on org_purge', async () => {
     const o1 = await makeOrg();
     const o2 = await makeOrg();
     const socialFile = await seedFile(o1, 'social');
+    const svgSocialFile = await seedFile(o1, 'social', 'image/svg+xml');
     const financeFile = await seedFile(o1, 'upload');
 
-    // Finance upload file is refused as an ad creative.
+    // Finance upload file and SVG social file are refused as ad creatives.
     await expect(
       rt.execute(
         'ads.creative.save',
         { fileId: financeFile, aspectRatio: '1:1', headline: 'H', primaryText: 'P', cta: 'learn_more' },
         { actor: asUser(o1.member), orgId: o1.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_FILE_NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_FILE_INVALID' });
+
+    await expect(
+      rt.execute(
+        'ads.creative.save',
+        { fileId: svgSocialFile, aspectRatio: '1:1', headline: 'H', primaryText: 'P', cta: 'learn_more' },
+        { actor: asUser(o1.member), orgId: o1.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_FILE_INVALID' });
 
     const saved = await rt.execute<AdsCreativeAssetView>(
       'ads.creative.save',
@@ -281,7 +291,7 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
         },
         { actor: asUser(o2.member), orgId: o2.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'ADS_DRAFT_REFERENCE' });
 
     // Same-org draft save succeeds with per-variant creativeAssetId and mediaFileId.
     const draft = await rt.execute<AdsCampaignDraftView>(
@@ -299,8 +309,8 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     expect(draft.plan.variants?.[0]).toMatchObject({ creativeAssetId: saved.id, mediaFileId: socialFile });
 
     // Archiving locks the asset and prevents attaching to new drafts.
-    const archived = await rt.execute<AdsCreativeAssetView>('ads.creative.archive', { assetId: saved.id }, { actor: asUser(o1.member), orgId: o1.orgId });
-    expect(archived.status).toBe('archived');
+    const archived = await rt.execute<{ assetId: string; status: 'archived' }>('ads.creative.archive', { assetId: saved.id }, { actor: asUser(o1.member), orgId: o1.orgId });
+    expect(archived).toEqual({ assetId: saved.id, status: 'archived' });
     await expect(
       rt.execute(
         'ads.campaign.draft_save',
@@ -314,22 +324,55 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
         },
         { actor: asUser(o1.member), orgId: o1.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'ADS_CREATIVE_NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'ADS_DRAFT_REFERENCE' });
 
     // Stale request sweep closes requests older than 15 minutes.
-    const stale = await rt.execute<AdsCreativeRequestAsked>(
+    const stale = await rt.execute<AdsCreativeGenerateAsked>(
       'ads.creative.generate_request',
       { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF },
       { actor: asUser(o1.member), orgId: o1.orgId },
     );
-    await rows("UPDATE ludy_ads.ad_creative_request SET requested_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2", [o1.orgId, stale.id]);
-    expect(await sweepAdsCreativeRequests({ workerDb })).toBeGreaterThanOrEqual(1);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_creative_request DISABLE TRIGGER creative_request_guard');
+      await c.query("UPDATE ludy_ads.ad_creative_request SET requested_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2", [o1.orgId, stale.requestId]);
+      await c.query('ALTER TABLE ludy_ads.ad_creative_request ENABLE ALWAYS TRIGGER creative_request_guard');
+      await c.query('COMMIT');
+    });
+    expect(await sweepAdsCreativeRequests({ workerDb, force: true })).toBeGreaterThanOrEqual(1);
     const swept = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o1.member), orgId: o1.orgId });
-    expect(swept.find((r) => r.id === stale.id)).toMatchObject({ state: 'none', code: 'TIMED_OUT' });
+    expect(swept.find((r) => r.id === stale.requestId)).toMatchObject({ state: 'none', code: 'EXPIRED' });
 
-    // org_purge cleans both creative tables cleanly.
-    await rows("UPDATE ludy_kernel.org SET status = 'closing', purge_after = now() - interval '1 day' WHERE id = $1", [o1.orgId]);
-    await rows('SELECT ludy_kernel.org_purge(10)');
+    // org_purge cleans both creative tables cleanly under worker system context.
+    const dayMs = 86_400_000;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [o1.orgId, new Date(Date.now() - 36 * dayMs), o1.owner, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
+      );
+      await c.query('COMMIT');
+    });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const wc = new pg.Client({ connectionString: workerUrl.toString() });
+    await wc.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o1.orgId]);
+      const purged = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>('SELECT outcome, counts FROM ludy_kernel.org_purge(30)');
+      expect(purged.rows[0]?.outcome).toBe('ok');
+      expect(purged.rows[0]?.counts.deleted['ludy_ads.ad_creative_asset']).toBeGreaterThanOrEqual(1);
+      expect(purged.rows[0]?.counts.deleted['ludy_ads.ad_creative_request']).toBeGreaterThanOrEqual(1);
+      await wc.query('COMMIT');
+    } finally {
+      await wc.end();
+    }
     const leftAssets = await rows('SELECT id FROM ludy_ads.ad_creative_asset WHERE org_id = $1', [o1.orgId]);
     const leftReqs = await rows('SELECT id FROM ludy_ads.ad_creative_request WHERE org_id = $1', [o1.orgId]);
     expect(leftAssets).toHaveLength(0);

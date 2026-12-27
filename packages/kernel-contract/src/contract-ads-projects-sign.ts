@@ -1544,9 +1544,9 @@ export const adsContract = {
   campaignRequests: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignRequestView)),
   requestCampaignDraft: oc.input(zAdsCampaignRequestCall).output(zAdsCampaignRequestAsked),
   // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
-  creativeAssets: oc.input(z.strictObject({ includeArchived: z.boolean().optional() })).output(z.array(zAdsCreativeAssetView)),
-  creativeRequests: oc.output(z.array(zAdsCreativeRequestView)),
-  creativeMediaLibrary: oc.output(z.array(zAdsCreativeMediaItem)),
+  creativeAssets: oc.input(z.strictObject({ includeArchived: z.boolean().optional(), limit: z.number().int().min(1).max(100).optional() })).output(z.array(zAdsCreativeAssetView)),
+  creativeRequests: oc.input(z.strictObject({ limit: z.number().int().min(1).max(50).optional() })).output(z.array(zAdsCreativeRequestView)),
+  creativeMediaLibrary: oc.input(z.strictObject({ limit: z.number().int().min(1).max(100).optional() })).output(z.array(zAdsCreativeMediaItem)),
   requestCreative: oc.input(zAdsCreativeGenerateRequestCall).output(zAdsCreativeGenerateAsked),
   saveCreativeAsset: oc.input(zAdsCreativeSaveCall).output(zAdsCreativeAssetView),
   archiveCreativeAsset: oc.input(zAdsCreativeArchiveCall).output(z.strictObject({ assetId: zId, status: z.literal('archived') })),

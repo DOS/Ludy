@@ -77,6 +77,10 @@ const sampleAssets: AdsCreativeAssetView[] = [
   {
     id: ASSET_ID,
     fileId: FILE_ID,
+    filename: 'ads-template-9x16.png',
+    contentType: 'image/png',
+    imageWidth: 512,
+    imageHeight: 896,
     aspectRatio: '9:16',
     headline: 'Cà phê rang mộc Đà Lạt',
     primaryText: 'Hương vị rang mộc dành cho khách văn phòng mỗi sáng.',
@@ -125,6 +129,19 @@ describe('AdsCreativeStudio', () => {
     expect(html).not.toContain('Ask Uy');
   });
 
+  it('renders Vietnamese Studio in AI-on mode with coworker attribution, interpolated mode label, and zero Uy chat button', () => {
+    client.current.setQueryData(orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }).queryKey, sampleAssets);
+    client.current.setQueryData(orpc.ads.creativeRequests.queryOptions({ input: { limit: 10 } }).queryKey, []);
+
+    const html = render(<AdsCreativeStudio account={account} aiOn={true} onAttachToDraft={() => undefined} />, 'vi');
+    expect(html).toContain('Studio sáng tạo quảng cáo');
+    expect(html).not.toContain('creative-ai-off-note');
+    expect(html).toContain('Tạo bằng AI (Uy)');
+    expect(html).toContain('1.91:1 Ngang (Banner)');
+    expect(html).not.toContain('Hỏi Uy');
+    expect(html).not.toContain('Ask Uy');
+  });
+
   it('seeds a campaign draft form from a creative asset and preserves per-variant creativeAssetId/mediaFileId round-trip', () => {
     const form = formFromCreative(sampleAssets[0]!, 1, 'traffic', 'sandbox_ads');
     expect(form.mediaFileId).toBe(FILE_ID);
@@ -138,5 +155,11 @@ describe('AdsCreativeStudio', () => {
     expect(plan.variants?.[0]).toMatchObject({ creativeAssetId: ASSET_ID, mediaFileId: FILE_ID });
     const roundTrip = planToForm(plan, 'sandbox_ads');
     expect(roundTrip.variants[0]).toMatchObject({ creativeAssetId: ASSET_ID, mediaFileId: FILE_ID });
+
+    // Text-only platforms (e.g. Google Ads) receive copy variants only without unsupported media IDs.
+    const googleForm = formFromCreative(sampleAssets[0]!, 0, 'traffic', 'google_ads');
+    expect(googleForm.mediaFileId).toBe('');
+    expect(googleForm.variants[0]?.mediaFileId).toBeUndefined();
+    expect(googleForm.variants[0]?.creativeAssetId).toBeUndefined();
   });
 });

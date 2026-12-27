@@ -33556,10 +33556,10 @@ export const vi = {
       briefCount: '{count} / {max} ký tự',
       aspectRatioLabel: 'Khung hình',
       aspectRatios: {
-        '1:1': '1:1 Vuông (Bảng tin)',
-        '4:5': '4:5 Dọc (Feed)',
-        '9:16': '9:16 Dọc (Reels / Story)',
-        '1.91:1': '1.91:1 Ngang (Banner)',
+        square: '1:1 Vuông (Bảng tin)',
+        portrait: '4:5 Dọc (Feed)',
+        vertical: '9:16 Dọc (Reels / Story)',
+        landscape: '1.91:1 Ngang (Banner)',
       },
       modeLabel: 'Cách tạo hình & nội dung',
       modes: {
@@ -40630,6 +40630,8 @@ export const vi = {
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
       kernel_external_mcp_tool: 'Cộng sự AI gọi công cụ từ máy chủ MCP bên ngoài',
       ads_campaign_draft: 'Soạn nội dung chiến dịch quảng cáo',
+      ads_creative_copy: 'Soạn 3 phương án nội dung quảng cáo trong Studio sáng tạo',
+      ads_creative_image: 'Tạo hình ảnh quảng cáo bằng AI trong Studio sáng tạo',
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',

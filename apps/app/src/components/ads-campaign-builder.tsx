@@ -473,7 +473,17 @@ export function CampaignBuilder({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-medium text-foreground">{t('campaigns.variant', { number: String(index + 1) })}</p>
                     {form.variants.length > 1 && (
-                      <Button type="button" variant="ghost" className={TOUCH_BUTTON} onClick={() => set({ variants: form.variants.filter((_, i) => i !== index) })}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className={TOUCH_BUTTON}
+                        onClick={() => {
+                          const nextVariants = form.variants.filter((_, i) => i !== index);
+                          const removedMedia = variant.mediaFileId;
+                          const keepCampaignMedia = !removedMedia || removedMedia !== form.mediaFileId || nextVariants.some((v) => v.mediaFileId === form.mediaFileId);
+                          set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
+                        }}
+                      >
                         {t('campaigns.removeVariant')}
                       </Button>
                     )}
@@ -489,7 +499,12 @@ export function CampaignBuilder({
                         size="sm"
                         variant="ghost"
                         className={TOUCH_BUTTON}
-                        onClick={() => setVariant(index, { creativeAssetId: undefined, mediaFileId: undefined })}
+                        onClick={() => {
+                          const nextVariants = form.variants.map((v, i) => (i === index ? { ...v, creativeAssetId: undefined, mediaFileId: undefined } : v));
+                          const keepCampaignMedia =
+                            !variant.mediaFileId || variant.mediaFileId !== form.mediaFileId || nextVariants.some((v) => v.mediaFileId === form.mediaFileId);
+                          set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
+                        }}
                       >
                         {t('creative.variantDetachButton')}
                       </Button>

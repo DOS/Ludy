@@ -61,7 +61,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
       style: source.adStyle,
     });
   } else {
-    const ticket = deps.budget?.take(job.orgId, `ads-creative:${job.requestId}`);
+    const ticket = deps.budget?.take(job.orgId, source.requestedBy);
     if (ticket && !ticket.allowed) {
       await none('RATE_LIMITED');
       return 'rate';

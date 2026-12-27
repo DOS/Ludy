@@ -29,6 +29,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { loadAdStyleForOrg } from './style-profile.ts';
 
 const DRAFTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const CREATIVE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 type Db = Pick<CommandContext, 'trx' | 'orgId'>;
 
 export const ADS_CREATIVE_GENERATE_QUEUED = 'ads.creative.generate_queued';
@@ -134,9 +135,10 @@ async function verifyOrgSocialImageFile(ctx: Db, fileId: string): Promise<void> 
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', fileId)
     .where('source', '=', 'social')
+    .where('content_type', 'in', [...CREATIVE_IMAGE_TYPES])
     .where('original_deleted_at', 'is', null)
     .executeTakeFirst();
-  if (!file || !file.content_type.startsWith('image/')) {
+  if (!file) {
     throw fileInvalid();
   }
 }
@@ -221,7 +223,7 @@ export const adsCreativeSave = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: DRAFTERS,
-  target: (input) => (input.assetId ? { type: 'ads.ad_creative_asset', id: input.assetId } : undefined),
+  target: (input) => (input.assetId ? { type: 'ads.ad_creative_asset', id: input.assetId } : null),
   handler: async (ctx, input): Promise<AdsCreativeAssetView> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới lưu được tài sản sáng tạo');
@@ -236,6 +238,7 @@ export const adsCreativeSave = defineCommand({
         : [{ headline: input.headline, primaryText: input.primaryText, callToAction: input.cta }];
 
     let assetId = input.assetId?.toLowerCase();
+    let finalStatus: string = input.status ?? 'draft';
     if (assetId) {
       const existing = await ctx.trx
         .selectFrom('ludy_ads.ad_creative_asset')
@@ -246,6 +249,7 @@ export const adsCreativeSave = defineCommand({
         .executeTakeFirst();
       if (!existing) throw assetMissing();
       if (existing.status === 'archived') throw assetArchived();
+      finalStatus = input.status ?? existing.status;
       await ctx.trx
         .updateTable('ludy_ads.ad_creative_asset')
         .set({
@@ -291,7 +295,7 @@ export const adsCreativeSave = defineCommand({
       assetId = inserted.id;
     }
 
-    ctx.audit({ assetId, action: input.assetId ? 'update' : 'create', status: input.status ?? 'draft' });
+    ctx.audit({ assetId, action: input.assetId ? 'update' : 'create', status: finalStatus });
     const row = await assetSelect(ctx.trx).where('a.org_id', '=', ctx.orgId).where('a.id', '=', assetId).executeTakeFirst();
     if (!row) throw assetMissing();
     return assetViewOf(row);
@@ -406,7 +410,8 @@ export const adsCreativeRequestRecord = defineCommand({
         prompt_summary: input.promptSummary,
         origin: input.origin,
         status: 'draft',
-        style_profile_id: input.styleProfileId ?? request.style_profile_id,
+        // Read style_profile_id inside this transaction (ON DELETE SET NULL on ad_creative_request prevents stale FK failures).
+        style_profile_id: request.style_profile_id,
         created_by: request.requested_by,
         updated_by: request.requested_by,
       })
@@ -427,23 +432,23 @@ export const adsCreativeRequestRecord = defineCommand({
 
 export const adsCreativeList = defineQuery({
   name: 'ads.creative.list',
-  input: z.strictObject({ includeArchived: z.boolean().optional() }),
+  input: z.strictObject({ includeArchived: z.boolean().optional(), limit: z.number().int().min(1).max(100).optional() }),
   access: DRAFTERS,
   handler: async (ctx: QueryContext, input): Promise<AdsCreativeAssetView[]> => {
     let q = assetSelect(ctx.trx).where('a.org_id', '=', ctx.orgId);
     if (!input.includeArchived) {
       q = q.where('a.status', '<>', 'archived');
     }
-    const rows = await q.orderBy('a.created_at', 'desc').orderBy('a.id').limit(100).execute();
+    const rows = await q.orderBy('a.created_at', 'desc').orderBy('a.id').limit(input.limit ?? 100).execute();
     return rows.map(assetViewOf);
   },
 });
 
 export const adsCreativeRequests = defineQuery({
   name: 'ads.creative.requests',
-  input: z.strictObject({}),
+  input: z.strictObject({ limit: z.number().int().min(1).max(50).optional() }),
   access: DRAFTERS,
-  handler: async (ctx: QueryContext): Promise<AdsCreativeRequestView[]> => {
+  handler: async (ctx: QueryContext, input): Promise<AdsCreativeRequestView[]> => {
     if (ctx.actor.type !== 'user') return [];
     const rows = await ctx.trx
       .selectFrom('ludy_ads.ad_creative_request')
@@ -465,7 +470,7 @@ export const adsCreativeRequests = defineQuery({
       .where('requested_by', '=', ctx.actor.userId)
       .orderBy('requested_at', 'desc')
       .orderBy('id')
-      .limit(20)
+      .limit(input.limit ?? 20)
       .execute();
     return rows.map(requestViewOf);
   },
@@ -473,19 +478,19 @@ export const adsCreativeRequests = defineQuery({
 
 export const adsCreativeMediaLibrary = defineQuery({
   name: 'ads.creative.media_library',
-  input: z.strictObject({}),
+  input: z.strictObject({ limit: z.number().int().min(1).max(100).optional() }),
   access: DRAFTERS,
-  handler: async (ctx: QueryContext): Promise<AdsCreativeMediaItem[]> => {
+  handler: async (ctx: QueryContext, input): Promise<AdsCreativeMediaItem[]> => {
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.file')
       .select(['id', 'filename', 'content_type', 'size_bytes', 'image_width', 'image_height', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('source', '=', 'social')
-      .where('content_type', 'like', 'image/%')
+      .where('content_type', 'in', [...CREATIVE_IMAGE_TYPES])
       .where('original_deleted_at', 'is', null)
       .orderBy('created_at', 'desc')
       .orderBy('id')
-      .limit(50)
+      .limit(input.limit ?? 50)
       .execute();
     return rows.map((row) => ({
       fileId: row.id,

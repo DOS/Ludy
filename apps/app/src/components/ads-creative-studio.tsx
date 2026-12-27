@@ -8,7 +8,7 @@ import { useTranslations } from 'use-intl';
 import {
   ADS_CALLS_TO_ACTION,
   ADS_CREATIVE_ASPECT_RATIOS,
-  ADS_CREATIVE_BRIEF_MAX,
+  ADS_CREATIVE_LIMITS,
   ADS_PLAN_LIMITS,
   adProviderCampaignRules,
   type AdAccountView,
@@ -30,6 +30,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { callToActionText, cutAt, objectiveText } from '../lib/ads-campaigns.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -56,6 +57,19 @@ const aspectClassOf = (ratio: AdsCreativeAspectRatio): string => {
   }
 };
 
+const aspectRatioLabel = (ratio: AdsCreativeAspectRatio, t: ReturnType<typeof useTranslations<'ads'>>): string => {
+  switch (ratio) {
+    case '1:1':
+      return t('creative.aspectRatios.square');
+    case '4:5':
+      return t('creative.aspectRatios.portrait');
+    case '9:16':
+      return t('creative.aspectRatios.vertical');
+    case '1.91:1':
+      return t('creative.aspectRatios.landscape');
+  }
+};
+
 export function refreshCreatives() {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.ads.creativeAssets.key() }),
@@ -65,14 +79,24 @@ export function refreshCreatives() {
 
 function creativeRefusalText(code: string | null, t: ReturnType<typeof useTranslations<'ads'>>): string {
   switch (code) {
+    case 'AI_BUDGET':
     case 'AI_BUDGET_EXHAUSTED':
       return t('creative.refusals.ai_budget');
     case 'AI_OFF':
       return t('creative.refusals.ai_off');
     case 'AI_INVALID':
+    case 'COPY_EMPTY':
+    case 'COPY_INVALID':
+    case 'COPY_INJECTION':
+    case 'COPY_UNGROUNDED':
+    case 'IMAGE_EMPTY':
+    case 'IMAGE_TOO_LARGE':
+    case 'IMAGE_INVALID_TYPE':
+    case 'IMAGE_BAD_DIMENSIONS':
       return t('creative.refusals.ai_invalid');
     case 'RATE_LIMITED':
       return t('creative.refusals.rate_limited');
+    case 'EXPIRED':
     case 'TIMED_OUT':
       return t('creative.refusals.timed_out');
     default:
@@ -80,7 +104,8 @@ function creativeRefusalText(code: string | null, t: ReturnType<typeof useTransl
   }
 }
 
-// Authenticated thumbnail preview using fetchFile() object URLs so bearer auth and presigned storage both work cleanly.
+// Authenticated thumbnail preview using fetchFile() object URLs, lazy-loaded via IntersectionObserver so opening
+// the page does not eagerly download off-screen full-resolution creative files.
 export function CreativeFilePreview({
   fileId,
   alt,
@@ -93,10 +118,33 @@ export function CreativeFilePreview({
   compact?: boolean | undefined;
 }) {
   const t = useTranslations('ads');
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (visible) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '160px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     let active = true;
     let objectUrl: string | null = null;
     setUrl(null);
@@ -114,11 +162,12 @@ export function CreativeFilePreview({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [fileId]);
+  }, [fileId, visible]);
 
   const frameClass = aspectRatio ? aspectClassOf(aspectRatio) : 'aspect-square';
   return (
     <div
+      ref={containerRef}
       className={cn(
         'relative flex items-center justify-center overflow-hidden rounded-md border bg-muted/40',
         compact ? 'h-14 w-14 shrink-0' : cn('mx-auto max-h-60 w-full', frameClass),
@@ -128,7 +177,7 @@ export function CreativeFilePreview({
       data-aspect-ratio={aspectRatio ?? '1:1'}
     >
       {url ? (
-        <img src={url} alt={alt} className="h-full w-full object-cover" />
+        <img src={url} alt={alt} className="h-full w-full object-cover" loading="lazy" />
       ) : (
         <span className="px-2 text-center text-xs text-muted-foreground">
           {failed ? t('creative.previewUnavailable', { ratio: aspectRatio ?? '1:1' }) : t('creative.previewLoading')}
@@ -286,6 +335,7 @@ export function AdsCreativeStudio({
 }) {
   const t = useTranslations('ads');
   const root = useTranslations();
+  const coworkerNames = useCoworkerNames();
   const headingId = useId();
   const rules = adProviderCampaignRules(account.provider);
 
@@ -374,6 +424,7 @@ export function AdsCreativeStudio({
     event.preventDefault();
     if (!pickedFileId || libHeadline.trim() === '' || libPrimaryText.trim() === '') {
       setLibError(true);
+      requestAnimationFrame(() => focusFirstInvalid(event.currentTarget));
       return;
     }
     setLibError(false);
@@ -395,7 +446,12 @@ export function AdsCreativeStudio({
   const shownAssets = assets.data ?? [];
 
   return (
-    <section className="space-y-4" aria-labelledby={headingId} data-testid="ads-creative-studio">
+    <section
+      className="space-y-4"
+      aria-labelledby={aiOn ? undefined : headingId}
+      aria-label={aiOn ? t('creative.title') : undefined}
+      data-testid="ads-creative-studio"
+    >
       <Card className="block space-y-4 p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1">
@@ -461,7 +517,7 @@ export function AdsCreativeStudio({
                   <NativeSelect {...control} className="w-full" value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value as AdsCreativeAspectRatio)}>
                     {ADS_CREATIVE_ASPECT_RATIOS.map((ratio) => (
                       <NativeSelectOption key={ratio} value={ratio}>
-                        {t(`creative.aspectRatios.${ratio}`)}
+                        {aspectRatioLabel(ratio, t)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -475,7 +531,7 @@ export function AdsCreativeStudio({
                     value={effectiveMode}
                     onChange={(e) => setMode(e.target.value as AdsCreativeMode)}
                   >
-                    {aiOn && <NativeSelectOption value="ai">{t('creative.modes.ai')}</NativeSelectOption>}
+                    {aiOn && <NativeSelectOption value="ai">{t('creative.modes.ai', { marketing: coworkerNames.marketing })}</NativeSelectOption>}
                     <NativeSelectOption value="template">{t('creative.modes.template')}</NativeSelectOption>
                   </NativeSelect>
                 )}
@@ -483,14 +539,14 @@ export function AdsCreativeStudio({
             </div>
             <Field
               label={t('creative.briefLabel')}
-              hint={t('creative.briefCount', { count: String(brief.length), max: String(ADS_CREATIVE_BRIEF_MAX) })}
+              hint={t('creative.briefCount', { count: String(brief.length), max: String(ADS_CREATIVE_LIMITS.briefMax) })}
               error={briefNeeded && brief.trim() === '' ? t('creative.briefNeeded') : undefined}
             >
               {(control) => (
                 <Textarea
                   {...control}
                   rows={3}
-                  maxLength={ADS_CREATIVE_BRIEF_MAX}
+                  maxLength={ADS_CREATIVE_LIMITS.briefMax}
                   placeholder={t('creative.briefPlaceholder')}
                   value={brief}
                   onChange={(e) => setBrief(e.target.value)}
@@ -522,10 +578,10 @@ export function AdsCreativeStudio({
             ) : (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label={t('creative.libraryPickLabel')}>
                 {mediaLibrary.data.map((file) => {
-                  const selected = pickedFileId === file.id;
+                  const selected = pickedFileId === file.fileId;
                   return (
                     <button
-                      key={file.id}
+                      key={file.fileId}
                       type="button"
                       role="radio"
                       aria-checked={selected}
@@ -534,9 +590,9 @@ export function AdsCreativeStudio({
                         TOUCH_BUTTON,
                         selected ? 'border-primary bg-primary/5 ring-2 ring-primary/30' : 'border-border hover:bg-muted/40',
                       )}
-                      onClick={() => setPickedFileId(file.id)}
+                      onClick={() => setPickedFileId(file.fileId)}
                     >
-                      <CreativeFilePreview fileId={file.id} alt={file.filename} compact />
+                      <CreativeFilePreview fileId={file.fileId} alt={file.filename} compact />
                       <span className="w-full truncate text-foreground">{file.filename}</span>
                     </button>
                   );
@@ -549,7 +605,7 @@ export function AdsCreativeStudio({
                   <NativeSelect {...control} className="w-full" value={libRatio} onChange={(e) => setLibRatio(e.target.value as AdsCreativeAspectRatio)}>
                     {ADS_CREATIVE_ASPECT_RATIOS.map((ratio) => (
                       <NativeSelectOption key={ratio} value={ratio}>
-                        {t(`creative.aspectRatios.${ratio}`)}
+                        {aspectRatioLabel(ratio, t)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>

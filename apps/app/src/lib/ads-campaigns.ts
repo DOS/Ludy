@@ -383,13 +383,12 @@ export function formFromCreative(
     headline: cutAt(v.headline, rules.headlineHardMax ?? ADS_PLAN_LIMITS.headlineMax),
     primaryText: cutAt(v.primaryText, rules.primaryTextHardMax ?? ADS_PLAN_LIMITS.primaryTextMax),
     callToAction: rules.callsToAction.includes(v.callToAction) ? v.callToAction : defaultCallToAction(form.objective, provider),
-    creativeAssetId: asset.id,
-    mediaFileId: asset.fileId,
+    ...(rules.supportsMedia ? { creativeAssetId: asset.id, mediaFileId: asset.fileId } : {}),
   }));
   return {
     ...form,
     name: cutAt(ordered[0]?.headline || asset.headline, 60),
-    mediaFileId: asset.fileId,
+    mediaFileId: rules.supportsMedia ? asset.fileId : '',
     variants,
   };
 }

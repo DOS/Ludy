@@ -16631,11 +16631,45 @@ export function createRpcHandler(
       creativeAssets: os.ads.creativeAssets.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => runtime.query('ads.creative.list', input, { actor, orgId })),
       ),
-      creativeRequests: os.ads.creativeRequests.handler(({ context }) =>
-        inAds(context, (orgId, actor) => runtime.query('ads.creative.requests', {}, { actor, orgId })),
+      creativeRequests: os.ads.creativeRequests.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.creative.requests', input, { actor, orgId })),
       ),
-      creativeMediaLibrary: os.ads.creativeMediaLibrary.handler(({ context }) =>
-        inAds(context, (orgId, actor) => runtime.query('ads.creative.media_library', {}, { actor, orgId })),
+      creativeMediaLibrary: os.ads.creativeMediaLibrary.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không dùng được thư viện sáng tạo');
+          }
+          const limit = input.limit ?? 50;
+          if (social) {
+            // Respect Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) via social.media.list.
+            const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+            const page = await runtime.query<{
+              items: Array<{
+                fileId: string;
+                filename: string;
+                mime: string;
+                sizeBytes: number;
+                width: number | null;
+                height: number | null;
+                createdAt: string;
+              }>;
+            }>('social.media.list', { usable: true, limit: Math.min(100, limit * 2) }, { actor, orgId });
+            return page.items
+              .filter((item) => allowedImageTypes.has(item.mime))
+              .slice(0, limit)
+              .map((item) => ({
+                fileId: item.fileId,
+                filename: item.filename,
+                contentType: item.mime,
+                sizeBytes: item.sizeBytes,
+                imageWidth: item.width,
+                imageHeight: item.height,
+                createdAt: item.createdAt,
+              }));
+          }
+          return runtime.query('ads.creative.media_library', { limit }, { actor, orgId });
+        }),
       ),
       requestCreative: os.ads.requestCreative.handler(({ context, input }) =>
         inAds(context, async (orgId, actor) => {
@@ -16654,8 +16688,12 @@ export function createRpcHandler(
         }),
       ),
       saveCreativeAsset: os.ads.saveCreativeAsset.handler(({ context, input }) =>
-        inAds(context, (orgId, actor) => {
+        inAds(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          if (!rest.assetId && rest.fileId && social) {
+            // Enforce Social channel-scope visibility (mediaHidden) and archive state (mediaArchived) before binding a library file.
+            await runtime.query('social.media.draft_images', { fileIds: [rest.fileId] }, { actor, orgId });
+          }
           return runtime.execute('ads.creative.save', rest, { actor, orgId, idempotencyKey });
         }),
       ),

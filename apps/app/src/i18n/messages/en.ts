@@ -33529,10 +33529,10 @@ export const en = {
       briefCount: '{count} / {max} characters',
       aspectRatioLabel: 'Aspect ratio',
       aspectRatios: {
-        '1:1': '1:1 Square (Feed)',
-        '4:5': '4:5 Portrait (Feed)',
-        '9:16': '9:16 Vertical (Reels / Story)',
-        '1.91:1': '1.91:1 Landscape (Banner)',
+        square: '1:1 Square (Feed)',
+        portrait: '4:5 Portrait (Feed)',
+        vertical: '9:16 Vertical (Reels / Story)',
+        landscape: '1.91:1 Landscape (Banner)',
       },
       modeLabel: 'Generation mode',
       modes: {
@@ -40599,6 +40599,8 @@ export const en = {
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
       kernel_external_mcp_tool: 'External MCP tool call by AI coworker',
       ads_campaign_draft: 'Drafting the content of an ad campaign',
+      ads_creative_copy: 'Drafting 3 ad copy variants in Creative Asset Studio',
+      ads_creative_image: 'Generating an ad visual with AI in Creative Asset Studio',
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
