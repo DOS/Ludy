@@ -1084,6 +1084,32 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     await record(o, c.connectionId, updatePlan[0]!, 'written');
     expect(await plan(o, c.connectionId)).toEqual([]);
 
+    // 3b. Moving an already-synced manual event to more than a day in the past still updates Google's copy via owed links
+    const pastStart = new Date(Date.now() - 3 * DAY).toISOString();
+    const pastEnd = new Date(Date.now() - 3 * DAY + 3_600_000).toISOString();
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      startsAt: pastStart,
+      endsAt: pastEnd,
+      allDay: false,
+    });
+    const pastMovePlan = await plan(o, c.connectionId);
+    expect(pastMovePlan).toHaveLength(1);
+    expect(pastMovePlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'upsert', startsAt: pastStart, endsAt: pastEnd });
+    await record(o, c.connectionId, pastMovePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+    // Move back into the future window for remaining opt-out / cancel checks
+    await o.exec(o.member, 'kernel.calendar.event.update', {
+      eventId: syncedEv.id,
+      startsAt: at(day, 720),
+      endsAt: at(day, 780),
+      allDay: false,
+    });
+    const backFuturePlan = await plan(o, c.connectionId);
+    expect(backFuturePlan).toHaveLength(1);
+    await record(o, c.connectionId, backFuturePlan[0]!, 'written');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+
     // 4. Toggling syncExternal back to false emits a delete action and stays empty once removed
     await o.exec(o.member, 'kernel.calendar.event.update', {
       eventId: syncedEv.id,

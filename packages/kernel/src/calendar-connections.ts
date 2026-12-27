@@ -1309,7 +1309,7 @@ export const calendarWriteBackPlan = defineQuery({
             }
             continue;
           }
-          if (!window) continue;
+          if (!window && !link) continue;
           const summary = e.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY;
           const hashOpts = e.all_day ? { allDay: true, timeZone: e.time_zone } : undefined;
           const hash = writeBackHash(new Date(e.starts_at), new Date(e.ends_at), summary, hashOpts);
@@ -1410,6 +1410,7 @@ export const calendarWriteBackPlan = defineQuery({
                   ...(manualWriteBack
                     ? [
                         eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)]),
+                        eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'active'), eb('e.sync_external', '=', true), eb('e.ends_at', '<=', since)]),
                         eb.and([eb('e.kind', '=', 'manual'), eb('e.sync_external', '=', false)]),
                       ]
                     : []),

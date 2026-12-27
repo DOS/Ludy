@@ -561,6 +561,9 @@ export const calendarEventCancel = defineCommand({
     // A personal to-do timeblock is managed from Notes / My Work (#6751).
     if (event.kind === 'todo') throw new DomainError('CALENDAR_EVENT_IS_TODO', 409, 'Đây là khung giờ việc cá nhân; hãy bỏ khung giờ từ Việc của tôi');
     // A block of a connected calendar is the provider's: it goes when the member disconnects that calendar.
+    // Note: HR recruiting interview events intentionally remain cancellable here (hr.recruiting.candidate.get treats a
+    // cancelled interview_event_id as unscheduled; see apps/kernel/test/hr-recruiting.db.test.ts), whereas
+    // kernel.calendar.event.update refuses direct edits so interview_starts_at/ends_at cannot desync.
     if (event.kind !== 'manual' && event.kind !== 'time_off') throw new DomainError('CALENDAR_EVENT_IS_EXTERNAL', 409, 'Đây là giờ bận từ lịch bên ngoài; hãy ngắt kết nối lịch đó nếu không muốn dùng');
     if (event.status === 'active') {
       await ctx.trx
