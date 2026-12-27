@@ -8,6 +8,7 @@ import { sanitizeEmailHtmlToText, sanitizePlainEmailText } from '@ludy/mod-crm';
 import { loadConfig } from '../src/config.ts';
 import {
   GmailMailboxAdapter,
+  INITIAL_SYNC_LOOKBACK_DAYS,
   OutlookMailboxAdapter,
   SandboxMailboxAdapter,
   assertAllowedMailboxUrl,
@@ -159,15 +160,26 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(exchanged.mailboxEmail).toBe('rep@sales.example');
     expect(exchanged.secret.refreshToken).toBe('1//test-refresh');
 
+    const beforeSyncSec = Math.floor(Date.now() / 1000);
     const synced = await adapter.syncDelta({
       accessToken: exchanged.secret.accessToken,
       mailboxEmail: 'rep@sales.example',
       cursor: null,
     });
+    const afterSyncSec = Math.floor(Date.now() / 1000);
     expect(synced.messages).toHaveLength(1);
     expect(synced.messages[0]?.fromEmail).toBe('buyer@customer.example');
     expect(synced.messages[0]?.direction).toBe('inbound');
     expect(synced.messages[0]?.bodyHtml).toContain('<script>');
+    // First sync (cursor=null) bounds Gmail list query to INITIAL_SYNC_LOOKBACK_DAYS (#13216).
+    const gmailListCall = calls.find((c) => c.url.startsWith('https://gmail.googleapis.com/gmail/v1/users/me/messages?'));
+    const gmailQ = gmailListCall ? new URL(gmailListCall.url).searchParams.get('q') ?? '' : '';
+    expect(gmailQ).toContain('-in:drafts -in:spam -in:trash');
+    const afterMatch = gmailQ.match(/after:(\d+)/);
+    expect(afterMatch).not.toBeNull();
+    const afterEpochSec = Number(afterMatch![1]);
+    expect(afterEpochSec).toBeGreaterThanOrEqual(beforeSyncSec - INITIAL_SYNC_LOOKBACK_DAYS * 86_400 - 5);
+    expect(afterEpochSec).toBeLessThanOrEqual(afterSyncSec - INITIAL_SYNC_LOOKBACK_DAYS * 86_400 + 5);
 
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
@@ -271,18 +283,28 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     });
     expect(exchanged.mailboxEmail).toBe('rep@company.example');
 
+    const beforeOutlookMs = Date.now();
     const synced = await adapter.syncDelta({
       accessToken: exchanged.secret.accessToken,
       mailboxEmail: 'rep@company.example',
       cursor: null,
     });
+    const afterOutlookMs = Date.now();
     expect(synced.messages).toHaveLength(1);
     expect(synced.messages[0]?.threadId).toBe('ms-conv-1');
     expect(synced.nextCursor).toBe('2026-12-26T09:15:00.000Z');
     const syncCall = calls.find((c) => c.url.startsWith('https://graph.microsoft.com/v1.0/me/messages?'));
     expect(syncCall?.headers?.Prefer).toContain('IdType="ImmutableId"');
-    // First sync (cursor=null) fetches newest messages first (desc).
-    expect(syncCall?.url).toContain('lastModifiedDateTime+desc');
+    // First sync (cursor=null) fetches newest messages within INITIAL_SYNC_LOOKBACK_DAYS (#13216).
+    const syncUrl = new URL(syncCall!.url);
+    expect(syncUrl.searchParams.get('$orderby')).toBe('lastModifiedDateTime desc');
+    expect(syncUrl.searchParams.get('$top')).toBe('25');
+    const filterParam = syncUrl.searchParams.get('$filter') ?? '';
+    const filterMatch = filterParam.match(/^lastModifiedDateTime ge (.+)$/);
+    expect(filterMatch).not.toBeNull();
+    const filterMs = Date.parse(filterMatch![1]!);
+    expect(filterMs).toBeGreaterThanOrEqual(beforeOutlookMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000 - 5_000);
+    expect(filterMs).toBeLessThanOrEqual(afterOutlookMs - INITIAL_SYNC_LOOKBACK_DAYS * 86_400_000 + 5_000);
 
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
@@ -2089,54 +2111,142 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     ]);
   });
 
-  it('skips AI model invocation and stages deterministic fallback when kill-switch sets aiAllowed=false', async () => {
+  it('skips noisy fallback cards on AI-off, missing writer/meter, refusal, budget failure, or error, and stages valid AI proposals (#13216)', async () => {
+    const baseCtx = {
+      messageId: '00000000-0000-4000-8000-000000000081',
+      contactId: '00000000-0000-4000-8000-000000000082',
+      contactName: 'Chi Lan',
+      dealId: null,
+      dealTitle: null,
+      currentStageName: null,
+      candidateStages: [],
+      direction: 'inbound' as const,
+      subject: 'Bao gia goi nam',
+      bodyText: 'Gui giup chi bao gia trong thu 6 nay nhe.',
+      sentAtIso: '2026-12-26T10:00:00.000Z',
+    };
+    const job = {
+      orgId: '00000000-0000-4000-8000-000000000001',
+      messageId: baseCtx.messageId,
+    };
+    const dummyMeter = {
+      admit: async () => ({ ok: true }),
+      record: async () => undefined,
+      release: async () => undefined,
+    } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['meter'];
+
+    // 1. Kill-switch / AI off -> 0 model calls, 0 fallback cards staged.
     let modelCalled = false;
     const staged: Array<Record<string, unknown>> = [];
-    const extractRuntime = {
-      query: async () => ({
-        messageId: '00000000-0000-4000-8000-000000000081',
-        contactId: '00000000-0000-4000-8000-000000000082',
-        contactName: 'Chi Lan',
-        dealId: null,
-        dealTitle: null,
-        currentStageName: null,
-        candidateStages: [],
-        direction: 'inbound' as const,
-        subject: 'Bao gia goi nam',
-        bodyText: 'Gui giup chi bao gia trong thu 6 nay nhe.',
-        sentAtIso: '2026-12-26T10:00:00.000Z',
-        aiAllowed: false,
-      }),
-      execute: async (name: string, input: Record<string, unknown>) => {
-        if (name === 'crm.rep_mailbox.proposal_stage') staged.push(input);
-        return {};
-      },
-    } as unknown as Runtime;
+    const makeRuntime = (aiAllowed: boolean) =>
+      ({
+        query: async () => ({ ...baseCtx, aiAllowed }),
+        execute: async (name: string, input: Record<string, unknown>) => {
+          if (name === 'crm.rep_mailbox.proposal_stage') staged.push(input);
+          return {};
+        },
+      }) as unknown as Runtime;
 
-    const res = await runRepMailboxExtractJob(
+    const aiOffRes = await runRepMailboxExtractJob(
       {
-        runtime: extractRuntime,
+        runtime: makeRuntime(false),
         dyBundleWriter: {
           generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
           extractMailboxNextStep: async () => {
             modelCalled = true;
-            return { kind: 'skip', reason: 'EMPTY' };
+            return { kind: 'none', reason: 'EMPTY' };
           },
         } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
-        meter: {
-          admit: async () => ({ ok: true }),
-          record: async () => undefined,
-        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['meter'],
+        meter: dummyMeter,
       },
-      {
-        orgId: '00000000-0000-4000-8000-000000000001',
-        messageId: '00000000-0000-4000-8000-000000000081',
-      },
+      job,
     );
     expect(modelCalled).toBe(false);
-    expect(res).toEqual({ staged: true, origin: 'system' });
+    expect(aiOffRes).toEqual({ staged: false, origin: 'skipped' });
+    expect(staged).toHaveLength(0);
+
+    // 2. Missing writer or meter -> 0 fallback cards staged.
+    const noWriterRes = await runRepMailboxExtractJob(
+      { runtime: makeRuntime(true), dyBundleWriter: null, meter: dummyMeter },
+      job,
+    );
+    expect(noWriterRes).toEqual({ staged: false, origin: 'skipped' });
+    const noMeterRes = await runRepMailboxExtractJob(
+      {
+        runtime: makeRuntime(true),
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => {
+            modelCalled = true;
+            return { kind: 'none', reason: 'EMPTY' };
+          },
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: null,
+      },
+      job,
+    );
+    expect(noMeterRes).toEqual({ staged: false, origin: 'skipped' });
+    expect(modelCalled).toBe(false);
+    expect(staged).toHaveLength(0);
+
+    // 3. Refusal / budget failure / empty / thrown error -> 0 fallback cards staged.
+    for (const reason of ['EMPTY', 'FAILED', 'UNSAFE', 'TOO_LONG', 'INVALID_STAGE'] as const) {
+      const res = await runRepMailboxExtractJob(
+        {
+          runtime: makeRuntime(true),
+          dyBundleWriter: {
+            generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+            extractMailboxNextStep: async () => ({ kind: 'none', reason }),
+          } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+          meter: dummyMeter,
+        },
+        job,
+      );
+      expect(res).toEqual({ staged: false, origin: 'skipped' });
+    }
+    const thrownRes = await runRepMailboxExtractJob(
+      {
+        runtime: makeRuntime(true),
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => {
+            throw new Error('Upstream LLM timeout');
+          },
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: dummyMeter,
+      },
+      job,
+    );
+    expect(thrownRes).toEqual({ staged: false, origin: 'skipped' });
+    expect(staged).toHaveLength(0);
+
+    // 4. Valid AI extraction -> stages exactly one AI proposal.
+    const aiOkRes = await runRepMailboxExtractJob(
+      {
+        runtime: makeRuntime(true),
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => ({
+            kind: 'proposal' as const,
+            actorOrigin: 'ai' as const,
+            proposal: {
+              kind: 'follow_up_task' as const,
+              summary: 'Khach hang yeu cau bao gia truoc thu Sau.',
+              proposedTaskTitle: 'Gui bao gia goi nam cho Chi Lan',
+              proposedDueDate: '2026-12-28',
+              proposedStageId: null,
+              confidence: 'high' as const,
+            },
+          }),
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: dummyMeter,
+      },
+      job,
+    );
+    expect(aiOkRes).toEqual({ staged: true, origin: 'ai' });
     expect(staged).toHaveLength(1);
-    expect(staged[0]?.actorOrigin).toBe('system');
+    expect(staged[0]?.actorOrigin).toBe('ai');
+    expect(staged[0]?.kind).toBe('follow_up_task');
   });
 
   it('classifies Gmail messages with SENT label from a send-mail-as alias as outbound', async () => {

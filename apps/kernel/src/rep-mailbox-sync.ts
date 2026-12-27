@@ -3,11 +3,11 @@
 // disconnect revocation, periodic delta sync sweep, and metered Dy next-step/commitment extraction.
 import { sql } from 'kysely';
 import {
-  buildFallbackRepMailboxProposal,
   withAiScope,
   type AiMeter,
   type DyBundleWriter,
   type RepMailboxExtractFacts,
+  type RepMailboxExtractedProposal,
 } from '@ludy/agent';
 import type { Db } from '@ludy/db';
 import type { RepMailboxProvider } from '@ludy/kernel-contract';
@@ -27,6 +27,7 @@ const REFRESH_MARGIN_MS = 5 * 60_000;
 const PENDING_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const REVOKE_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;
 const STALE_SENDING_MINUTES = 15;
+export const REP_MAILBOX_EXTRACT_COALESCE_SECONDS = 120;
 
 // Persists keyset sweep position across periodic ticks so fleets > 1,000 mailboxes wrap cleanly with zero starvation.
 let sweepCursor: { orgId: string; connectionId: string } | null = null;
@@ -574,6 +575,12 @@ export async function runRepMailboxExtractJob(
   );
   if (!ctxData) return { staged: false, origin: 'skipped' };
 
+  // When AI is disabled (kill-switch or unconfigured), skip staging noisy generic fallback follow-up cards;
+  // synced emails and manual CRM replies continue working cleanly in the timeline (#13216).
+  if (ctxData.aiAllowed === false || !deps.dyBundleWriter?.extractMailboxNextStep || !deps.meter) {
+    return { staged: false, origin: 'skipped' };
+  }
+
   const facts: RepMailboxExtractFacts = {
     contactName: ctxData.contactName,
     dealTitle: ctxData.dealTitle,
@@ -585,29 +592,20 @@ export async function runRepMailboxExtractJob(
     sentAtIso: ctxData.sentAtIso,
   };
 
-  let actorOrigin: 'ai' | 'system' = 'system';
-  let proposal: ReturnType<typeof buildFallbackRepMailboxProposal> | null = null;
-
-  if (ctxData.aiAllowed !== false && deps.dyBundleWriter?.extractMailboxNextStep && deps.meter) {
-    try {
-      const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
-        deps.dyBundleWriter!.extractMailboxNextStep!(facts),
-      );
-      if (aiRes.kind === 'proposal') {
-        proposal = aiRes.proposal;
-        actorOrigin = 'ai';
-      } else if (aiRes.reason === 'EMPTY') {
-        // AI succeeded and found no actionable next step or commitment: do not stage a fallback proposal.
-        return { staged: false, origin: 'skipped' };
-      } else {
-        proposal = buildFallbackRepMailboxProposal(facts);
-      }
-    } catch {
-      // Fall back cleanly to deterministic AI-off proposal on budget exhaustion or transient AI failure.
-      proposal = buildFallbackRepMailboxProposal(facts);
+  let proposal: RepMailboxExtractedProposal | null = null;
+  try {
+    const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
+      deps.dyBundleWriter!.extractMailboxNextStep!(facts),
+    );
+    if (aiRes.kind !== 'proposal') {
+      // EMPTY, FAILED (including budget exhaustion), UNSAFE, TOO_LONG, or INVALID_STAGE:
+      // do not stage generic fallback follow-up cards (#13216).
+      return { staged: false, origin: 'skipped' };
     }
-  } else {
-    proposal = buildFallbackRepMailboxProposal(facts);
+    proposal = aiRes.proposal;
+  } catch {
+    // Budget exhaustion or transient AI failure: skip cleanly without staging noisy generic fallback cards (#13216).
+    return { staged: false, origin: 'skipped' };
   }
 
   await deps.runtime.execute(
@@ -620,12 +618,12 @@ export async function runRepMailboxExtractJob(
       proposedDueDate: proposal.proposedDueDate,
       proposedStageId: proposal.proposedStageId,
       confidence: proposal.confidence,
-      actorOrigin,
+      actorOrigin: 'ai',
     },
     { actor: SYSTEM, orgId: job.orgId },
   );
 
-  return { staged: true, origin: actorOrigin };
+  return { staged: true, origin: 'ai' };
 }
 
 /** Periodic sweep: fails stale sending rows, cleans up orphaned connections, and keyset-sweeps due mailboxes across ticks. */

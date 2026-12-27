@@ -128,6 +128,28 @@ describe('CRM Wave J4 Dy rep mailbox extraction (#13111)', () => {
       confidence: 'high',
     });
     expect(injected).toEqual({ kind: 'none', reason: 'UNSAFE' });
+
+    const empty = checkRepMailboxExtractOutput(BASE_FACTS, {
+      hasActionableItem: false,
+      kind: 'none',
+      summary: '',
+      proposedTaskTitle: null,
+      proposedDueDate: null,
+      proposedStageId: null,
+      confidence: 'low',
+    });
+    expect(empty).toEqual({ kind: 'none', reason: 'EMPTY' });
+
+    const tooLong = checkRepMailboxExtractOutput(BASE_FACTS, {
+      hasActionableItem: true,
+      kind: 'follow_up_task',
+      summary: 'a'.repeat(501),
+      proposedTaskTitle: 'Gui bao gia',
+      proposedDueDate: null,
+      proposedStageId: null,
+      confidence: 'medium',
+    });
+    expect(tooLong).toEqual({ kind: 'none', reason: 'TOO_LONG' });
   });
 
   it('extracts valid proposals via generator, reports usage, and returns FAILED on budget exhaustion', async () => {
