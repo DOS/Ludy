@@ -98,9 +98,9 @@ export interface PricingCopy {
 
 export const pricingVi: PricingCopy = {
   title: 'Bảng giá trọn gói theo doanh nghiệp, không tính phí từng ghế',
-  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi qua 13 phân hệ và Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
+  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi qua 13 phân hệ, gồm cả Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
   platformStrip: {
-    label: 'Mọi gói Cloud đều bao gồm đủ 9 ứng dụng cốt lõi + Ludy AI',
+    label: 'Mọi gói Cloud đều bao gồm đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
     apps: [
       'Ludy Finance',
       'Ludy Teamwork',
@@ -136,7 +136,7 @@ export const pricingVi: PricingCopy = {
       popularBadge: '',
       summary: 'Dành cho doanh nghiệp một người bắt đầu vận hành gọn trên một hệ thống.',
       items: [
-        'Đủ 9 ứng dụng cốt lõi + Ludy AI',
+        'Đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
         '5 hợp đồng eSign / tháng',
         '500 email / tháng',
         '1 GB lưu trữ chứng từ',
@@ -156,7 +156,7 @@ export const pricingVi: PricingCopy = {
       popularBadge: '',
       summary: 'Gọn nhẹ cho đội ngũ nhỏ cần kế toán, bán hàng, nhân sự và ký số chung một gốc.',
       items: [
-        'Đủ 9 ứng dụng cốt lõi + Ludy AI',
+        'Đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
         '30 hợp đồng eSign / tháng',
         '3.000 email / tháng',
         '10 GB lưu trữ chứng từ',
@@ -176,7 +176,7 @@ export const pricingVi: PricingCopy = {
       popularBadge: 'Phổ biến',
       summary: 'Phù hợp doanh nghiệp đang tăng trưởng với nhiều phòng ban cùng làm việc.',
       items: [
-        'Đủ 9 ứng dụng cốt lõi + Ludy AI',
+        'Đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
         '150 hợp đồng eSign / tháng',
         '15.000 email / tháng',
         '50 GB lưu trữ chứng từ',
@@ -196,7 +196,7 @@ export const pricingVi: PricingCopy = {
       popularBadge: '',
       summary: 'Cho doanh nghiệp quy mô vừa có lượng chứng từ, hợp đồng và chiến dịch lớn.',
       items: [
-        'Đủ 9 ứng dụng cốt lõi + Ludy AI',
+        'Đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
         '400 hợp đồng eSign / tháng',
         '50.000 email / tháng',
         '150 GB lưu trữ chứng từ',
@@ -270,9 +270,9 @@ export const pricingVi: PricingCopy = {
     tag: 'AGPL-3.0',
     name: 'Tự host mã nguồn mở',
     price: '0 VNĐ mãi mãi',
-    body: 'Toàn bộ mã nguồn mở gồm đủ 9 ứng dụng cốt lõi và Ludy AI, chạy gọn bằng Docker Compose trên hạ tầng của công ty bạn.',
+    body: 'Toàn bộ mã nguồn mở gồm đủ 9 ứng dụng cốt lõi (gồm cả Ludy AI), chạy gọn bằng Docker Compose trên hạ tầng của công ty bạn.',
     items: [
-      'Đủ 9 ứng dụng cốt lõi + Ludy AI và toàn bộ bộ kiểm thử',
+      'Đủ 9 ứng dụng cốt lõi (gồm cả Ludy AI) và toàn bộ bộ kiểm thử',
       'Khởi chạy một lệnh qua Docker Compose, không khóa tính năng',
       'Tự chọn model AI bất kỳ, hỗ trợ chạy nội bộ theo ngân sách riêng',
       'Dữ liệu lưu hoàn toàn trên máy chủ của bạn, xuất toàn bộ bất kỳ lúc nào',
@@ -288,9 +288,9 @@ export const pricingVi: PricingCopy = {
 
 export const pricingEn: PricingCopy = {
   title: 'Flat per-organization pricing, zero per-seat penalty',
-  lead: `Every Ludy Cloud plan includes all 9 core apps across 13 modules and Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
+  lead: `Every Ludy Cloud plan includes all 9 core apps across 13 modules, including Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
   platformStrip: {
-    label: 'Every Cloud plan includes all 9 core apps + Ludy AI',
+    label: 'Every Cloud plan includes all 9 core apps, including Ludy AI',
     apps: [
       'Ludy Finance',
       'Ludy Teamwork',
@@ -326,7 +326,7 @@ export const pricingEn: PricingCopy = {
       popularBadge: '',
       summary: 'Built for solo founders running their whole company from one workspace.',
       items: [
-        'All 9 core apps + Ludy AI',
+        'All 9 core apps, including Ludy AI',
         '5 eSign contracts / month',
         '500 emails / month',
         '1 GB document storage',
@@ -346,7 +346,7 @@ export const pricingEn: PricingCopy = {
       popularBadge: '',
       summary: 'For small teams uniting accounting, CRM, HR, and e-signing on one ledger.',
       items: [
-        'All 9 core apps + Ludy AI',
+        'All 9 core apps, including Ludy AI',
         '30 eSign contracts / month',
         '3,000 emails / month',
         '10 GB document storage',
@@ -366,7 +366,7 @@ export const pricingEn: PricingCopy = {
       popularBadge: 'Popular',
       summary: 'For growing SMEs with multiple departments collaborating on shared data.',
       items: [
-        'All 9 core apps + Ludy AI',
+        'All 9 core apps, including Ludy AI',
         '150 eSign contracts / month',
         '15,000 emails / month',
         '50 GB document storage',
@@ -386,7 +386,7 @@ export const pricingEn: PricingCopy = {
       popularBadge: '',
       summary: 'For larger SMEs handling high invoice, contract, and campaign volumes.',
       items: [
-        'All 9 core apps + Ludy AI',
+        'All 9 core apps, including Ludy AI',
         '400 eSign contracts / month',
         '50,000 emails / month',
         '150 GB document storage',
@@ -460,9 +460,9 @@ export const pricingEn: PricingCopy = {
     tag: 'AGPL-3.0',
     name: 'Self-host open source',
     price: '0 USD forever',
-    body: 'The full open-source stack with all 9 core apps and Ludy AI, running in one command via Docker Compose on your own hardware.',
+    body: 'The full open-source stack with all 9 core apps (including Ludy AI), running in one command via Docker Compose on your own hardware.',
     items: [
-      'All 9 core apps + Ludy AI and every safety check included',
+      'All 9 core apps (including Ludy AI) and every safety check included',
       'Single command with Docker Compose and no feature gates',
       'Connect any cloud or local AI model on your own budget',
       'Data stays completely inside your server with full export anytime',
