@@ -16,6 +16,7 @@ import {
   type VyCalendarScheduleMeetingFact,
 } from '@ludy/agent';
 import {
+  CALENDAR_TEAMMATE_OVERLAY_MAX,
   DEFAULT_TIME_ZONE,
   zCalendarVyScheduleResult,
   type AgendaPrep,
@@ -151,24 +152,39 @@ export async function proposeCalendarSchedule(
       })
       .slice(0, 2);
     const conflictFacts: VyCalendarScheduleConflictFact[] = [];
+    const itemsById = new Map(unified.items.map((item) => [item.id, item]));
     for (const conflict of editableConflicts) {
       const durMin = Math.round((Date.parse(conflict.endsAt) - Date.parse(conflict.startsAt)) / 60_000);
-      const altRes = await runtime.query<CalendarFindOpenSlotsResult>(
-        'kernel.calendar.find_open_slots',
-        {
-          ...(input.teammateUserIds && input.teammateUserIds.length > 0
-            ? { userIds: input.teammateUserIds }
-            : {}),
-          from: input.from,
-          to: input.to,
-          durationMin: durMin,
-          timeZone,
-          limit: 5,
-          excludeEventId: conflict.eventId,
-          ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
-        },
-        ctx,
-      );
+      const eventItem = itemsById.get(`ev:${conflict.eventId}`);
+      const activeAttendeeIds = [
+        ...new Set(
+          (eventItem?.attendees ?? [])
+            .filter((a) => a.rsvpStatus !== 'declined')
+            .map((a) => a.userId),
+        ),
+      ];
+      // Fail closed if the event has more active internal attendees than find_open_slots can verify in one query.
+      if (activeAttendeeIds.length > CALENDAR_TEAMMATE_OVERLAY_MAX) continue;
+      let altRes: CalendarFindOpenSlotsResult;
+      try {
+        altRes = await runtime.query<CalendarFindOpenSlotsResult>(
+          'kernel.calendar.find_open_slots',
+          {
+            ...(activeAttendeeIds.length > 0 ? { userIds: activeAttendeeIds } : {}),
+            from: input.from,
+            to: input.to,
+            durationMin: durMin,
+            timeZone,
+            limit: 5,
+            excludeEventId: conflict.eventId,
+            ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+          },
+          ctx,
+        );
+      } catch (err: unknown) {
+        if (err instanceof DomainError && err.code === 'CALENDAR_TEAMMATE_NOT_MEMBER') continue;
+        throw err;
+      }
       const alternateSlots = altRes.slots
         .filter((s) => s.start !== conflict.startsAt || s.end !== conflict.endsAt)
         .slice(0, 5)
