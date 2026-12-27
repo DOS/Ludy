@@ -854,4 +854,125 @@ describe('MeetingDigest StrictMode DOM hardening (#11129)', () => {
     expect(container.querySelector('[data-testid="digest-copy-filtered"]')?.disabled).toBe(false);
     expect(container.querySelector('[data-testid="digest-copy-status"]')?.textContent).toContain('1 mục đã lọc');
   });
+
+  it('blocks concurrent metered Vy recap across window remounts and invalidates digest.status immediately on settle (#10525)', async () => {
+    const facts7 = makeFacts({ days: 7 });
+    const facts30 = makeFacts({
+      days: 30,
+      meetings: [
+        {
+          meetingId: MEETING_2,
+          title: 'Họp tổng kết 30 ngày',
+          startedAt: '2026-11-01T02:00:00.000Z',
+          decisions: ['Chốt kế hoạch tháng'],
+          items: [],
+        },
+      ],
+    });
+    rpcState.factsHandler = async ({ days }) => (days === 30 ? facts30 : facts7);
+
+    let currentStatus: DigestStatus = ON_STATUS;
+    rpcState.statusHandler = async () => currentStatus;
+
+    const inFlightRecap = createDeferred<DigestAnswer>();
+    rpcState.recapHandler = () => inFlightRecap.promise;
+
+    const { container, render } = mountDigest('org-a', 'vi');
+    await render();
+
+    const statusCallsBefore = rpcState.statusCalls;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="digest-recap"]'));
+      await flushMicrotasks();
+    });
+    expect(rpcState.recapCalls).toEqual([{ days: 7 }]);
+    expect(container.querySelector('[data-testid="digest-recap"]')?.disabled).toBe(true);
+
+    // Switch 7 -> 30 while the 7-day recap is still in flight: remounted VyWords stays locked and busy.
+    await act(async () => {
+      setSelectValue(container.querySelector('[data-testid="digest-window"]'), '30');
+      await flushMicrotasks();
+    });
+    const remountedBtn = container.querySelector('[data-testid="digest-recap"]');
+    expect(remountedBtn).not.toBeNull();
+    expect(remountedBtn?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(remountedBtn);
+      await flushMicrotasks();
+    });
+    expect(rpcState.recapCalls).toHaveLength(1);
+
+    // Budget runs out on settle: onSettled invalidates digest.status immediately instead of waiting 5 minutes.
+    currentStatus = { enabled: false, reason: 'budget', estimate: null };
+    await act(async () => {
+      inFlightRecap.resolve({
+        state: 'failed',
+        errorCode: 'AI_BUDGET_EXHAUSTED',
+        sentences: [],
+        dropped: 0,
+        lines: 3,
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+    });
+    expect(rpcState.statusCalls).toBeGreaterThan(statusCallsBefore);
+    expect(container.querySelector('[data-testid="digest-blocked"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="digest-recap"]')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('surfaces facts.error as an alert while earlier facts remain visible and disables Vy and copy (#10525)', async () => {
+    const facts7 = makeFacts({ days: 7 });
+    let shouldFail = false;
+    rpcState.factsHandler = async () => {
+      if (shouldFail) throw new Error('Mất kết nối máy chủ');
+      return facts7;
+    };
+    rpcState.recapHandler = async () => makeWrittenAnswer(facts7, 'Không được chạy khi lỗi.');
+
+    const { container, render } = mountDigest('org-a', 'vi');
+    await render();
+    expect(container.querySelector('[data-testid="digest-error"]')).toBeNull();
+    expect(container.querySelector('[data-testid="digest-recap"]')?.disabled).toBe(false);
+
+    // Trigger a failing refetch while cached 7-day facts stay on screen.
+    shouldFail = true;
+    await act(async () => {
+      await rpcState.scopedClient.invalidateQueries({ queryKey: ['meetings', 'digest', 'facts'] });
+      await flushMicrotasks();
+    });
+
+    const errBox = container.querySelector('[data-testid="digest-error"]');
+    expect(errBox).not.toBeNull();
+    expect(errBox?.querySelector('[role="alert"]')?.textContent).toContain('Mất kết nối máy chủ');
+    expect(container.querySelector('[data-testid="digest-recap"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="digest-copy"]')?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="digest-recap"]'));
+      await flushMicrotasks();
+    });
+    expect(rpcState.recapCalls).toHaveLength(0);
+  });
+
+  it('scopes aria-live="polite" in the Vy area to the short status line only (#10525)', async () => {
+    const facts7 = makeFacts({ days: 7 });
+    rpcState.factsHandler = async () => facts7;
+    rpcState.recapHandler = async () => makeWrittenAnswer(facts7, 'Vy đã chốt 2 điểm chính.');
+
+    const { container, render } = mountDigest('org-a', 'vi');
+    await render();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="digest-recap"]'));
+      await flushMicrotasks();
+      await flushMicrotasks();
+    });
+
+    const vyArea = container.querySelector('[data-testid="digest-vy"]');
+    expect(vyArea).not.toBeNull();
+    expect(vyArea?.querySelector('[data-testid="digest-answer"]')).not.toBeNull();
+    const politeNodes = vyArea?.querySelectorAll('[aria-live="polite"]') ?? [];
+    expect(politeNodes).toHaveLength(1);
+    expect(politeNodes[0]?.getAttribute('data-testid')).toBe('digest-recap-status');
+    expect(politeNodes[0]?.querySelector('ol')).toBeNull();
+  });
 });
