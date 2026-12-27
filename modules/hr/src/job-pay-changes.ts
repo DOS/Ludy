@@ -2403,7 +2403,10 @@ async function assertNoEarlierOverlappingScheduledUpsert(
   effectiveOn: string,
   items: readonly HrPerformanceCompAllowanceChange[],
 ): Promise<void> {
-  const upserts = items.filter((i) => i.op === 'upsert' && i.code !== 'other');
+  const upserts = items.filter(
+    (i): i is Extract<HrPerformanceCompAllowanceChange, { op: 'upsert' }> =>
+      i.op === 'upsert' && i.code !== 'other',
+  );
   if (upserts.length === 0) return;
   const scheduledRows = await trx
     .selectFrom('ludy_hr.employee_lifecycle_change')
