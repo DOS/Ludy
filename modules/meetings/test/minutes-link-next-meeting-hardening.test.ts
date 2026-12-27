@@ -289,12 +289,27 @@ describe('next meeting', () => {
     expect(h.runs).toEqual([]);
   });
 
-  it('refuses instants that cannot be read: the start of the meeting, a block, the chosen end', async () => {
+  it('skips an unreadable block start in status while refusing unreadable instants on start, confirm blocks and chosen end', async () => {
     const invalid = { code: 'NEXT_MEETING_DATE_INVALID', status: 422 };
     const NAN = new Date(Number.NaN);
+    const statusWithBadBlock = await nextMeetingStatus.handler(
+      next({ blocks: [{ id: EVENT_ID, starts_at: NAN, ends_at: END }] }).queryCtx,
+      { meetingId: MEETING_ID },
+    );
+    expect(statusWithBadBlock.candidates).toEqual([{ day: DAY, itemTitle: 'Họp lại với khách', added: false }]);
+    const statusWithMixedBlocks = await nextMeetingStatus.handler(
+      next({
+        blocks: [
+          { id: EVENT_ID, starts_at: NAN, ends_at: END },
+          { id: LINK_ID, starts_at: START, ends_at: END },
+        ],
+      }).queryCtx,
+      { meetingId: MEETING_ID },
+    );
+    expect(statusWithMixedBlocks.candidates).toEqual([{ day: DAY, itemTitle: 'Họp lại với khách', added: true }]);
     await expect(nextMeetingStatus.handler(next({ facts: [{ ...facts, started_at: NAN }] }).queryCtx, { meetingId: MEETING_ID })).rejects.toMatchObject(invalid);
-    await expect(nextMeetingStatus.handler(next({ blocks: [{ id: EVENT_ID, starts_at: NAN, ends_at: END }] }).queryCtx, { meetingId: MEETING_ID })).rejects.toMatchObject(invalid);
     for (const [ctx, asked] of [
+      [next({ blocks: [{ id: EVENT_ID, starts_at: NAN, ends_at: END }] }), input],
       [next({ blocks: [{ id: EVENT_ID, starts_at: START, ends_at: NAN }] }), input],
       [next(), { ...input, lengthMinutes: Number.NaN }],
     ] as const) {

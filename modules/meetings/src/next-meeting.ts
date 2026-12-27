@@ -155,7 +155,10 @@ async function blocksOnDays(trx: Trx, orgId: string, meetingId: string, userId: 
   const wanted = new Set(uniqueDays);
   const added = new Set<string>();
   for (const row of rows) {
-    const day = vnDay(finiteDate(row.starts_at));
+    const at = new Date(row.starts_at);
+    // Skip an unreadable block timestamp so one corrupt row does not fail the status card.
+    if (!Number.isFinite(at.getTime())) continue;
+    const day = vnDay(at);
     if (wanted.has(day)) added.add(day);
   }
   return added;
