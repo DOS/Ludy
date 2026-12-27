@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm, collapsible Claude-Duet-style daily brief card at the top of /$slug/vy (#10889).
 // Works 100% deterministically when AI is off or canUseVy === false, with zero filler copy.
-import { useId, type MouseEvent } from 'react';
+import { useId, type MouseEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import {
@@ -39,6 +39,12 @@ export interface VyTodayBriefCardProps {
   collapsed?: boolean | undefined;
   /** Optional toggle callback invoked when the user clicks the expand/collapse button. */
   onToggleCollapsed?: ((nextCollapsed: boolean) => void) | undefined;
+  /** Visual chrome variant: standalone card (default) or ultra-slim full-width workspace strip (#13277). */
+  variant?: 'card' | 'strip' | undefined;
+  /** Optional leading controls placed inside the slim strip header (e.g. left sidebar reopen button). */
+  leadingSlot?: ReactNode;
+  /** Optional trailing controls placed inside the slim strip header (e.g. right rail toggle button). */
+  trailingSlot?: ReactNode;
 }
 
 export function VyTodayBriefCard({
@@ -58,6 +64,9 @@ export function VyTodayBriefCard({
   now,
   collapsed: controlledCollapsed,
   onToggleCollapsed,
+  variant = 'card',
+  leadingSlot,
+  trailingSlot,
 }: VyTodayBriefCardProps) {
   const t = useTranslations('vyWorkspace.briefCard');
   const tToday = useTranslations('today');
@@ -94,18 +103,30 @@ export function VyTodayBriefCard({
     void navigate({ href: path });
   };
 
+  const isStrip = variant === 'strip';
+
   return (
     <section
       data-testid="vy-today-brief-card"
       data-collapsed={collapsed ? 'true' : 'false'}
+      data-variant={variant}
       aria-labelledby={`${contentId}-heading`}
       className={cn(
-        'shrink-0 rounded-2xl border border-border/80 bg-card/80 shadow-xs',
-        collapsed ? 'px-3.5 py-1.5' : 'max-h-[28vh] overflow-y-auto px-4 py-2.5',
+        'shrink-0',
+        isStrip
+          ? cn(
+              'border-b border-border/70 bg-background/90',
+              collapsed ? 'px-3 py-1.5 md:px-5' : 'max-h-[28vh] overflow-y-auto px-3 py-2.5 md:px-5',
+            )
+          : cn(
+              'rounded-2xl border border-border/80 bg-card/80 shadow-xs',
+              collapsed ? 'px-3.5 py-1.5' : 'max-h-[28vh] overflow-y-auto px-4 py-2.5',
+            ),
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className={cn('flex items-center justify-between gap-2', isStrip && 'mx-auto w-full max-w-3xl')}>
         <div className="flex min-w-0 items-center gap-2">
+          {leadingSlot}
           <h1 id={`${contentId}-heading`} className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
             {greeting}
           </h1>
@@ -152,17 +173,26 @@ export function VyTodayBriefCard({
               )}
             />
           </button>
+          {trailingSlot}
         </div>
       </div>
 
       {hasLoadError && (
-        <p role="alert" data-testid="vy-brief-error" className="mt-1.5 text-sm text-destructive">
+        <p
+          role="alert"
+          data-testid="vy-brief-error"
+          className={cn('mt-1.5 text-sm text-destructive', isStrip && 'mx-auto w-full max-w-3xl')}
+        >
           {t('loadError')}
         </p>
       )}
 
       {!hasLoadError && (
-        <div id={contentId} hidden={collapsed} className="mt-2 min-h-10 space-y-2">
+        <div
+          id={contentId}
+          hidden={collapsed}
+          className={cn('mt-2 min-h-10 space-y-2', isStrip && 'mx-auto w-full max-w-3xl')}
+        >
           {todayPending ? (
             <div aria-busy="true" data-testid="vy-brief-skeleton" className="min-h-28 space-y-2">
               <span className="sr-only">{t('loading')}</span>
