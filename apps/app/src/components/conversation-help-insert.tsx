@@ -21,7 +21,7 @@ import { ErrorText, Spinner } from './ui.tsx';
 export function ConversationHelpInsert({
   onInsert,
 }: {
-  onInsert: (snippet: string) => void;
+  onInsert: (snippet: string) => boolean;
 }) {
   const t = useTranslations('helpCenter.inboxInsert');
   const [open, setOpen] = useState(false);
@@ -45,6 +45,7 @@ export function ConversationHelpInsert({
     ...orpc.crm.helpCenter.articleList.queryOptions({
       input: {
         status: 'published',
+        publicOnly: true,
         limit: 25,
         ...(debounced ? { q: debounced } : {}),
       },
@@ -54,13 +55,15 @@ export function ConversationHelpInsert({
   });
 
   const resolvedOrgSlug = settingsQuery.data?.orgSlug || orgSlug || '';
+  const portalEnabled = settingsQuery.data?.enabled === true;
   const items = articlesQuery.data?.items ?? [];
 
   const handleSelect = (title: string, articleSlug: string) => {
-    if (!resolvedOrgSlug) return;
+    if (!resolvedOrgSlug || !portalEnabled) return;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const url = publicHelpArticleUrl(origin, resolvedOrgSlug, articleSlug);
-    onInsert(formatHelpArticleInboxSnippet(title, url));
+    const inserted = onInsert(formatHelpArticleInboxSnippet(title, url));
+    if (!inserted) return;
     setOpen(false);
     toast(t('inserted'), 'success');
   };
@@ -88,7 +91,7 @@ export function ConversationHelpInsert({
             <Link
               to="/$slug/help-center"
               params={{ slug: resolvedOrgSlug }}
-              className="text-xs font-medium text-primary hover:underline"
+              className="inline-flex min-h-11 items-center text-xs font-medium text-primary hover:underline md:min-h-0"
               onClick={() => setOpen(false)}
             >
               {t('openManage')}
@@ -109,7 +112,7 @@ export function ConversationHelpInsert({
           maxLength={HELP_CENTER_SEARCH_QUERY_MAX}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="h-9 text-xs"
+          className="min-h-11 text-xs md:h-9 md:min-h-9"
           data-testid="conversation-help-insert-search"
         />
 
@@ -133,8 +136,9 @@ export function ConversationHelpInsert({
               <li key={article.id}>
                 <button
                   type="button"
+                  disabled={!portalEnabled}
                   onClick={() => handleSelect(article.title, article.slug)}
-                  className="flex min-h-11 w-full flex-col items-start rounded-md px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9"
+                  className="flex min-h-11 w-full flex-col items-start rounded-md px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
                   data-testid={`conversation-help-insert-item-${article.slug}`}
                 >
                   <span className="line-clamp-1 text-xs font-medium text-foreground">{article.title}</span>

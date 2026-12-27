@@ -407,19 +407,24 @@ BEGIN
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
-        'slug', c.slug,
-        'title', c.title,
-        'description', c.description,
-        'position', c.position
+        'slug', col_data.slug,
+        'title', col_data.title,
+        'description', col_data.description,
+        'position', col_data.position
       )
-      ORDER BY c.position ASC, c.title ASC, c.id ASC
+      ORDER BY col_data.position ASC, col_data.title ASC, col_data.id ASC
     ),
     '[]'::jsonb
   )
   INTO v_collections
-  FROM ludy_crm.help_collection c
-  WHERE c.org_id = v_org
-    AND c.archived_at IS NULL;
+  FROM (
+    SELECT c.id, c.slug, c.title, c.description, c.position
+    FROM ludy_crm.help_collection c
+    WHERE c.org_id = v_org
+      AND c.archived_at IS NULL
+    ORDER BY c.position ASC, c.title ASC, c.id ASC
+    LIMIT 200
+  ) col_data;
 
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
@@ -463,7 +468,7 @@ BEGIN
       AND (
         v_fold = ''
         OR (v_tsq IS NOT NULL AND a.search @@ v_tsq)
-        OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || a.body_md), v_fold) > 0
+        OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary), v_fold) > 0
       )
     ORDER BY a.position ASC, a.published_at DESC NULLS LAST, a.title ASC, a.id ASC
     LIMIT 100

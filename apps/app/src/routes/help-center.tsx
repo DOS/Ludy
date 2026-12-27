@@ -83,12 +83,14 @@ export function HelpCenterPage() {
   const [settingsTitle, setSettingsTitle] = useState('');
   const [settingsSubtitle, setSettingsSubtitle] = useState('');
   const [settingsEmail, setSettingsEmail] = useState('');
+  const [settingsBookingId, setSettingsBookingId] = useState('');
 
   const [collectionDialog, setCollectionDialog] = useState<{ mode: 'create' | 'edit'; item?: HelpCollectionItem } | null>(null);
   const [colTitle, setColTitle] = useState('');
   const [colSlug, setColSlug] = useState('');
   const [colSlugTouched, setColSlugTouched] = useState(false);
   const [colDesc, setColDesc] = useState('');
+  const [colPosition, setColPosition] = useState('0');
 
   const [articleDialog, setArticleDialog] = useState<{ mode: 'create' | 'edit'; item?: HelpArticleItem } | null>(null);
   const [artTitle, setArtTitle] = useState('');
@@ -110,6 +112,12 @@ export function HelpCenterPage() {
     orpc.crm.helpCenter.articleList.queryOptions({
       input: {
         limit: 100,
+        ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+        ...(collectionFilter === 'uncategorized'
+          ? { collectionId: null }
+          : collectionFilter !== 'all'
+            ? { collectionId: collectionFilter }
+            : {}),
         ...(debouncedQuery ? { q: debouncedQuery } : {}),
       },
     }),
@@ -128,8 +136,12 @@ export function HelpCenterPage() {
   });
 
   const saveSettingsMutation = useMutation({
-    mutationFn: (input: { title: string; subtitle: string; supportEmail: string | null }) =>
-      client.crm.helpCenter.settingsUpdate(input),
+    mutationFn: (input: {
+      title: string;
+      subtitle: string;
+      supportEmail: string | null;
+      bookingEventTypeId: string | null;
+    }) => client.crm.helpCenter.settingsUpdate(input),
     onSuccess: () => {
       setSettingsOpen(false);
       toast(t('settingsSaved'), 'success');
@@ -138,13 +150,13 @@ export function HelpCenterPage() {
   });
 
   const seedStarterMutation = useMutation({
-    mutationFn: () => client.crm.helpCenter.starterSeed({ publish: true }),
-    onSuccess: (res) => {
+    mutationFn: (publish: boolean) => client.crm.helpCenter.starterSeed({ publish }),
+    onSuccess: (res, publish) => {
       if (res.createdArticles === 0) {
-        toast(t('seedStarterAllExists'), 'info');
+        toast(t('seedStarterAllExists'), 'success');
       } else {
         toast(
-          t('seedStarterDone', {
+          t(publish ? 'seedStarterDone' : 'seedStarterDoneDraft', {
             count: String(res.createdArticles),
             skipped: String(res.skippedArticles),
           }),
@@ -158,18 +170,22 @@ export function HelpCenterPage() {
   const saveCollectionMutation = useMutation({
     mutationFn: async () => {
       const slugVal = colSlug.trim();
+      const parsedPos = Number.parseInt(colPosition, 10);
+      const positionVal = Number.isFinite(parsedPos) ? Math.max(0, Math.min(10000, parsedPos)) : 0;
       if (collectionDialog?.mode === 'edit' && collectionDialog.item) {
         return client.crm.helpCenter.collectionUpdate({
           id: collectionDialog.item.id,
           title: colTitle.trim(),
           ...(slugVal ? { slug: slugVal } : {}),
           description: colDesc.trim(),
+          position: positionVal,
         });
       }
       return client.crm.helpCenter.collectionCreate({
         title: colTitle.trim(),
         ...(slugVal ? { slug: slugVal } : {}),
         description: colDesc.trim(),
+        position: positionVal,
       });
     },
     onSuccess: () => {
@@ -248,6 +264,11 @@ export function HelpCenterPage() {
     [collections],
   );
 
+  const selectedArchivedCollection = useMemo(() => {
+    if (!artCollectionId) return null;
+    return collections.find((c) => c.id === artCollectionId && c.archivedAt !== null) ?? null;
+  }, [collections, artCollectionId]);
+
   const stats = useMemo(() => {
     let published = 0;
     let draft = 0;
@@ -260,16 +281,7 @@ export function HelpCenterPage() {
     return { published, draft, helpfulYes };
   }, [allArticles]);
 
-  const filteredArticles = useMemo(() => {
-    return allArticles.filter((art) => {
-      if (statusFilter !== 'all' && art.status !== statusFilter) return false;
-      if (collectionFilter === 'uncategorized' && art.collectionId !== null) return false;
-      if (collectionFilter !== 'all' && collectionFilter !== 'uncategorized' && art.collectionId !== collectionFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [allArticles, statusFilter, collectionFilter]);
+  const filteredArticles = allArticles;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const orgSlug = settings?.orgSlug || slug;
@@ -280,6 +292,7 @@ export function HelpCenterPage() {
     setSettingsTitle(settings.title);
     setSettingsSubtitle(settings.subtitle);
     setSettingsEmail(settings.supportEmail ?? '');
+    setSettingsBookingId(settings.bookingEventTypeId ?? '');
     saveSettingsMutation.reset();
     setSettingsOpen(true);
   };
@@ -289,6 +302,7 @@ export function HelpCenterPage() {
     setColSlug('');
     setColSlugTouched(false);
     setColDesc('');
+    setColPosition(String(activeCollections.length));
     saveCollectionMutation.reset();
     setCollectionDialog({ mode: 'create' });
   };
@@ -298,6 +312,7 @@ export function HelpCenterPage() {
     setColSlug(item.slug);
     setColSlugTouched(true);
     setColDesc(item.description);
+    setColPosition(String(item.position));
     saveCollectionMutation.reset();
     setCollectionDialog({ mode: 'edit', item });
   };
@@ -306,9 +321,13 @@ export function HelpCenterPage() {
     setArtTitle('');
     setArtSlug('');
     setArtSlugTouched(false);
-    setArtCollectionId(
-      collectionFilter !== 'all' && collectionFilter !== 'uncategorized' ? collectionFilter : '',
-    );
+    const defaultColId =
+      collectionFilter !== 'all' &&
+      collectionFilter !== 'uncategorized' &&
+      activeCollections.some((c) => c.id === collectionFilter)
+        ? collectionFilter
+        : '';
+    setArtCollectionId(defaultColId);
     setArtStatus('published');
     setArtSummary('');
     setArtBodyMd('');
@@ -342,6 +361,7 @@ export function HelpCenterPage() {
       title: settingsTitle.trim(),
       subtitle: settingsSubtitle.trim(),
       supportEmail: settingsEmail.trim() === '' ? null : settingsEmail.trim(),
+      bookingEventTypeId: settingsBookingId === '' ? null : settingsBookingId,
     });
   };
 
@@ -361,7 +381,8 @@ export function HelpCenterPage() {
     return (
       <LoadError
         error={settingsQuery.error}
-        onRetry={() => {
+        isFetching={settingsQuery.isFetching}
+        refetch={() => {
           void settingsQuery.refetch();
           void collectionsQuery.refetch();
           void articlesQuery.refetch();
@@ -384,7 +405,7 @@ export function HelpCenterPage() {
                 variant="outline"
                 className={PHONE_TARGET}
                 loading={seedStarterMutation.isPending}
-                onClick={() => seedStarterMutation.mutate()}
+                onClick={() => seedStarterMutation.mutate(!(settings?.enabled ?? false))}
                 data-testid="help-center-seed-starter"
               >
                 {t('seedStarterButton')}
@@ -481,9 +502,9 @@ export function HelpCenterPage() {
             </div>
           </div>
           {(togglePortalMutation.error || seedStarterMutation.error) && (
-            <ErrorText className="mt-2">
-              {errorMessage(togglePortalMutation.error ?? seedStarterMutation.error)}
-            </ErrorText>
+            <div className="mt-2">
+              <ErrorText>{errorMessage(togglePortalMutation.error ?? seedStarterMutation.error)}</ErrorText>
+            </div>
           )}
         </Card>
       )}
@@ -791,6 +812,24 @@ export function HelpCenterPage() {
                 className="min-h-11"
               />
             </div>
+            {(settings?.bookingOptions.length ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="hc-settings-booking">{t('settingsBookingLabel')}</Label>
+                <NativeSelect
+                  id="hc-settings-booking"
+                  value={settingsBookingId}
+                  onChange={(e) => setSettingsBookingId(e.target.value)}
+                  className="min-h-11"
+                >
+                  <NativeSelectOption value="">{t('settingsBookingNone')}</NativeSelectOption>
+                  {(settings?.bookingOptions ?? []).map((opt) => (
+                    <NativeSelectOption key={opt.id} value={opt.id}>
+                      {opt.title}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
             {saveSettingsMutation.error && <ErrorText>{errorMessage(saveSettingsMutation.error)}</ErrorText>}
             <DialogFooter>
               <Button type="button" variant="outline" className="min-h-11" onClick={() => setSettingsOpen(false)}>
@@ -857,6 +896,18 @@ export function HelpCenterPage() {
                 value={colDesc}
                 onChange={(e) => setColDesc(e.target.value)}
                 placeholder={t('collectionDescriptionPlaceholder')}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="hc-col-pos">{t('collectionPositionLabel')}</Label>
+              <Input
+                id="hc-col-pos"
+                type="number"
+                min={0}
+                max={10000}
+                value={colPosition}
+                onChange={(e) => setColPosition(e.target.value)}
+                className="min-h-11"
               />
             </div>
             {saveCollectionMutation.error && <ErrorText>{errorMessage(saveCollectionMutation.error)}</ErrorText>}
@@ -929,6 +980,11 @@ export function HelpCenterPage() {
                   className="min-h-11"
                 >
                   <NativeSelectOption value="">{t('collectionUncategorized')}</NativeSelectOption>
+                  {selectedArchivedCollection && (
+                    <NativeSelectOption value={selectedArchivedCollection.id}>
+                      {`${selectedArchivedCollection.title} (${t('collectionArchivedBadge')})`}
+                    </NativeSelectOption>
+                  )}
                   {activeCollections.map((col) => (
                     <NativeSelectOption key={col.id} value={col.id}>
                       {col.title}

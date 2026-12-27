@@ -5,7 +5,7 @@
 // - Responsive 1440px and 375px layouts with >= 44px touch targets on mobile and keyboard/focus accessibility.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HELP_CENTER_SEARCH_QUERY_MAX,
@@ -20,7 +20,6 @@ import { Input } from '@ludy/ui/components/input';
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { getConfig } from '../lib/auth.ts';
 import {
   fetchPublicHelpArticle,
   fetchPublicHelpList,
@@ -68,24 +67,45 @@ function PublicHelpHeader({ orgName, orgSlug }: { orgName?: string | undefined; 
   );
 }
 
-function PublicHelpFooter({ supportEmail }: { supportEmail?: string | null | undefined }) {
+function PublicHelpFooter({
+  orgSlug,
+  supportEmail,
+  bookingEventTypeSlug,
+}: {
+  orgSlug: string;
+  supportEmail?: string | null | undefined;
+  bookingEventTypeSlug?: string | null | undefined;
+}) {
   const t = useTranslations('publicHelp');
-  const brand = getConfig().brand;
   return (
     <footer className="space-y-4 border-t border-border pt-6 text-xs text-muted-foreground">
-      {supportEmail && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-4 py-3">
+      {(supportEmail || bookingEventTypeSlug) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-4 py-3">
           <span className="text-sm font-medium text-foreground">{t('contactHeading')}</span>
-          <a
-            href={`mailto:${supportEmail}`}
-            className="inline-flex min-h-11 items-center font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            data-testid="public-help-support-email"
-          >
-            {t('contactEmail', { email: supportEmail })}
-          </a>
+          <div className="flex flex-wrap items-center gap-4">
+            {supportEmail && (
+              <a
+                href={`mailto:${supportEmail}`}
+                className="inline-flex min-h-11 items-center font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="public-help-support-email"
+              >
+                {t('contactEmail', { email: supportEmail })}
+              </a>
+            )}
+            {bookingEventTypeSlug && (
+              <Link
+                to="/-/b/$org/$type"
+                params={{ org: orgSlug, type: bookingEventTypeSlug }}
+                className="inline-flex min-h-11 items-center font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="public-help-booking-link"
+              >
+                {t('contactBooking')}
+              </Link>
+            )}
+          </div>
         </div>
       )}
-      <p className="text-center">{t('poweredBy', { brand })}</p>
+      <p className="text-center">{t('poweredBy')}</p>
     </footer>
   );
 }
@@ -284,7 +304,11 @@ export function PublicHelpCenterView({
             </section>
           )}
 
-          <PublicHelpFooter supportEmail={data.portal.supportEmail} />
+          <PublicHelpFooter
+            orgSlug={data.portal.orgSlug}
+            supportEmail={data.portal.supportEmail}
+            bookingEventTypeSlug={data.portal.bookingEventTypeSlug}
+          />
         </>
       )}
     </main>
@@ -427,7 +451,11 @@ export function PublicHelpArticleView({
                   </Button>
                 </div>
               )}
-              {voteError && <ErrorText className="w-full">{voteError}</ErrorText>}
+              {voteError && (
+                <div className="w-full">
+                  <ErrorText>{voteError}</ErrorText>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -455,7 +483,11 @@ export function PublicHelpArticleView({
             </Card>
           )}
 
-          <PublicHelpFooter supportEmail={data.portal.supportEmail} />
+          <PublicHelpFooter
+            orgSlug={data.portal.orgSlug}
+            supportEmail={data.portal.supportEmail}
+            bookingEventTypeSlug={data.portal.bookingEventTypeSlug}
+          />
         </>
       )}
     </main>
@@ -483,6 +515,8 @@ export function PublicHelpCenterPage({ orgSlug }: { orgSlug: string }) {
   const query = useQuery({
     queryKey: ['public-help-center', 'list', orgSlug, debouncedQuery],
     queryFn: ({ signal }) => fetchPublicHelpList(orgSlug, debouncedQuery || undefined, fetch, signal),
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey?.[2] === orgSlug ? previousData : undefined,
     retry: false,
     staleTime: 30_000,
   });
@@ -513,6 +547,10 @@ export function PublicHelpCenterPage({ orgSlug }: { orgSlug: string }) {
 
 export function PublicHelpArticlePage({ orgSlug, articleSlug }: { orgSlug: string; articleSlug: string }) {
   const t = useTranslations('publicHelp');
+  const articleKey = `${orgSlug}/${articleSlug}`;
+  const activeKeyRef = useRef(articleKey);
+  activeKeyRef.current = articleKey;
+
   const [votedChoice, setVotedChoice] = useState<'yes' | 'no' | null>(() => readStoredHelpVote(orgSlug, articleSlug));
   const [voteBusy, setVoteBusy] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
@@ -522,6 +560,7 @@ export function PublicHelpArticlePage({ orgSlug, articleSlug }: { orgSlug: strin
 
   useEffect(() => {
     setVotedChoice(readStoredHelpVote(orgSlug, articleSlug));
+    setVoteBusy(false);
     setVoteError(null);
     setHelpfulYesOverride(null);
   }, [orgSlug, articleSlug]);
@@ -541,22 +580,25 @@ export function PublicHelpArticlePage({ orgSlug, articleSlug }: { orgSlug: strin
 
   const handleVote = async (helpful: boolean) => {
     if (voteBusy || votedChoice) return;
+    const targetOrg = orgSlug;
+    const targetArticle = articleSlug;
+    const targetKey = `${targetOrg}/${targetArticle}`;
     setVoteBusy(true);
     setVoteError(null);
     try {
-      const res = await submitPublicHelpVote(orgSlug, articleSlug, helpful);
+      const res = await submitPublicHelpVote(targetOrg, targetArticle, helpful);
       if (res.kind === 'ok') {
         const choice = helpful ? 'yes' : 'no';
-        writeStoredHelpVote(orgSlug, articleSlug, choice);
-        setVotedChoice(choice);
-        if (res.data.helpfulYes !== null) setHelpfulYesOverride(res.data.helpfulYes);
-      } else if (res.kind === 'rateLimited') {
-        setVoteError(t('rateLimited'));
-      } else {
-        setVoteError(t('helpfulError'));
+        writeStoredHelpVote(targetOrg, targetArticle, choice);
+        if (activeKeyRef.current === targetKey) {
+          setVotedChoice(choice);
+          if (res.data.helpfulYes !== null) setHelpfulYesOverride(res.data.helpfulYes);
+        }
+      } else if (activeKeyRef.current === targetKey) {
+        setVoteError(res.kind === 'rateLimited' ? t('rateLimited') : t('helpfulError'));
       }
     } finally {
-      setVoteBusy(false);
+      if (activeKeyRef.current === targetKey) setVoteBusy(false);
     }
   };
 

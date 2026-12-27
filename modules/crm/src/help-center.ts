@@ -277,7 +277,7 @@ async function loadCollectionById(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: 
      AND a.collection_id = c.id
     WHERE c.org_id = ${ctx.orgId}::uuid
       AND c.id = ${id}::uuid
-    GROUP BY c.id
+    GROUP BY c.org_id, c.id
   `.execute(ctx.trx);
   const row = rows[0];
   if (!row) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy danh mục trợ giúp');
@@ -421,7 +421,7 @@ export const helpCenterCollectionList = defineQuery({
        AND a.collection_id = c.id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND (${includeArchived}::boolean OR c.archived_at IS NULL)
-      GROUP BY c.id
+      GROUP BY c.org_id, c.id
       ORDER BY (c.archived_at IS NOT NULL) ASC, c.position ASC, c.title ASC, c.id ASC
       LIMIT 200
     `.execute(ctx.trx);
@@ -438,7 +438,8 @@ export const helpCenterArticleList = defineQuery({
     const rawQuery = (input.q ?? '').trim();
     const filterByNullCollection = input.collectionId === null;
     const filterByCollectionId = typeof input.collectionId === 'string' ? input.collectionId : null;
-    const status = input.status ?? null;
+    const publicOnly = input.publicOnly === true;
+    const status = publicOnly ? 'published' : (input.status ?? null);
 
     const { rows } = await sql<ArticleJoinedRow>`
       WITH q_norm AS (
@@ -469,6 +470,7 @@ export const helpCenterArticleList = defineQuery({
        AND c.id = a.collection_id
       WHERE a.org_id = ${ctx.orgId}::uuid
         AND (${status}::text IS NULL OR a.status = ${status}::text)
+        AND (NOT ${publicOnly}::boolean OR a.collection_id IS NULL OR c.archived_at IS NULL)
         AND (
           (${filterByNullCollection}::boolean AND a.collection_id IS NULL)
           OR (${filterByCollectionId}::uuid IS NOT NULL AND a.collection_id = ${filterByCollectionId}::uuid)
@@ -477,7 +479,7 @@ export const helpCenterArticleList = defineQuery({
         AND (
           q.fold = ''
           OR (q.tsq IS NOT NULL AND a.search @@ q.tsq)
-          OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || a.body_md), q.fold) > 0
+          OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary), q.fold) > 0
         )
       ORDER BY a.position ASC, a.updated_at DESC, a.id ASC
       LIMIT ${limit}
@@ -499,10 +501,10 @@ export const helpCenterArticleGet = defineQuery({
 export const helpCenterSettingsUpdate = defineCommand({
   name: 'crm.help_center.settings_save',
   input: zHelpCenterSettingsUpdateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Changes public portal visibility and content visible outside Ludy (R2/external, #1579).
+  risk: 'R2',
+  sideEffect: 'external',
   access: ADMINS,
-  target: (_input, ctx) => ({ type: 'crm.help_center_settings', id: ctx.orgId }),
   handler: async (ctx, input): Promise<HelpCenterSettings> => {
     requireHumanUser(ctx);
 
@@ -518,63 +520,111 @@ export const helpCenterSettingsUpdate = defineCommand({
       }
     }
 
-    const existing = await ctx.trx
-      .selectFrom('ludy_crm.help_center_settings')
-      .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-
-    const nextEnabled = input.enabled ?? existing?.enabled ?? false;
-    const nextTitle = input.title ?? existing?.title ?? HELP_CENTER_DEFAULT_TITLE;
-    const nextSubtitle = input.subtitle ?? existing?.subtitle ?? '';
-    const nextSupportEmail =
+    const normalizedSupportEmail =
       input.supportEmail === undefined
-        ? (existing?.support_email ?? null)
+        ? undefined
         : input.supportEmail === null || input.supportEmail === ''
           ? null
           : input.supportEmail;
-    const nextBookingEventTypeId =
-      input.bookingEventTypeId === undefined ? (existing?.booking_event_type_id ?? null) : input.bookingEventTypeId;
+
+    let existing = await ctx.trx
+      .selectFrom('ludy_crm.help_center_settings')
+      .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id'])
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
 
     let settingsId: string;
+    let finalEnabled: boolean;
+    let finalSupportEmail: string | null;
+    let finalBookingEventTypeId: string | null;
+
     if (!existing) {
       const inserted = await ctx.trx
         .insertInto('ludy_crm.help_center_settings')
         .values({
           org_id: ctx.orgId,
-          enabled: nextEnabled,
-          title: nextTitle,
-          subtitle: nextSubtitle,
-          support_email: nextSupportEmail,
-          booking_event_type_id: nextBookingEventTypeId,
+          enabled: input.enabled ?? false,
+          title: input.title ?? HELP_CENTER_DEFAULT_TITLE,
+          subtitle: input.subtitle ?? '',
+          support_email: normalizedSupportEmail ?? null,
+          booking_event_type_id: input.bookingEventTypeId ?? null,
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      settingsId = inserted.id;
+        .onConflict((oc) => oc.column('org_id').doNothing())
+        .returning(['id', 'enabled', 'support_email', 'booking_event_type_id'])
+        .executeTakeFirst();
+
+      if (inserted) {
+        settingsId = inserted.id;
+        finalEnabled = inserted.enabled;
+        finalSupportEmail = inserted.support_email;
+        finalBookingEventTypeId = inserted.booking_event_type_id;
+      } else {
+        existing = await ctx.trx
+          .selectFrom('ludy_crm.help_center_settings')
+          .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id'])
+          .where('org_id', '=', ctx.orgId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const patch: {
+          enabled?: boolean;
+          title?: string;
+          subtitle?: string;
+          support_email?: string | null;
+          booking_event_type_id?: string | null;
+          updated_at: Date;
+        } = { updated_at: ctx.now };
+        if (input.enabled !== undefined) patch.enabled = input.enabled;
+        if (input.title !== undefined) patch.title = input.title;
+        if (input.subtitle !== undefined) patch.subtitle = input.subtitle;
+        if (normalizedSupportEmail !== undefined) patch.support_email = normalizedSupportEmail;
+        if (input.bookingEventTypeId !== undefined) patch.booking_event_type_id = input.bookingEventTypeId;
+        await ctx.trx
+          .updateTable('ludy_crm.help_center_settings')
+          .set(patch)
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+        settingsId = existing.id;
+        finalEnabled = patch.enabled ?? existing.enabled;
+        finalSupportEmail = patch.support_email !== undefined ? patch.support_email : existing.support_email;
+        finalBookingEventTypeId =
+          patch.booking_event_type_id !== undefined ? patch.booking_event_type_id : existing.booking_event_type_id;
+      }
     } else {
+      const patch: {
+        enabled?: boolean;
+        title?: string;
+        subtitle?: string;
+        support_email?: string | null;
+        booking_event_type_id?: string | null;
+        updated_at: Date;
+      } = { updated_at: ctx.now };
+      if (input.enabled !== undefined) patch.enabled = input.enabled;
+      if (input.title !== undefined) patch.title = input.title;
+      if (input.subtitle !== undefined) patch.subtitle = input.subtitle;
+      if (normalizedSupportEmail !== undefined) patch.support_email = normalizedSupportEmail;
+      if (input.bookingEventTypeId !== undefined) patch.booking_event_type_id = input.bookingEventTypeId;
       await ctx.trx
         .updateTable('ludy_crm.help_center_settings')
-        .set({
-          enabled: nextEnabled,
-          title: nextTitle,
-          subtitle: nextSubtitle,
-          support_email: nextSupportEmail,
-          booking_event_type_id: nextBookingEventTypeId,
-          updated_at: ctx.now,
-        })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
       settingsId = existing.id;
+      finalEnabled = patch.enabled ?? existing.enabled;
+      finalSupportEmail = patch.support_email !== undefined ? patch.support_email : existing.support_email;
+      finalBookingEventTypeId =
+        patch.booking_event_type_id !== undefined ? patch.booking_event_type_id : existing.booking_event_type_id;
     }
 
     ctx.audit({
       settingsId,
-      enabled: nextEnabled,
-      hasSupportEmail: nextSupportEmail !== null,
-      hasBookingLink: nextBookingEventTypeId !== null,
+      enabled: finalEnabled,
+      hasSupportEmail: finalSupportEmail !== null,
+      hasBookingLink: finalBookingEventTypeId !== null,
     });
 
     return loadSettings(ctx);
@@ -584,10 +634,10 @@ export const helpCenterSettingsUpdate = defineCommand({
 export const helpCenterStarterSeed = defineCommand({
   name: 'crm.help_center.starter_seed',
   input: zHelpCenterStarterSeedInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // May publish starter FAQ articles visible on the public portal (R2/external, #1579).
+  risk: 'R2',
+  sideEffect: 'external',
   access: ADMINS,
-  target: (_input, ctx) => ({ type: 'crm.help_center_settings', id: ctx.orgId }),
   handler: async (ctx, input): Promise<HelpCenterStarterSeedResult> => {
     const userId = requireHumanUser(ctx);
     const shouldPublish = input.publish ?? true;
@@ -596,21 +646,15 @@ export const helpCenterStarterSeed = defineCommand({
     let collectionId: string;
     const existingCollection = await ctx.trx
       .selectFrom('ludy_crm.help_collection')
-      .select(['id', 'archived_at'])
+      .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('slug', '=', HELP_CENTER_STARTER_COLLECTION.slug)
+      .forUpdate()
       .executeTakeFirst();
 
     if (existingCollection) {
+      // Preserve admin's explicit archived_at state; never silently unarchive a collection on re-seed.
       collectionId = existingCollection.id;
-      if (existingCollection.archived_at !== null) {
-        await ctx.trx
-          .updateTable('ludy_crm.help_collection')
-          .set({ archived_at: null, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', collectionId)
-          .execute();
-      }
     } else {
       const inserted = await ctx.trx
         .insertInto('ludy_crm.help_collection')
@@ -694,10 +738,9 @@ export const helpCenterStarterSeed = defineCommand({
 export const helpCenterCollectionCreate = defineCommand({
   name: 'crm.help_center.collection_create',
   input: zHelpCollectionCreateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
-  target: () => ({ type: 'crm.help_collection' }),
   handler: async (ctx, input): Promise<HelpCollectionItem> => {
     requireHumanUser(ctx);
     const slug = input.slug
@@ -740,8 +783,8 @@ export const helpCenterCollectionCreate = defineCommand({
 export const helpCenterCollectionUpdate = defineCommand({
   name: 'crm.help_center.collection_update',
   input: zHelpCollectionUpdateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   target: (input) => ({ type: 'crm.help_collection', id: input.id }),
   handler: async (ctx, input): Promise<HelpCollectionItem> => {
@@ -751,20 +794,26 @@ export const helpCenterCollectionUpdate = defineCommand({
       .select(['id', 'slug', 'title', 'description', 'position'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy danh mục trợ giúp');
 
-    const nextSlug = input.slug ?? existing.slug;
+    const patch: {
+      slug?: string;
+      title?: string;
+      description?: string;
+      position?: number;
+      updated_at: Date;
+    } = { updated_at: ctx.now };
+    if (input.slug !== undefined) patch.slug = input.slug;
+    if (input.title !== undefined) patch.title = input.title;
+    if (input.description !== undefined) patch.description = input.description;
+    if (input.position !== undefined) patch.position = input.position;
+    const nextSlug = patch.slug ?? existing.slug;
     try {
       await ctx.trx
         .updateTable('ludy_crm.help_collection')
-        .set({
-          slug: nextSlug,
-          title: input.title ?? existing.title,
-          description: input.description ?? existing.description,
-          position: input.position ?? existing.position,
-          updated_at: ctx.now,
-        })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
@@ -783,8 +832,8 @@ export const helpCenterCollectionUpdate = defineCommand({
 export const helpCenterCollectionArchive = defineCommand({
   name: 'crm.help_center.collection_archive',
   input: zHelpCollectionArchiveInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   target: (input) => ({ type: 'crm.help_collection', id: input.id }),
   handler: async (ctx, input): Promise<HelpCollectionItem> => {
@@ -809,10 +858,9 @@ export const helpCenterCollectionArchive = defineCommand({
 export const helpCenterArticleCreate = defineCommand({
   name: 'crm.help_center.article_create',
   input: zHelpArticleCreateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
-  target: () => ({ type: 'crm.help_article' }),
   handler: async (ctx, input): Promise<HelpArticleItem> => {
     const userId = requireHumanUser(ctx);
     const collectionId = input.collectionId ?? null;
@@ -865,8 +913,8 @@ export const helpCenterArticleCreate = defineCommand({
 export const helpCenterArticleUpdate = defineCommand({
   name: 'crm.help_center.article_update',
   input: zHelpArticleUpdateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   target: (input) => ({ type: 'crm.help_article', id: input.id }),
   handler: async (ctx, input): Promise<HelpArticleItem> => {
@@ -876,6 +924,7 @@ export const helpCenterArticleUpdate = defineCommand({
       .select(['id', 'collection_id', 'slug', 'title', 'summary', 'body_md', 'status', 'position', 'published_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy bài viết trợ giúp');
 
@@ -887,21 +936,36 @@ export const helpCenterArticleUpdate = defineCommand({
       nextStatus === 'published' ? (existing.published_at ?? ctx.now) : existing.published_at;
     const nextSlug = input.slug ?? existing.slug;
 
+    const patch: {
+      collection_id?: string | null;
+      slug?: string;
+      title?: string;
+      summary?: string;
+      body_md?: string;
+      status?: HelpArticleStatus;
+      position?: number;
+      published_at?: Date | null;
+      updated_by: string;
+      updated_at: Date;
+    } = {
+      updated_by: userId,
+      updated_at: ctx.now,
+    };
+    if (input.collectionId !== undefined) patch.collection_id = input.collectionId;
+    if (input.slug !== undefined) patch.slug = input.slug;
+    if (input.title !== undefined) patch.title = input.title;
+    if (input.summary !== undefined) patch.summary = input.summary;
+    if (input.bodyMd !== undefined) patch.body_md = input.bodyMd;
+    if (input.status !== undefined) {
+      patch.status = nextStatus;
+      patch.published_at = nextPublishedAt;
+    }
+    if (input.position !== undefined) patch.position = input.position;
+
     try {
       await ctx.trx
         .updateTable('ludy_crm.help_article')
-        .set({
-          collection_id: nextCollectionId,
-          slug: nextSlug,
-          title: input.title ?? existing.title,
-          summary: input.summary ?? existing.summary,
-          body_md: input.bodyMd ?? existing.body_md,
-          status: nextStatus,
-          position: input.position ?? existing.position,
-          published_at: nextPublishedAt,
-          updated_by: userId,
-          updated_at: ctx.now,
-        })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
@@ -925,8 +989,9 @@ export const helpCenterArticleUpdate = defineCommand({
 export const helpCenterArticleDelete = defineCommand({
   name: 'crm.help_center.article_delete',
   input: zHelpArticleDeleteInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Permanent hard delete with no trash recovery (R3/irreversible, crove-os-kernel.md 4.7).
+  risk: 'R3',
+  sideEffect: 'irreversible',
   access: ADMINS,
   target: (input) => ({ type: 'crm.help_article', id: input.id }),
   handler: async (ctx, input): Promise<HelpArticleDeleted> => {

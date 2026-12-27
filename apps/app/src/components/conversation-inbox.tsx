@@ -3843,9 +3843,10 @@ export function ReplyBox({
                   onInsert={(snippet) => {
                     const next = appendQuoteMessage(textNow.current, snippet, replyMax);
                     setInsertTooLong(!next.fits);
-                    if (!next.fits) return;
+                    if (!next.fits) return false;
                     setText(next.text);
                     replyInputRef.current?.focus();
+                    return true;
                   }}
                 />
               )}

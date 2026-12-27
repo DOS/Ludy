@@ -11,6 +11,8 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
+  HELP_CENTER_ARTICLE_SLUG_MAX,
+  HELP_CENTER_ORG_SLUG_MAX,
   HR_KIOSK_TOKEN_HEADER,
   brandSlug,
   ACCEPTED_ARCHIVE_TYPES,
@@ -437,6 +439,7 @@ import {
   helpCenterPublicArticle,
   helpCenterPublicList,
   helpCenterPublicVote,
+  normalizeHelpCenterSlug,
 } from './help-center-public.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -755,6 +758,7 @@ import {
 import {
   ChallengeStore,
   ConcurrencySemaphore,
+  PUBLIC_PAGE_CSP,
   WindowRateLimiter,
   deriveEdgeChallengeSecret,
   formError,
@@ -4553,7 +4557,12 @@ export function createHttpApp(deps: HttpDeps) {
           c.header('retry-after', String(decision.retryAfterSeconds));
           return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
-        const targetKey = `${c.req.param('orgSlug').toLowerCase()}/${c.req.param('articleSlug').toLowerCase()}`;
+        const normOrg = normalizeHelpCenterSlug(c.req.param('orgSlug'), HELP_CENTER_ORG_SLUG_MAX);
+        const normArticle = normalizeHelpCenterSlug(c.req.param('articleSlug'), HELP_CENTER_ARTICLE_SLUG_MAX);
+        if (!normOrg || !normArticle) {
+          return helpCenterNotFound(c);
+        }
+        const targetKey = `${normOrg}/${normArticle}`;
         const targetDecision = helpCenterVoteTargetLimit.take(targetKey);
         if (!targetDecision.allowed) {
           c.header('retry-after', String(targetDecision.retryAfterSeconds));

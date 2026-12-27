@@ -18,10 +18,6 @@ import {
   submitPublicHelpVote,
 } from '../src/lib/help-center-public.ts';
 
-vi.mock('../src/lib/auth.ts', () => ({
-  getConfig: () => ({ brand: 'Ludy', modules: ['kernel', 'crm'] }),
-}));
-
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -98,8 +94,8 @@ describe('Public Help Center SSR & security rendering (#13306)', () => {
       orgName: 'Shop ABC',
       title: 'Trung tâm trợ giúp',
       subtitle: 'Giải đáp nhanh 24/7',
-      supportEmail: 'hotro@shopabc.vn',
-      bookingEventTypeSlug: null,
+      supportEmail: 'hotro@example.com',
+      bookingEventTypeSlug: 'tu-van-ho-tro',
     },
     collections: [
       { slug: 'chinh-sach', title: 'Chính sách & Thanh toán', description: 'Chính sách mua hàng', position: 0 },
@@ -158,7 +154,8 @@ describe('Public Help Center SSR & security rendering (#13306)', () => {
     expect(html).toContain('Trung tâm trợ giúp');
     expect(html).toContain('Chính sách đổi trả hàng');
     expect(html).toContain('/-/help/shop-abc/chinh-sach-doi-tra');
-    expect(html).toContain('mailto:hotro@shopabc.vn');
+    expect(html).toContain('mailto:hotro@example.com');
+    expect(html).toContain('/-/b/shop-abc/tu-van-ho-tro');
     expect(html).not.toContain('/shop-abc/help-center');
     expect(html).not.toContain('Hỏi Dy');
     expect(html).not.toContain('Ask Dy');

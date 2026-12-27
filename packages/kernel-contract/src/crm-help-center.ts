@@ -154,6 +154,7 @@ export type HelpArticleItem = z.infer<typeof zHelpArticleItem>;
 export const zHelpArticleListInput = z.strictObject({
   status: z.enum(HELP_ARTICLE_STATUSES).optional(),
   collectionId: zId.nullable().optional(),
+  publicOnly: z.boolean().optional(),
   q: zSafeText(HELP_CENTER_SEARCH_QUERY_MAX).optional(),
   limit: z.number().int().min(1).max(HELP_CENTER_LIST_LIMIT_MAX).optional(),
 });

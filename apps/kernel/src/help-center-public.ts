@@ -31,7 +31,7 @@ const zVoteRpcResult = z.strictObject({
   helpfulNo: z.number().int().min(0),
 });
 
-function normalizeSlug(raw: string, maxLen: number): string | null {
+export function normalizeHelpCenterSlug(raw: string, maxLen: number): string | null {
   const slug = raw.trim().toLowerCase();
   if (slug.length === 0 || slug.length > maxLen) return null;
   return HELP_CENTER_SLUG_PATTERN.test(slug) ? slug : null;
@@ -50,7 +50,7 @@ export async function helpCenterPublicList(
   orgSlugRaw: string,
   queryRaw?: string,
 ): Promise<HelpCenterPublicList | null> {
-  const orgSlug = normalizeSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
+  const orgSlug = normalizeHelpCenterSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
   if (!orgSlug) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'help_center' }, orgSlug))) return null;
   const q = normalizeQuery(queryRaw);
@@ -71,8 +71,8 @@ export async function helpCenterPublicArticle(
   orgSlugRaw: string,
   articleSlugRaw: string,
 ): Promise<HelpCenterPublicArticleResponse | null> {
-  const orgSlug = normalizeSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
-  const articleSlug = normalizeSlug(articleSlugRaw, HELP_CENTER_ARTICLE_SLUG_MAX);
+  const orgSlug = normalizeHelpCenterSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
+  const articleSlug = normalizeHelpCenterSlug(articleSlugRaw, HELP_CENTER_ARTICLE_SLUG_MAX);
   if (!orgSlug || !articleSlug) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'help_center' }, orgSlug))) return null;
   const raw = await runtime.orgless(async (db) => {
@@ -95,8 +95,8 @@ export async function helpCenterPublicVote(
   body: unknown,
   userAgent: string | undefined,
 ): Promise<HelpCenterPublicVoteResult | null> {
-  const orgSlug = normalizeSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
-  const articleSlug = normalizeSlug(articleSlugRaw, HELP_CENTER_ARTICLE_SLUG_MAX);
+  const orgSlug = normalizeHelpCenterSlug(orgSlugRaw, HELP_CENTER_ORG_SLUG_MAX);
+  const articleSlug = normalizeHelpCenterSlug(articleSlugRaw, HELP_CENTER_ARTICLE_SLUG_MAX);
   if (!orgSlug || !articleSlug) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'help_center' }, orgSlug))) return null;
 
@@ -106,6 +106,14 @@ export async function helpCenterPublicVote(
   }
 
   if (isAutomated(userAgent)) {
+    // Verify the article is publicly visible without touching counters, preserving uniform opaque 404 for missing/draft/archived targets.
+    const visible = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ payload: unknown }>`
+        SELECT ludy_crm.help_center_public_article(${orgSlug}, ${articleSlug}) AS payload
+      `.execute(db);
+      return rows[0]?.payload ?? null;
+    });
+    if (!visible) return null;
     return { recorded: false, helpfulYes: null, helpfulNo: null };
   }
 

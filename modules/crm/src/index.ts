@@ -829,6 +829,7 @@ export {
   sanitizePlainEmailText,
   type RepMailboxOAuthProvider,
 } from './rep-mailbox.ts';
+import { helpCenterCommands, helpCenterQueries } from './help-center.ts';
 export {
   HELP_CENTER_STARTER_ARTICLES,
   HELP_CENTER_STARTER_COLLECTION,

@@ -83,6 +83,8 @@ describe('i18n catalog chunk splitting (#12172)', () => {
     expect(initialChunksForPath('/-/review')).toEqual(['public-core', 'social']);
     expect(initialChunksForPath('/-/report')).toEqual(['public-core', 'social']);
     expect(initialChunksForPath('/-/b/acme/demo')).toEqual(['public-core', 'public-misc']);
+    expect(initialChunksForPath('/-/help/acme')).toEqual(['public-core', 'public-misc']);
+    expect(initialChunksForPath('/-/help/acme/doi-tra')).toEqual(['public-core', 'public-misc']);
     expect(initialChunksForPath('/-/invite')).toEqual(['public-core', 'public-misc']);
     expect(initialChunksForPath('/')).toEqual(['core']);
     expect(initialChunksForPath('/login')).toEqual(['core']);

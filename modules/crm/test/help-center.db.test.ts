@@ -7,6 +7,7 @@
 // - Cross-org tenant isolation + org_purge clean removal.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -32,6 +33,7 @@ type PoolHandle = ReturnType<typeof createPool>;
 suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
   const dbName = `ludy_test_help_center_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let workerUrl = '';
   let adminPool: PoolHandle;
   let appPool: PoolHandle;
   let db: Db;
@@ -101,6 +103,10 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
     app.username = 'ludy_app';
     app.password = 'test-app-pw';
     appPool = createPool({ connectionString: app.toString(), max: 4 });
+    const worker = new URL(adminUrl);
+    worker.username = 'ludy_worker';
+    worker.password = 'test-worker-pw';
+    workerUrl = worker.toString();
     db = createDb(appPool);
     rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands: [...kernelCommands, ...crmCommands],
@@ -150,11 +156,11 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
       enabled: true,
       title: 'Hỗ trợ khách hàng Shop ABC',
       subtitle: 'Giải đáp đơn hàng và bảo hành',
-      supportEmail: 'hotro@shopabc.vn',
+      supportEmail: 'hotro@example.com',
     });
     expect(savedSettings.enabled).toBe(true);
     expect(savedSettings.title).toBe('Hỗ trợ khách hàng Shop ABC');
-    expect(savedSettings.supportEmail).toBe('hotro@shopabc.vn');
+    expect(savedSettings.supportEmail).toBe('hotro@example.com');
 
     // Seed 4 VN starter FAQs (idempotent on second call).
     const seed1 = await exec<HelpCenterStarterSeedResult>(o, 'crm.help_center.starter_seed', { publish: true }, asUser(o.admin));
@@ -224,6 +230,13 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
     const activeCols = await query<HelpCollectionListResult>(o, 'crm.help_center.collection_list', { includeArchived: false });
     expect(activeCols.items.some((c) => c.id === col.id)).toBe(false);
 
+    // Archiving collection hides its published articles from publicOnly listings (Inbox picker).
+    const publicOnlyWhileArchived = await query<HelpArticleListResult>(o, 'crm.help_center.article_list', {
+      status: 'published',
+      publicOnly: true,
+    });
+    expect(publicOnlyWhileArchived.items.some((i) => i.id === art.id)).toBe(false);
+
     const restoredCol = await exec<HelpCollectionItem>(
       o,
       'crm.help_center.collection_archive',
@@ -232,7 +245,21 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
     );
     expect(restoredCol.archivedAt).toBeNull();
 
-    // Member cannot delete articles; admin can.
+    // Archiving the starter collection and re-running starter_seed preserves archived_at.
+    await exec<HelpCollectionItem>(
+      o,
+      'crm.help_center.collection_archive',
+      { id: seed1.collectionId, archived: true },
+      asUser(o.owner),
+    );
+    await exec<HelpCenterStarterSeedResult>(o, 'crm.help_center.starter_seed', { publish: false });
+    const colsAfterReseed = await query<HelpCollectionListResult>(o, 'crm.help_center.collection_list', {
+      includeArchived: true,
+    });
+    const starterColAfterReseed = colsAfterReseed.items.find((c) => c.id === seed1.collectionId);
+    expect(starterColAfterReseed?.archivedAt).not.toBeNull();
+
+    // Member cannot delete articles; admin can (R3/irreversible requires fresh MFA).
     await expectDomainError(
       exec(o, 'crm.help_center.article_delete', { id: art.id }, asUser(o.member)),
       'FORBIDDEN',
@@ -246,6 +273,7 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
     const orgA = await createTestOrg();
     const orgB = await createTestOrg();
 
+    await exec<HelpCenterSettings>(orgA, 'crm.help_center.settings_save', { enabled: true });
     await exec<HelpCenterStarterSeedResult>(orgA, 'crm.help_center.starter_seed', { publish: true });
     const listA = await query<HelpArticleListResult>(orgA, 'crm.help_center.article_list', {});
     expect(listA.items.length).toBe(4);
@@ -260,19 +288,48 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
       404,
     );
 
-    // Verify org_purge removes all Help Center rows for an offboarded org.
-    await adminPool.query("UPDATE ludy_kernel.tenant SET status = 'offboarding', purge_after = now() - interval '1 hour' WHERE org_id = $1", [
-      orgA.orgId,
-    ]);
-    await adminPool.query('SELECT ludy_kernel.org_purge(10)');
-    const remaining = await adminPool.query<{ n: string }>(
-      `SELECT (
-        (SELECT count(*) FROM ludy_crm.help_article WHERE org_id = $1) +
-        (SELECT count(*) FROM ludy_crm.help_collection WHERE org_id = $1) +
-        (SELECT count(*) FROM ludy_crm.help_center_settings WHERE org_id = $1)
-      )::text AS n`,
-      [orgA.orgId],
-    );
-    expect(remaining.rows[0]?.n).toBe('0');
+    // Verify org_purge removes all Help Center rows for an offboarded org (matching crm-rep-style.db.test.ts).
+    const dayMs = 86_400_000;
+    const cAdmin = new pg.Client({ connectionString: adminUrl });
+    await cAdmin.connect();
+    try {
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA.orgId]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgA.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          orgA.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await cAdmin.query('COMMIT');
+    } finally {
+      await cAdmin.end();
+    }
+
+    const wc = new pg.Client({ connectionString: workerUrl });
+    await wc.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
+      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      );
+      expect(r.rows[0]?.outcome).toBe('ok');
+      expect(r.rows[0]?.counts.deleted['ludy_crm.help_article']).toBe(4);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.help_collection']).toBe(1);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.help_center_settings']).toBe(1);
+      await wc.query('ROLLBACK');
+    } finally {
+      await wc.end();
+    }
   });
 });

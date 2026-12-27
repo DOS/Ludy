@@ -27,7 +27,7 @@ import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { RateLimit } from '../src/rate-limit.ts';
+import { RateLimiter } from '../src/rate-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -52,10 +52,10 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
   function makeHttp(
     runtime: Runtime,
     overrides?: {
-      listLimit?: RateLimit;
-      articleLimit?: RateLimit;
-      voteLimit?: RateLimit;
-      voteTargetLimit?: RateLimit;
+      listLimit?: RateLimiter;
+      articleLimit?: RateLimiter;
+      voteLimit?: RateLimiter;
+      voteTargetLimit?: RateLimiter;
     },
   ) {
     const webDist = mkdtempSync(join(tmpdir(), 'ludy-help-public-'));
@@ -143,7 +143,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     // Enable portal and seed 4 VN starter FAQs + 1 draft article + 1 archived collection article.
     await rt.execute<HelpCenterSettings>(
       'crm.help_center.settings_save',
-      { enabled: true, title: 'Trung tâm trợ giúp Test', subtitle: 'Hỗ trợ 24/7', supportEmail: 'support@test.vn' },
+      { enabled: true, title: 'Trung tâm trợ giúp Test', subtitle: 'Hỗ trợ 24/7', supportEmail: 'support@example.com' },
       { actor, orgId },
     );
     await rt.execute<HelpCenterStarterSeedResult>('crm.help_center.starter_seed', { publish: true }, { actor, orgId });
@@ -227,6 +227,14 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     const afterBotBody = (await afterBotRes.json()) as HelpCenterPublicArticleResponse;
     expect(afterBotBody.article.helpfulYes).toBe(1);
 
+    // Bot vote against a missing or draft article still returns uniform opaque 404.
+    const botMissingRes = await http.request(`/api/help-center/${slug}/articles/bai-nhap-noi-bo/vote`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+      body: JSON.stringify({ helpful: true }),
+    });
+    expect(botMissingRes.status).toBe(404);
+
     // Oversized vote payload > 1 KB is refused with 413.
     const bigRes = await http.request(`/api/help-center/${slug}/articles/chinh-sach-doi-tra/vote`, {
       method: 'POST',
@@ -236,12 +244,12 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     expect(bigRes.status).toBe(413);
 
     // Rate limiting returns 429 cleanly.
-    const tightHttp = makeHttp(rt, { listLimit: new RateLimit(1, 60_000) });
+    const tightHttp = makeHttp(rt, { listLimit: new RateLimiter({ perMinute: 1 }) });
     expect((await tightHttp.request(`/api/help-center/${slug}`)).status).toBe(200);
     expect((await tightHttp.request(`/api/help-center/${slug}`)).status).toBe(429);
 
     // Turning off CRM module for the org returns uniform opaque 404.
-    await rt.execute('kernel.org.app_set', { app: 'crm', enabled: false }, { actor, orgId });
+    await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor, orgId });
     expect((await http.request(`/api/help-center/${slug}`)).status).toBe(404);
     expect((await http.request(`/api/help-center/${slug}/articles/chinh-sach-doi-tra`)).status).toBe(404);
   });
