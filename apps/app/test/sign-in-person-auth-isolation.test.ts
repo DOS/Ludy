@@ -635,4 +635,61 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
     expect(inPersonUrlEnv.url.search).toBe('?in_person=1');
     expect(inPersonUrlEnv.url.hash).toBe('#inPersonTok77');
   });
+
+  it('obscures mounted UI immediately and awaits bounded local recording flush before reload on cross-tab account switch (#13315)', async () => {
+    setupBrowser('https://app.ludy.vn/acme/meetings/record', {
+      'ludy-auth': SAMPLE_SESSION,
+    });
+    const ceremonyBoot = await import('../src/lib/ceremony-boot.ts');
+
+    // Idle recorder reloads immediately with zero delay.
+    const idleReload = vi.fn();
+    const idleHide = vi.fn();
+    const idleClear = vi.fn(async () => {});
+    ceremonyBoot.handleCrossTabSessionSwitch({
+      clearState: idleClear,
+      getPhase: () => 'idle',
+      reload: idleReload,
+      hideUi: idleHide,
+    });
+    expect(idleClear).toHaveBeenCalledTimes(1);
+    expect(idleHide).not.toHaveBeenCalled();
+    expect(idleReload).toHaveBeenCalledTimes(1);
+
+    // Active recorder hides UI synchronously and waits for local save completion before reloading.
+    let finishSave!: () => void;
+    const savePromise = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const activeReload = vi.fn();
+    const activeHide = vi.fn();
+    ceremonyBoot.handleCrossTabSessionSwitch({
+      clearState: () => savePromise,
+      getPhase: () => 'recording',
+      reload: activeReload,
+      hideUi: activeHide,
+      timeoutMs: 500,
+    });
+    expect(activeHide).toHaveBeenCalledTimes(1);
+    expect(activeReload).not.toHaveBeenCalled();
+
+    finishSave();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(activeReload).toHaveBeenCalledTimes(1);
+
+    // Hung save still reloads once the bounded timeout elapses.
+    const timeoutReload = vi.fn();
+    const timeoutHide = vi.fn();
+    ceremonyBoot.handleCrossTabSessionSwitch({
+      clearState: () => new Promise<void>(() => {}),
+      getPhase: () => 'recording',
+      reload: timeoutReload,
+      hideUi: timeoutHide,
+      timeoutMs: 25,
+    });
+    expect(timeoutHide).toHaveBeenCalledTimes(1);
+    expect(timeoutReload).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(timeoutReload).toHaveBeenCalledTimes(1);
+  });
 });
