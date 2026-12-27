@@ -29,13 +29,26 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  WITH active_orgs AS (
+  WITH any_due AS (
+    SELECT 1
+      FROM ludy_email.sequence_enrollment e
+     WHERE e.status = 'active'
+       AND e.next_send_at IS NOT NULL
+       AND e.next_send_at <= pg_catalog.now()
+     LIMIT 1
+  ),
+  candidate_orgs AS (
     SELECT DISTINCT s.org_id
       FROM ludy_email.sequence s
-      JOIN ludy_kernel.tenant t
-        ON t.org_id = s.org_id AND t.status = 'active'
      WHERE s.status = 'active'
-       AND ludy_kernel.org_app_on(s.org_id, 'email')
+       AND EXISTS (SELECT 1 FROM any_due)
+  ),
+  active_orgs AS (
+    SELECT c.org_id
+      FROM candidate_orgs c
+      JOIN ludy_kernel.tenant t
+        ON t.org_id = c.org_id AND t.status = 'active'
+     WHERE ludy_kernel.org_app_on(c.org_id, 'email')
   ),
   per_org AS (
     SELECT picked.org_id, picked.enrollment_id, picked.next_send_at, picked.org_rank
@@ -91,12 +104,14 @@ GRANT EXECUTE ON FUNCTION ludy_email.sequence_enrollments_due_claim(integer)
 -- 3. Bounded one-time recovery of recent guard-paused enrollments (#13305).
 --    Prior to this fix, only marketing guard pause wrote status = 'paused' on
 --    sequence_enrollment. Restore at most one recently paused row (last 14 days)
---    per (org_id, sequence_id, contact_point_id) when no active enrollment
---    exists, the sequence is still active and approved with remaining steps,
---    and the contact is still non-erased and subscribed. Spread next_send_at
---    deterministically over 1..60 min (or 6h1m..6h10m if the guard is still
---    paused) so dispatch re-runs full live consent, suppression, reply, and
---    cap checks without a thundering herd. Idempotent on re-run.
+--    per (org_id, sequence_id, contact_point_id) when no active or newer
+--    enrollment exists (so manually re-enrolled contacts who already completed
+--    or stopped are never emailed again), the sequence is still active and
+--    approved with remaining steps, and the contact is still non-erased and
+--    subscribed. Spread next_send_at deterministically over 1..60 min (or
+--    6h1m..6h10m if the guard is still paused) so dispatch re-runs full live
+--    consent, suppression, reply, and cap checks without a thundering herd.
+--    Idempotent on re-run.
 -- ---------------------------------------------------------------------------
 WITH candidates AS (
   SELECT DISTINCT ON (e.org_id, e.sequence_id, e.contact_point_id)
@@ -135,18 +150,22 @@ WITH candidates AS (
     )
     AND NOT EXISTS (
       SELECT 1
-        FROM ludy_email.sequence_enrollment active_e
-       WHERE active_e.org_id = e.org_id
-         AND active_e.sequence_id = e.sequence_id
-         AND active_e.contact_point_id = e.contact_point_id
-         AND active_e.status = 'active'
+        FROM ludy_email.sequence_enrollment other_e
+       WHERE other_e.org_id = e.org_id
+         AND other_e.sequence_id = e.sequence_id
+         AND other_e.contact_point_id = e.contact_point_id
+         AND other_e.id <> e.id
+         AND (
+           other_e.status = 'active'
+           OR other_e.enrolled_at > e.enrolled_at
+           OR (other_e.enrolled_at = e.enrolled_at AND other_e.id > e.id)
+         )
     )
   ORDER BY
     e.org_id,
     e.sequence_id,
     e.contact_point_id,
-    e.current_step DESC,
-    e.stopped_at DESC NULLS LAST,
+    e.enrolled_at DESC,
     e.id DESC
 )
 UPDATE ludy_email.sequence_enrollment AS e

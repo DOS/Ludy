@@ -8,6 +8,8 @@
 //   - org_purge cleanly deletes sequence_enrollment, sequence_step, and sequence
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1018,5 +1020,237 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
 
     // Clean up remaining Org A sequence so later tests in this shared DB do not sweep it.
     await orgA.exec('email.sequence.pause', { id: seqA });
+  });
+
+  it('recovers only recent non-superseded paused enrollments safely in migration and on email.guard.resume (#13305)', async () => {
+    const orgResumed = await makeOrg('recover-resumed');
+    const orgStillPaused = await makeOrg('recover-paused');
+
+    const createTwoStepSeq = async (org: Awaited<ReturnType<typeof makeOrg>>, name: string) => {
+      const created = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+        name,
+        topicId: org.topic.id,
+        steps: [
+          { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1', blocks: [{ type: 'text', text: 'Nội dung 1' }] },
+          { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2', blocks: [{ type: 'text', text: 'Nội dung 2' }] },
+        ],
+      });
+      const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: created.id });
+      await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+        id: created.id,
+        decision: 'approve',
+        expectedContentHash: sub.currentContentHash,
+      });
+      return created.id;
+    };
+
+    const seqId = await createTwoStepSeq(orgResumed, 'Chuỗi khôi phục migration');
+    const pausedGuardSeqId = await createTwoStepSeq(orgStillPaused, 'Chuỗi còn guard pause');
+
+    const makeContact = async (org: Awaited<ReturnType<typeof makeOrg>>, email: string, name: string) => {
+      const contact = await org.exec<{ id: string }>('email.contact.create', {
+        email,
+        name,
+        topicIds: [org.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      // Remove the auto-enrolled row so each case seeds its exact pre-migration state cleanly.
+      await admin((c) =>
+        c.query(
+          `DELETE FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND contact_point_id = $2`,
+          [org.orgId, contact.id],
+        ),
+      );
+      return contact.id;
+    };
+
+    const cpRecent = await makeContact(orgResumed, 'rec-recent@example.test', 'Recent Paused');
+    const cpStale = await makeContact(orgResumed, 'rec-stale@example.test', 'Stale Paused');
+    const cpSupCompleted = await makeContact(orgResumed, 'rec-sup-done@example.test', 'Superseded Completed');
+    const cpSupManual = await makeContact(orgResumed, 'rec-sup-manual@example.test', 'Superseded Manual');
+    const cpHasActive = await makeContact(orgResumed, 'rec-has-active@example.test', 'Has Active');
+    const cpDupPaused = await makeContact(orgResumed, 'rec-dup-paused@example.test', 'Dup Paused');
+    const cpStillPaused = await makeContact(orgStillPaused, 'rec-still-paused@example.test', 'Still Paused Guard');
+
+    const ids = {
+      recent: randomUUID(),
+      stale: randomUUID(),
+      supCompletedOld: randomUUID(),
+      supCompletedNew: randomUUID(),
+      supManualOld: randomUUID(),
+      supManualNew: randomUUID(),
+      hasActiveOld: randomUUID(),
+      hasActiveNew: randomUUID(),
+      dupOld: randomUUID(),
+      dupNew: randomUUID(),
+      stillPaused: randomUUID(),
+    };
+
+    await admin(async (c) => {
+      // Mark orgStillPaused guard currently paused.
+      await c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, guard_paused_at, guard_pause_reason)
+         VALUES ($1, now(), 'complaint_rate')
+         ON CONFLICT (org_id) DO UPDATE SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'`,
+        [orgStillPaused.orgId],
+      );
+
+      // 1. Recent eligible paused row (1 day ago, current_step = 1 -> Step 2 remaining).
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'paused', 1, NULL, now() - interval '2 days', now() - interval '1 day', now() - interval '1 day')`,
+        [orgResumed.orgId, ids.recent, seqId, cpRecent],
+      );
+
+      // 2. Stale paused row (20 days ago -> outside 14-day window).
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'paused', 0, NULL, now() - interval '21 days', now() - interval '20 days', now() - interval '20 days')`,
+        [orgResumed.orgId, ids.stale, seqId, cpStale],
+      );
+
+      // 3. Paused row superseded by a newer completed enrollment -> must NOT be reactivated.
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES
+           ($1, $2, $4, $5, 'paused', 0, NULL, now() - interval '3 days', now() - interval '2 days', now() - interval '2 days'),
+           ($1, $3, $4, $5, 'completed', 2, NULL, now() - interval '1 day', NULL, now() - interval '1 hour')`,
+        [orgResumed.orgId, ids.supCompletedOld, ids.supCompletedNew, seqId, cpSupCompleted],
+      );
+
+      // 4. Paused row superseded by a newer stopped_manual enrollment -> must NOT be reactivated.
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES
+           ($1, $2, $4, $5, 'paused', 0, NULL, now() - interval '3 days', now() - interval '2 days', now() - interval '2 days'),
+           ($1, $3, $4, $5, 'stopped_manual', 1, NULL, now() - interval '1 day', now() - interval '1 hour', now() - interval '1 hour')`,
+        [orgResumed.orgId, ids.supManualOld, ids.supManualNew, seqId, cpSupManual],
+      );
+
+      // 5. Paused row with an existing active enrollment -> must NOT conflict with sequence_enrollment_active_uniq.
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES
+           ($1, $2, $4, $5, 'paused', 0, NULL, now() - interval '3 days', now() - interval '2 days', now() - interval '2 days'),
+           ($1, $3, $4, $5, 'active', 1, now() + interval '12 hours', now() - interval '1 day', NULL, now() - interval '1 hour')`,
+        [orgResumed.orgId, ids.hasActiveOld, ids.hasActiveNew, seqId, cpHasActive],
+      );
+
+      // 6. Duplicate recent paused rows -> only the newer one is restored (no unique index violation).
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES
+           ($1, $2, $4, $5, 'paused', 0, NULL, now() - interval '4 days', now() - interval '3 days', now() - interval '3 days'),
+           ($1, $3, $4, $5, 'paused', 1, NULL, now() - interval '2 days', now() - interval '1 day', now() - interval '1 day')`,
+        [orgResumed.orgId, ids.dupOld, ids.dupNew, seqId, cpDupPaused],
+      );
+
+      // 7. Recent paused row in an org whose guard is STILL paused -> restored with 6h1m..6h10m spread.
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'paused', 0, NULL, now() - interval '2 days', now() - interval '1 day', now() - interval '1 day')`,
+        [orgStillPaused.orgId, ids.stillPaused, pausedGuardSeqId, cpStillPaused],
+      );
+    });
+
+    // Re-run migration SQL inside an explicit transaction (verifying both idempotency and Part 3 logic).
+    const recoveryFile = readdirSync(MIGRATIONS).find((f) =>
+      f.endsWith('_ludy_email_sequence_fair_claim_and_pause_recovery.sql'),
+    );
+    expect(recoveryFile).toBeDefined();
+    const migrationSql = readFileSync(join(MIGRATIONS, recoveryFile!), 'utf8');
+    const beforeMigrationMs = Date.now();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(migrationSql);
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const afterMigrationMs = Date.now();
+
+    const rows = await admin((c) =>
+      c.query<{ id: string; status: string; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT id, status, next_send_at, stopped_at
+           FROM ludy_email.sequence_enrollment
+          WHERE id = ANY($1::uuid[])`,
+        [Object.values(ids)],
+      ),
+    );
+    const byId = new Map(rows.rows.map((r) => [r.id, r]));
+
+    expect(byId.get(ids.recent)!.status).toBe('active');
+    expect(byId.get(ids.recent)!.stopped_at).toBeNull();
+    expect(byId.get(ids.recent)!.next_send_at!.getTime()).toBeGreaterThanOrEqual(beforeMigrationMs + 60_000 - 1000);
+    expect(byId.get(ids.recent)!.next_send_at!.getTime()).toBeLessThanOrEqual(afterMigrationMs + 60 * 60_000 + 1000);
+
+    expect(byId.get(ids.stale)!.status).toBe('paused');
+    expect(byId.get(ids.supCompletedOld)!.status).toBe('paused');
+    expect(byId.get(ids.supManualOld)!.status).toBe('paused');
+    expect(byId.get(ids.hasActiveOld)!.status).toBe('paused');
+    expect(byId.get(ids.dupOld)!.status).toBe('paused');
+    expect(byId.get(ids.dupNew)!.status).toBe('active');
+    expect(byId.get(ids.dupNew)!.stopped_at).toBeNull();
+
+    expect(byId.get(ids.stillPaused)!.status).toBe('active');
+    expect(byId.get(ids.stillPaused)!.stopped_at).toBeNull();
+    expect(byId.get(ids.stillPaused)!.next_send_at!.getTime()).toBeGreaterThanOrEqual(
+      beforeMigrationMs + 6 * 60 * 60_000 + 60_000 - 1000,
+    );
+    expect(byId.get(ids.stillPaused)!.next_send_at!.getTime()).toBeLessThanOrEqual(
+      afterMigrationMs + 6 * 60 * 60_000 + 10 * 60_000 + 1000,
+    );
+
+    // Rolling-deploy window: if an old worker paused an enrollment after migration ran while guard was paused,
+    // email.guard.resume recovers the recent non-superseded row via Runtime.execute() while skipping stale/superseded rows.
+    const cpRolling = await makeContact(orgStillPaused, 'rec-rolling@example.test', 'Rolling Deploy Paused');
+    const cpRollingSup = await makeContact(orgStillPaused, 'rec-rolling-sup@example.test', 'Rolling Superseded');
+    const rollingId = randomUUID();
+    const rollingSupOldId = randomUUID();
+    const rollingSupNewId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.sequence_enrollment
+           (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+         VALUES
+           ($1, $2, $5, $6, 'paused', 0, NULL, now() - interval '1 hour', now() - interval '10 minutes', now() - interval '10 minutes'),
+           ($1, $3, $5, $7, 'paused', 0, NULL, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour'),
+           ($1, $4, $5, $7, 'stopped_manual', 0, NULL, now() - interval '30 minutes', now() - interval '15 minutes', now() - interval '15 minutes')`,
+        [orgStillPaused.orgId, rollingId, rollingSupOldId, rollingSupNewId, pausedGuardSeqId, cpRolling, cpRollingSup],
+      );
+    });
+
+    const beforeResumeMs = Date.now();
+    await orgStillPaused.exec('email.guard.resume', { reason: 'Khôi phục sau khi kiểm tra hệ thống' });
+    const afterResumeMs = Date.now();
+
+    const afterGuardResume = await admin((c) =>
+      c.query<{ id: string; status: string; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT id, status, next_send_at, stopped_at
+           FROM ludy_email.sequence_enrollment
+          WHERE id = ANY($1::uuid[])`,
+        [[rollingId, rollingSupOldId]],
+      ),
+    );
+    const rollingById = new Map(afterGuardResume.rows.map((r) => [r.id, r]));
+    expect(rollingById.get(rollingId)!.status).toBe('active');
+    expect(rollingById.get(rollingId)!.stopped_at).toBeNull();
+    expect(rollingById.get(rollingId)!.next_send_at!.getTime()).toBeGreaterThanOrEqual(beforeResumeMs + 60_000 - 1000);
+    expect(rollingById.get(rollingId)!.next_send_at!.getTime()).toBeLessThanOrEqual(afterResumeMs + 60 * 60_000 + 1000);
+    expect(rollingById.get(rollingSupOldId)!.status).toBe('paused');
+
+    await orgResumed.exec('email.sequence.pause', { id: seqId });
+    await orgStillPaused.exec('email.sequence.pause', { id: pausedGuardSeqId });
   });
 });
