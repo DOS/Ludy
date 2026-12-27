@@ -203,6 +203,12 @@ const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination, ludy_ads.conversion_destination_secret (MACHINERY), ludy_ads.conversion_event_log, and ludy_ads.party_conversion_consent graduated to active RLS checks.
+  // #13209 (Wave K4 Step 0): Uy Autopilot standing guardrail policies and idempotent action logs (apply_tenant_rls, le_scope, column-level UPDATE, ENABLE ALWAYS guards, no DELETE). Land before their migration.
+  'ludy_ads.ad_autopilot_action',
+  'ludy_ads.ad_autopilot_policy',
+  // #13207 (Wave K2 Step 0): org-scoped AI Creative Asset Studio assets and async generation requests (apply_tenant_rls, no DELETE). Lands before its migration.
+  'ludy_ads.ad_creative_asset',
+  'ludy_ads.ad_creative_request',
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -2477,6 +2483,76 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #13209 (Wave K4 Step 0): Uy Autopilot idempotent action log (auto_pause, auto_budget_lower, auto_rebalance, escalations).
+  // Entity is the account's (b_legal_entity, composite FK); written by the system sweep alone; tenant roles update state/telemetry columns only.
+  'ludy_ads.ad_autopilot_action': {
+    update: { set: 'state = state' },
+    noInsertControl: 'only the system context inserts an autopilot action during the sweep of an active approved policy; every other context of the org is refused by its guard (ads-autopilot.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      const policy = randomUUID();
+      const policyHash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01', result_kind: 'purchases' } },
+          {
+            table: 'ludy_ads.ad_autopilot_policy',
+            values: {
+              org_id: o.id,
+              id: policy,
+              ad_account_id: account,
+              weekly_cap: '500000',
+              monthly_cap: '2000000',
+              currency: 'VND',
+              result_kind: 'purchases',
+              max_zero_result_spend: '200000',
+              policy_hash: policyHash,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          policy_id: policy,
+          ad_account_id: account,
+          idempotency_key: `rls-${randomUUID()}`,
+          action_kind: 'auto_pause',
+          spend_delta: '0',
+          reason_code: 'zero_result_bleeder',
+          policy_hash: policyHash,
+        },
+      };
+    },
+  },
+  // #13209 (Wave K4 Step 0): Uy Autopilot standing guardrail policy, one per ad account. Entity is the account's (b_legal_entity, composite FK).
+  // Activated or mutated only inside an approved ads.autopilot.policy_activate R3 proposal; paused/revoked directly by owner, admin, or system kill switch.
+  'ludy_ads.ad_autopilot_policy': {
+    update: { set: 'weekly_cap = weekly_cap' },
+    noInsertControl: 'only the execution of an approved ads.autopilot.policy_activate proposal inserts a policy, in a context of its org; every other context of the org is refused by its guard (ads-autopilot.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01', result_kind: 'purchases' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          weekly_cap: '500000',
+          monthly_cap: '2000000',
+          currency: 'VND',
+          result_kind: 'purchases',
+          max_zero_result_spend: '200000',
+          policy_hash: hex64(),
+        },
+      };
+    },
+  },
   // A campaign draft of an ad account (W1, #2295): one campaign with its ad set and its ad, the plan an owner or admin submits for approval. The
   // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update the plan's columns and its status (the guard trigger
   // holds the status to its transitions and freezes a submitted plan), so the update probes assign the name to itself.
@@ -2509,6 +2585,45 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, objective: 'traffic', brief: 'RLS matrix request', requested_by: o.owner },
       };
     },
+  },
+  // #13207 (Wave K2 Step 0): AI Creative Asset Studio visual + copy asset bound to ludy_kernel.file (source 'social'). Tenant roles update copy/status only (column grant); never keys, file_id, origin, or created_by. Lands in PENDING_TABLES before its migration.
+  'ludy_ads.ad_creative_asset': {
+    update: { set: 'headline = headline' },
+    make: (o) => {
+      const sha256 = hex64();
+      const file = { org_id: o.id, id: randomUUID(), sha256, storage_key: `org/${o.id}/${sha256}`, filename: 'creative.png', content_type: 'image/png', size_bytes: 1, source: 'social' };
+      return {
+        setup: [{ table: 'ludy_kernel.file', values: file }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          file_id: file.id,
+          aspect_ratio: '1:1',
+          headline: 'RLS matrix creative headline',
+          primary_text: 'RLS matrix creative primary text',
+          cta: 'learn_more',
+          prompt_summary: '',
+          origin: 'template',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #13207 (Wave K2 Step 0): member request for AI or deterministic template creative generation. Born waiting (requested); only the system context settles it once; no tenant role updates or deletes a row, so there is no update probe. Lands in PENDING_TABLES before its migration.
+  'ludy_ads.ad_creative_request': {
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        objective: 'traffic',
+        aspect_ratio: '1:1',
+        mode: 'template',
+        brief: 'RLS matrix creative request',
+        requested_by: o.owner,
+      },
+    }),
   },
   // The org's one row of spend-flag thresholds (#2378): how many days of a month must be over before the pace is judged, and by what factor a
   // day or a campaign's cost per result may exceed its share or its median. A NULL threshold means the default. Org-wide, so no entity. Tenant
