@@ -60,7 +60,10 @@ type CollectionFilter = 'all' | 'uncategorized' | string;
 
 export function HelpCenterPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const { article: initialArticleId } = useSearch({ strict: false }) as { article?: string };
+  const { article: initialArticleId, source: initialArticleSource } = useSearch({ strict: false }) as {
+    article?: string;
+    source?: 'faq_draft';
+  };
   const navigate = useNavigate();
   const t = useTranslations('helpCenter');
   const tc = useTranslations('common');
@@ -138,7 +141,7 @@ export function HelpCenterPage() {
   });
   const initialArticleQuery = useQuery({
     ...orpc.crm.helpCenter.articleGet.queryOptions({ input: { id: initialArticleId ?? '' } }),
-    enabled: Boolean(initialArticleId),
+    enabled: Boolean(initialArticleId) && meQuery.isSuccess && canEdit,
     retry: false,
   });
   const invalidateAll = () => {
@@ -378,12 +381,14 @@ export function HelpCenterPage() {
   };
 
   useEffect(() => {
-    if (!initialArticleId || openedArticleParamRef.current === initialArticleId) return;
+    if (!initialArticleId || !meQuery.isSuccess || !canEdit || openedArticleParamRef.current === initialArticleId) return;
     if (!initialArticleQuery.data) return;
     openedArticleParamRef.current = initialArticleId;
-    openEditArticle(initialArticleQuery.data, { fromConversationDraft: initialArticleQuery.data.status === 'draft' });
+    openEditArticle(initialArticleQuery.data, {
+      fromConversationDraft: initialArticleSource === 'faq_draft' && initialArticleQuery.data.status === 'draft',
+    });
     void navigate({ to: '/$slug/help-center', params: { slug }, search: {}, replace: true });
-  }, [initialArticleId, initialArticleQuery.data, navigate, slug]);
+  }, [canEdit, initialArticleId, initialArticleQuery.data, initialArticleSource, meQuery.isSuccess, navigate, slug]);
 
   const handleCopy = async (text: string, okMsg: string) => {
     const ok = await copyTextToClipboard(text);

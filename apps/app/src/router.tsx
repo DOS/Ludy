@@ -2057,12 +2057,14 @@ const feedbackRoute = createRoute({
   component: FeedbackPage,
 });
 // CRM Customer Support Help Center admin workspace (#13306, #13307).
+const HELP_ARTICLE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const helpCenterRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'help-center',
-  validateSearch: (search: Record<string, unknown>): { article?: string } => {
+  validateSearch: (search: Record<string, unknown>): { article?: string; source?: 'faq_draft' } => {
     const raw = typeof search.article === 'string' ? search.article.trim() : '';
-    return raw ? { article: raw } : {};
+    if (!HELP_ARTICLE_UUID_RE.test(raw)) return {};
+    return search.source === 'faq_draft' ? { article: raw, source: 'faq_draft' } : { article: raw };
   },
   component: HelpCenterPage,
 });

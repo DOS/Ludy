@@ -39,7 +39,7 @@ import { McpWriteBudget } from './mcp-write-limit.ts';
 import type { AuthUser } from './auth.ts';
 import { actorOf } from './auth.ts';
 import { createAccountEmailAccess } from './auth-access.ts';
-import type { Config } from './config.ts';
+import { appUrl, type Config } from './config.ts';
 import { logEvent, runWithLogContext } from './log.ts';
 import { handleMcp, RPC_INTERNAL, type McpHeaders, type ToolDescriptor } from './mcp-protocol.ts';
 import { ACCESS_TOKEN_SECONDS, MCP_COMPANY_SCOPES, MCP_DRAFT_SCOPE, MCP_MEMBER_READ_SCOPE, MCP_OFFERED_SCOPES, MCP_SCOPE, PARTNER_OFFERED_SCOPES, PARTNER_OPTIONAL_SCOPES, PARTNER_READ_SCOPE, type AccessTokenClaims, type OauthServer } from './oauth-server.ts';
@@ -967,7 +967,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
         aal: 'aal1',
         mcp: { grantId: verifiedClaims.grantId, clientId: verifiedClaims.clientId, clientName: grant.clientName, scopes: grant.scopes, kind: grant.kind },
       };
-      const tools = toolsFor(runtime, actor, grant.orgId, draftBudget, writeBudget, { perGrant: config.MCP_GRANT_DAILY_DRAFTS, perOrg: config.MCP_ORG_DAILY_DRAFTS }, config.PUBLIC_URL);
+      const tools = toolsFor(runtime, actor, grant.orgId, draftBudget, writeBudget, { perGrant: config.MCP_GRANT_DAILY_DRAFTS, perOrg: config.MCP_ORG_DAILY_DRAFTS }, appUrl(config));
       // The tools of an app the org switched off (or does not hold) are not listed; a call into one still runs, and the runtime answers MODULE_OFF (ADR-0053, slice e).
       // If the read fails the list is not trimmed (every call is still gated by the runtime itself), so one failed read does not take the whole endpoint down.
       const effective = await runtime.effectiveModules(grant.orgId).then(
@@ -5135,7 +5135,8 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string, publ
             annotations: READ_ONLY,
             read: async (args) => {
               const res = await runtime.query<Record<string, unknown>>('crm.mcp.help_articles', args, { actor, orgId });
-              const origin = publicUrl?.trim().replace(/\/+$/, '');
+              let origin = (publicUrl ?? '').trim();
+              while (origin.endsWith('/')) origin = origin.slice(0, -1);
               if (origin && Array.isArray(res.articles)) {
                 return {
                   ...res,

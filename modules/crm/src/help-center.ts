@@ -559,41 +559,54 @@ export const helpCenterFaqExtractSource = defineQuery({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
 
-    const [tenant, convSetting, aiGateRes, orderRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.tenant')
-        .select(['localization_pack'])
+    if (input.collectionId) {
+      const col = await ctx.trx
+        .selectFrom('ludy_crm.help_collection')
+        .select(['id', 'archived_at'])
         .where('org_id', '=', ctx.orgId)
-        .executeTakeFirst(),
-      sql<{ auto_draft: boolean }>`
-        SELECT auto_draft
-        FROM ludy_kernel.conversation_setting
-        WHERE org_id = ${ctx.orgId}::uuid
-        LIMIT 1
-      `.execute(ctx.trx),
-      sql<{ ai_stopped: boolean }>`
-        SELECT (
-          ludy_kernel.global_kill_switch_on('ai')
-          OR EXISTS (
-            SELECT 1 FROM ludy_kernel.kill_switch k
-            WHERE k.org_id = ${ctx.orgId}::uuid
-              AND k.released_at IS NULL
-              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('crm', 'conversation')))
-          )
-        ) AS ai_stopped
-      `.execute(ctx.trx),
-      sql<{ number: string }>`
-        SELECT o.number
-        FROM ludy_crm.sales_order o
-        WHERE o.org_id = ${ctx.orgId}::uuid
-          AND (
-            o.conversation_id = ${conv.id}::uuid
-            OR (${conv.party_id}::uuid IS NOT NULL AND o.party_id = ${conv.party_id}::uuid)
-          )
-        ORDER BY o.created_at DESC, o.id DESC
-        LIMIT 20
-      `.execute(ctx.trx),
-    ]);
+        .where('id', '=', input.collectionId)
+        .executeTakeFirst();
+      if (!col || col.archived_at !== null) {
+        throw new DomainError('NOT_FOUND', 404, 'Danh mục trợ giúp không tồn tại');
+      }
+    }
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+
+    const convSetting = await sql<{ auto_draft: boolean }>`
+      SELECT auto_draft
+      FROM ludy_kernel.conversation_setting
+      WHERE org_id = ${ctx.orgId}::uuid
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    const aiGateRes = await sql<{ ai_stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('crm', 'conversation', 'conversations')))
+        )
+      ) AS ai_stopped
+    `.execute(ctx.trx);
+
+    const orderRows = await sql<{ number: string }>`
+      SELECT o.number
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND (
+          o.conversation_id = ${conv.id}::uuid
+          OR (${conv.party_id}::uuid IS NOT NULL AND o.party_id = ${conv.party_id}::uuid)
+        )
+      ORDER BY o.created_at DESC, o.id DESC
+      LIMIT 20
+    `.execute(ctx.trx);
 
     const language: 'vi' | 'en' = tenant?.localization_pack === 'global' ? 'en' : 'vi';
     const wordsAllowed = convSetting.rows[0]?.auto_draft ?? true;
@@ -602,38 +615,71 @@ export const helpCenterFaqExtractSource = defineQuery({
     const cleanList = (values: Array<string | null | undefined>): string[] =>
       [...new Set(values.map((v) => (v ?? '').trim()).filter((v) => v.length >= 2))];
 
-    const knownPii = {
-      names: cleanList([conv.party_name, conv.display_name]),
-      phones: cleanList([conv.party_phone]),
-      emails: cleanList([conv.party_email]),
-      addresses: cleanList([conv.party_address]),
-      orderCodes: cleanList(orderRows.rows.map((r) => r.number)),
-    };
+    const nameList: Array<string | null | undefined> = [conv.party_name, conv.display_name];
+    const phoneList: Array<string | null | undefined> = [conv.party_phone];
+    const emailList: Array<string | null | undefined> = [conv.party_email];
+    const addressList: Array<string | null | undefined> = [conv.party_address];
 
     const messages: Array<{ direction: 'in' | 'out'; body: string }> = [];
-    if (wordsAllowed && !aiStopped) {
-      const msgRows = await sql<{ direction: string; body: string }>`
-        SELECT m.direction, pg_catalog.left(m.body, 800) AS body
+    if (wordsAllowed && !aiStopped && conv.status === 'resolved') {
+      const msgRows = await sql<{
+        direction: string;
+        body: string;
+        author_display_name: string | null;
+        author_party_name: string | null;
+        author_party_phone: string | null;
+        author_party_email: string | null;
+        author_party_address: string | null;
+      }>`
+        SELECT
+          m.direction,
+          pg_catalog.left(m.body, 800) AS body,
+          ai.display_name AS author_display_name,
+          ap.name AS author_party_name,
+          ap.phone AS author_party_phone,
+          ap.email AS author_party_email,
+          ap.address AS author_party_address
         FROM ludy_kernel.conversation_message m
+        LEFT JOIN ludy_kernel.conversation_identity ai
+          ON ai.org_id = m.org_id AND ai.id = m.author_identity_id
+        LEFT JOIN ludy_kernel.party ap
+          ON ap.org_id = ai.org_id AND ap.id = ai.party_id
         WHERE m.org_id = ${ctx.orgId}::uuid
           AND m.conversation_id = ${conv.id}::uuid
           AND m.direction IN ('in', 'out')
           AND m.platform_removed_at IS NULL
-          AND m.body <> ''
+          AND m.hidden_at IS NULL
+          AND pg_catalog.btrim(m.body) <> ''
           AND (
-            m.direction = 'out'
-            OR (NOT ${conv.sender_unverified}::boolean AND (m.kind <> 'email' OR m.sender_verified IS TRUE))
+            (m.direction = 'out' AND (m.send_state IS NULL OR m.send_state = 'sent'))
+            OR (
+              m.direction = 'in'
+              AND NOT ${conv.sender_unverified}::boolean
+              AND (m.kind <> 'email' OR m.sender_verified IS TRUE)
+            )
           )
-        ORDER BY m.id DESC
+        ORDER BY m.seq DESC, m.id DESC
         LIMIT ${HELP_FAQ_EXTRACT_MESSAGES_MAX}
       `.execute(ctx.trx);
 
       for (const row of msgRows.rows.reverse()) {
         if (row.direction === 'in' || row.direction === 'out') {
           messages.push({ direction: row.direction, body: row.body });
+          nameList.push(row.author_display_name, row.author_party_name);
+          phoneList.push(row.author_party_phone);
+          emailList.push(row.author_party_email);
+          addressList.push(row.author_party_address);
         }
       }
     }
+
+    const knownPii = {
+      names: cleanList(nameList),
+      phones: cleanList(phoneList),
+      emails: cleanList(emailList),
+      addresses: cleanList(addressList),
+      orderCodes: cleanList(orderRows.rows.map((r) => r.number)),
+    };
 
     return {
       conversationId: conv.id,

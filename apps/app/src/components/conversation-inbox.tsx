@@ -2495,7 +2495,7 @@ export function ConversationThread({
           const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
           const base = orgMatch ? orgMatch[1] : context?.org ? `/${encodeURIComponent(context.org)}` : null;
           if (base) {
-            const targetPath = `${base}/help-center?article=${encodeURIComponent(res.article.id)}`;
+            const targetPath = `${base}/help-center?article=${encodeURIComponent(res.article.id)}&source=faq_draft`;
             window.history.pushState({}, '', targetPath);
             window.dispatchEvent(new PopStateEvent('popstate'));
           }
@@ -2505,15 +2505,17 @@ export function ConversationThread({
       const key =
         res.ai === 'budget'
           ? 'budget'
-          : res.ai === 'no_text'
-            ? 'noText'
-            : res.ai === 'refused'
-              ? 'refused'
-              : res.ai === 'busy'
-                ? 'busy'
-                : res.ai === 'failed'
-                  ? 'failed'
-                  : 'off';
+          : res.ai === 'words_off'
+            ? 'wordsOff'
+            : res.ai === 'no_text'
+              ? 'noText'
+              : res.ai === 'refused'
+                ? 'refused'
+                : res.ai === 'busy'
+                  ? 'busy'
+                  : res.ai === 'failed'
+                    ? 'failed'
+                    : 'off';
       toast(tFaq(key), 'error');
     },
     onError: (err) => {
@@ -2681,7 +2683,7 @@ export function ConversationThread({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
-                      {canDraftFaq && (
+                      {canDraftFaq && c.status === 'resolved' && (
                         <DropdownMenuItem
                           disabled={draftFaq.isPending}
                           onClick={() => draftFaq.mutate(c.id)}

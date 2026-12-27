@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // API-side orchestrator for Customer Support Help Center Slice 2 (#13307, docs/plan/help-center.md):
-// Extracts a PII-scrubbed, reusable FAQ article DRAFT from an Inbox conversation using Dy through
+// Extracts a PII-scrubbed, reusable FAQ article DRAFT from a resolved Inbox conversation using Dy through
 // packages/agent + the AI budget meter, outside any DB transaction, then persists ONLY a status='draft'
 // article via Runtime.execute('crm.help_center.article_create', ...) so a human edits and explicitly publishes.
 // Never auto-publishes, never runs when AI or auto_draft is off or kill-switched, and never logs message text.
@@ -36,16 +36,22 @@ export async function draftHelpArticleForConversation(
     { actor, orgId },
   );
 
-  if (!ai.reader?.draftHelpArticleFromConversation || source.aiStopped || !source.wordsAllowed) {
-    return { ai: 'off', article: null };
+  if (!ai.reader?.draftHelpArticleFromConversation || source.aiStopped) {
+    return { ai: 'off', article: null, tainted: true };
   }
-  if (source.messages.length === 0) {
-    return { ai: 'no_text', article: null };
+  if (!source.wordsAllowed) {
+    return { ai: 'words_off', article: null, tainted: true };
+  }
+
+  const hasCustomerQuestion = source.messages.some((m) => m.direction === 'in');
+  const hasSupportReply = source.messages.some((m) => m.direction === 'out');
+  if (source.conversationStatus !== 'resolved' || !hasCustomerQuestion || !hasSupportReply) {
+    return { ai: 'no_text', article: null, tainted: true };
   }
 
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) {
-    return { ai: 'busy', article: null };
+    return { ai: 'busy', article: null, tainted: true };
   }
 
   let draft: Awaited<ReturnType<InboxReader['draftHelpArticleFromConversation']>>;
@@ -57,19 +63,19 @@ export async function draftHelpArticleForConversation(
     });
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {
-      return { ai: 'budget', article: null };
+      return { ai: 'budget', article: null, tainted: true };
     }
     console.error(
       '[help-center-ai] FAQ draft extraction failed',
       error instanceof Error ? error.name : typeof error,
     );
-    return { ai: 'failed', article: null };
+    return { ai: 'failed', article: null, tainted: true };
   } finally {
     ticket.release();
   }
 
   if (draft.kind !== 'ok') {
-    return { ai: draft.code === 'EMPTY' ? 'no_text' : 'refused', article: null };
+    return { ai: draft.code === 'EMPTY' ? 'no_text' : 'refused', article: null, tainted: true };
   }
 
   // Strictly One Write Path: save ONLY as 'draft' through Runtime.execute() so a person reviews & publishes.
@@ -80,9 +86,10 @@ export async function draftHelpArticleForConversation(
       summary: draft.summary,
       bodyMd: draft.bodyMd,
       status: 'draft',
+      ...(input.collectionId !== undefined ? { collectionId: input.collectionId } : {}),
     },
     { actor, orgId },
   );
 
-  return { ai: 'used', article };
+  return { ai: 'used', article, tainted: true };
 }

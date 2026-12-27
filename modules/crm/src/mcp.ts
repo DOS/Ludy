@@ -1461,6 +1461,27 @@ export interface McpHelpArticles {
   tainted: true;
 }
 
+const MCP_HELP_EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/g;
+const MCP_HELP_PHONE_RE =
+  /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,12}|(?:\+84|84|0)(?:[\s.-]?\d){8,10}|\d{3,4}[\s.-]\d{3}[\s.-]\d{3,4})(?!\d)/g;
+const MCP_HELP_ORDER_CODE_RE =
+  /\b(?:DH|SO|ORD|ORDER|HD|INV|VD|GHN|GHTK|SPX|JNT|VNPOST|VTP)(?:[-_#](?=[A-Z0-9_-]*\d)[A-Z0-9_-]{3,24}|(?=[A-Z0-9]*\d)[A-Z0-9]{3,24})\b/gi;
+const MCP_HELP_HASH_CODE_RE = /(?<!#)#(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{3,32}/g;
+
+function stripTrailingSlashes(raw: string): string {
+  let out = raw.trim();
+  while (out.endsWith('/')) out = out.slice(0, -1);
+  return out;
+}
+
+function scrubHelpArticleMcpText(raw: string): string {
+  return raw
+    .replace(MCP_HELP_EMAIL_RE, '[REDACTED_EMAIL]')
+    .replace(MCP_HELP_ORDER_CODE_RE, '[REDACTED_CODE]')
+    .replace(MCP_HELP_HASH_CODE_RE, '[REDACTED_CODE]')
+    .replace(MCP_HELP_PHONE_RE, '[REDACTED_PHONE]');
+}
+
 function helpArticleWords(text: string): string[] {
   return text
     .normalize('NFD')
@@ -1470,6 +1491,17 @@ function helpArticleWords(text: string): string[] {
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w !== '');
+}
+
+interface McpHelpArticleRow {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  body_md: string;
+  updated_at: Date | string;
+  collection_slug: string | null;
+  collection_title: string | null;
 }
 
 export const mcpHelpArticles = defineQuery({
@@ -1490,43 +1522,62 @@ export const mcpHelpArticles = defineQuery({
       return { enabled: false, articles: [], truncated: false, tainted: true };
     }
 
+    const rawQuery = input.query === undefined ? '' : input.query.trim();
+    const wanted = input.query === undefined ? [] : helpArticleWords(input.query);
+    if (input.query !== undefined && wanted.length === 0) {
+      return { enabled: true, articles: [], truncated: false, tainted: true };
+    }
+
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['slug'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
 
-    let q = ctx.trx
-      .selectFrom('ludy_crm.help_article as a')
-      .leftJoin('ludy_crm.help_collection as c', (j) =>
-        j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.collection_id'),
+    const limit = input.limit ?? MCP_HELP_ARTICLES_DEFAULT;
+    const collectionSlug = input.collectionSlug ?? null;
+    // Filter inside Postgres using the GIN search index and accent-folded fallback BEFORE bounding rows,
+    // so large Help Centers (>200 articles) never miss matching articles.
+    const { rows } = await sql<McpHelpArticleRow>`
+      WITH q_norm AS (
+        SELECT
+          ludy_kernel.search_fold(${rawQuery}) AS fold,
+          ludy_kernel.search_query(${rawQuery}) AS tsq
       )
-      .select([
-        'a.id',
-        'a.slug',
-        'a.title',
-        'a.summary',
-        'a.body_md',
-        'a.updated_at',
-        'c.slug as collection_slug',
-        'c.title as collection_title',
-      ])
-      .where('a.org_id', '=', ctx.orgId)
-      .where('a.status', '=', 'published')
-      .where((eb) => eb.or([eb('a.collection_id', 'is', null), eb('c.archived_at', 'is', null)]));
+      SELECT
+        a.id,
+        a.slug,
+        a.title,
+        a.summary,
+        a.body_md,
+        a.updated_at,
+        c.slug AS collection_slug,
+        c.title AS collection_title
+      FROM ludy_crm.help_article a
+      CROSS JOIN q_norm q
+      LEFT JOIN ludy_crm.help_collection c
+        ON c.org_id = a.org_id
+       AND c.id = a.collection_id
+      WHERE a.org_id = ${ctx.orgId}::uuid
+        AND a.status = 'published'
+        AND (a.collection_id IS NULL OR c.archived_at IS NULL)
+        AND (${collectionSlug}::text IS NULL OR (c.slug = ${collectionSlug}::text AND c.archived_at IS NULL))
+        AND (
+          q.fold = ''
+          OR (q.tsq IS NOT NULL AND a.search @@ q.tsq)
+          OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || pg_catalog.coalesce(c.title, '') || ' ' || a.body_md), q.fold) > 0
+        )
+      ORDER BY
+        CASE
+          WHEN q.fold <> '' AND pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || a.summary || ' ' || pg_catalog.coalesce(c.title, '')), q.fold) > 0 THEN 0
+          ELSE 1
+        END ASC,
+        a.position ASC,
+        a.updated_at DESC,
+        a.id ASC
+      LIMIT ${MCP_HELP_ARTICLES_SCAN_MAX}
+    `.execute(ctx.trx);
 
-    if (input.collectionSlug !== undefined) {
-      q = q.where('c.slug', '=', input.collectionSlug).where('c.archived_at', 'is', null);
-    }
-
-    const rows = await q
-      .orderBy('a.position', 'asc')
-      .orderBy('a.updated_at', 'desc')
-      .orderBy('a.id', 'asc')
-      .limit(MCP_HELP_ARTICLES_SCAN_MAX)
-      .execute();
-
-    const wanted = input.query === undefined ? [] : helpArticleWords(input.query);
     const matching =
       wanted.length === 0
         ? rows
@@ -1538,21 +1589,20 @@ export const mcpHelpArticles = defineQuery({
               const headHits = wanted.filter((w) => headHay.includes(w)).length;
               return { row: r, headHits, index };
             })
-            .filter((item): item is { row: (typeof rows)[number]; headHits: number; index: number } => item !== null)
+            .filter((item): item is { row: McpHelpArticleRow; headHits: number; index: number } => item !== null)
             .sort((a, b) => b.headHits - a.headHits || a.index - b.index)
             .map((item) => item.row);
 
-    const baseOrigin = (process.env.PUBLIC_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const baseOrigin = stripTrailingSlashes(process.env.APP_URL || process.env.PUBLIC_URL || '');
     const orgSlugEnc = encodeURIComponent(tenant.slug);
-    const limit = input.limit ?? MCP_HELP_ARTICLES_DEFAULT;
     const articles: McpHelpArticle[] = matching.slice(0, limit).map((r) => ({
       id: r.id,
       slug: r.slug,
-      title: plainLine(r.title, 200),
-      summary: plainLine(r.summary, 400),
-      excerpt: plainText(r.body_md, MCP_HELP_ARTICLE_EXCERPT_MAX).text,
+      title: plainLine(scrubHelpArticleMcpText(r.title), 200),
+      summary: plainLine(scrubHelpArticleMcpText(r.summary), 400),
+      excerpt: plainText(scrubHelpArticleMcpText(r.body_md), MCP_HELP_ARTICLE_EXCERPT_MAX).text,
       collectionSlug: r.collection_slug,
-      collectionTitle: r.collection_title === null ? null : plainLine(r.collection_title, 120),
+      collectionTitle: r.collection_title === null ? null : plainLine(scrubHelpArticleMcpText(r.collection_title), 120),
       url: `${baseOrigin}/-/help/${orgSlugEnc}/${encodeURIComponent(r.slug)}`,
       updatedAt: iso(r.updated_at),
       tainted: true,

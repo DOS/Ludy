@@ -4,26 +4,32 @@
 //    - Owner/admin company grants holding `ludy.read` only (refuses member-bound grants, member/viewer roles,
 //      browser sessions, and cross-org callers).
 //    - Returns `{ enabled: false, articles: [], truncated: false, tainted: true }` when Help Center is disabled.
+//    - Refuses when the `crm` app is turned off for the org.
 //    - Returns ONLY published articles in active collections (never drafts, archived articles, or articles in
-//      archived collections), bounded to <= 10 articles and <= 2000-char excerpt, accent-insensitive Vietnamese search,
-//      control/bidi characters stripped, `tainted: true`, canonical public URL, and zero PII / internal columns.
+//      archived collections), bounded to <= 10 articles and <= 2000-char excerpt, accent-insensitive Vietnamese search
+//      in Postgres before bounding, punctuation-only query returns empty, control/bidi characters stripped,
+//      accidental inline PII redacted, `tainted: true`, canonical public URL, and zero PII / internal columns.
 // 2. Metered Inbox FAQ draft extraction (`crm.help_center.faq_extract_source` + `draftHelpArticleForConversation`):
-//    - Refuses viewer role, MCP grants, and cross-org callers.
-//    - Enforces AI off / auto_draft=false / org+global AI kill switches -> `{ ai: 'off', article: null }`.
-//    - Enforces AI budget meter (`AiBudgetExhaustedError` -> `{ ai: 'budget', article: null }`).
-//    - Scrubs customer PII before calling the model, refuses unsafe output without writing, and writes ONLY
-//      `status = 'draft'` (`publishedAt = null`) via `Runtime.execute('crm.help_center.article_create', ...)`.
-// 3. Slice 1 P2 polish: `crm.help_center.starter_seed` safely handles repeated/concurrent seeding without `23505`.
+//    - Refuses viewer role, MCP grants, plain member without direct-thread access, and cross-org callers.
+//    - Enforces AI off / kill switches -> `{ ai: 'off', article: null, tainted: true }`,
+//      `auto_draft = false` -> `{ ai: 'words_off', article: null, tainted: true }`,
+//      unresolved / unanswered threads -> `{ ai: 'no_text', article: null, tainted: true }`.
+//    - Enforces AI budget meter (`AiBudgetExhaustedError` -> `{ ai: 'budget', article: null, tainted: true }`).
+//    - Validates `collectionId` before spending AI tokens and forwards it to `article_create`.
+//    - Excludes hidden messages (`hidden_at IS NOT NULL`), scrubs multi-author comment PII before calling the model,
+//      refuses unsafe output without writing, and writes ONLY `status = 'draft'` (`publishedAt = null`) via
+//      `Runtime.execute('crm.help_center.article_create', ...)`, matching `zHelpArticleDraftFromConversationResult`.
+// 3. Slice 1 P2 polish: `crm.help_center.starter_seed` safely handles repeated seeding without `23505`.
 // Part of the invariant suite: self-contained under test/invariant/, importing only packages under test and ./fixtures/*.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { draftHelpArticleFromConversationWithDy, withAiScope, type AiMeter } from '@ludy/agent';
+import { AiBudgetExhaustedError, draftHelpArticleFromConversationWithDy, withAiScope, type AiConfig, type AiMeter } from '@ludy/agent';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { HelpArticleItem, HelpCollectionItem } from '@ludy/kernel-contract';
+import { zHelpArticleDraftFromConversationResult, type HelpArticleItem, type HelpCollectionItem } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type McpHelpArticles } from '@ludy/mod-crm';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
@@ -37,6 +43,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
+const STUB_AI_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' };
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const RESULT_KEYS = ['articles', 'enabled', 'tainted', 'truncated'];
 const ARTICLE_KEYS = [
@@ -155,7 +162,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
-  });
+  }, 120_000);
 
   afterAll(async () => {
     for (const p of pools) await p.end();
@@ -170,7 +177,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     }
   });
 
-  it('gates crm.mcp.help_articles to company owner/admin grants, hides disabled/draft/archived content, and strips control chars', async () => {
+  it('gates crm.mcp.help_articles to company owner/admin grants, hides disabled/draft/archived content, strips control chars & inline PII, and honors crm app switch', async () => {
     const a = await setupOrg('alpha');
     const b = await setupOrg('beta');
 
@@ -186,10 +193,12 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     const memberRoleMcp = a.mcpActor(a.member, memberRoleGrant, ['ludy.read'], 'company');
     const betaMcp = b.mcpActor(b.owner, betaGrant, ['ludy.read'], 'company');
 
-    // Refuses browser session, member-bound grant, member role grant, and cross-org caller.
+    // Refuses browser session, member-bound grant, member role company grant (401 MCP_GRANT_INVALID), and cross-org caller.
     expect((await refusal(rt.query('crm.mcp.help_articles', {}, { actor: asUser(a.owner), orgId: a.orgId }))).status).toBe(403);
     expect((await refusal(rt.query('crm.mcp.help_articles', {}, { actor: memberBoundMcp, orgId: a.orgId }))).status).toBe(403);
-    expect((await refusal(rt.query('crm.mcp.help_articles', {}, { actor: memberRoleMcp, orgId: a.orgId }))).status).toBe(403);
+    const demotedErr = await refusal(rt.query('crm.mcp.help_articles', {}, { actor: memberRoleMcp, orgId: a.orgId }));
+    expect(demotedErr.status).toBe(401);
+    expect(demotedErr.code).toBe('MCP_GRANT_INVALID');
     expect((await refusal(rt.query('crm.mcp.help_articles', {}, { actor: betaMcp, orgId: a.orgId }))).status).toBe(401);
 
     // Seed starter articles (idempotent even when run twice).
@@ -203,7 +212,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     const disabledRes = await rt.query<McpHelpArticles>('crm.mcp.help_articles', {}, { actor: ownerMcp, orgId: a.orgId });
     expect(disabledRes).toEqual({ enabled: false, articles: [], truncated: false, tainted: true });
 
-    // Enable portal and add draft, archived, archived-collection, and long/bidi published articles.
+    // Enable portal and add draft, archived, archived-collection, and long/bidi/inline-PII published articles.
     await rt.execute(
       'crm.help_center.settings_save',
       { enabled: true, supportEmail: 'secret-support@alpha.test' },
@@ -257,7 +266,7 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
       {
         slug: 'long-published',
         title: 'Hướng dẫn\u202Ekiểm tra\u0007đơn hàng',
-        summary: 'Tóm tắt\u202Ean toàn',
+        summary: 'Tóm tắt\u202Ean toàn gọi 0912345678 hoặc leak@customer.test đơn DH-2026-0099',
         bodyMd: 'Chi tiết đổi trả dài '.repeat(200),
         status: 'published',
       },
@@ -278,7 +287,11 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     expect(found.articles.some((art) => art.slug === 'archived-secret')).toBe(false);
     expect(found.articles.some((art) => art.slug === 'hidden-in-archived-col')).toBe(false);
 
-    // Check strict projection, excerpt length bound, bidi stripping, and canonical public URL via toolsFor.
+    // Punctuation-only query returns empty (not unfiltered list).
+    const punct = await rt.query<McpHelpArticles>('crm.mcp.help_articles', { query: '!!!', limit: 10 }, { actor: adminMcp, orgId: a.orgId });
+    expect(punct).toEqual({ enabled: true, articles: [], truncated: false, tainted: true });
+
+    // Check strict projection, excerpt length bound, bidi stripping, inline PII redaction, and canonical public URL via toolsFor.
     const searchTool = toolsFor(
       rt,
       ownerMcp,
@@ -300,24 +313,50 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     expect(longArt.excerpt.length).toBeLessThanOrEqual(2000);
     expect(HIDDEN_IN_LINE.test(longArt.title)).toBe(false);
     expect(HIDDEN_IN_LINE.test(longArt.summary)).toBe(false);
+    expect(longArt.summary).not.toContain('0912345678');
+    expect(longArt.summary).not.toContain('leak@customer.test');
+    expect(longArt.summary).not.toContain('DH-2026-0099');
     expect(longArt.tainted).toBe(true);
     expect(JSON.stringify(viaTool)).not.toContain('secret-support@alpha.test');
     expect(JSON.stringify(viaTool)).not.toContain('updatedBy');
     expect(JSON.stringify(viaTool)).not.toContain(a.owner);
+
+    // Turning off the crm app refuses crm.mcp.help_articles with MODULE_OFF.
+    await queryAdmin('UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, $2) WHERE org_id = $1', [a.orgId, 'crm']);
+    const modOffErr = await refusal(rt.query('crm.mcp.help_articles', {}, { actor: ownerMcp, orgId: a.orgId }));
+    expect(modOffErr.code).toBe('MODULE_OFF');
   });
 
-  it('extracts PII-scrubbed draft-only FAQ from Inbox via AI meter, and honors AI off, kill switch, and budget exhaustion', async () => {
+  it('extracts PII-scrubbed draft-only FAQ from resolved Inbox threads via AI meter, honors auto_draft/kill switches/budget/hidden/multi-author/collectionId', async () => {
     const a = await setupOrg('faq-org');
     const b = await setupOrg('other-org');
 
-    // Create a party with sensitive PII and a resolved conversation + messages.
+    const activeCollection = await rt.execute<HelpCollectionItem>(
+      'crm.help_center.collection_create',
+      { title: 'Đổi trả', slug: 'doi-tra-faq' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    const archivedCollection = await rt.execute<HelpCollectionItem>(
+      'crm.help_center.collection_create',
+      { title: 'Cũ', slug: 'cu-faq' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await rt.execute(
+      'crm.help_center.collection_archive',
+      { id: archivedCollection.id, archived: true },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+
+    // Create a primary customer party + second commenter identity and a resolved conversation + open conversation.
     const partyId = randomUUID();
     const connectionId = randomUUID();
     const identityId = randomUUID();
+    const secondIdentityId = randomUUID();
     const conversationId = randomUUID();
+    const openConvId = randomUUID();
     await queryAdmin(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, email, address)
-       VALUES ($1, $2, 'person', 'Nguyễn Thị Lan', '0912345678', 'lan.nguyen@customer.vn', '45 Hai Bà Trưng, Quận 1')`,
+       VALUES ($1, $2, 'person', 'Nguyễn Thị Lan', '0912345678', 'lan.nguyen@example.com', '45 Hai Bà Trưng, Quận 1')`,
       [a.orgId, partyId],
     );
     await queryAdmin(
@@ -327,145 +366,184 @@ suite('Help Center Slice 2: Dy MCP article search & metered FAQ draft extraction
     );
     await queryAdmin(
       `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
-       VALUES ($1, $2, 'facebook', 'ext-cust-1', 'Lan Nguyễn')`,
-      [a.orgId, identityId],
+       VALUES ($1, $2, 'facebook', 'ext-cust-1', 'Lan Nguyễn'), ($1, $3, 'facebook', 'ext-cust-2', 'Trần Quốc Bảo')`,
+      [a.orgId, identityId, secondIdentityId],
     );
     await queryAdmin(
       `INSERT INTO ludy_kernel.conversation (org_id, id, kind, channel_connection_id, external_thread_id, identity_id, party_id, status, last_seq, resolved_at, resolved_by, last_message_at, last_inbound_at)
-       VALUES ($1, $2, 'direct', $3, 'ext-thread-1', $4, $5, 'resolved', 2, now(), $6, now(), now())`,
-      [a.orgId, conversationId, connectionId, identityId, partyId, a.owner],
+       VALUES
+         ($1, $2, 'direct', $3, 'ext-thread-1', $4, $5, 'resolved', 4, now(), $6, now(), now()),
+         ($1, $7, 'direct', $3, 'ext-thread-2', $4, $5, 'open', 1, NULL, NULL, now(), now())`,
+      [a.orgId, conversationId, connectionId, identityId, partyId, a.owner, openConvId],
     );
     await queryAdmin(
-      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, author_identity_id, body, sender_verified, tainted, send_state)
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, author_identity_id, body, sender_verified, tainted, send_state, hidden_at)
        VALUES
-         ($1, $2, $3, $4, 'direct', 1, 'in', now() - interval '2 minutes', now() - interval '2 minutes', 'contact', NULL, $5, 'Chào shop, mình là Nguyễn Thị Lan, SĐT 0912345678, email lan.nguyen@customer.vn, đơn #DH-9081 giao tới 45 Hai Bà Trưng, Quận 1 có được đổi size không ạ?', true, true, NULL),
-         ($1, $6, $3, $4, 'direct', 2, 'out', now() - interval '1 minute', now() - interval '1 minute', 'member', $7, NULL, 'Dạ shop hỗ trợ đổi size miễn phí trong vòng 7 ngày kể từ khi nhận hàng nếu còn nguyên tem mác ạ.', true, false, 'sent')`,
-      [a.orgId, randomUUID(), conversationId, connectionId, identityId, randomUUID(), a.member],
+         ($1, $2, $3, $4, 'direct', 1, 'in', now() - interval '4 minutes', now() - interval '4 minutes', 'contact', NULL, $5, 'Chào shop, mình là Nguyễn Thị Lan, SĐT 0912345678, email lan.nguyen@example.com, đơn #DH-9081 giao tới 45 Hai Bà Trưng, Quận 1 có được đổi size không ạ?', true, true, NULL, NULL),
+         ($1, $6, $3, $4, 'direct', 2, 'in', now() - interval '3 minutes', now() - interval '3 minutes', 'contact', NULL, $7, 'Trần Quốc Bảo cũng muốn hỏi thời hạn đổi size ạ.', true, true, NULL, NULL),
+         ($1, $8, $3, $4, 'direct', 3, 'in', now() - interval '2 minutes', now() - interval '2 minutes', 'contact', NULL, $5, 'HIDDEN_SPAM_SNIPPET_MUST_NOT_APPEAR', true, true, NULL, now()),
+         ($1, $9, $3, $4, 'direct', 4, 'out', now() - interval '1 minute', now() - interval '1 minute', 'member', $10, NULL, 'Dạ shop hỗ trợ đổi size miễn phí trong vòng 7 ngày kể từ khi nhận hàng nếu còn nguyên tem mác ạ.', true, false, 'sent', NULL),
+         ($1, $11, $12, $4, 'direct', 1, 'in', now(), now(), 'contact', NULL, $5, 'Shop ơi đơn em tới đâu rồi?', true, true, NULL, NULL)`,
+      [
+        a.orgId,
+        randomUUID(),
+        conversationId,
+        connectionId,
+        identityId,
+        randomUUID(),
+        secondIdentityId,
+        randomUUID(),
+        randomUUID(),
+        a.admin,
+        randomUUID(),
+        openConvId,
+      ],
     );
 
-    // Viewer and MCP grants and cross-org callers are refused.
+    // Viewer, MCP grant, plain member without direct-thread permission, and cross-org caller are refused.
     expect((await refusal(rt.query('crm.help_center.faq_extract_source', { conversationId }, { actor: asUser(a.viewer), orgId: a.orgId }))).status).toBe(403);
     const ownerGrant = await a.grant(a.owner, ['ludy.read'], 'company');
     expect((await refusal(rt.query('crm.help_center.faq_extract_source', { conversationId }, { actor: a.mcpActor(a.owner, ownerGrant, ['ludy.read'], 'company'), orgId: a.orgId }))).status).toBe(403);
+    expect((await refusal(rt.query('crm.help_center.faq_extract_source', { conversationId }, { actor: asUser(a.member), orgId: a.orgId }))).status).toBe(404);
     expect((await refusal(rt.query('crm.help_center.faq_extract_source', { conversationId }, { actor: asUser(b.owner), orgId: b.orgId }))).status).toBe(404);
 
-    // AI off when reader is null -> { ai: 'off', article: null }.
+    // Archived collectionId fails BEFORE calling AI.
+    expect((await refusal(rt.query('crm.help_center.faq_extract_source', { conversationId, collectionId: archivedCollection.id }, { actor: asUser(a.admin), orgId: a.orgId }))).status).toBe(404);
+
+    // AI off when reader is null -> { ai: 'off', article: null, tainted: true }.
     const offRes = await draftHelpArticleForConversation(
       rt,
       helpCenterFaqAi(null, new DraftBudget()),
       a.orgId,
-      asUser(a.member),
+      asUser(a.admin),
       { conversationId },
     );
-    expect(offRes).toEqual({ ai: 'off', article: null });
+    expect(offRes).toEqual({ ai: 'off', article: null, tainted: true });
+    expect(zHelpArticleDraftFromConversationResult.parse(offRes)).toEqual(offRes);
 
-    // Budget exhausted -> { ai: 'budget', article: null } and writes zero articles.
+    // Budget exhausted -> { ai: 'budget', article: null, tainted: true } and writes zero articles.
     const exhaustedMeter: AiMeter = {
-      check: async () => ({ allowed: false, limit: '5', spent: '5', remaining: '0' }),
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', null);
+      },
       record: async () => undefined,
     };
     const budgetAi = helpCenterFaqAi(
       {
         draftHelpArticleFromConversation: (inp) =>
-          draftHelpArticleFromConversationWithDy(
-            { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' },
-            inp,
-            {
-              generator: async () => {
-                throw new Error('should not call model when budget exhausted');
-              },
+          draftHelpArticleFromConversationWithDy(STUB_AI_CONFIG, inp, {
+            generator: async () => {
+              throw new Error('should not call model when budget exhausted');
             },
-          ),
+          }),
       },
       new DraftBudget(),
     );
     const budgetRes = await withAiScope({ orgId: a.orgId, meter: exhaustedMeter }, () =>
-      draftHelpArticleForConversation(rt, budgetAi, a.orgId, asUser(a.member), { conversationId }),
+      draftHelpArticleForConversation(rt, budgetAi, a.orgId, asUser(a.admin), { conversationId }),
     );
-    expect(budgetRes).toEqual({ ai: 'budget', article: null });
+    expect(budgetRes).toEqual({ ai: 'budget', article: null, tainted: true });
 
-    // Unsafe model output (leaking customer PII) -> refused, zero articles written.
+    // Unresolved conversation -> { ai: 'no_text', article: null, tainted: true } without spending tokens.
     const recordedFeatures: string[] = [];
     const allowMeter: AiMeter = {
-      check: async () => ({ allowed: true }),
-      record: async (entry) => {
-        recordedFeatures.push(entry.feature);
+      admit: async () => undefined,
+      record: async (call) => {
+        recordedFeatures.push(call.feature);
       },
     };
+    const openRes = await withAiScope({ orgId: a.orgId, meter: allowMeter }, () =>
+      draftHelpArticleForConversation(rt, budgetAi, a.orgId, asUser(a.admin), { conversationId: openConvId }),
+    );
+    expect(openRes).toEqual({ ai: 'no_text', article: null, tainted: true });
+
+    // Unsafe model output (leaking customer PII) -> refused, zero articles written.
     const leakyAi = helpCenterFaqAi(
       {
         draftHelpArticleFromConversation: (inp) =>
-          draftHelpArticleFromConversationWithDy(
-            { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' },
-            inp,
-            {
-              generator: async () => ({
-                output: {
-                  title: 'Đổi size cho Nguyễn Thị Lan',
-                  summary: 'Gọi 0912345678',
-                  bodyMd: 'Liên hệ lan.nguyen@customer.vn',
-                },
-                usage: { inputTokens: 80, outputTokens: 30 },
-              }),
-            },
-          ),
+          draftHelpArticleFromConversationWithDy(STUB_AI_CONFIG, inp, {
+            generator: async () => ({
+              output: {
+                title: 'Đổi size cho Nguyễn Thị Lan',
+                summary: 'Gọi 0912345678',
+                bodyMd: 'Liên hệ lan.nguyen@example.com',
+              },
+              usage: { inputTokens: 80, outputTokens: 30 },
+            }),
+          }),
       },
       new DraftBudget(),
     );
     const refusedRes = await withAiScope({ orgId: a.orgId, meter: allowMeter }, () =>
-      draftHelpArticleForConversation(rt, leakyAi, a.orgId, asUser(a.member), { conversationId }),
+      draftHelpArticleForConversation(rt, leakyAi, a.orgId, asUser(a.admin), { conversationId }),
     );
-    expect(refusedRes).toEqual({ ai: 'refused', article: null });
+    expect(refusedRes).toEqual({ ai: 'refused', article: null, tainted: true });
 
-    // Clean model output -> PII scrubbed before model call, metered, saved ONLY as status='draft' (publishedAt=null).
+    // Clean model output -> multi-author PII scrubbed, hidden message omitted, metered, saved ONLY as draft with collectionId.
     let capturedPrompt = '';
     const okAi = helpCenterFaqAi(
       {
         draftHelpArticleFromConversation: (inp) =>
-          draftHelpArticleFromConversationWithDy(
-            { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' },
-            inp,
-            {
-              generator: async (built) => {
-                capturedPrompt = built.prompt;
-                return {
-                  output: {
-                    title: 'Chính sách đổi size sản phẩm',
-                    summary: 'Hỗ trợ đổi size miễn phí trong 7 ngày khi sản phẩm còn nguyên tem mác.',
-                    bodyMd: '## Điều kiện đổi size\n- Miễn phí đổi size trong vòng **7 ngày** kể từ ngày nhận hàng.\n- Sản phẩm còn nguyên tem mác.',
-                  },
-                  usage: { inputTokens: 150, outputTokens: 70 },
-                };
-              },
+          draftHelpArticleFromConversationWithDy(STUB_AI_CONFIG, inp, {
+            generator: async (built) => {
+              capturedPrompt = built.prompt;
+              return {
+                output: {
+                  title: 'Chính sách đổi size sản phẩm',
+                  summary: 'Hỗ trợ đổi size miễn phí trong 7 ngày khi sản phẩm còn nguyên tem mác.',
+                  bodyMd: '## Điều kiện đổi size\n- Miễn phí đổi size trong vòng **7 ngày** kể từ ngày nhận hàng.\n- Sản phẩm còn nguyên tem mác.',
+                },
+                usage: { inputTokens: 150, outputTokens: 70 },
+              };
             },
-          ),
+          }),
       },
       new DraftBudget(),
     );
     const okRes = await withAiScope({ orgId: a.orgId, meter: allowMeter }, () =>
-      draftHelpArticleForConversation(rt, okAi, a.orgId, asUser(a.member), { conversationId }),
+      draftHelpArticleForConversation(rt, okAi, a.orgId, asUser(a.admin), {
+        conversationId,
+        collectionId: activeCollection.id,
+      }),
     );
+    expect(zHelpArticleDraftFromConversationResult.parse(okRes)).toEqual(okRes);
     expect(okRes.ai).toBe('used');
+    expect(okRes.tainted).toBe(true);
     expect(okRes.article).not.toBeNull();
     expect(okRes.article!.status).toBe('draft');
     expect(okRes.article!.publishedAt).toBeNull();
+    expect(okRes.article!.collectionId).toBe(activeCollection.id);
     expect(okRes.article!.title).toBe('Chính sách đổi size sản phẩm');
     expect(capturedPrompt).not.toContain('Nguyễn Thị Lan');
+    expect(capturedPrompt).not.toContain('Trần Quốc Bảo');
+    expect(capturedPrompt).not.toContain('HIDDEN_SPAM_SNIPPET_MUST_NOT_APPEAR');
     expect(capturedPrompt).not.toContain('0912345678');
-    expect(capturedPrompt).not.toContain('lan.nguyen@customer.vn');
+    expect(capturedPrompt).not.toContain('lan.nguyen@example.com');
     expect(capturedPrompt).not.toContain('DH-9081');
     expect(capturedPrompt).not.toContain('45 Hai Bà Trưng');
     expect(recordedFeatures).toContain('crm.help_article_draft');
 
-    // Verify org AI kill switch stops FAQ draft extraction immediately.
+    // Verify conversation_setting.auto_draft = false returns words_off.
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft)
+       VALUES ($1, false)
+       ON CONFLICT (org_id) DO UPDATE SET auto_draft = false`,
+      [a.orgId],
+    );
+    const wordsOffRes = await withAiScope({ orgId: a.orgId, meter: allowMeter }, () =>
+      draftHelpArticleForConversation(rt, okAi, a.orgId, asUser(a.admin), { conversationId }),
+    );
+    expect(wordsOffRes).toEqual({ ai: 'words_off', article: null, tainted: true });
+
+    // Verify org AI kill switch stops FAQ draft extraction immediately with ai: 'off'.
     await queryAdmin(
       `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
        VALUES ($1, 'module', 'crm', 'maintenance', $2)`,
       [a.orgId, a.owner],
     );
     const killRes = await withAiScope({ orgId: a.orgId, meter: allowMeter }, () =>
-      draftHelpArticleForConversation(rt, okAi, a.orgId, asUser(a.member), { conversationId }),
+      draftHelpArticleForConversation(rt, okAi, a.orgId, asUser(a.admin), { conversationId }),
     );
-    expect(killRes).toEqual({ ai: 'off', article: null });
+    expect(killRes).toEqual({ ai: 'off', article: null, tainted: true });
   });
 });

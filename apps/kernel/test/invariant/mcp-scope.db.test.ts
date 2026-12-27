@@ -374,8 +374,7 @@ const CRM_READS: readonly string[] = [
   // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
   // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
-  // #13307 (Help Center Slice 2, Step 0): read-only published Help Center article search for Dy (`ludy_help_articles_search`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`, sanitized (`plainLine`/`plainText`), bounded (`<= 10` rows, excerpt `<= 2000` chars), zero PII, published articles only when Help Center is enabled; Step 1 graduates into REACHABLE and pins projections and isolations under test/invariant/.
-  'crm.mcp.help_articles:ludy.read',
+  // #13307 (Help Center Slice 2, graduated from Step 0 #13336): crm.mcp.help_articles moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

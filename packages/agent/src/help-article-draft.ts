@@ -20,6 +20,8 @@ import {
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
 
@@ -30,7 +32,8 @@ export const HELP_ARTICLE_DRAFT_SUMMARY_MAX = 400;
 export const HELP_ARTICLE_DRAFT_BODY_MAX = 8000;
 
 const PHONE_RE = /(?<!\d)(?:\+?\d(?:[\s.-]?\d){7,14})(?!\d)/g;
-const PHONE_TEST_RE = /(?<!\d)(?:\+84|84|0)(?:[\s.-]?\d){8,10}(?!\d)/;
+const PHONE_TEST_RE =
+  /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,12}|(?:\+84|84|0)(?:[\s.-]?\d){8,10}|\d{3,4}[\s.-]\d{3}[\s.-]\d{3,4})(?!\d)/;
 const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/g;
 const EMAIL_TEST_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/;
 const URL_RE = /https?:\/\/\S+/gi;
@@ -38,9 +41,10 @@ const WWW_RE = /(^|[\s,.;:!?()[\]"'/-])www\.\S+/gi;
 const HASH_CODE_RE = /(?<!#)#(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{3,32}/g;
 const HASH_CODE_TEST_RE = /(?<!#)#(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{3,32}/;
 const ORDER_PREFIX_CODE_RE =
-  /\b(?:DH|SO|ORD|ORDER|HD|INV|VD|GHN|GHTK|SPX|JNT|VNPOST|VTP)[-_#]?[A-Z0-9]{3,24}\b/gi;
+  /\b(?:DH|SO|ORD|ORDER|HD|INV|VD|GHN|GHTK|SPX|JNT|VNPOST|VTP)(?:[-_#](?=[A-Z0-9_-]*\d)[A-Z0-9_-]{3,24}|(?=[A-Z0-9]*\d)[A-Z0-9]{3,24})\b/gi;
 const ORDER_LABELED_CODE_RE =
-  /(^|[\s,.;:!?()[\]"'/-])(?:mã\s+đơn|ma\s+don|đơn\s+hàng|don\s+hang|mã\s+vận\s+đơn|ma\s+van\s+don|order\s*(?:id|no|number)?)\s*(?:số|so|#|:)?\s*[A-Z0-9][A-Z0-9_-]{3,24}/giu;
+  /(^|[\s,.;:!?()[\]"'/-])(?:mã\s+đơn|ma\s+don|đơn\s+hàng|don\s+hang|mã\s+vận\s+đơn|ma\s+van\s+don|order\s*(?:id|no|number)?)\s*(?:số|so|#|:)?\s*(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]{2,24}/giu;
+const PLACEHOLDER_ECHO_RE = /\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\]/i;
 const STREET_RE =
   /(^|[\s,.;:!?()[\]"'/-])(?:(?:số|Số|so|So)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|Đường|duong|Duong|phố|Phố|pho|Pho|ngõ|Ngõ|ngo|Ngo|hẻm|Hẻm|hem|Hem)\s+\p{L}{2,20}(?:\s+\p{L}{1,20}){0,3}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){1,3})/gu;
 const ADMIN_AREA_RE =
@@ -127,11 +131,17 @@ function foldForMatch(value: string): string {
 function replaceKnownLiterals(text: string, values: readonly string[] | undefined, token: string): string {
   if (!values || values.length === 0) return text;
   let out = text;
-  const sorted = [...new Set(values.map((v) => v.trim()).filter((v) => v.length >= 2))].sort(
-    (a, b) => b.length - a.length,
-  );
-  for (const raw of sorted) {
-    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(raw)}(?!\\p{L}|\\p{N})`, 'giu');
+  const variants = new Set<string>();
+  for (const raw of values) {
+    const clean = raw.trim();
+    if (clean.length < 2) continue;
+    variants.add(clean);
+    const folded = foldForMatch(clean);
+    if (folded.length >= 2) variants.add(folded);
+  }
+  const sorted = [...variants].sort((a, b) => b.length - a.length);
+  for (const variant of sorted) {
+    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(variant)}(?!\\p{L}|\\p{N})`, 'giu');
     out = out.replace(pattern, token);
   }
   return out;
@@ -220,7 +230,9 @@ function containsKnownPii(text: string, knownPii?: HelpArticleDraftKnownPii): bo
 function isUnsafeHelpArticleField(text: string, knownPii?: HelpArticleDraftKnownPii): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   if (hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return true;
+  if (hasUngroundedMoneyOrIdToken(text, []) || hasUngroundedMoneyOrScaleWords(text)) return true;
   if (RAW_HTML_TAG_RE.test(text)) return true;
+  if (PLACEHOLDER_ECHO_RE.test(text)) return true;
   if (draftLinksOutside(text, []).length > 0) return true;
   if (hasObfuscatedContactOrLink(text, [])) return true;
   if (hasAddress(text)) return true;
