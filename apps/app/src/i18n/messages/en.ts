@@ -24779,6 +24779,7 @@ export const en = {
         social_wake_facts: 'Failed posts and low content queues',
         social_wake_occasions: 'Seasonal campaign pack settings',
         ads_mcp_flags: 'Ad spend pace and cap alerts',
+        ads_wake_autopilot: 'Ad Autopilot stop-loss pauses and escalation alerts',
       },
     },
     awayReply: {

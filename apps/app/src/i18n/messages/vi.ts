@@ -24808,6 +24808,7 @@ export const vi = {
         social_wake_facts: 'Bài đăng lỗi và hàng đợi nội dung thấp',
         social_wake_occasions: 'Cài đặt dịp chiến dịch trong năm',
         ads_mcp_flags: 'Cảnh báo tốc độ và hạn mức chi tiêu quảng cáo',
+        ads_wake_autopilot: 'Tạm dừng và cảnh báo leo thang của Autopilot quảng cáo',
       },
     },
     awayReply: {

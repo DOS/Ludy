@@ -59,7 +59,7 @@ function isLaunchDelivering(objs: readonly ManagedObject[], changes: readonly Ch
   const adSetStatus = objectStatusOf('ad_set', changes);
   if (campStatus.status !== 'active' || adSetStatus.status !== 'active') return false;
   const adObjs = objs.filter((o) => o.level === 'ad');
-  return adObjs.length > 0 && adObjs.some((a) => objectStatusOf(a.slot, changes).status === 'active');
+  return adObjs.some((a) => objectStatusOf(a.slot, changes).status === 'active');
 }
 
 // Resolves the idempotency key for an auto_pause decision, allowing bounded same-day retries after
