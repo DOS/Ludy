@@ -135,6 +135,16 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF TG_OP = 'UPDATE'
+     AND NEW.org_id IS NOT DISTINCT FROM OLD.org_id
+     AND NEW.employee_id IS NOT DISTINCT FROM OLD.employee_id
+     AND NEW.code IS NOT DISTINCT FROM OLD.code
+     AND NEW.active IS NOT DISTINCT FROM OLD.active
+     AND NEW.effective_from IS NOT DISTINCT FROM OLD.effective_from
+     AND NEW.effective_to IS NOT DISTINCT FROM OLD.effective_to THEN
+    RETURN NEW;
+  END IF;
+
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(
       'hr.allowance_overlap:' || NEW.org_id::text || ':' || NEW.employee_id::text || ':' || NEW.code,
@@ -199,7 +209,7 @@ END $$;
 
 DROP TRIGGER IF EXISTS y_recurring_allowance_overlap_guard ON ludy_hr.recurring_allowance;
 CREATE TRIGGER y_recurring_allowance_overlap_guard
-  BEFORE INSERT OR UPDATE ON ludy_hr.recurring_allowance
+  AFTER INSERT OR UPDATE ON ludy_hr.recurring_allowance
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.recurring_allowance_overlap_guard();
 ALTER TABLE ludy_hr.recurring_allowance ENABLE ALWAYS TRIGGER y_recurring_allowance_overlap_guard;
 

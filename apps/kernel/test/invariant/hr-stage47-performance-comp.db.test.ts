@@ -393,5 +393,44 @@ suite('Stage 47 S47-2 Performance Compensation Security Invariants (#13211)', ()
     expect(idxRp).toBeGreaterThan(idxKpi);
     expect(idxRp).toBeGreaterThan(idxElc);
     expect(idxRc).toBeGreaterThan(idxRp);
+
+    // 9. recurring_allowance overlap guard runs AFTER RLS WITH CHECK (no cross-tenant/cross-role 23505 oracle).
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empId,
+      code: 'phone',
+      label: 'Org A Phone',
+      amount: '400000',
+      taxExemptAmount: '400000',
+      namedInContract: true,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-08-01',
+    });
+
+    const attemptOverlappingInsert = (ctxOrgId: string, ctxUserId: string, ctxRole: string) =>
+      createDb(adminPool)
+        .transaction()
+        .execute(async (trx) => {
+          await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+            'v', 1, 'org', ${ctxOrgId}::uuid, 'actor', 'user', 'user', ${ctxUserId}::uuid,
+            'role', ${ctxRole}, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+          ))`.execute(trx);
+          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+          await sql`
+            INSERT INTO ludy_hr.recurring_allowance (
+              org_id, legal_entity_id, employee_id, code, label, amount,
+              tax_exempt_amount, named_in_contract, active, effective_from, created_by
+            ) VALUES (
+              ${o.orgId}::uuid, ${o.legalEntityId}::uuid, ${empId}::uuid, 'phone', 'Probe', 100000,
+              0, true, true, '2026-08-01', ${ctxUserId}::uuid
+            )
+          `.execute(trx);
+        });
+
+    await expect(attemptOverlappingInsert(orgB.orgId, orgB.owner, 'owner')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(attemptOverlappingInsert(o.orgId, o.staff, 'member')).rejects.toMatchObject({
+      code: '42501',
+    });
   }, 180_000);
 });
