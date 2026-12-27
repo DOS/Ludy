@@ -311,10 +311,51 @@ export type AdsCampaignPlanDraft = z.infer<typeof zAdsCampaignPlanDraft>;
 
 // Saving a draft: every save names its ad account (the account never changes: an edit names the draft too, and the account must be the draft's own).
 // An edit may carry the revision it was made from: a draft someone saved since is refused (ADS_DRAFT_STALE) instead of overwritten.
-export const zAdsCampaignDraftSave = z.strictObject({ draftId: zId.optional(), adAccountId: zId, plan: zAdsCampaignPlanDraft, expectedRevision: z.number().int().positive().optional() });
+export const zAdsCampaignDraftSave = z.strictObject({
+  draftId: zId.optional(),
+  adAccountId: zId,
+  bundleId: zId.nullable().optional(),
+  plan: zAdsCampaignPlanDraft,
+  expectedRevision: z.number().int().positive().optional(),
+});
 export type AdsCampaignDraftSave = z.infer<typeof zAdsCampaignDraftSave>;
 export const zAdsCampaignDraftSaveCall = zAdsCampaignDraftSave.extend({ idempotencyKey: zId });
 export const zAdsCampaignDraftDiscardCall = z.strictObject({ draftId: zId, idempotencyKey: zId });
+
+// Multi-platform campaign bundle (Wave K3, #13208): one shared SME brief saved as synchronized per-account drafts across
+// connected Meta, Google, TikTok (or Sandbox) accounts. Each draft is adapted server-side against `adProviderCampaignRules`
+// and summed per currency via `decimal.js`.
+export const ADS_BUNDLE_ADAPTATION_CODES = [
+  'objective_mapped',
+  'page_cleared',
+  'media_cleared',
+  'cta_mapped',
+  'headline_trimmed',
+  'primary_text_trimmed',
+] as const;
+export type AdsBundleAdaptationCode = (typeof ADS_BUNDLE_ADAPTATION_CODES)[number];
+
+export const zAdsCampaignBundlePlan = zAdsCampaignPlanDraft.extend({
+  // Optional alias for `mediaFileId` when attaching an asset from the creative/social library.
+  creativeAssetId: zId.nullable().optional(),
+});
+export type AdsCampaignBundlePlan = z.infer<typeof zAdsCampaignBundlePlan>;
+
+export const zAdsCampaignBundleSave = z.strictObject({
+  adAccountIds: z.array(zId).min(1).max(10),
+  bundleId: zId.optional(),
+  plan: zAdsCampaignBundlePlan,
+});
+export type AdsCampaignBundleSave = z.infer<typeof zAdsCampaignBundleSave>;
+export const zAdsCampaignBundleSaveCall = zAdsCampaignBundleSave.extend({ idempotencyKey: zId });
+
+export const zAdsCampaignBundleAdaptation = z.strictObject({
+  adAccountId: zId,
+  platform: z.enum(AD_WRITABLE_PLATFORMS),
+  draftId: zId,
+  adaptations: z.array(z.enum(ADS_BUNDLE_ADAPTATION_CODES)),
+});
+export type AdsCampaignBundleAdaptation = z.infer<typeof zAdsCampaignBundleAdaptation>;
 
 // What local validation says: a machine code (the screen words it in the reader's language), the field it is about, and the numbers it is based
 // on. An error stops a submission; a warning only tells.
@@ -405,6 +446,7 @@ export const zAdsCampaignDraftView = z.object({
   id: zId,
   adAccountId: zId,
   adAccountName: z.string(),
+  bundleId: zId.nullable().optional(),
   // The account's own currency; null before its first sync (a plan needs it).
   currency: zCurrency.nullable(),
   status: z.enum(ADS_DRAFT_STATUSES),
@@ -425,6 +467,15 @@ export const zAdsCampaignDraftView = z.object({
   updatedAt: z.string(),
 });
 export type AdsCampaignDraftView = z.infer<typeof zAdsCampaignDraftView>;
+
+export const zAdsCampaignBundleSaved = z.object({
+  bundleId: zId,
+  drafts: z.array(zAdsCampaignDraftView),
+  adaptations: z.array(zAdsCampaignBundleAdaptation),
+  // Per-currency sum of `maxSpend` across drafts in the bundle (decimal strings, never JS numbers).
+  totalsByCurrency: z.record(zCurrency, z.string()),
+});
+export type AdsCampaignBundleSaved = z.infer<typeof zAdsCampaignBundleSaved>;
 
 // ---- Ad flights on the Social calendar (W5, #6491): read only, no plan text, no targeting, no platform id ----
 

@@ -524,3 +524,33 @@ describe('ludy_enrichment_propose_external (#9548)', () => {
     ]);
   });
 });
+
+describe('ludy_ads_campaign_draft_save creativeAssetId and bundleId (#13208, Wave K3)', () => {
+  const adAccountId = '00000000-0000-4000-8000-000000013201';
+  const creativeAssetId = '00000000-0000-4000-8000-000000013202';
+  const bundleId = '00000000-0000-4000-8000-000000013203';
+  const basePlan = {
+    name: 'Khai truong chi nhanh',
+    objective: 'traffic' as const,
+    dailyBudget: '150000',
+    startOn: '2027-07-01',
+    endOn: '2027-07-05',
+  };
+
+  it('accepts optional creativeAssetId and bundleId in strict args and rejects unknown keys or non-UUID ids', () => {
+    const tool = listed(grant(['ludy.read', 'ludy.ads.draft'])).find((t) => t.name === 'ludy_ads_campaign_draft_save');
+    expect(tool).toBeDefined();
+    expect(tool?.description).toMatch(/creativeAssetId/);
+    expect(tool?.description).toMatch(/bundleId/);
+    expect(tool?.argsSchema.safeParse({ adAccountId, plan: basePlan }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ adAccountId, plan: basePlan, creativeAssetId, bundleId }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ adAccountId, plan: basePlan, creativeAssetId: null, bundleId: null }).success).toBe(true);
+    for (const bad of [
+      { adAccountId, plan: basePlan, creativeAssetId: 'not-a-uuid' },
+      { adAccountId, plan: basePlan, bundleId: 'not-a-uuid' },
+      { adAccountId, plan: basePlan, autoApprove: true },
+    ]) {
+      expect(tool?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
