@@ -8,15 +8,20 @@
 //  - control characters and the line and paragraph separators (U+2028, U+2029) become a space, runs of space collapse into one, and the ends are trimmed;
 //  - it is cut at `max` characters (code points) and trimmed again, so the cut leaves no trailing space.
 // The text stays data for the client: the tool's description says so; this removes the cheap channels, it does not make a model immune.
-// (#11603) Hermes, the engine of the mobile app: the patterns of this file use Unicode property classes (\p{Cf}, \p{Extended_Pictographic}, ...). Checked with `hermesc` of hermes-compiler 260318099.0.5, the version react-native 0.88.1 depends on: it compiles every pattern here (and refuses a made-up
-// property such as \p{Bogus}, so the check is real). Hermes documents property escapes as supported, and the build flag is on by default, so they are not replaced. The patterns of meeting-portal-update.ts and the label rules keep avoiding them (their own tests hold them to it).
-const DROPPED_LINE_CHARS_RE = /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u180b-\u180d\u2800\u3164\uffa0]+|\u034f/gu;
+// (#11603) Hermes, the engine of the mobile app: this file holds no Unicode property escape and no lookbehind, only explicit ranges (plain-line-ranges.ts, and the controls and separators below), like the label rules and the portal draft. test/plain-line-ranges.test.ts holds it to that and proves the ranges equal the classes they replace.
+import { EXTENDED_PICTOGRAPHIC_RANGES, FORMAT_PRIVATE_UNASSIGNED_SURROGATE_RANGES } from './plain-line-ranges.ts';
+
+const DROPPED_LINE_CHARS_RE = new RegExp(`[${FORMAT_PRIVATE_UNASSIGNED_SURROGATE_RANGES}\\u115f\\u1160\\u180b-\\u180d\\u2800\\u3164\\uffa0]+|\\u034f`, 'gu');
 
 // The variation selectors: U+FE00 to U+FE0F and the supplement U+E0100 to U+E01EF (a base character is optional, so a lone or repeated selector is dropped as well).
 const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 // The base is never a selector itself, so a run at the start of the text is dropped whole.
 const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
-const EMOJI_FORM_RE = /^\p{Extended_Pictographic}$/u;
+// The controls (general category Cc), the line and paragraph separators (Zl, Zp) and white space; and the controls but the line feed. Written as text so that no control character stands in a literal.
+const CONTROLS_HIGH = '\\u007f-\\u009f';
+const CONTROL_SEPARATOR_SPACE_RE = new RegExp(`[\\u0000-\\u001f${CONTROLS_HIGH}\\u2028\\u2029\\s]+`, 'gu');
+const CONTROL_NOT_NEWLINE_RE = new RegExp(`[\\u0000-\\u0009\\u000b-\\u001f${CONTROLS_HIGH}]+`, 'gu');
+const EMOJI_FORM_RE = new RegExp(`^[${EXTENDED_PICTOGRAPHIC_RANGES}]$`, 'u');
 // Drops every variation selector but one U+FE0E or U+FE0F after a character with an emoji form: a person's emoji keeps its presentation, a hidden payload (a run of selectors, or selectors after a letter) goes.
 export function dropSelectors(value: string): string {
   if (!SELECTOR_RE.test(value)) return value;
@@ -29,7 +34,7 @@ export function dropSelectors(value: string): string {
 
 export function plainLine(value: string, max: number): string {
   const dropped = dropSelectors(value.replace(DROPPED_LINE_CHARS_RE, ''));
-  const spaced = dropped.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
+  const spaced = dropped.replace(CONTROL_SEPARATOR_SPACE_RE, ' ').trim();
   return [...spaced].slice(0, max).join('').trim();
 }
 
@@ -40,8 +45,8 @@ export function plainText(value: string, max: number): { text: string; truncated
   const dropped = dropSelectors(value.replace(DROPPED_LINE_CHARS_RE, ''));
   const lines = dropped
     .replace(/\r\n?/g, '\n')
-    .replace(/[\p{Zl}\p{Zp}]+/gu, '\n')
-    .replace(/[^\P{Cc}\n]+/gu, ' ')
+    .replace(/[\u2028\u2029]+/gu, '\n')
+    .replace(CONTROL_NOT_NEWLINE_RE, ' ')
     .split('\n')
     .map((l) => l.replace(/ {2,}/g, ' ').trimEnd());
   const whole = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
