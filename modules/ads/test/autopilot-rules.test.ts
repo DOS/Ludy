@@ -52,6 +52,7 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     const h1 = autopilotPolicyHash({
       adAccountId: ACC_ID.toUpperCase(),
       currency: 'VND',
+      resultKind: 'purchase',
       weeklyCap: '5000000',
       monthlyCap: '15000000',
       targetCpa: '100000',
@@ -65,6 +66,7 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     const h2 = autopilotPolicyHash({
       adAccountId: ACC_ID.toLowerCase(),
       currency: 'VND',
+      resultKind: 'purchase',
       weeklyCap: '5000000.00',
       monthlyCap: '15000000.00',
       targetCpa: '100000.00',
@@ -78,7 +80,22 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     const h3 = autopilotPolicyHash({
       adAccountId: ACC_ID,
       currency: 'VND',
+      resultKind: 'purchase',
       weeklyCap: '5000001',
+      monthlyCap: '15000000',
+      targetCpa: '100000',
+      targetRoas: null,
+      maxZeroResultSpend: '300000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: false,
+      maxShiftPct: '20',
+      expiresAt: null,
+    });
+    const h4 = autopilotPolicyHash({
+      adAccountId: ACC_ID,
+      currency: 'VND',
+      resultKind: 'lead',
+      weeklyCap: '5000000',
       monthlyCap: '15000000',
       targetCpa: '100000',
       targetRoas: null,
@@ -91,6 +108,7 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     expect(h1).toMatch(/^[0-9a-f]{64}$/);
     expect(h1).toBe(h2);
     expect(h1).not.toBe(h3);
+    expect(h1).not.toBe(h4);
   });
 
   it('resolves conservative platform minimum daily budgets by currency', () => {

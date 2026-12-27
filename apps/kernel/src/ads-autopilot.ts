@@ -6,7 +6,7 @@
 // - For each newly created action (bounded to 10 per sweep), attaches a concise Vietnamese note:
 //   uses metered Uy commentary (`AdsAutopilotNoteWriter`) inside `withAiScope` when AI is configured
 //   and within budget, or falls back immediately to `buildDeterministicAutopilotNote` when AI is off,
-//   over budget, or refused. Never calls ad platforms directly (manage changes run via QUEUES.adsManage).
+//   over budget, or refused. Never calls ad platforms directly (manage changes run via the ads manage queue).
 import {
   AiBudgetExhaustedError,
   buildDeterministicAutopilotNote,

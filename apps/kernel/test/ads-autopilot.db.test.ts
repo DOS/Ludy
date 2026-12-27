@@ -23,7 +23,7 @@ import type {
   AdsAutopilotStateView,
   EngageWakeAdsAutopilot,
 } from '@ludy/kernel-contract';
-import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
+import { mintContextToken, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, autopilotPolicyHash, todayIn } from '@ludy/mod-ads';
 import { runAdsAutopilotForOrg } from '../src/ads-autopilot.ts';
 import { adsAutopilotItems } from '../src/mcp-wake-engage.ts';
@@ -33,8 +33,8 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const SYSTEM = { type: 'system' as const, component: 'ads.autopilot' };
-const PLAN_HASH = 'a'.repeat(64);
+const PLAN_HASH = `sha256:${'a'.repeat(64)}`;
+const ADS_WAKE_SCOPES = ['ludy.read', 'ludy.ads.draft'];
 
 suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4, #13209)', () => {
   const dbName = `ludy_test_ads_autopilot_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -145,8 +145,8 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
         await c.query(
           `INSERT INTO ludy_ads.ad_object
              (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
-           VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'active'),
-                  ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'active')`,
+           VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'paused'),
+                  ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'paused')`,
           [
             o.orgId,
             randomUUID(),
@@ -279,7 +279,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries],
     };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registered);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registered);
   }, 300_000);
 
   afterAll(async () => {
@@ -292,11 +292,27 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await root.end();
   });
 
+  async function createMcpWakeActor(o: Org): Promise<UserActor> {
+    const grantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $5, 'Uy', 'client.example.com', $6::text[], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
+      [o.orgId, grantId, o.owner, `oauth-${grantId}`, `client-${grantId}`, ADS_WAKE_SCOPES],
+    );
+    return {
+      type: 'user',
+      userId: o.owner,
+      aal: 'aal1',
+      mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Uy', scopes: ADS_WAKE_SCOPES },
+    };
+  }
+
   it('requires approved R3 proposal to activate and blocks direct unapproved activation or silent mutation via DB guard', async () => {
     const o = await createTestOrg();
     const fakeHash = autopilotPolicyHash({
       adAccountId: o.accountId,
       currency: 'VND',
+      resultKind: 'purchase',
       weeklyCap: '5000000',
       monthlyCap: '15000000',
       targetCpa: '100000',
@@ -308,13 +324,33 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       expiresAt: null,
     });
 
+    // targetRoas is cleanly rejected until per-campaign attributed revenue feeds exist.
+    await expect(
+      rt.execute(
+        'ads.autopilot.policy_propose',
+        {
+          adAccountId: o.accountId,
+          weeklyCap: '5000000',
+          monthlyCap: '15000000',
+          targetCpa: null,
+          targetRoas: '2.5',
+          maxZeroResultSpend: '300000',
+          autoPauseEnabled: true,
+          autoRebalanceEnabled: false,
+          maxShiftPct: '20',
+          expiresAt: null,
+        },
+        { actor: asMfa(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'ADS_AUTOPILOT_ROAS_UNSUPPORTED' });
+
     // Direct INSERT with status = 'active' without approved proposal is refused by autopilot_policy_guard.
     await expect(
       withTenantContext(o, { type: 'user', userId: o.owner }, (c) =>
         c.query(
           `INSERT INTO ludy_ads.ad_autopilot_policy
-             (org_id, ad_account_id, legal_entity_id, weekly_cap, monthly_cap, currency, target_cpa, max_zero_result_spend, auto_pause_enabled, auto_rebalance_enabled, max_shift_pct, status, policy_hash, proposal_id, approved_by, approved_at)
-           VALUES ($1, $2, $3, '5000000', '15000000', 'VND', '100000', '300000', true, true, '20', 'active', $4, $5, $6, now())`,
+             (org_id, ad_account_id, legal_entity_id, weekly_cap, monthly_cap, currency, result_kind, target_cpa, max_zero_result_spend, auto_pause_enabled, auto_rebalance_enabled, max_shift_pct, status, policy_hash, proposal_id, approved_by, approved_at)
+           VALUES ($1, $2, $3, '5000000', '15000000', 'VND', 'purchase', '100000', '300000', true, true, '20', 'active', $4, $5, $6, now())`,
           [o.orgId, o.accountId, o.entityId, fakeHash, randomUUID(), o.owner],
         ),
       ),
@@ -382,8 +418,19 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     );
     expect(queuedEvents).toHaveLength(1);
 
-    // Zero-PII wake read & item builder.
-    const wakeRead = await worker.query<EngageWakeAdsAutopilot>('ads.wake.autopilot', {}, { actor: SYSTEM, orgId: o.orgId });
+    // Pause wake fires only once the platform confirms the pause (`state = 'applied'`).
+    const mcpActor = await createMcpWakeActor(o);
+    const wakeBeforeApply = await worker.query<EngageWakeAdsAutopilot>('ads.wake.autopilot', {}, { actor: mcpActor, orgId: o.orgId });
+    expect(wakeBeforeApply.paused).toEqual([]);
+
+    await withTenantContext(o, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2", [o.orgId, actions[0]!.manageChangeIds[0]]),
+    );
+    await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+
+    // Zero-PII wake read & item builder via authenticated company MCP grant (`ludy.read`); browser callers are refused.
+    await expect(rt.query('ads.wake.autopilot', {}, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+    const wakeRead = await worker.query<EngageWakeAdsAutopilot>('ads.wake.autopilot', {}, { actor: mcpActor, orgId: o.orgId });
     expect(wakeRead.paused).toHaveLength(1);
     const wakeItems = adsAutopilotItems(wakeRead);
     expect(wakeItems[0]?.type).toBe('ads.autopilot_paused');

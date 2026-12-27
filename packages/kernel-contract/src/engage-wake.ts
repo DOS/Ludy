@@ -719,7 +719,7 @@ export const zEngageWakeAdsAutopilot = z.strictObject({
         adAccountId: zId,
         actionId: zId,
         reasonCode: z.enum(ADS_AUTOPILOT_WAKE_PAUSE_REASONS),
-        pausedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        pausedAt: zInstant,
       }),
     )
     .max(ENGAGE_WAKE_ROWS_MAX),
@@ -730,7 +730,7 @@ export const zEngageWakeAdsAutopilot = z.strictObject({
         adAccountId: zId,
         actionId: zId,
         kind: z.enum(ADS_AUTOPILOT_WAKE_ESCALATION_KINDS),
-        escalatedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        escalatedAt: zInstant,
       }),
     )
     .max(ENGAGE_WAKE_ROWS_MAX),

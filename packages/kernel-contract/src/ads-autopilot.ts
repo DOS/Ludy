@@ -2,7 +2,9 @@
 // Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Uy Autopilot, #13209, Wave K4).
 // Contract schemas for autopilot policies, autonomous non-increasing actions, and R3 policy activation proposals.
 import { z } from 'zod';
-import { zCurrency, zId } from './common.ts';
+import { zId } from './schemas.ts';
+
+const zCurrency = z.string().regex(/^[A-Z]{3}$/);
 
 export const ADS_AUTOPILOT_POLICY_ACTIVATE_COMMAND = 'ads.autopilot.policy_activate';
 export const ADS_AUTOPILOT_POLICY_ACTIVATE_KIND = 'ads.autopilot_policy_activate';
@@ -110,6 +112,7 @@ export const zAdsAutopilotPolicyActivatePayload = z.strictObject({
   adAccountId: zId,
   adAccountName: z.string().max(200),
   currency: zCurrency,
+  resultKind: z.string().min(1).max(100),
   // Mirrors monthlyCap so ludy_ads.approved_execution() checks the approved cap amount directly.
   amount: zAutopilotMoney,
   weeklyCap: zAutopilotMoney,
@@ -141,6 +144,7 @@ export const zAdsAutopilotPolicyView = z.object({
   adAccountId: zId,
   adAccountName: z.string(),
   currency: zCurrency,
+  resultKind: z.string(),
   weeklyCap: z.string(),
   monthlyCap: z.string(),
   targetCpa: z.string().nullable(),

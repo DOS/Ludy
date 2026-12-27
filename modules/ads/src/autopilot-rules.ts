@@ -13,6 +13,7 @@ import { currencyDecimals } from './domain.ts';
 export interface AutopilotPolicyHashInput {
   adAccountId: string;
   currency: string;
+  resultKind: string;
   weeklyCap: string;
   monthlyCap: string;
   targetCpa: string | null;
@@ -31,6 +32,7 @@ export function autopilotPolicyHash(input: AutopilotPolicyHashInput): string {
     'ads.autopilot.v1',
     input.adAccountId.toLowerCase(),
     input.currency,
+    input.resultKind,
     new Decimal(input.weeklyCap).toFixed(2),
     new Decimal(input.monthlyCap).toFixed(2),
     input.targetCpa === null ? 'none' : new Decimal(input.targetCpa).toFixed(2),
@@ -433,7 +435,9 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
           spend: item.spend.toFixed(2),
           results: item.results.toFixed(0),
           cpa: item.cpa?.toFixed(2) ?? null,
+          targetCpa: targetCpa?.toFixed(2) ?? null,
           roas: item.roas?.toFixed(4) ?? null,
+          targetRoas: targetRoas?.toFixed(4) ?? null,
           fromBudget: formatBudget(item.dailyBudget, decimals),
           toBudget: formatBudget(toBudget, decimals),
           currency: policy.currency,

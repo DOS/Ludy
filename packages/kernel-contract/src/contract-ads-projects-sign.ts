@@ -1586,11 +1586,11 @@ export const adsContract = {
     .input(zAdsConversionConsentSetInput.extend({ idempotencyKey: zId }))
     .output(zAdsConversionConsentView),
   // Wave K4 (#13209): Autonomous Ad Budget Optimization and Stop-Loss Guardrails Engine (Uy Autopilot).
-  autopilotState: oc.output(zAdsAutopilotStateView),
+  autopilotState: oc.input(z.strictObject({ adAccountId: zId.optional() }).optional()).output(zAdsAutopilotStateView),
   autopilotActions: oc.input(zAdsAutopilotActionsInput).output(z.array(zAdsAutopilotActionView)),
   autopilotPausePolicy: oc
     .input(zAdsAutopilotPolicyPauseInput.extend({ idempotencyKey: zId }))
-    .output(z.object({ policyId: zId, status: z.literal('paused') })),
+    .output(z.object({ policyId: zId, status: z.enum(ADS_AUTOPILOT_POLICY_STATUSES) })),
   autopilotRevokePolicy: oc
     .input(zAdsAutopilotPolicyRevokeInput.extend({ idempotencyKey: zId }))
     .output(z.object({ policyId: zId, status: z.literal('revoked') })),

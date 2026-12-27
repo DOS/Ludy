@@ -816,6 +816,8 @@ export interface AdsAdAutopilotActionTable {
   target_object_ids: ColumnType<string[], string[] | undefined, NotGranted>;
   spend_delta: Generated<string>;
   reason_code: ColumnType<string, string, NotGranted>;
+  policy_hash: ColumnType<string, string, NotGranted>;
+  policy_proposal_id: ColumnType<string | null, string | null, NotGranted>;
   metrics_snapshot: ColumnType<unknown, string | undefined, string>;
   manage_change_ids: Generated<string[]>;
   proposal_id: string | null;
@@ -834,6 +836,7 @@ export interface AdsAdAutopilotPolicyTable {
   weekly_cap: string;
   monthly_cap: string;
   currency: string;
+  result_kind: string;
   target_cpa: string | null;
   target_roas: string | null;
   max_zero_result_spend: string;

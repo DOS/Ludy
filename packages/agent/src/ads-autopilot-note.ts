@@ -77,6 +77,42 @@ function readSnapshotString(snapshot: Readonly<Record<string, unknown>>, key: st
   return null;
 }
 
+const ALLOWED_METRIC_KEYS = new Set([
+  'spend',
+  'spend7d',
+  'results',
+  'results7d',
+  'cpa',
+  'actualCpa',
+  'targetCpa',
+  'roas',
+  'actualRoas',
+  'targetRoas',
+  'dailyBudget',
+  'maxZeroResultSpend',
+  'plannedShift',
+  'shiftAmount',
+  'loserFromBudget',
+  'loserToBudget',
+  'winnerFromBudget',
+  'winnerToBudget',
+  'loserCpa',
+  'winnerCpa',
+  'maxShiftPct',
+  'fromBudget',
+  'toBudget',
+  'weeklySpend',
+  'weeklyCap',
+  'monthlySpend',
+  'monthlyCap',
+  'suggestedDailyBudget',
+  'impressions',
+  'clicks',
+  'reach',
+  'frequency',
+  'ctrPct',
+]);
+
 function collectAllowedFigures(input: AdsAutopilotNoteInput): string[] {
   const nums = new Set<string>();
   const addNum = (raw: string | null) => {
@@ -89,7 +125,8 @@ function collectAllowedFigures(input: AdsAutopilotNoteInput): string[] {
   };
   addNum(input.spendDelta);
   nums.add('0');
-  for (const val of Object.values(input.metricsSnapshot)) {
+  for (const [key, val] of Object.entries(input.metricsSnapshot)) {
+    if (!ALLOWED_METRIC_KEYS.has(key)) continue;
     if (typeof val === 'string') addNum(val.trim());
     else if (typeof val === 'number' && Number.isFinite(val)) addNum(String(val));
   }
@@ -149,7 +186,7 @@ export function buildDeterministicAutopilotNote(input: AdsAutopilotNoteInput): s
       );
     case 'cap_constrained_winner':
       return plainLine(
-        `Chiến dịch hiệu quả tốt (${results ?? '0'} kết quả, chi ${spend ?? '0'} ${currency}) đang chạm trần ngân sách; Uy đề xuất chủ sở hữu xem xét tăng trần chi tiêu trong Hộp thư duyệt.`,
+        `Chiến dịch hiệu quả tốt (${results ?? '0'} kết quả, chi ${spend ?? '0'} ${currency}) đang chạm trần ngân sách; chủ sở hữu có thể xem xét gửi đề xuất tăng trần chi tiêu trong màn Quảng cáo.`,
         ADS_AUTOPILOT_NOTE_MAX,
       );
     case 'creative_fatigue':
@@ -168,7 +205,7 @@ export function buildDeterministicAutopilotNote(input: AdsAutopilotNoteInput): s
 export function buildAdsAutopilotNotePrompt(input: AdsAutopilotNoteInput): AdsAutopilotNotePrompt {
   const safeMetrics: Record<string, string> = {};
   for (const [k, v] of Object.entries(input.metricsSnapshot)) {
-    if (!/^[a-zA-Z0-9_]{1,40}$/.test(k)) continue;
+    if (!ALLOWED_METRIC_KEYS.has(k)) continue;
     if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) {
       safeMetrics[k] = v.trim();
     } else if (typeof v === 'number' && Number.isFinite(v)) {
@@ -264,6 +301,6 @@ export class AdsAutopilotNoteWriter {
   }
 
   comment(input: AdsAutopilotNoteInput, sink?: AiUsageSink): Promise<AdsAutopilotNoteCheckResult> {
-    return generateAdsAutopilotNoteWithUy({ config: this.config, sink }, input);
+    return generateAdsAutopilotNoteWithUy({ config: this.config, ...(sink ? { sink } : {}) }, input);
   }
 }

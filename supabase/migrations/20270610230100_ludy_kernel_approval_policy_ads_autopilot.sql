@@ -6,7 +6,7 @@
 --      `'ads.autopilot.policy_activate'` to the ads approval group (owner or admin, four-eyes with
 --      one-person path P10, fresh second factor P11, live: activates or updates a standing autopilot
 --      policy with its frozen caps and guardrails). Kept equal to `packages/kernel/src/approval.ts`
---      (`APPROVAL_POLICY_VERSION = 54`) by `proposal-approve-gate.db.test.ts`.
+--      (`APPROVAL_POLICY_VERSION = 55`) by `proposal-approve-gate.db.test.ts`.
 --   2. Registers `'ads.autopilot_paused'` and `'ads.autopilot_escalation'` in
 --      `ludy_kernel.mcp_wake_event_type` (`ludy.ads.draft`, `ADR-0051`).
 -- Idempotent; applied files stay untouched.

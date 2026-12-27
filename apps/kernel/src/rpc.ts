@@ -16669,7 +16669,7 @@ export function createRpcHandler(
       ),
       pauseAll: os.ads.pauseAll.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.execute('ads.pause_all', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }))),
       autopilotState: os.ads.autopilotState.handler(({ context, input }) =>
-        inAds(context, (orgId, actor) => runtime.query('ads.autopilot.state', input, { actor, orgId })),
+        inAds(context, (orgId, actor) => runtime.query('ads.autopilot.state', input ?? {}, { actor, orgId })),
       ),
       autopilotActions: os.ads.autopilotActions.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => runtime.query('ads.autopilot.actions', input, { actor, orgId })),

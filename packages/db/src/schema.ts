@@ -3293,8 +3293,8 @@ export type AdsAdAutopilotPolicyTable = Refine<
 export type AdsAdAutopilotActionTable = Refine<
   G.AdsAdAutopilotActionTable,
   {
-    action_kind: ColumnType<(typeof AD_AUTOPILOT_ACTION_KINDS)[number], (typeof AD_AUTOPILOT_ACTION_KINDS)[number], NotGranted>;
-    reason_code: ColumnType<(typeof AD_AUTOPILOT_REASON_CODES)[number], (typeof AD_AUTOPILOT_REASON_CODES)[number], NotGranted>;
+    action_kind: ColumnType<(typeof AD_AUTOPILOT_ACTION_KINDS)[number], (typeof AD_AUTOPILOT_ACTION_KINDS)[number], G.NotGranted>;
+    reason_code: ColumnType<(typeof AD_AUTOPILOT_REASON_CODES)[number], (typeof AD_AUTOPILOT_REASON_CODES)[number], G.NotGranted>;
     state: Generated<(typeof AD_AUTOPILOT_ACTION_STATES)[number]>;
   }
 >;

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autopilot_policy (
   weekly_cap numeric(18,2) NOT NULL CHECK (weekly_cap > 0),
   monthly_cap numeric(18,2) NOT NULL CHECK (monthly_cap > 0 AND monthly_cap >= weekly_cap),
   currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  result_kind text NOT NULL CHECK (pg_catalog.char_length(result_kind) BETWEEN 1 AND 100),
   target_cpa numeric(18,2) CHECK (target_cpa IS NULL OR target_cpa > 0),
   target_roas numeric(10,4) CHECK (target_roas IS NULL OR target_roas > 0),
   max_zero_result_spend numeric(18,2) NOT NULL CHECK (max_zero_result_spend > 0),
@@ -57,11 +58,12 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autopilot_policy (
   )
 );
 CREATE INDEX IF NOT EXISTS ad_autopilot_policy_account_idx ON ludy_ads.ad_autopilot_policy (org_id, ad_account_id, legal_entity_id);
+CREATE INDEX IF NOT EXISTS ad_autopilot_policy_proposal_idx ON ludy_ads.ad_autopilot_policy (org_id, proposal_id) WHERE proposal_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ad_autopilot_policy_active_idx ON ludy_ads.ad_autopilot_policy (org_id, status) WHERE status = 'active';
 SELECT ludy_kernel.apply_tenant_rls('ludy_ads.ad_autopilot_policy');
 REVOKE UPDATE, DELETE ON ludy_ads.ad_autopilot_policy FROM ludy_tenant;
 GRANT UPDATE (
-  weekly_cap, monthly_cap, currency, target_cpa, target_roas, max_zero_result_spend,
+  weekly_cap, monthly_cap, currency, result_kind, target_cpa, target_roas, max_zero_result_spend,
   auto_pause_enabled, auto_rebalance_enabled, max_shift_pct,
   status, paused_reason, policy_hash, proposal_id, approved_by, approved_at, expires_at, updated_at
 ) ON ludy_ads.ad_autopilot_policy TO ludy_tenant;
@@ -87,6 +89,8 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autopilot_action (
   target_object_ids text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (pg_catalog.cardinality(target_object_ids) <= 20),
   spend_delta numeric(18,2) NOT NULL DEFAULT 0,
   reason_code text NOT NULL CHECK (reason_code IN ('zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'loser_to_winner_rebalance', 'cap_constrained_winner', 'creative_fatigue', 'kill_switch_halt')),
+  policy_hash text NOT NULL CHECK (policy_hash ~ '^[0-9a-f]{64}$'),
+  policy_proposal_id uuid,
   metrics_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
   manage_change_ids uuid[] NOT NULL DEFAULT ARRAY[]::uuid[] CHECK (pg_catalog.cardinality(manage_change_ids) <= 4),
   proposal_id uuid,
@@ -108,7 +112,9 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autopilot_action (
   )
 );
 CREATE INDEX IF NOT EXISTS ad_autopilot_action_account_idx ON ludy_ads.ad_autopilot_action (org_id, ad_account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ad_autopilot_action_account_le_idx ON ludy_ads.ad_autopilot_action (org_id, ad_account_id, legal_entity_id);
 CREATE INDEX IF NOT EXISTS ad_autopilot_action_policy_idx ON ludy_ads.ad_autopilot_action (org_id, policy_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ad_autopilot_action_proposal_idx ON ludy_ads.ad_autopilot_action (org_id, proposal_id) WHERE proposal_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ad_autopilot_action_open_idx ON ludy_ads.ad_autopilot_action (org_id, state) WHERE state IN ('queued', 'pending_lower', 'pending_raise');
 SELECT ludy_kernel.apply_tenant_rls('ludy_ads.ad_autopilot_action');
 REVOKE UPDATE, DELETE ON ludy_ads.ad_autopilot_action FROM ludy_tenant;
@@ -128,6 +134,7 @@ ALTER TABLE ludy_ads.ad_autopilot_action ENABLE ALWAYS TRIGGER b_legal_entity;
 CREATE OR REPLACE FUNCTION ludy_ads.autopilot_policy_hash(
   p_ad_account_id uuid,
   p_currency text,
+  p_result_kind text,
   p_weekly_cap numeric,
   p_monthly_cap numeric,
   p_target_cpa numeric,
@@ -147,6 +154,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
           'ads.autopilot.v1',
           p_ad_account_id::text,
           p_currency,
+          p_result_kind,
           p_weekly_cap::numeric(18,2)::text,
           p_monthly_cap::numeric(18,2)::text,
           COALESCE(p_target_cpa::numeric(18,2)::text, 'none'),
@@ -163,7 +171,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     'hex'
   )
 $$;
-REVOKE ALL ON FUNCTION ludy_ads.autopilot_policy_hash(uuid, text, numeric, numeric, numeric, numeric, numeric, boolean, boolean, numeric, timestamptz)
+REVOKE ALL ON FUNCTION ludy_ads.autopilot_policy_hash(uuid, text, text, numeric, numeric, numeric, numeric, numeric, boolean, boolean, numeric, timestamptz)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- Whether an autopilot policy's standing R3 approval holds right now (SECURITY INVOKER, RLS-scoped):
@@ -190,6 +198,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
       AND s.write_enabled IS TRUE
       AND s.launches_blocked IS FALSE
       AND a.write_enabled IS TRUE
+      AND a.result_kind = ap.result_kind
       AND EXISTS (
         SELECT 1 FROM ludy_kernel.tenant_member m
         WHERE m.org_id = ap.org_id AND m.user_id = ap.approved_by AND m.role IN ('owner', 'admin')
@@ -235,6 +244,7 @@ BEGIN
   v_hash := ludy_ads.autopilot_policy_hash(
     NEW.ad_account_id,
     NEW.currency,
+    NEW.result_kind,
     NEW.weekly_cap,
     NEW.monthly_cap,
     NEW.target_cpa,
@@ -257,11 +267,11 @@ BEGIN
     END IF;
 
     v_frozen_changed := ROW(
-      NEW.currency, NEW.weekly_cap, NEW.monthly_cap, NEW.target_cpa, NEW.target_roas,
+      NEW.currency, NEW.result_kind, NEW.weekly_cap, NEW.monthly_cap, NEW.target_cpa, NEW.target_roas,
       NEW.max_zero_result_spend, NEW.auto_pause_enabled, NEW.auto_rebalance_enabled,
       NEW.max_shift_pct, NEW.expires_at
     ) IS DISTINCT FROM ROW(
-      OLD.currency, OLD.weekly_cap, OLD.monthly_cap, OLD.target_cpa, OLD.target_roas,
+      OLD.currency, OLD.result_kind, OLD.weekly_cap, OLD.monthly_cap, OLD.target_cpa, OLD.target_roas,
       OLD.max_zero_result_spend, OLD.auto_pause_enabled, OLD.auto_rebalance_enabled,
       OLD.max_shift_pct, OLD.expires_at
     );
@@ -386,10 +396,13 @@ BEGIN
     RAISE EXCEPTION 'ADS_AUTOPILOT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    SELECT ap.id, ap.ad_account_id, ap.status INTO v_policy
+    SELECT ap.id, ap.ad_account_id, ap.status, ap.policy_hash, ap.proposal_id INTO v_policy
     FROM ludy_ads.ad_autopilot_policy ap
     WHERE ap.org_id = NEW.org_id AND ap.id = NEW.policy_id;
-    IF NOT FOUND OR v_policy.ad_account_id IS DISTINCT FROM NEW.ad_account_id THEN
+    IF NOT FOUND
+       OR v_policy.ad_account_id IS DISTINCT FROM NEW.ad_account_id
+       OR NEW.policy_hash IS DISTINCT FROM v_policy.policy_hash
+       OR NEW.policy_proposal_id IS DISTINCT FROM v_policy.proposal_id THEN
       RAISE EXCEPTION 'ADS_AUTOPILOT_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.action_kind IN ('auto_pause', 'auto_budget_lower', 'auto_rebalance') THEN
@@ -404,7 +417,9 @@ BEGIN
   IF NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.policy_id IS DISTINCT FROM OLD.policy_id OR NEW.ad_account_id IS DISTINCT FROM OLD.ad_account_id
      OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key OR NEW.action_kind IS DISTINCT FROM OLD.action_kind
-     OR NEW.reason_code IS DISTINCT FROM OLD.reason_code OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+     OR NEW.reason_code IS DISTINCT FROM OLD.reason_code
+     OR NEW.policy_hash IS DISTINCT FROM OLD.policy_hash OR NEW.policy_proposal_id IS DISTINCT FROM OLD.policy_proposal_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'ADS_AUTOPILOT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NEW.action_kind IN ('auto_pause', 'auto_budget_lower', 'auto_rebalance') AND NEW.spend_delta > 0 THEN
@@ -449,6 +464,9 @@ DECLARE
   v_action record;
   v_policy record;
   v_loser record;
+  v_loser_hold record;
+  v_winner_days integer;
+  v_loser_days integer;
   v_command text;
   v_match jsonb;
   v_amount numeric;
@@ -472,18 +490,21 @@ BEGIN
       IF NEW.kind NOT IN ('pause', 'budget_lower', 'budget_raise') THEN
         RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-      SELECT aa.id, aa.policy_id, aa.ad_account_id, aa.action_kind
+      SELECT aa.id, aa.policy_id, aa.ad_account_id, aa.action_kind, aa.policy_hash, aa.policy_proposal_id
       INTO v_action
       FROM ludy_ads.ad_autopilot_action aa
       WHERE aa.org_id = NEW.org_id AND aa.id = NEW.autopilot_action_id;
       IF NOT FOUND OR v_action.ad_account_id <> NEW.ad_account_id THEN
         RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-      SELECT ap.id, ap.proposal_id, ap.approved_by, ap.auto_pause_enabled, ap.auto_rebalance_enabled
+      SELECT ap.id, ap.proposal_id, ap.policy_hash, ap.approved_by, ap.auto_pause_enabled, ap.auto_rebalance_enabled
       INTO v_policy
       FROM ludy_ads.ad_autopilot_policy ap
       WHERE ap.org_id = NEW.org_id AND ap.id = v_action.policy_id;
-      IF NOT FOUND OR NOT ludy_ads.autopilot_standing(NEW.org_id, v_policy.id, v_policy.proposal_id) THEN
+      IF NOT FOUND
+         OR v_action.policy_hash IS DISTINCT FROM v_policy.policy_hash
+         OR v_action.policy_proposal_id IS DISTINCT FROM v_policy.proposal_id
+         OR NOT ludy_ads.autopilot_standing(NEW.org_id, v_policy.id, v_policy.proposal_id) THEN
         RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
     ELSE
@@ -566,7 +587,7 @@ BEGIN
         ) THEN
           RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
         END IF;
-        SELECT c.from_budget, c.to_budget INTO v_loser
+        SELECT c.launch_id, c.from_budget, c.to_budget INTO v_loser
         FROM ludy_ads.ad_manage_change c
         WHERE c.org_id = NEW.org_id
           AND c.autopilot_action_id = NEW.autopilot_action_id
@@ -576,6 +597,15 @@ BEGIN
         ORDER BY c.seq DESC
         LIMIT 1;
         IF NOT FOUND OR (NEW.to_budget - NEW.from_budget) <= 0 OR (NEW.to_budget - NEW.from_budget) > (v_loser.from_budget - v_loser.to_budget) THEN
+          RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
+        END IF;
+        -- Remaining-days commitment conservation: total remaining commitment added to winner must never exceed
+        -- total remaining commitment released by loser (prevents moving daily budget from a 1-day loser to a 30-day winner).
+        SELECT lh.end_on INTO v_loser_hold FROM ludy_ads.launch_hold(NEW.org_id, v_loser.launch_id) lh;
+        v_winner_days := GREATEST(v_hold.end_on - v_today + 1, 0);
+        v_loser_days := GREATEST(v_loser_hold.end_on - v_today + 1, 0);
+        IF v_winner_days <= 0 OR v_loser_days <= 0
+           OR (NEW.to_budget - NEW.from_budget) * v_winner_days > (v_loser.from_budget - v_loser.to_budget) * v_loser_days THEN
           RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
         END IF;
         NEW.proposal_id := v_policy.proposal_id;
@@ -793,7 +823,7 @@ DECLARE
     'ludy_kernel.zalo_broadcast', 'ludy_kernel.zalo_broadcast_opt_out', 'ludy_kernel.zalo_broadcast_config',
     'ludy_crm.dy_action_bundle', 'ludy_crm.pre_meeting_brief',
     'ludy_kernel.saved_reply', 'ludy_kernel.web_chat_session', 'ludy_kernel.web_chat_widget', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_comment_log', 'ludy_kernel.conversation_comment_opt_out', 'ludy_kernel.conversation_comment_suggestion', 'ludy_kernel.conversation_faq_hit', 'ludy_kernel.conversation_faq_suggestion', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_comment_rule', 'ludy_kernel.conversation_faq_rule', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
-    'ludy_finance.ad_invoice_posting', 'ludy_ads.conversion_destination_secret', 'ludy_ads.conversion_event_log', 'ludy_ads.conversion_destination', 'ludy_ads.party_conversion_consent', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_manage_change', 'ludy_ads.ad_autopilot_action', 'ludy_ads.ad_autopilot_policy', 'ludy_ads.ad_account',
+    'ludy_finance.ad_invoice_posting', 'ludy_ads.conversion_destination_secret', 'ludy_ads.conversion_event_log', 'ludy_ads.conversion_destination', 'ludy_ads.party_conversion_consent', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_attachment', 'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_rfi_submittal_entry', 'ludy_projects.project_rfi_submittal',
@@ -1205,6 +1235,16 @@ BEGIN
   DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
+
+  DELETE FROM ludy_ads.ad_manage_change WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_manage_change', v_n);
+  DELETE FROM ludy_ads.ad_autopilot_action WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_autopilot_action', v_n);
+  DELETE FROM ludy_ads.ad_autopilot_policy WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_autopilot_policy', v_n);
 
   DELETE FROM ludy_kernel.proposal r WHERE r.org_id = v_org AND r.id <> ALL (v_keep_proposal);
   GET DIAGNOSTICS v_n = ROW_COUNT;

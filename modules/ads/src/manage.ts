@@ -710,19 +710,25 @@ export const adsManageBegin = defineCommand({
       if (change.kind === 'pause') return settle('failed', 'connection_closed');
       return settle('cancelled', stops.find((s) => stopsChange(s, change.kind)) as string);
     }
+    // Every autonomous Uy Autopilot change (pause, budget_lower, and budget_raise) stops immediately if its policy is paused, revoked, expired, or replaced.
+    if (seen.autopilot_action_id !== null && !begun) {
+      const { rows: apRows } = await sql<{ allowed: boolean }>`
+        SELECT (
+          ludy_ads.autopilot_standing_now(ap.id)
+          AND aa.policy_hash = ap.policy_hash
+          AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
+        ) AS allowed
+        FROM ludy_ads.ad_autopilot_action aa
+        JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
+        WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${seen.autopilot_action_id}::uuid`.execute(ctx.trx);
+      if (apRows[0]?.allowed !== true) return settle('cancelled', 'autopilot_stopped');
+    }
     if (!connection) return none('no_manager');
     if (!zoneKnown(account.time_zone)) return begun ? none('zone_unknown') : settle('cancelled', 'zone_unknown');
     const zone = account.time_zone as string;
     // What can raise spend is judged against the caps once more, authoritatively, with the launch's own held values (which include this change) against every other launch: a cap
     // lowered since the approval cancels the change and releases what it held.
     if (OPENING_KINDS.includes(change.kind) && !begun) {
-      if (seen.autopilot_action_id !== null) {
-        const { rows: apRows } = await sql<{ standing: boolean }>`
-          SELECT ludy_ads.autopilot_standing_now(aa.policy_id) AS standing
-          FROM ludy_ads.ad_autopilot_action aa
-          WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${seen.autopilot_action_id}::uuid`.execute(ctx.trx);
-        if (apRows[0]?.standing !== true) return settle('cancelled', 'autopilot_stopped');
-      }
       const held = heldValues({ dailyBudget: lockedLaunchRow.daily_budget, endOn: lockedLaunchRow.end_text }, changes);
       if (held.endOn < todayIn(zone, ctx.now)) return settle('cancelled', 'flight_over');
       const currencyProblem = await capCurrencyProblem(ctx, { launch: lockedLaunchRow, account });
@@ -835,20 +841,23 @@ export const adsManageRecord = defineCommand({
       let why: string | null = null;
       if (!launch || !found || stopsChange(stopConditions(setting, found.account, found.connection), change.kind)) why = 'stopped';
       else if (launch.state !== 'live' && !(change.kind === 'pause' && launch.state === 'needs_attention')) why = 'stopped';
-      else if (OPENING_KINDS.includes(change.kind)) {
-        if (change.autopilot_action_id !== null) {
-          const { rows: apRows } = await sql<{ standing: boolean }>`
-            SELECT ludy_ads.autopilot_standing_now(aa.policy_id) AS standing
-            FROM ludy_ads.ad_autopilot_action aa
-            WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${change.autopilot_action_id}::uuid`.execute(ctx.trx);
-          if (apRows[0]?.standing !== true) why = 'autopilot_stopped';
-        }
+      else if (change.autopilot_action_id !== null) {
+        const { rows: apRows } = await sql<{ allowed: boolean }>`
+          SELECT (
+            ludy_ads.autopilot_standing_now(ap.id)
+            AND aa.policy_hash = ap.policy_hash
+            AND aa.policy_proposal_id IS NOT DISTINCT FROM ap.proposal_id
+          ) AS allowed
+          FROM ludy_ads.ad_autopilot_action aa
+          JOIN ludy_ads.ad_autopilot_policy ap ON ap.org_id = aa.org_id AND ap.id = aa.policy_id
+          WHERE aa.org_id = ${ctx.orgId}::uuid AND aa.id = ${change.autopilot_action_id}::uuid`.execute(ctx.trx);
+        if (apRows[0]?.allowed !== true) why = 'autopilot_stopped';
+      }
+      if (why === null && launch && found && OPENING_KINDS.includes(change.kind)) {
         // What can raise spend is judged again before the call is made once more (a cap lowered, or the flight over, since the first call): the read showed the platform unchanged, so
         // refusing it now changes nothing there.
         const held = heldValues({ dailyBudget: launch.daily_budget, endOn: launch.end_text }, await changesOf(ctx, launch.id));
-        if (why !== null) {
-          // Already halted by autopilot stop check above.
-        } else if (!zoneKnown(found.account.time_zone) || held.endOn < todayIn(found.account.time_zone as string, ctx.now)) why = 'flight_over';
+        if (!zoneKnown(found.account.time_zone) || held.endOn < todayIn(found.account.time_zone as string, ctx.now)) why = 'flight_over';
         else if ((await capCurrencyProblem(ctx, { launch, account: found.account })) !== null) why = 'cap_currency';
         else if ((await manageCapsProblems(ctx, { launch, account: found.account }, held.dailyBudget, held.endOn)).length > 0) why = 'cap_lowered';
       }

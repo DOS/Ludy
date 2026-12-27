@@ -590,6 +590,7 @@ function changeOf(kind: string, raw: unknown): AdsChange | null {
             adAccountId: p.data.adAccountId,
             adAccountName: p.data.adAccountName,
             currency: p.data.currency,
+            resultKind: p.data.resultKind,
             weeklyCap: p.data.weeklyCap,
             monthlyCap: p.data.monthlyCap,
             targetCpa: p.data.targetCpa,

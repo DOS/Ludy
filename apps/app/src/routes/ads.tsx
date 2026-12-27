@@ -1002,7 +1002,6 @@ export function AdsPage() {
           {/* A permission still being removed at the platform stays on screen when the last ad account is gone (disconnect, then erase). */}
           {canManage && <AdsRevokeNotice />}
           <AdsEmpty canManage={canManage} sandbox={sandbox} meta={metaOffered ? { slug } : undefined} google={googleOffered ? { slug } : undefined} tiktok={tiktokOffered ? { slug } : undefined} linkedin={linkedinOffered ? { slug } : undefined} x={xOffered ? { slug } : undefined} entities={entities.data ?? []} onConnected={connected} />
-          {canManage && <AdsAutopilotCard role={role} accounts={list} slug={slug} selectedAccountId={account.id} />}
           <AdsConversionsPanel canManage={canManage} accounts={list} />
         </div>
       ) : inSettings ? (

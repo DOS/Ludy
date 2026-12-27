@@ -3,19 +3,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
-  UNMETERED,
   buildAdsAutopilotNotePrompt,
   buildDeterministicAutopilotNote,
   generateAdsAutopilotNoteWithUy,
   validateAdsAutopilotNoteOutput,
   withAiScope,
   type AdsAutopilotNoteInput,
+  type AiCall,
   type AiConfig,
-  type AiUsageRecord,
+  type AiMeter,
+  type AiUsage,
 } from '../src/index.ts';
 
 const STUB_CONFIG: AiConfig = {
-  baseUrl: 'http://127.0.0.1:0/v1',
+  baseURL: 'http://127.0.0.1:0/v1',
   apiKey: 'stub-key',
   model: 'stub-model',
 };
@@ -114,13 +115,21 @@ describe('Uy Autopilot commentary (packages/agent, #13209)', () => {
     expect(built.prompt).not.toContain('evil.example');
   });
 
-  it('accepts grounded metered Vietnamese commentary and records usage on sink', async () => {
-    const records: AiUsageRecord[] = [];
-    const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+  it('accepts grounded metered Vietnamese commentary and records usage on meter and sink', async () => {
+    const usages: AiUsage[] = [];
+    const calls: AiCall[] = [];
+    const meter: AiMeter = {
+      admit: async () => undefined,
+      record: async (call, usage) => {
+        calls.push(call);
+        expect(usage).toEqual({ inputTokens: 120, outputTokens: 45 });
+      },
+    };
+    const res = await withAiScope({ orgId: 'test-org', meter }, () =>
       generateAdsAutopilotNoteWithUy(
         {
           config: STUB_CONFIG,
-          sink: (r) => records.push(r),
+          sink: (r) => usages.push(r),
           generator: async () => ({
             output: {
               note: 'Uy Autopilot đã tạm dừng chiến dịch vì đã chi 350000.00 VND mà chưa có chuyển đổi (0 kết quả), vượt ngưỡng 300000.00 VND.',
@@ -136,8 +145,9 @@ describe('Uy Autopilot commentary (packages/agent, #13209)', () => {
       note: 'Uy Autopilot đã tạm dừng chiến dịch vì đã chi 350000.00 VND mà chưa có chuyển đổi (0 kết quả), vượt ngưỡng 300000.00 VND.',
       tainted: true,
     });
-    expect(records).toHaveLength(1);
-    expect(records[0]?.feature).toBe('ads.autopilot_note');
+    expect(usages).toEqual([{ inputTokens: 120, outputTokens: 45 }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.feature).toBe('ads.autopilot_note');
   });
 
   it('refuses ungrounded numbers, URLs, HTML, em dashes, stealth controls, and empty output', () => {

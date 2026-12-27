@@ -316,6 +316,7 @@ export const zAdsChange = z.discriminatedUnion('change', [
     adAccountId: zId,
     adAccountName: z.string(),
     currency: zCurrency,
+    resultKind: z.string(),
     weeklyCap: z.string(),
     monthlyCap: z.string(),
     targetCpa: z.string().nullable(),

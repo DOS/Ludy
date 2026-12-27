@@ -1527,38 +1527,23 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (refusals) out.push(...adsAutoboostRefusalItems(refusals));
-        // Uy Autopilot stop-loss pauses and escalations (#13209, Wave K4): read in system context once the
-        // grant's `ludy.ads.draft` scope and active Ads app gate have been verified above.
-        const autopilotPages: EngageWakeAdsAutopilot[] = [];
-        for (let page = 0; page < ENGAGE_WAKE_PAGES_MAX; page += 1) {
-          let rawAutopilot: unknown = null;
-          try {
-            rawAutopilot = await runtime.query<unknown>(
-              'ads.wake.autopilot',
-              { offset: page * ENGAGE_WAKE_ROWS_MAX },
-              { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
-            );
-          } catch (error) {
-            if (!expectedRefusal(error)) {
-              const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
-              noteWakeReadFault('ads.wake.autopilot', 'refused', code, grant);
-              tracker.failed.set('ads.wake.autopilot', { kind: 'refused', code: sanitizeFaultCode(code) });
-            }
-            break;
-          }
-          const parsedAutopilot = parsedOrNote('ads.wake.autopilot', grant, zEngageWakeAdsAutopilot, rawAutopilot, tracker);
-          if (!parsedAutopilot) break;
-          autopilotPages.push(parsedAutopilot);
-          if (parsedAutopilot.paused.length < ENGAGE_WAKE_ROWS_MAX && parsedAutopilot.escalations.length < ENGAGE_WAKE_ROWS_MAX) break;
-        }
-        if (autopilotPages.length > 0) {
-          out.push(
-            ...adsAutopilotItems({
-              paused: autopilotPages.flatMap((p) => p.paused),
-              escalations: autopilotPages.flatMap((p) => p.escalations),
-            }),
-          );
-        }
+        // Uy Autopilot stop-loss pauses and escalations (#13209, Wave K4): read as the company grant
+        // (ludy.read + owner/admin) just like `ads.wake.autoboost_refusals`.
+        const autopilot = await readPages<EngageWakeAdsAutopilot>(
+          runtime,
+          'ads.wake.autopilot',
+          {},
+          grant,
+          plan,
+          (rawAutopilot) => parsedOrNote('ads.wake.autopilot', grant, zEngageWakeAdsAutopilot, rawAutopilot, tracker),
+          (pages) => ({
+            paused: pages.flatMap((p) => p.paused),
+            escalations: pages.flatMap((p) => p.escalations),
+          }),
+          (p) => p.paused.length >= ENGAGE_WAKE_ROWS_MAX || p.escalations.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (autopilot) out.push(...adsAutopilotItems(autopilot));
       }
       if (typeof runtime.execute === 'function' && (tracker.failed.size > 0 || (tracker.succeeded.size > 0 && !orgFaultClean.has(grant.orgId)))) {
         if (tracker.failed.size > 0) orgFaultClean.delete(grant.orgId);

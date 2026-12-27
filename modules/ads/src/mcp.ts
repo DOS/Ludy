@@ -513,26 +513,25 @@ export const mcpAdsConversionsHealth = defineQuery({
 export const wakeAdsAutopilot = defineQuery({
   name: 'ads.wake.autopilot',
   input: zEngageWakeOffsetInput,
-  access: 'system',
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeAdsAutopilot> => {
-    if (ctx.actor.type !== 'system') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đọc được tín hiệu Uy Autopilot');
-    }
+    requireMcpGrant(ctx, { companyOnly: true });
     const { rows: pauseRows } = await sql<{
       policy_id: string;
       ad_account_id: string;
       id: string;
       reason_code: string;
-      created_at: Date | string;
+      updated_at: Date | string;
     }>`
-      SELECT policy_id, ad_account_id, id, reason_code, created_at
+      SELECT policy_id, ad_account_id, id, reason_code, updated_at
       FROM ludy_ads.ad_autopilot_action
       WHERE org_id = ${ctx.orgId}::uuid
         AND action_kind = 'auto_pause'
         AND reason_code = ANY (${[...ADS_AUTOPILOT_WAKE_PAUSE_REASONS]}::text[])
-        AND state IN ('queued', 'applied')
-        AND created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
-      ORDER BY created_at DESC, id ASC
+        AND state = 'applied'
+        AND updated_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
+      ORDER BY updated_at DESC, id ASC
       LIMIT ${ENGAGE_WAKE_ROWS_MAX}::int
       OFFSET ${input.offset}::int`.execute(ctx.trx);
 
@@ -559,7 +558,7 @@ export const wakeAdsAutopilot = defineQuery({
         adAccountId: row.ad_account_id,
         actionId: row.id,
         reasonCode: row.reason_code as AdsAutopilotWakePauseReason,
-        pausedAt: new Date(row.created_at).toISOString(),
+        pausedAt: new Date(row.updated_at).toISOString(),
       })),
       escalations: escalationRows.map((row) => ({
         policyId: row.policy_id,

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Uy Autopilot & Stop-Loss Guardrails setup card and Activity Log on /$slug/ads (#13209, Wave K4):
+// Autopilot & Stop-Loss Guardrails setup card and Activity Log on /$slug/ads (#13209, Wave K4):
 // - Sensible Vietnam SME defaults so a solo owner can propose a policy in one tap.
 // - Policy activation or parameter updates always create an R3 proposal in the Inbox for explicit approval
 //   with step-up verification; pausing and revoking are immediate R2 controls (no approval needed).
 // - Strictly operational coworker UI: zero chat drawers or "Hỏi Uy" buttons (DESIGN.md 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AdAccountView, AdsAutopilotActionView, AdsAutopilotPolicyView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -17,6 +17,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Switch } from '@ludy/ui/components/switch';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toUnits } from '../lib/decimal.ts';
 import { parseMoneyInput } from '../lib/money-input.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -30,8 +31,9 @@ const DEFAULT_MAX_ZERO_RESULT_VND = '300000';
 const DEFAULT_MAX_SHIFT_PCT = '20';
 
 const POSITIVE_MONEY = /^(?!0+(\.0+)?$)\d{1,15}(\.\d{1,2})?$/;
-const POSITIVE_ROAS = /^(?!0+(\.0+)?$)\d{1,6}(\.\d{1,4})?$/;
 const SHIFT_PCT_RE = /^(?!0+(\.0+)?$)\d{1,2}(\.\d{1,2})?$/;
+const MIN_SHIFT_UNITS = toUnits('1');
+const MAX_SHIFT_UNITS = toUnits('50');
 
 function parsePositive(raw: string, pattern: RegExp): string | null {
   const canonical = parseMoneyInput(raw);
@@ -60,6 +62,7 @@ function actionBadgeVariant(state: AdsAutopilotActionView['state']): 'success' |
     case 'pending_lower':
     case 'pending_raise':
     case 'queued':
+    case 'partial_lower_only':
       return 'warning';
     case 'failed':
       return 'destructive';
@@ -99,10 +102,16 @@ export function AdsAutopilotCard({
     '';
 
   const [accountId, setAccountId] = useState(initialAccountId);
+  const prevSelectedRef = useRef<string | undefined>(selectedAccountId);
   useEffect(() => {
-    if (selectedAccountId && accounts.some((a) => a.id === selectedAccountId)) {
-      setAccountId(selectedAccountId);
-    } else if (!accountId && initialAccountId) {
+    if (selectedAccountId !== prevSelectedRef.current) {
+      prevSelectedRef.current = selectedAccountId;
+      if (selectedAccountId && accounts.some((a) => a.id === selectedAccountId)) {
+        setAccountId(selectedAccountId);
+        return;
+      }
+    }
+    if ((!accountId || !accounts.some((a) => a.id === accountId)) && initialAccountId) {
       setAccountId(initialAccountId);
     }
   }, [selectedAccountId, accounts, accountId, initialAccountId]);
@@ -124,7 +133,6 @@ export function AdsAutopilotCard({
   const [monthlyCap, setMonthlyCap] = useState(DEFAULT_MONTHLY_CAP_VND);
   const [maxZeroResultSpend, setMaxZeroResultSpend] = useState(DEFAULT_MAX_ZERO_RESULT_VND);
   const [targetCpa, setTargetCpa] = useState('');
-  const [targetRoas, setTargetRoas] = useState('');
   const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
   const [autoRebalanceEnabled, setAutoRebalanceEnabled] = useState(false);
   const [maxShiftPct, setMaxShiftPct] = useState(DEFAULT_MAX_SHIFT_PCT);
@@ -136,7 +144,6 @@ export function AdsAutopilotCard({
       setMonthlyCap(currentPolicy.monthlyCap);
       setMaxZeroResultSpend(currentPolicy.maxZeroResultSpend);
       setTargetCpa(currentPolicy.targetCpa ?? '');
-      setTargetRoas(currentPolicy.targetRoas ?? '');
       setAutoPauseEnabled(currentPolicy.autoPauseEnabled);
       setAutoRebalanceEnabled(currentPolicy.autoRebalanceEnabled);
       setMaxShiftPct(currentPolicy.maxShiftPct);
@@ -145,7 +152,6 @@ export function AdsAutopilotCard({
       setMonthlyCap(DEFAULT_MONTHLY_CAP_VND);
       setMaxZeroResultSpend(DEFAULT_MAX_ZERO_RESULT_VND);
       setTargetCpa('');
-      setTargetRoas('');
       setAutoPauseEnabled(true);
       setAutoRebalanceEnabled(false);
       setMaxShiftPct(DEFAULT_MAX_SHIFT_PCT);
@@ -194,25 +200,34 @@ export function AdsAutopilotCard({
     const parsedMonthly = parsePositive(monthlyCap, POSITIVE_MONEY);
     const parsedZero = parsePositive(maxZeroResultSpend, POSITIVE_MONEY);
     const parsedCpa = targetCpa.trim() === '' ? null : parsePositive(targetCpa, POSITIVE_MONEY);
-    const parsedRoas = targetRoas.trim() === '' ? null : parsePositive(targetRoas, POSITIVE_ROAS);
     const parsedShift = parsePositive(maxShiftPct, SHIFT_PCT_RE);
 
     if (!parsedWeekly || !parsedMonthly || !parsedZero) {
       setFormError(t('errors.invalidAmounts'));
       return;
     }
+    if (toUnits(parsedMonthly) < toUnits(parsedWeekly)) {
+      setFormError(t('errors.monthlyBelowWeekly'));
+      return;
+    }
     if (targetCpa.trim() !== '' && !parsedCpa) {
       setFormError(t('errors.invalidTargetCpa'));
       return;
     }
-    if (targetRoas.trim() !== '' && !parsedRoas) {
-      setFormError(t('errors.invalidTargetRoas'));
-      return;
-    }
-    if (!parsedShift || Number(parsedShift) < 1 || Number(parsedShift) > 50) {
+    if (!parsedShift) {
       setFormError(t('errors.invalidMaxShiftPct'));
       return;
     }
+    const shiftUnits = toUnits(parsedShift);
+    if (shiftUnits < MIN_SHIFT_UNITS || shiftUnits > MAX_SHIFT_UNITS) {
+      setFormError(t('errors.invalidMaxShiftPct'));
+      return;
+    }
+
+    const preservedExpiresAt =
+      currentPolicy?.expiresAt && Date.parse(currentPolicy.expiresAt) > Date.now()
+        ? currentPolicy.expiresAt
+        : null;
 
     proposeMutation.mutate({
       change: 'autopilot_policy',
@@ -220,17 +235,18 @@ export function AdsAutopilotCard({
       weeklyCap: parsedWeekly,
       monthlyCap: parsedMonthly,
       targetCpa: parsedCpa,
-      targetRoas: parsedRoas,
+      targetRoas: null,
       maxZeroResultSpend: parsedZero,
       autoPauseEnabled,
       autoRebalanceEnabled,
       maxShiftPct: parsedShift,
-      expiresAt: null,
+      expiresAt: preservedExpiresAt,
       idempotencyKey: crypto.randomUUID(),
     });
   };
 
   const actions = actionsQuery.data ?? [];
+  const showControls = currentPolicy !== null && (currentPolicy.status === 'active' || currentPolicy.status === 'paused');
 
   return (
     <Card className="space-y-6 p-5" data-testid="ads-autopilot-card">
@@ -290,72 +306,81 @@ export function AdsAutopilotCard({
             })}
           </p>
           <Link
-            to="/$slug/inbox/$proposalId"
-            params={{ slug, proposalId: currentPending.proposalId }}
-            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            to="/$slug/inbox/$id"
+            params={{ slug, id: currentPending.proposalId }}
+            className={`${buttonVariants({ variant: 'outline', size: 'sm' })} ${TOUCH_BUTTON}`}
           >
             {t('openInboxProposal')}
           </Link>
         </div>
       )}
 
-      {currentPolicy && currentPolicy.status === 'active' && (
+      {showControls && currentPolicy && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm">
           <div className="space-y-0.5">
             <p className="font-medium text-foreground">
-              {t('activeSummary', {
-                weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
-                monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
-              })}
+              {currentPolicy.status === 'active'
+                ? t('activeSummary', {
+                    weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                    monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                  })
+                : t('pausedSummary', {
+                    weeklyCap: f.money(currentPolicy.weeklyCap, currentPolicy.currency),
+                    monthlyCap: f.money(currentPolicy.monthlyCap, currentPolicy.currency),
+                  })}
             </p>
             <p className="text-xs text-muted-foreground">{t('lowerFirstGuarantee')}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <ConfirmDialog
-              title={t('pauseConfirmTitle')}
-              body={t('pauseConfirmBody')}
-              confirmLabel={t('pauseButton')}
-              onConfirm={() =>
-                pauseMutation.mutate({
-                  adAccountId: currentPolicy.adAccountId,
-                  idempotencyKey: crypto.randomUUID(),
-                })
-              }
-              trigger={
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  disabled={pauseMutation.isPending}
-                  data-testid="ads-autopilot-pause-button"
-                >
-                  {t('pauseButton')}
-                </Button>
-              }
-            />
+            {currentPolicy.status === 'active' && (
+              <ConfirmDialog
+                title={t('pauseConfirmTitle')}
+                description={t('pauseConfirmBody')}
+                confirm={t('pauseButton')}
+                disabled={pauseMutation.isPending}
+                onConfirm={() =>
+                  pauseMutation.mutate({
+                    adAccountId: currentPolicy.adAccountId,
+                    idempotencyKey: crypto.randomUUID(),
+                  })
+                }
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    disabled={pauseMutation.isPending}
+                    data-testid="ads-autopilot-pause-button"
+                  />
+                }
+              >
+                {t('pauseButton')}
+              </ConfirmDialog>
+            )}
             <ConfirmDialog
               title={t('revokeConfirmTitle')}
-              body={t('revokeConfirmBody')}
-              confirmLabel={t('revokeButton')}
+              description={t('revokeConfirmBody')}
+              confirm={t('revokeButton')}
               destructive
+              disabled={revokeMutation.isPending}
               onConfirm={() =>
                 revokeMutation.mutate({
                   adAccountId: currentPolicy.adAccountId,
                   idempotencyKey: crypto.randomUUID(),
                 })
               }
-              trigger={
+              render={
                 <Button
                   type="button"
                   variant="destructive"
                   className={TOUCH_BUTTON}
                   disabled={revokeMutation.isPending}
                   data-testid="ads-autopilot-revoke-button"
-                >
-                  {t('revokeButton')}
-                </Button>
+                />
               }
-            />
+            >
+              {t('revokeButton')}
+            </ConfirmDialog>
           </div>
         </div>
       )}
@@ -404,17 +429,6 @@ export function AdsAutopilotCard({
                   value={targetCpa}
                   onChange={(e) => setTargetCpa(e.target.value)}
                   placeholder="150000"
-                />
-              )}
-            </Field>
-            <Field label={t('targetRoasLabel')} hint={t('optionalHint')}>
-              {(control) => (
-                <Input
-                  {...control}
-                  inputMode="decimal"
-                  value={targetRoas}
-                  onChange={(e) => setTargetRoas(e.target.value)}
-                  placeholder="2.5"
                 />
               )}
             </Field>
