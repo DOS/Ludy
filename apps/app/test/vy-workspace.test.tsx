@@ -9,6 +9,16 @@ const state = vi.hoisted(() => ({
   canUseVy: true,
   aiOn: true,
   todayItems: [] as import('@ludy/kernel-contract').TodayItem[],
+  threads: [] as Array<{
+    id: string;
+    coworkerKey: 'gm';
+    externalAgentId: string;
+    externalSessionId: string;
+    title: string;
+    archivedAt: null;
+    createdAt: string;
+    updatedAt: string;
+  }>,
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
@@ -57,8 +67,34 @@ vi.mock('../src/lib/coworker-chat.ts', async (importOriginal) => {
         },
       ],
     })),
-    listThreads: vi.fn(async () => ({ threads: [] })),
+    listThreads: vi.fn(async () => ({ threads: state.threads })),
     listEvents: vi.fn(async () => ({ events: [] })),
+    listCoworkerAttachments: vi.fn(async () => ({ attachments: [] })),
+    createThread: vi.fn(async () => ({
+      thread: {
+        id: 'thread-new',
+        coworkerKey: 'gm' as const,
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-new',
+        title: 'New thread',
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    })),
+    streamMessage: vi.fn(async function* () {
+      yield {
+        type: 'agent.message' as const,
+        sessionId: 'sess-new',
+        messageId: 'm-1',
+        role: 'assistant' as const,
+        text: 'Vy reply',
+      };
+      yield {
+        type: 'session.status_idle' as const,
+        sessionId: 'sess-new',
+      };
+    }),
   };
 });
 
@@ -148,6 +184,19 @@ await bootstrapDom.teardownScopedDom();
 const { VyWorkspacePage } = await import('../src/routes/vy-workspace.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { clearShellChromeCache, setVyBriefCollapsed } = await import('../src/lib/shell-cache.ts');
+const { WORKSPACE_COMPOSER_MAX_HEIGHT_PX } = await import('../src/components/vy-chat-attachments.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function typeInput(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
 
 describe('VyWorkspacePage', () => {
   const domHarness = createScopedDomHarness();
@@ -157,10 +206,13 @@ describe('VyWorkspacePage', () => {
     state.canUseVy = true;
     state.aiOn = true;
     state.todayItems = [];
+    state.threads = [];
+    clearShellChromeCache();
     setActiveLocale('vi');
   });
 
   afterEach(async () => {
+    clearShellChromeCache();
     await domHarness.teardownScopedDom();
     setActiveLocale('vi');
   });
@@ -319,5 +371,195 @@ describe('VyWorkspacePage', () => {
     }
     const labels = Array.from(tabs).map((tab) => tab.textContent?.trim());
     expect(labels).toEqual(['All', 'Important', 'Suggested', 'In progress']);
+  });
+
+  it('defaults Today Brief to collapsed, supports 1-click expand/collapse with desktop height cap, and auto-collapses unpinned brief on chat engagement (#13266)', async () => {
+    state.todayItems = [
+      {
+        id: 'today-1',
+        app: 'finance',
+        kind: 'proposal',
+        href: '/inbox',
+        title: { key: 'finance.proposals' },
+      },
+    ];
+    const container = await mountPage('vi');
+
+    const briefCard = container.querySelector('[data-testid="vy-today-brief-card"]')!;
+    const toggleBtn = container.querySelector('[data-testid="vy-brief-toggle"]')!;
+    expect(briefCard.getAttribute('data-collapsed')).toBe('true');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(briefCard.getAttribute('class')).not.toContain('lg:max-h-none');
+
+    // 1-click expand opens brief with capped desktop height and pins it open while chatting.
+    await act(async () => {
+      clickNode(toggleBtn);
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('false');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(briefCard.getAttribute('class')).toContain('max-h-[28vh]');
+    expect(briefCard.getAttribute('class')).toContain('overflow-y-auto');
+    expect(briefCard.getAttribute('class')).not.toContain('lg:max-h-none');
+
+    // Focusing composer while pinned open must not yank the brief closed.
+    const textarea = container.querySelector('[data-testid="coworker-chat-input"]')!;
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'focusin', bubbles: true, cancelable: false });
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('false');
+
+    // 1-click collapse closes it again.
+    await act(async () => {
+      clickNode(toggleBtn);
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('true');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // If brief was previously left expanded (unpinned in this session), focusing the composer auto-collapses it.
+    await act(async () => {
+      setVyBriefCollapsed(false);
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('false');
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'focusin', bubbles: true, cancelable: false });
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('true');
+  });
+
+  it('renders a single-row scrollable thread bar with New conversation on the same row and preserves persisted expanded brief across remounts (#13266)', async () => {
+    state.threads = [
+      {
+        id: 'thread-1',
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-1',
+        title: 'Doanh thu Q4',
+        archivedAt: null,
+        createdAt: '2026-12-27T08:00:00Z',
+        updatedAt: '2026-12-27T08:00:00Z',
+      },
+      {
+        id: 'thread-2',
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-2',
+        title: 'Chi phi van hanh',
+        archivedAt: null,
+        createdAt: '2026-12-27T08:05:00Z',
+        updatedAt: '2026-12-27T08:05:00Z',
+      },
+    ];
+    const container = await mountPage('vi');
+    for (let i = 0; i < 30; i += 1) {
+      if (container.querySelector('[data-testid="coworker-chat-threads"]') !== null) break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    // Default state with active threads is collapsed.
+    const briefCard = container.querySelector('[data-testid="vy-today-brief-card"]')!;
+    expect(briefCard.getAttribute('data-collapsed')).toBe('true');
+
+    // Thread strip and "Cuộc trò chuyện mới" live inside one single compact horizontal bar.
+    const bar = container.querySelector('[data-testid="coworker-chat-thread-bar"]')!;
+    expect(bar).not.toBeNull();
+    const strip = bar.querySelector('[data-testid="coworker-chat-threads"]')!;
+    const newThreadBtn = bar.querySelector('[data-testid="coworker-chat-new-thread"]')!;
+    expect(strip).not.toBeNull();
+    expect(newThreadBtn).not.toBeNull();
+    expect(strip.getAttribute('class')).toContain('flex-nowrap');
+    expect(strip.getAttribute('class')).toContain('overflow-x-auto');
+    expect(newThreadBtn.getAttribute('class')).toContain('shrink-0');
+    expect(newThreadBtn.getAttribute('class')).toContain('max-md:min-h-11');
+
+    const pill1 = strip.querySelector('[data-testid="coworker-thread-thread-1"]')!;
+    expect(pill1.getAttribute('class')).toContain('shrink-0');
+    expect(pill1.getAttribute('class')).toContain('max-md:min-h-11');
+
+    // User's persisted expanded choice survives remount even when active threads exist.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-brief-toggle"]')!);
+    });
+    expect(briefCard.getAttribute('data-collapsed')).toBe('false');
+    await domHarness.teardownScopedDom();
+    const remounted = await mountPage('vi');
+    for (let i = 0; i < 30; i += 1) {
+      if (remounted.querySelector('[data-testid="coworker-chat-threads"]') !== null) break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(remounted.querySelector('[data-testid="vy-today-brief-card"]')?.getAttribute('data-collapsed')).toBe('false');
+  });
+
+  it('starts workspace composer at 1 compact row, auto-grows with multiline input up to cap, and resets on send (#13266)', async () => {
+    const container = await mountPage('vi');
+
+    const composerRow = container.querySelector('[data-testid="coworker-chat-composer-row"]');
+    expect(composerRow).not.toBeNull();
+
+    const textarea = container.querySelector('[data-testid="coworker-chat-input"]')!;
+    expect(textarea.getAttribute('rows')).toBe('1');
+    expect(textarea.getAttribute('class')).toContain('min-h-11');
+    expect(textarea.getAttribute('class')).toContain('field-sizing-fixed');
+    expect(textarea.style['height']).toBe('');
+
+    // Multiline input grows textarea smoothly to scrollHeight.
+    textarea.scrollHeight = 112;
+    await act(async () => {
+      typeInput(textarea, 'Dong 1\nDong 2\nDong 3');
+    });
+    expect(textarea.style['height']).toBe('112px');
+    expect(textarea.style['overflowY']).toBe('hidden');
+
+    // Shift+Enter does not submit the message.
+    await act(async () => {
+      textarea.dispatchEvent({
+        type: 'keydown',
+        key: 'Enter',
+        shiftKey: true,
+        isComposing: false,
+        keyCode: 13,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(textarea.value).toBe('Dong 1\nDong 2\nDong 3');
+
+    // Exceeding max height clamps to WORKSPACE_COMPOSER_MAX_HEIGHT_PX with internal vertical scroll.
+    textarea.scrollHeight = 260;
+    await act(async () => {
+      typeInput(textarea, 'Dong 1\nDong 2\nDong 3\nDong 4\nDong 5\nDong 6\nDong 7\nDong 8');
+    });
+    expect(textarea.style['height']).toBe(`${WORKSPACE_COMPOSER_MAX_HEIGHT_PX}px`);
+    expect(textarea.style['overflowY']).toBe('auto');
+
+    // Pressing Enter submits and resets composer height cleanly back to 1 row.
+    await act(async () => {
+      textarea.dispatchEvent({
+        type: 'keydown',
+        key: 'Enter',
+        shiftKey: false,
+        isComposing: false,
+        keyCode: 13,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    for (let i = 0; i < 15; i += 1) {
+      if (textarea.value === '' && textarea.style['height'] === '') break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(textarea.value).toBe('');
+    expect(textarea.style['height']).toBe('');
+    expect(textarea.style['overflowY']).toBe('hidden');
+
+    // Every flex ancestor up to coworker-chat-messages has min-h-0 so transcript gets remaining height cleanly.
+    const messages = container.querySelector('[data-testid="coworker-chat-messages"]')!;
+    expect(messages.getAttribute('class')).toContain('min-h-0');
+    expect(messages.getAttribute('class')).toContain('flex-1');
   });
 });

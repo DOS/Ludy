@@ -3,6 +3,9 @@
 // for both the full-page Vy workspace and the floating Vy drawer (#13114, docs/plan/vy-chat-attachments.md).
 import { Link } from '@tanstack/react-router';
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ClipboardEvent,
@@ -34,6 +37,10 @@ import {
 import { formatFileSize } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { ErrorText } from './ui.tsx';
+
+export const WORKSPACE_COMPOSER_MAX_HEIGHT_PX = 160;
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export type PendingAttachmentUiStatus = 'uploading' | CoworkerAttachmentExtractionStatus;
 
@@ -446,6 +453,7 @@ export interface VyChatComposerProps {
   value: string;
   onChange: (value: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  onFocus?: (() => void) | undefined;
   onSubmit: (event?: FormEvent<HTMLFormElement>) => void;
   onInterrupt: () => void;
   placeholder: string;
@@ -485,6 +493,7 @@ export function VyChatComposer({
   value,
   onChange,
   onKeyDown,
+  onFocus,
   onSubmit,
   onInterrupt,
   placeholder,
@@ -524,6 +533,50 @@ export function VyChatComposer({
 
   const atLimit = attachments.length >= VY_ATTACHMENT_MAX_PER_TURN;
   const attachButtonDisabled = !attachmentsEnabled || isStreaming || atLimit;
+
+  const syncWorkspaceComposerHeight = useCallback(() => {
+    if (!isWorkspace) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    if (value === '') {
+      el.style.height = '';
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    el.style.height = 'auto';
+    const contentHeight = el.scrollHeight;
+    if (contentHeight > 0) {
+      const clampedHeight = Math.min(contentHeight, WORKSPACE_COMPOSER_MAX_HEIGHT_PX);
+      el.style.height = `${clampedHeight}px`;
+      el.style.overflowY = contentHeight > WORKSPACE_COMPOSER_MAX_HEIGHT_PX ? 'auto' : 'hidden';
+    } else {
+      el.style.height = '';
+      el.style.overflowY = 'hidden';
+    }
+  }, [isWorkspace, value, textareaRef]);
+
+  const syncWorkspaceComposerHeightRef = useRef(syncWorkspaceComposerHeight);
+  useEffect(() => {
+    syncWorkspaceComposerHeightRef.current = syncWorkspaceComposerHeight;
+  }, [syncWorkspaceComposerHeight]);
+
+  useIsomorphicLayoutEffect(() => {
+    syncWorkspaceComposerHeight();
+  }, [syncWorkspaceComposerHeight]);
+
+  useEffect(() => {
+    if (!isWorkspace || typeof ResizeObserver === 'undefined') return;
+    const el = textareaRef.current;
+    if (!el) return;
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return;
+      lastWidth = el.clientWidth;
+      syncWorkspaceComposerHeightRef.current();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isWorkspace, textareaRef]);
 
   const handleDragEnter = (event: DragEvent<HTMLElement>) => {
     if (!hasFileDragData(event)) return;
@@ -638,25 +691,8 @@ export function VyChatComposer({
         }}
       />
 
-      <label htmlFor={inputId} className="sr-only">
-        {inputLabel}
-      </label>
-      <Textarea
-        ref={textareaRef}
-        id={inputId}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={onKeyDown}
-        onPaste={handlePaste}
-        placeholder={placeholder}
-        disabled={isStreaming}
-        rows={rows}
-        data-testid="coworker-chat-input"
-        className={cn('resize-none', isWorkspace ? 'min-h-20' : 'min-h-16')}
-      />
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      {isWorkspace ? (
+        <div className="flex items-end gap-1.5" data-testid="coworker-chat-composer-row">
           <Button
             type="button"
             variant="ghost"
@@ -669,47 +705,139 @@ export function VyChatComposer({
           >
             <ProjectIcon name="paperclip" className="size-4" />
           </Button>
-          {attachments.length > 0 && (
-            <span className="text-xs text-muted-foreground" data-testid="coworker-chat-attachment-count">
-              {t('countBadge', { count: String(attachments.length), max: String(VY_ATTACHMENT_MAX_PER_TURN) })}
-            </span>
-          )}
-        </div>
 
-        <div className="flex items-center gap-2">
-          {isStreaming ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onInterrupt}
-              loading={isInterrupting}
-              data-testid={interruptTestId}
-              className={cn('max-md:min-w-11', PHONE_TARGET)}
-            >
-              {isInterrupting && interruptingLabel ? interruptingLabel : interruptLabel}
-            </Button>
-          ) : (
-            <Button
-              type={useFormWrapper ? 'submit' : 'button'}
-              size="sm"
-              disabled={!canSend}
-              loading={isSubmitting}
-              {...(!useFormWrapper ? { onClick: () => onSubmit() } : {})}
-              data-testid={sendTestId}
-              className={cn('max-md:min-w-11', PHONE_TARGET)}
-            >
-              {isSubmitting && sendingLabel ? sendingLabel : sendLabel}
-            </Button>
-          )}
+          <div className="min-w-0 flex-1">
+            <label htmlFor={inputId} className="sr-only">
+              {inputLabel}
+            </label>
+            <Textarea
+              ref={textareaRef}
+              id={inputId}
+              value={value}
+              onChange={(event) => onChange(event.target.value)}
+              onKeyDown={onKeyDown}
+              {...(onFocus ? { onFocus } : {})}
+              onPaste={handlePaste}
+              placeholder={placeholder}
+              disabled={isStreaming}
+              rows={rows}
+              data-testid="coworker-chat-input"
+              className="field-sizing-fixed min-h-11 max-h-[160px] resize-none overflow-y-hidden border-0 bg-transparent px-1.5 py-2.5 leading-5 shadow-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring dark:bg-transparent"
+            />
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 pb-1.5 max-md:pb-0">
+            {attachments.length > 0 && (
+              <span className="text-xs text-muted-foreground tabular-nums" data-testid="coworker-chat-attachment-count">
+                {t('countBadge', { count: String(attachments.length), max: String(VY_ATTACHMENT_MAX_PER_TURN) })}
+              </span>
+            )}
+            {isStreaming ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onInterrupt}
+                loading={isInterrupting}
+                data-testid={interruptTestId}
+                className={cn('max-md:min-w-11', PHONE_TARGET)}
+              >
+                {isInterrupting && interruptingLabel ? interruptingLabel : interruptLabel}
+              </Button>
+            ) : (
+              <Button
+                type={useFormWrapper ? 'submit' : 'button'}
+                size="sm"
+                disabled={!canSend}
+                loading={isSubmitting}
+                {...(!useFormWrapper ? { onClick: () => onSubmit() } : {})}
+                data-testid={sendTestId}
+                className={cn('max-md:min-w-11', PHONE_TARGET)}
+              >
+                {isSubmitting && sendingLabel ? sendingLabel : sendLabel}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          <label htmlFor={inputId} className="sr-only">
+            {inputLabel}
+          </label>
+          <Textarea
+            ref={textareaRef}
+            id={inputId}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={onKeyDown}
+            {...(onFocus ? { onFocus } : {})}
+            onPaste={handlePaste}
+            placeholder={placeholder}
+            disabled={isStreaming}
+            rows={rows}
+            data-testid="coworker-chat-input"
+            className="min-h-16 resize-none"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={attachButtonDisabled}
+                onClick={() => fileInputRef.current?.click()}
+                aria-label={t('attachButton')}
+                data-testid="coworker-chat-attach"
+                className="size-11 min-h-11 min-w-11 shrink-0"
+              >
+                <ProjectIcon name="paperclip" className="size-4" />
+              </Button>
+              {attachments.length > 0 && (
+                <span className="text-xs text-muted-foreground" data-testid="coworker-chat-attachment-count">
+                  {t('countBadge', { count: String(attachments.length), max: String(VY_ATTACHMENT_MAX_PER_TURN) })}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {isStreaming ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onInterrupt}
+                  loading={isInterrupting}
+                  data-testid={interruptTestId}
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
+                >
+                  {isInterrupting && interruptingLabel ? interruptingLabel : interruptLabel}
+                </Button>
+              ) : (
+                <Button
+                  type={useFormWrapper ? 'submit' : 'button'}
+                  size="sm"
+                  disabled={!canSend}
+                  loading={isSubmitting}
+                  {...(!useFormWrapper ? { onClick: () => onSubmit() } : {})}
+                  data-testid={sendTestId}
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
+                >
+                  {isSubmitting && sendingLabel ? sendingLabel : sendLabel}
+                </Button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </>
   );
 
   const containerClass = cn(
-    'relative space-y-2',
-    isWorkspace && 'shrink-0 rounded-2xl border border-border bg-card p-3 shadow-xs',
+    'relative',
+    isWorkspace
+      ? 'shrink-0 space-y-1.5 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-xs focus-within:border-ring/60'
+      : 'space-y-2',
   );
 
   if (useFormWrapper) {
