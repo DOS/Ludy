@@ -84,10 +84,12 @@ function graphOrVideoHostOnly(fetchImpl?: Fetch): Fetch {
   };
 }
 
-// What Meta's ODAX objects are called and sent as across traffic, engagement, and messenger objectives (#13206):
-// the campaign objective, plus the ad set optimization goal, billing event, and destination type.
+// What Meta's ODAX objects are called and sent as across traffic, engagement, and messenger objectives (#13206, ADR-0043).
+// [U] Unverified against live Meta Graph API until docs/runbooks/ads-meta-write-live-check.md passes for each objective;
+// live launches remain gated behind the local-only ADS_LIVE_LAUNCH=true switch (refused on public deployments).
 const META_OBJECTIVES = {
   traffic: { objective: 'OUTCOME_TRAFFIC', optimizationGoal: 'LINK_CLICKS', billingEvent: 'IMPRESSIONS', destinationType: 'WEBSITE' },
+  // [U: Engagement and Messenger ODAX parameters are verified against recorded tests and require live-check confirmation]
   engagement: { objective: 'OUTCOME_ENGAGEMENT', optimizationGoal: 'POST_ENGAGEMENT', billingEvent: 'IMPRESSIONS', destinationType: 'ON_POST' },
   messenger: { objective: 'OUTCOME_ENGAGEMENT', optimizationGoal: 'CONVERSATIONS', billingEvent: 'IMPRESSIONS', destinationType: 'MESSENGER' },
 } as const;

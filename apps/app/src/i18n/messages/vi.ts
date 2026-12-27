@@ -33530,7 +33530,7 @@ export const vi = {
         primary_text_long: 'Nội dung {variant} dài quá {soft} ký tự, có thể bị cắt ở vài vị trí hiển thị.',
         x_post_too_long: 'Nội dung {variant} trên X dài {count} ký tự (tính cả liên kết), vượt giới hạn {max} ký tự.',
         call_to_action_unsupported: 'Nút ở nội dung {variant} không dùng được trên {platform}.',
-        messenger_call_to_action: 'Quảng cáo Tin nhắn phù hợp nhất với nút “Gửi tin nhắn” (nội dung {variant}).',
+        messenger_call_to_action: 'Quảng cáo Tin nhắn bắt buộc dùng nút “Gửi tin nhắn” trên Meta (nội dung {variant}).',
         page_not_found: 'Trang bạn chọn không phải là Trang Facebook đã kết nối của tổ chức này.',
         account_currency_unknown: 'Chưa biết loại tiền của tài khoản: hãy chờ lần đồng bộ đầu tiên.',
         currency_unsupported: 'Loại tiền {currency} chưa được hỗ trợ trên {platform}.',

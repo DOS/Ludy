@@ -47,18 +47,22 @@ Start `docker compose up --build` and wait for `http://localhost:8080/api/config
 3. Click **Connect to run ads** (`metawrite_ads`) on the ad account and complete Meta's OAuth dialog (`ads_read`, `ads_management`).
 - **[CHECK]** the ad account card shows **Can run ads** (`Có thể chạy quảng cáo`) and the daily and monthly caps in force.
 
-### 3. Draft, validate, and approve one small Traffic campaign **[PERSON]**
+### 3. Draft, validate, and approve test campaigns (Traffic, Engagement, Messenger) **[PERSON]**
+
+Run the full create, verify, and stop cycle for **Traffic** first, then repeat steps 3 through 5 for **Engagement** and **Messenger** so all three `[U]` ODAX parameter sets in `meta-write.ts` (ADR-0043 Wave K1 `#13206`) are confirmed on the live Meta Marketing API before `ADS_LIVE_LAUNCH` is ever enabled on a public deployment:
 
 1. Open **Chiến dịch (Campaigns)** (`/o/<slug>/ads/campaigns`).
 2. Create a draft with:
-   - Objective: **Traffic** (`Lượt truy cập`).
+   - **Traffic** (`Lượt truy cập`): link URL set to an `https://` page owned by the business, call to action `Learn more`.
+   - **Engagement** (`Tương tác`): connected Facebook Page selected, link URL optional (omit to send an inline `message` payload or provide an `https://` page), call to action `No button` or `Learn more`.
+   - **Messenger** (`Tin nhắn`): connected Facebook Page selected, call to action **must** be `Send message` (`MESSAGE_PAGE`), link URL optional.
    - Daily budget: a small amount within the daily cap (above Meta's minimum daily budget).
    - Start date: **today** in the ad account's time zone (so activation runs right after creation) or **tomorrow** (if you want to inspect the paused objects in Ads Manager before activation).
    - End date: 2 days after start date.
    - Targeting: country `VN`, age `22-45`, gender `All`.
-   - Link URL: an `https://` page owned by the business, and one text variant (headline, primary text, call to action `Learn more`).
+   - One text variant (headline, primary text, and objective-appropriate call to action above).
 3. Save the draft.
-- **[CHECK]** the builder shows `Nothing to fix` (`Không có gì cần sửa`) and the one-sentence maximum spend (`dailyBudget × days`).
+- **[CHECK]** the builder shows `Nothing to fix` (`Không có gì cần sửa`) and the one-sentence maximum spend (`dailyBudget × days`). For Messenger on Meta, confirm that selecting a button other than `Send message` is blocked as a validation error before submission.
 4. Click **Ask for approval** (`Gửi duyệt`), open the proposal in the Inbox, and approve it with MFA.
 - **[CHECK]** on the Campaigns screen the draft is marked **Approved** (`Đã duyệt`) and its launch state moves from `Queued` (`Đang chờ chạy`) to `Launching` (`Đang tạo`).
 
@@ -70,7 +74,11 @@ Start `docker compose up --build` and wait for `http://localhost:8080/api/config
    - If today is within the flight dates, `ads-activate` switches on the ad, the ad set, and the campaign last, and the launch state becomes **Live** (`Đang chạy`).
 2. **[CHECK]** In Meta Ads Manager, verify:
    - Exactly one campaign, one ad set, one creative, and one ad exist with the `[ludy:<10-hex>]` suffix.
-   - The campaign has `OUTCOME_TRAFFIC`, `DAILY_BUDGET` equal to the plan's daily budget (in Meta's minor unit for USD or whole unit for VND), and `spend_cap` equal to the plan's maximum spend (`dailyBudget × days`).
+   - The campaign has the expected ODAX objective and ad set settings:
+     - Traffic: `OUTCOME_TRAFFIC`, `optimization_goal = LINK_CLICKS`, `destination_type = WEBSITE`.
+     - Engagement: `OUTCOME_ENGAGEMENT`, `optimization_goal = POST_ENGAGEMENT`, `destination_type = ON_POST`.
+     - Messenger: `OUTCOME_ENGAGEMENT`, `optimization_goal = CONVERSATIONS`, `destination_type = MESSENGER`, `promoted_object.page_id` matching the connected Page, and `MESSAGE_PAGE` CTA.
+   - `DAILY_BUDGET` equals the plan's daily budget (in Meta's minor unit for USD or whole unit for VND), and `spend_cap` equals the plan's maximum spend (`dailyBudget × days`).
    - No duplicate objects were created.
 
 ### 5. Stop the launch and verify wind-down at Meta **[PERSON]**
@@ -92,7 +100,9 @@ Record without any real account id, token, or secret:
 | Item | Result |
 |---|---|
 | Write OAuth (`metawrite_ads`) granted `ads_read` + `ads_management` | |
-| Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` | |
+| Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Traffic (`OUTCOME_TRAFFIC` / `LINK_CLICKS` / `WEBSITE`) | |
+| Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Engagement (`OUTCOME_ENGAGEMENT` / `POST_ENGAGEMENT` / `ON_POST`) | |
+| Campaign, ad set, creative, and ad created `PAUSED` with `[ludy:<tag>]` for Messenger (`OUTCOME_ENGAGEMENT` / `CONVERSATIONS` / `MESSENGER` + `MESSAGE_PAGE`) | |
 | Campaign `daily_budget` and `spend_cap` in Ads Manager match the approved plan | |
 | Activation order (`ad` -> `ad_set` -> `campaign`) reached `live` (or stayed `paused` for a future start date) | |
 | `Stop this launch` paused all objects in Ads Manager and kept today's commitment | |

@@ -33503,7 +33503,7 @@ export const en = {
         primary_text_long: 'The text {variant} is over {soft} characters and may be cut on some placements.',
         x_post_too_long: 'Text {variant} on X is {count} characters with its link, over the {max}-character limit.',
         call_to_action_unsupported: 'The button on text {variant} is not supported on {platform}.',
-        messenger_call_to_action: 'A Messages ad works best with the button “Send message” (text {variant}).',
+        messenger_call_to_action: 'A Messages ad requires the button “Send message” on Meta (text {variant}).',
         page_not_found: 'The Page you chose is not a connected Facebook Page of this org.',
         account_currency_unknown: 'The account’s currency is not known yet: wait for its first sync.',
         currency_unsupported: '{platform} does not support {currency}.',

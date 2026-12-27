@@ -94,6 +94,15 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
     stubBrowser(`https://app.example.test/channels/oauth/meta_ads/callback?error=access_denied&error_code=200&error_description=Permissions+error&error_reason=user_denied&state=st-cancel-3`);
     rememberOAuthAttempt('st-cancel-3', 'acme');
     expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
+
+    // LinkedIn direct OAuth reports user cancel as user_cancelled_login or user_cancelled_authorize
+    stubBrowser(`https://app.example.test/channels/oauth/linkedin_ads/callback?error=user_cancelled_login&state=st-cancel-4`);
+    rememberOAuthAttempt('st-cancel-4', 'acme');
+    expect(readCallback('linkedin_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
+
+    stubBrowser(`https://app.example.test/channels/oauth/linkedin_page/callback?error=user_cancelled_authorize&state=st-cancel-5`);
+    rememberOAuthAttempt('st-cancel-5', 'acme');
+    expect(readCallback('linkedin_page')).toEqual({ kind: 'cancelled', slug: 'acme' });
   });
 
   it('preserves sanitized structured diagnostics for non-cancellation OAuth callback errors without leaking raw descriptions (#13206)', () => {

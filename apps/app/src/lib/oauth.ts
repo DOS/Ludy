@@ -142,6 +142,8 @@ export interface OAuthCallbackError {
 const KNOWN_OAUTH_ERROR_CODES = new Set([
   'access_denied',
   'denied',
+  'user_cancelled_login',
+  'user_cancelled_authorize',
   'redirect_uri_mismatch',
   'invalid_redirect_uri',
   'url_blocked',
@@ -217,8 +219,13 @@ export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallba
     /redirect_uri|url blocked|can't load url|cannot load url|domain of this url isn't included|valid oauth redirect/.test(hint)
   ) {
     category = 'redirect_uri_mismatch';
-  } else if (code === 'access_denied' && reason === 'user_denied') {
-    // Meta sends error=access_denied&error_code=200&error_reason=user_denied&error_description=Permissions+error when a user clicks Cancel.
+  } else if (
+    (code === 'access_denied' && reason === 'user_denied') ||
+    code === 'user_cancelled_login' ||
+    code === 'user_cancelled_authorize'
+  ) {
+    // Meta sends error=access_denied&error_code=200&error_reason=user_denied when a user clicks Cancel;
+    // LinkedIn sends error=user_cancelled_login or error=user_cancelled_authorize.
     category = 'access_denied';
   } else if (
     code === 'invalid_scope' ||
@@ -245,7 +252,7 @@ export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallba
     category = 'app_configuration';
   } else if (code === 'server_error' || code === 'temporarily_unavailable' || code === 'hub_error' || code === 'provider_error') {
     category = 'provider_unavailable';
-  } else if (code === 'access_denied' || code === 'denied' || reason === 'user_denied') {
+  } else if (code === 'access_denied' || code === 'denied' || code === 'user_cancelled_login' || code === 'user_cancelled_authorize' || reason === 'user_denied') {
     category = 'access_denied';
   }
 
@@ -254,7 +261,13 @@ export function classifyOAuthCallbackError(params: URLSearchParams): OAuthCallba
 
 // Distinguishes a person clicking Cancel in the provider dialog from an authorization or configuration error.
 export function isOAuthUserCancellation(params: URLSearchParams, classified: OAuthCallbackError): boolean {
-  if (classified.category !== 'access_denied' || classified.code !== 'access_denied') {
+  if (classified.category !== 'access_denied') {
+    return false;
+  }
+  if (classified.code === 'user_cancelled_login' || classified.code === 'user_cancelled_authorize') {
+    return true;
+  }
+  if (classified.code !== 'access_denied') {
     return false;
   }
   const rawReason = params.get('error_reason')?.trim().toLowerCase() ?? '';
