@@ -70,7 +70,7 @@ function buildProposalPreviewFacts(
   if (proposal.payload) {
     const isSale = proposal.payload.direction === 'sale';
     const party = isSale ? proposal.payload.buyer : proposal.payload.seller;
-    if (party.name) {
+    if (party?.name) {
       facts.push({ key: 'party', label: t('previewCounterparty'), value: party.name });
     }
     const ref = [proposal.payload.invoice.series, proposal.payload.invoice.number].filter(Boolean).join('-');
@@ -81,8 +81,8 @@ function buildProposalPreviewFacts(
     });
     facts.push({
       key: 'lines',
-      label: t('previewLines', { count: proposal.payload.lines.length }),
-      value: proposal.payload.lines[0]?.description.slice(0, 120) ?? '',
+      label: t('previewLines', { count: String(proposal.payload.lines.length) }),
+      value: proposal.payload.lines[0]?.description?.slice(0, 120) ?? '',
     });
     return { facts, hasStructuredPreview: true };
   }
@@ -95,9 +95,9 @@ function buildProposalPreviewFacts(
     facts.push({
       key: 'account',
       label: t('previewVoucherAccount'),
-      value: `${proposal.voucher.cashAccount} · ${t('previewLines', { count: proposal.voucher.lines.length })}`,
+      value: `${proposal.voucher.cashAccount} · ${t('previewLines', { count: String(proposal.voucher.lines.length) })}`,
     });
-    facts.push({ key: 'desc', label: t('previewReason'), value: proposal.voucher.description.slice(0, 160) });
+    facts.push({ key: 'desc', label: t('previewReason'), value: (proposal.voucher.description ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
@@ -105,15 +105,15 @@ function buildProposalPreviewFacts(
     facts.push({
       key: 'date',
       label: t('previewDate'),
-      value: `${formatDate(proposal.journalVoucher.date)} · ${t('previewLines', { count: proposal.journalVoucher.lines.length })}`,
+      value: `${formatDate(proposal.journalVoucher.date)} · ${t('previewLines', { count: String(proposal.journalVoucher.lines.length) })}`,
     });
-    facts.push({ key: 'desc', label: t('previewReason'), value: proposal.journalVoucher.description.slice(0, 160) });
+    facts.push({ key: 'desc', label: t('previewReason'), value: (proposal.journalVoucher.description ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
   if (proposal.reversal) {
     facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.reversal.entryDate) });
-    facts.push({ key: 'reason', label: t('previewReason'), value: proposal.reversal.reason.slice(0, 160) });
+    facts.push({ key: 'reason', label: t('previewReason'), value: (proposal.reversal.reason ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
@@ -130,38 +130,55 @@ function buildProposalPreviewFacts(
   }
 
   if (proposal.advanceRequest) {
-    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRequest.partyName });
+    if (proposal.advanceRequest.partyName) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRequest.partyName });
+    }
     facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.advanceRequest.date) });
-    facts.push({ key: 'purpose', label: t('previewReason'), value: proposal.advanceRequest.purpose.slice(0, 160) });
+    facts.push({ key: 'purpose', label: t('previewReason'), value: (proposal.advanceRequest.purpose ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
   if (proposal.advanceRefund) {
-    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRefund.partyName });
+    if (proposal.advanceRefund.partyName) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.advanceRefund.partyName });
+    }
     facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.advanceRefund.date) });
-    facts.push({ key: 'note', label: t('previewReason'), value: proposal.advanceRefund.note.slice(0, 160) });
+    facts.push({ key: 'note', label: t('previewReason'), value: (proposal.advanceRefund.note ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
   if (proposal.expenseClaim) {
-    facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.expenseClaim.partyName });
+    if (proposal.expenseClaim.partyName) {
+      facts.push({ key: 'party', label: t('previewCounterparty'), value: proposal.expenseClaim.partyName });
+    }
     facts.push({
       key: 'date',
       label: t('previewDate'),
-      value: `${formatDate(proposal.expenseClaim.date)} · ${t('previewLines', { count: proposal.expenseClaim.lineCount })}`,
+      value: `${formatDate(proposal.expenseClaim.date)} · ${t('previewLines', { count: String(proposal.expenseClaim.lineCount) })}`,
     });
-    facts.push({ key: 'title', label: t('previewReason'), value: proposal.expenseClaim.title.slice(0, 160) });
+    facts.push({ key: 'title', label: t('previewReason'), value: (proposal.expenseClaim.title ?? '').slice(0, 160) });
     return { facts, hasStructuredPreview: true };
   }
 
   if (proposal.engage) {
-    for (const item of proposal.engage.about.slice(0, 3)) {
-      facts.push({ key: `about:${item.label}`, label: item.label, value: item.value.slice(0, 160) });
+    const aboutItems = proposal.engage.about ?? [];
+    const fieldItems = proposal.engage.fields ?? [];
+    // Never silently omit or clip engage fields when enabling inline Approve (external sends, audience, cost, caps):
+    // render all fields completely if within a bounded readable size, otherwise force opening the full inbox screen.
+    const totalCount = aboutItems.length + fieldItems.length;
+    let hasLongField = false;
+    for (const [idx, item] of aboutItems.entries()) {
+      const value = item.value ?? '';
+      if (value.length > 400) hasLongField = true;
+      facts.push({ key: `about:${idx}:${item.label}`, label: item.label, value });
     }
-    for (const field of proposal.engage.fields.slice(0, 3)) {
-      facts.push({ key: `field:${field.key}`, label: field.key, value: field.value.slice(0, 200) });
+    for (const [idx, field] of fieldItems.entries()) {
+      const value = field.value ?? '';
+      if (value.length > 400) hasLongField = true;
+      facts.push({ key: `field:${idx}:${field.key}`, label: field.key, value });
     }
-    return { facts, hasStructuredPreview: facts.length > 0 };
+    const completePreview = totalCount > 0 && totalCount <= 10 && !hasLongField;
+    return { facts, hasStructuredPreview: completePreview };
   }
 
   return { facts, hasStructuredPreview: false };
@@ -311,12 +328,12 @@ export function VyEmbeddedProposalCard({
           {previewFacts.length > 0 ? (
             <dl
               data-testid="vy-embedded-proposal-preview"
-              className="space-y-1 rounded-md border border-border/60 bg-background/70 px-2.5 py-2 text-xs"
+              className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/70 px-2.5 py-2 text-xs"
             >
               {previewFacts.map((fact) => (
                 <div key={fact.key} className="flex items-baseline justify-between gap-2">
                   <dt className="shrink-0 text-muted-foreground">{fact.label}</dt>
-                  <dd className="min-w-0 truncate text-right text-foreground">{fact.value}</dd>
+                  <dd className="min-w-0 break-words text-right text-foreground">{fact.value}</dd>
                 </div>
               ))}
             </dl>
@@ -325,10 +342,10 @@ export function VyEmbeddedProposalCard({
           {failedChecks > 0 || warnChecks > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {warnChecks > 0 ? (
-                <Badge variant="warning">{t('checksWarn', { count: warnChecks })}</Badge>
+                <Badge variant="warning">{t('checksWarn', { count: String(warnChecks) })}</Badge>
               ) : null}
               {failedChecks > 0 ? (
-                <Badge variant="destructive">{t('checksFail', { count: failedChecks })}</Badge>
+                <Badge variant="destructive">{t('checksFail', { count: String(failedChecks) })}</Badge>
               ) : null}
             </div>
           ) : null}

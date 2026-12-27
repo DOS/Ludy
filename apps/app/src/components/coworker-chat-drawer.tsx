@@ -148,6 +148,7 @@ function viewToPendingAttachment(view: CoworkerAttachmentView): PendingVyAttachm
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text?: string) => boolean;
+  canSendNow: () => boolean;
   sendToThread: (threadId: string, text: string) => Promise<boolean>;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
@@ -1677,15 +1678,16 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     ref,
     () => ({
       submitMessage: (text?: string) => submitMessage(text),
+      canSendNow: (): boolean => !isStreamingRef.current && status === 'ready' && coworkersQuery.data?.enabled === true,
       sendToThread: (threadId: string, text: string): Promise<boolean> => {
         const trimmed = text.trim();
         if (!trimmed) return Promise.resolve(false);
+        if (isStreamingRef.current || status !== 'ready' || coworkersQuery.data?.enabled !== true) {
+          return Promise.resolve(false);
+        }
         if (activeThreadIdRef.current !== threadId || draftNewThread) {
           handleSelectThread(threadId);
           activeThreadIdRef.current = threadId;
-        }
-        if (isStreamingRef.current || status !== 'ready' || coworkersQuery.data?.enabled !== true) {
-          return Promise.resolve(false);
         }
         onChatActivityRef.current?.();
         return new Promise<boolean>((resolve) => {

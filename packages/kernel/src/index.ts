@@ -249,6 +249,7 @@ export { buildMemberVyCommands, buildMemberVyQueries } from './member-vy.ts';
 export {
   VY_ACTIVITY_SUMMARY_MAX,
   appendVyActivityStep,
+  appendVyActivityStepIfAvailable,
   lockVyActivityParent,
   vyActivityDetail,
   vyActivityList,

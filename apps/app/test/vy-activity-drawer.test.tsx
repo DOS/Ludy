@@ -46,6 +46,42 @@ vi.mock('../src/components/two-factor.tsx', () => ({
     open ? <div data-testid="mock-step-up-dialog">{action}</div> : null,
 }));
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      id,
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      id?: string;
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        id,
+        'aria-checked': Boolean(checked),
+        disabled,
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('../src/lib/stream-hook.ts', () => ({
+  useStreamLive: () => true,
+  SAFETY_POLL_MS: 120_000,
+  pollEvery: () => false,
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   mockState.qc = new QC({
@@ -112,6 +148,7 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -353,6 +390,39 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
     expect(c4.querySelector('[data-testid="vy-embedded-mcp-arguments"]')?.textContent).toContain('acme');
     expect(c4.querySelector('[data-testid="vy-embedded-mcp-approve"]')).toBeNull();
     expect(c4.querySelector('[data-testid="vy-embedded-mcp-admin-only"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 5. Large engage proposal (>10 fields) disables inline Approve and guides user to openFullDetail so no hidden fields are approved.
+    const c5 = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="marketing"
+        coworkerName="My"
+        proposal={makeInboxDetail({
+          kind: 'engage.broadcast',
+          voucher: null,
+          engage: {
+            command: 'engage.broadcast.send',
+            about: [
+              { label: 'channel', value: 'Zalo OA' },
+              { label: 'zaloBroadcastText', value: 'Khuyen mai thang 12' },
+              { label: 'zaloBroadcastAudience', value: '1200 khach hang' },
+              { label: 'zaloBroadcastCost', value: '600000 VND' },
+              { label: 'zaloBroadcastCap', value: '2000/thang' },
+              { label: 'zaloBroadcastCooldown', value: '7 ngay' },
+            ],
+            fields: Array.from({ length: 6 }, (_, i) => ({
+              key: `Field ${i}`,
+              value: `Body ${i}`,
+              long: false,
+            })),
+          },
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    expect(c5.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
+    expect(c5.querySelector('[data-testid="vy-embedded-proposal-open-full-notice"]')).not.toBeNull();
   });
 
   it('routes Reply-to-task through bound Vy thread when AI is on, and falls back deterministically to review task + comment when AI is off', async () => {
@@ -495,6 +565,31 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
       expect.objectContaining({
         id: 'created-task-1',
         body: 'Ghi chu noi bo cho ke toan',
+      }),
+    );
+
+    // Second AI-off reply before detailQuery refetches must reuse created-task-1 instead of creating a duplicate task.
+    await act(async () => {
+      typeInput(inputOff, 'Bo sung them ghi chu thu hai');
+    });
+    await act(async () => {
+      cAiOff.querySelector('[data-testid="vy-activity-reply-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(mockState.createTaskHandler).toHaveBeenCalledTimes(1);
+    expect(mockState.commentTaskHandler).toHaveBeenCalledTimes(2);
+    expect(mockState.commentTaskHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'created-task-1',
+        body: 'Bo sung them ghi chu thu hai',
       }),
     );
   });

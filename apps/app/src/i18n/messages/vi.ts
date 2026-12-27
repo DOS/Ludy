@@ -65101,6 +65101,12 @@ export const vi = {
       user: {
         status_note: 'Ghi nhận khóa hoặc mở khóa tài khoản',
       },
+      vy: {
+        activity: {
+          detail: 'Xem chi tiết hoạt động trong không gian làm việc',
+          list: 'Xem danh sách hoạt động trong không gian làm việc',
+        },
+      },
     },
     meetings: {
       agenda: {

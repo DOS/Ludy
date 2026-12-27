@@ -13,7 +13,6 @@ import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
-import { errorMessage } from '../../lib/api.ts';
 import { isImeComposing } from '../../lib/ime.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
@@ -26,6 +25,15 @@ import {
   type VyRailSection,
 } from '../../lib/vy-today.ts';
 import { ErrorText } from '../ui.tsx';
+
+function formatRailError(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim().length > 0) return msg.trim();
+  }
+  return String(err);
+}
 
 export type TaskStatus = 'all' | 'needsInput' | 'inProgress' | 'readyForReview' | 'suggested' | 'tracking';
 
@@ -182,7 +190,7 @@ export function VyTasksRail({
       setQuickCreateTitle('');
       setQuickCreateOpen(false);
     } catch (err) {
-      setQuickCreateError(errorMessage(err));
+      setQuickCreateError(formatRailError(err));
     } finally {
       setQuickCreateBusy(false);
     }

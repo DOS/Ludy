@@ -115,7 +115,7 @@ export function VyProgressTimeline({ steps }: VyProgressTimelineProps) {
             )}
           />
           <span>
-            {expandedEarlier ? t('hideEarlierSteps') : t('earlierSteps', { count: collapseCutoff })}
+            {expandedEarlier ? t('hideEarlierSteps') : t('earlierSteps', { count: String(collapseCutoff) })}
           </span>
         </button>
       ) : null}

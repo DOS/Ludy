@@ -277,6 +277,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    fetchStreamTicket: vi.fn(async () => 'ticket'),
   };
 });
 

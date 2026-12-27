@@ -65068,6 +65068,12 @@ export const en = {
       user: {
         status_note: 'Note an account blocked or unblocked',
       },
+      vy: {
+        activity: {
+          detail: 'View workspace activity detail',
+          list: 'List workspace activities',
+        },
+      },
     },
     meetings: {
       agenda: {

@@ -21,6 +21,7 @@ import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { createIdempotencyKey } from '../../lib/coworker-chat.ts';
 import { isImeComposing } from '../../lib/ime.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { todayPath } from '../../lib/today.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
@@ -97,6 +98,8 @@ export function VyActivityDrawer({
   const replyInputId = useId();
 
   const backButtonRef = useRef<HTMLButtonElement>(null);
+  const createdReviewTaskRef = useRef<{ proposalId: string; taskId: string } | null>(null);
+  const streamLive = useStreamLive();
   const [replyText, setReplyText] = useState('');
   const [replyError, setReplyError] = useState<string | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
@@ -110,6 +113,7 @@ export function VyActivityDrawer({
       },
     }),
     staleTime: 10_000,
+    refetchInterval: pollEvery(streamLive, 15_000, SAFETY_POLL_MS),
     retry: false,
   });
 
@@ -190,7 +194,11 @@ export function VyActivityDrawer({
         setReplyError(t('replyChatFailed'));
         return;
       }
-      let targetTaskId = detail.taskId;
+      let targetTaskId =
+        detail.taskId ??
+        (detail.proposalId && createdReviewTaskRef.current?.proposalId === detail.proposalId
+          ? createdReviewTaskRef.current.taskId
+          : null);
       if (!targetTaskId && detail.subjectType === 'proposal' && detail.proposalId) {
         const created = await createTaskMutation.mutateAsync({
           title: detail.title.slice(0, 300),
@@ -199,6 +207,7 @@ export function VyActivityDrawer({
           idempotencyKey: createIdempotencyKey(),
         });
         targetTaskId = created.taskId;
+        createdReviewTaskRef.current = { proposalId: detail.proposalId, taskId: created.taskId };
       }
       if (!targetTaskId) {
         setReplyError(t('replyChatFailed'));
@@ -415,7 +424,7 @@ export function VyActivityDrawer({
 
             {/* End-to-end Progress Timeline */}
             <section aria-label={t('timelineHeading')} className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('timelineHeading')}
               </h3>
               <VyProgressTimeline steps={detail.steps} />
@@ -424,7 +433,7 @@ export function VyActivityDrawer({
             {/* Validated in-app source records */}
             {detail.sourceRecords.length > 0 ? (
               <section aria-label={t('sourceRecordsHeading')} className="space-y-1.5 border-t border-border/70 pt-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('sourceRecordsHeading')}
                 </h3>
                 <ul className="space-y-1">

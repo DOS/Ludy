@@ -245,6 +245,20 @@ export async function appendVyActivityStep(
   };
 }
 
+/**
+ * Same as appendVyActivityStep, but no-ops cleanly when running current code against a pre-migration
+ * schema that predates ludy_kernel.vy_activity_step (e.g. migration-upgrade DB tests).
+ */
+export async function appendVyActivityStepIfAvailable(
+  trx: CommandContext['trx'],
+  input: AppendVyActivityStepInput,
+): Promise<VyActivityStepRow | null> {
+  const { rows } = await sql<{ exists: boolean }>`
+    SELECT pg_catalog.to_regclass('ludy_kernel.vy_activity_step') IS NOT NULL AS exists`.execute(trx);
+  if (!rows[0]?.exists) return null;
+  return appendVyActivityStep(trx, input);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Unified Activity/Tasks lifecycle read queries (docs/plan/vy-workspace-v2.md section 4, #13279)
 // ---------------------------------------------------------------------------------------------------------------
@@ -324,9 +338,65 @@ function mapProposalLifecycle(status: string): { group: VyActivityGroup; lifecyc
 function mapExternalMcpLifecycle(status: string): { group: VyActivityGroup; lifecycleStatus: VyActivityLifecycleStatus } {
   if (status === 'pending') return { group: 'active', lifecycleStatus: 'ready_for_review' };
   if (status === 'approved') return { group: 'active', lifecycleStatus: 'approved' };
+  if (status === 'unknown') return { group: 'active', lifecycleStatus: 'needs_attention' };
   if (status === 'executed') return { group: 'completed', lifecycleStatus: 'completed' };
   if (status === 'failed') return { group: 'active', lifecycleStatus: 'failed' };
   return { group: 'completed', lifecycleStatus: 'dismissed' };
+}
+
+function resolveHrWatchDeepLink(watch: { href: string; tabHint?: string | undefined; category?: string | undefined }): string | null {
+  const base = safeInAppPath(watch.href);
+  if (base === null) return null;
+  if (
+    (base === '/hr/payroll' && watch.tabHint === 'global_close') ||
+    watch.category === 'global_payroll_draft_open' ||
+    watch.category === 'global_payroll_missing_payout_details'
+  ) {
+    return safeInAppPath('/hr/payroll?tab=global_close');
+  }
+  if (base === '/hr/attendance' && watch.tabHint === 'shifts') {
+    return safeInAppPath('/hr/attendance?tab=shifts');
+  }
+  if (base === '/hr/attendance' && (watch.tabHint === 'kiosk_offline' || watch.tabHint === 'kiosk_anomalies')) {
+    return safeInAppPath('/hr/attendance?tab=kiosk');
+  }
+  if (base === '/hr/payroll' && watch.tabHint === 'attendance_pay') {
+    return safeInAppPath('/hr/payroll?tab=attendance_pay');
+  }
+  if (base === '/hr/payroll' && watch.tabHint === 'branch_cost') {
+    return safeInAppPath('/hr/payroll?tab=branch_cost');
+  }
+  if (base === '/hr/employees' && watch.tabHint === 'certificates') {
+    return safeInAppPath('/hr/employees?tab=records&section=certificates');
+  }
+  if (base === '/hr/employees' && watch.tabHint === 'staff_expenses') {
+    return safeInAppPath('/hr/employees?tab=approvals&section=staff_expenses');
+  }
+  if (base === '/hr/my' && watch.tabHint === 'staff_expenses') {
+    return safeInAppPath('/hr/my?tab=staff_expenses');
+  }
+  if (base === '/hr/employees' && watch.tabHint === 'commissions') {
+    return safeInAppPath('/hr/employees?tab=approvals&section=commissions');
+  }
+  if (base === '/hr/my' && watch.tabHint === 'commissions') {
+    return safeInAppPath('/hr/my?tab=commissions');
+  }
+  if (base === '/hr/payroll' && watch.tabHint === 'budget') {
+    return safeInAppPath('/hr/payroll?tab=budget');
+  }
+  if (base === '/hr/recruiting' && (watch.tabHint === 'headcount_slots' || watch.tabHint === 'budget')) {
+    return safeInAppPath('/hr/recruiting?tab=headcount_slots');
+  }
+  if (base === '/hr/my' && watch.tabHint === 'headcount_slots') {
+    return safeInAppPath('/hr/my?tab=headcount_slots');
+  }
+  if (base === '/hr/employees' && watch.category === 'onboarding_missing_payroll_fields') {
+    return safeInAppPath('/hr/employees?missing=payroll_blocking');
+  }
+  if (base === '/hr/employees' && watch.category === 'self_onboarding_pending_review') {
+    return safeInAppPath('/hr/employees?onboarding=submitted');
+  }
+  return base;
 }
 
 const GROUP_RANK: Readonly<Record<VyActivityGroup, number>> = {
@@ -526,7 +596,7 @@ export const vyActivityList = defineQuery({
                   ON s.org_id = p.org_id AND s.id = p.server_id
                WHERE p.org_id = ${ctx.orgId}::uuid
                  AND (
-                   p.status IN ('pending', 'approved')
+                   p.status IN ('pending', 'approved', 'unknown')
                    OR (
                      p.status IN ('executed', 'failed', 'rejected')
                      AND p.updated_at >= pg_catalog.now() - interval '7 days'
@@ -774,7 +844,7 @@ export const vyActivityList = defineQuery({
             proposalId: null,
             taskId: null,
             linkedThreadId: null,
-            deepLink: safeInAppPath(watch.href),
+            deepLink: resolveHrWatchDeepLink(watch),
             inspectable: false,
           });
         }

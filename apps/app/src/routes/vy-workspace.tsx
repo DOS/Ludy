@@ -602,7 +602,19 @@ export function VyWorkspacePage() {
         slug,
         items: vyActivityQuery.data.items,
         resolveTodayTitleKey: (key, params) => resolveTodayTitleKey(key, params),
-        resolveHrWatchTitleKey: (id) => tFeed(`items.${id}`),
+        resolveHrWatchTitleKey: (id) => {
+          const translate = tFeed as unknown as {
+            raw: (k: string) => unknown;
+            (k: string, values?: Record<string, string | number>): string;
+          };
+          const key = `items.${id}`;
+          try {
+            if (typeof translate.raw(key) === 'string') return translate(key, {});
+          } catch {
+            // Unknown HR watch catalog key: fall back to raw id.
+          }
+          return id;
+        },
         formatMoney: (amount, currency) => f.money(amount, currency),
         formatDate: (iso) => f.date(iso),
         formatDateTime: (iso) => f.dateTime(iso),
@@ -713,7 +725,7 @@ export function VyWorkspacePage() {
       void activeQueryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
       toast(t('tasksRail.quickCreate.createdToast'), 'success');
 
-      if (canUseVy && aiOn && threadsSnapshot.canCreate) {
+      if (canUseVy && threadsSnapshot.canCreate && chatPanelRef.current?.canSendNow()) {
         try {
           const { thread } = await createThread({
             orgId,
@@ -733,13 +745,13 @@ export function VyWorkspacePage() {
           handleChatActivity();
           setDraftNewThread(false);
           setActiveThreadId(thread.id);
-          void chatPanelRef.current?.sendToThread(thread.id, title);
+          await chatPanelRef.current?.sendToThread(thread.id, title);
         } catch {
           // Task is already persisted deterministically; ignore best-effort chat dispatch failure.
         }
       }
     },
-    [activeQueryClient, t, canUseVy, aiOn, threadsSnapshot.canCreate, orgId, slug, handleChatActivity],
+    [activeQueryClient, t, canUseVy, threadsSnapshot.canCreate, orgId, slug, handleChatActivity],
   );
 
   const handleStartSuggestedItem = useCallback(
@@ -845,12 +857,16 @@ export function VyWorkspacePage() {
 
   const handleReplyWithVy = useCallback(
     async (detail: VyActivityDetailResult, text: string): Promise<boolean> => {
+      if (!chatPanelRef.current?.canSendNow()) return false;
       const { threadId, isNew } = await ensureBoundVyThread(detail);
       const messageText = isNew ? `[${detail.title}]\n${text}` : text;
-      handleChatActivity();
-      setDraftNewThread(false);
-      setActiveThreadId(threadId);
-      return (await chatPanelRef.current?.sendToThread(threadId, messageText)) ?? false;
+      const sent = (await chatPanelRef.current?.sendToThread(threadId, messageText)) ?? false;
+      if (sent) {
+        handleChatActivity();
+        setDraftNewThread(false);
+        setActiveThreadId(threadId);
+      }
+      return sent;
     },
     [ensureBoundVyThread, handleChatActivity],
   );
@@ -1034,7 +1050,7 @@ export function VyWorkspacePage() {
             gmName={coworkers.gm}
             selected={selectedActivity}
             canUseVy={canUseVy}
-            canOpenVyThread={canUseVy && aiOn && threadsSnapshot.canCreate}
+            canOpenVyThread={canUseVy && threadsSnapshot.canCreate}
             canMutateTasks={canCreateTask}
             canDecideExternalMcp={canDecideExternalMcp}
             orgBookCurrency={orgBookCurrency}

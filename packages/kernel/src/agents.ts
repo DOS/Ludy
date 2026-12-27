@@ -64,7 +64,7 @@ import { memberProfiles } from './profiles.ts';
 import { lockChartChanges, rerouteStrandedTasks } from './task-reroute.ts';
 import { filterCondition, sortTerms } from './saved-view-filter.ts';
 import { taskFields, taskSortColumns } from './task-filter.ts';
-import { appendVyActivityStep } from './vy-activity.ts';
+import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -792,19 +792,6 @@ async function insertHumanTask(
   if (input.status !== 'done') {
     await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
   }
-  if (ctx.actor.type === 'user') {
-    await appendVyActivityStep(ctx.trx, {
-      orgId: ctx.orgId,
-      subjectType: 'task',
-      subjectId: task.id,
-      kind: 'started',
-      status: 'done',
-      actorType: 'user',
-      actorId: ctx.actor.userId,
-      summary: 'Tạo công việc mới',
-      detail: { task_id: task.id },
-    });
-  }
   if (!input.suppressCreatedEvent) {
     await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
   }
@@ -1519,7 +1506,7 @@ export const setTaskStatus = defineCommand({
                 : input.status === 'waiting'
                   ? 'Chuyển sang chờ phản hồi'
                   : 'Mở lại công việc';
-      await appendVyActivityStep(ctx.trx, {
+      await appendVyActivityStepIfAvailable(ctx.trx, {
         orgId: ctx.orgId,
         subjectType: 'task',
         subjectId: input.id,

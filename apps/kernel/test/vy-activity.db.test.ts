@@ -236,11 +236,12 @@ suite('Vy Workspace v2 Slice 2 activity API, step emissions, and thread binding 
     );
     expect(detail.lifecycleStatus).toBe('completed');
     expect(detail.taskStatus).toBe('done');
+    expect(detail.steps.some((s) => s.source === 'task' && s.kind === 'started')).toBe(true);
     const explicitSteps = detail.steps.filter((s) => s.source === 'step');
-    expect(explicitSteps.map((s) => s.stepOrder)).toEqual([1, 2, 3]);
-    expect(explicitSteps.map((s) => s.kind)).toEqual(['started', 'checkpoint', 'completed']);
+    expect(explicitSteps.map((s) => s.stepOrder)).toEqual([1, 2]);
+    expect(explicitSteps.map((s) => s.kind)).toEqual(['checkpoint', 'completed']);
     expect(explicitSteps[0]?.isCurrentUser).toBe(true);
-    expect(explicitSteps[2]?.isCurrentUser).toBe(false);
+    expect(explicitSteps[1]?.isCurrentUser).toBe(false);
 
     const listCompleted = await rt.query<VyActivityListResult>(
       'kernel.vy.activity.list',

@@ -138,7 +138,7 @@ import {
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
-import { appendVyActivityStep } from './vy-activity.ts';
+import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -1168,7 +1168,7 @@ export const approveProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Đã duyệt');
-    await appendVyActivityStep(ctx.trx, {
+    await appendVyActivityStepIfAvailable(ctx.trx, {
       orgId: ctx.orgId,
       subjectType: 'proposal',
       subjectId: proposal.id,
@@ -1410,7 +1410,7 @@ export const rejectProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.rejected', 'Từ chối');
-    await appendVyActivityStep(ctx.trx, {
+    await appendVyActivityStepIfAvailable(ctx.trx, {
       orgId: ctx.orgId,
       subjectType: 'proposal',
       subjectId: proposal.id,
