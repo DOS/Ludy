@@ -49,6 +49,7 @@ function page(role: string | null): string {
   qc.setQueryData(['org', 'get'], { role, members: [] });
   qc.setQueryData(['chart', 'get'], chart);
   qc.setQueryData(['agents', 'budgets'], []);
+  qc.setQueryData(['ai', 'usage'], { aiOn: true, month: '2026-12', spent: '0', calls: 0, resetAt: '2027-01-01T00:00:00Z', currency: null, byFeature: [], byAgent: [] });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale="en" messages={catalog('en')}>
@@ -146,6 +147,33 @@ describe('AiUsagePage', () => {
       expect(html).toContain(`>${currency}<`);
       expect(html).toContain(` ${currency}`);
     }
+  });
+
+  it('disables Set budget until currency is known when no budgets exist yet (#7351)', () => {
+    const qc = client.current;
+    qc.clear();
+    qc.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+    qc.setQueryData(['chart', 'get'], chart);
+    qc.setQueryData(['agents', 'budgets'], []);
+    const pendingHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <AiUsagePage />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(pendingHtml).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${en.agents.setBudget}</button>`));
+
+    qc.setQueryData(['ai', 'usage'], { aiOn: true, month: '2026-12', spent: '0', calls: 0, resetAt: '2027-01-01T00:00:00Z', currency: 'VND', byFeature: [], byAgent: [] });
+    const readyHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <AiUsagePage />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(readyHtml).toContain(`>${en.agents.setBudget}</button>`);
+    expect(readyHtml).not.toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${en.agents.setBudget}</button>`));
   });
 
   it('uses plain wording with zero MCP jargon on AI connections when disabled (#3594)', () => {

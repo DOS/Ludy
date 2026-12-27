@@ -223,13 +223,13 @@ describe('kernelQueries and oRPC currency exposure (#7351)', () => {
         query,
       } as unknown as Runtime;
 
-      const handler = createRpcHandler(runtime, { aiEnabled: true });
+      const handler = createRpcHandler(runtime);
 
       const callRpc = async (path: string) => {
         const req = new Request(`http://localhost/api/rpc/${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ json: {} }),
+          body: JSON.stringify({}),
         });
         const matched = await handler.handle(req, { prefix: '/api/rpc', context: CONTEXT });
         if (!matched.matched) throw new Error(`RPC route not matched: ${path}`);

@@ -843,12 +843,12 @@ function Templates({ perms, entities, entitiesReady }: { perms: AgentPermissions
 type BudgetField = 'target' | 'limit' | 'warnPercent';
 
 // "Đặt ngân sách" opens the dialog below (#3608).
-function BudgetForm({ agents, currency }: { agents: Agent[]; currency: AiPriceCurrency | null }) {
+function BudgetForm({ agents, currency, ready }: { agents: Agent[]; currency: AiPriceCurrency | null; ready: boolean }) {
   const t = useTranslations('agents');
   const [open, setOpen] = useState(false);
   return (
     <div className="mt-4">
-      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+      <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen(true)}>
         {t('setBudget')}
       </Button>
       {open && <BudgetDialog agents={agents} currency={currency} onClose={() => setOpen(false)} />}
@@ -1098,7 +1098,9 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
   const moduleName = useModuleName();
   const f = useFormat();
   const budgets = useQuery(orpc.agents.budgets.queryOptions());
-  const aiUsage = useQuery(orpc.ai.usage.queryOptions());
+  const needsUsageCurrency = budgets.data !== undefined && budgets.data.length === 0;
+  const aiUsage = useQuery({ ...orpc.ai.usage.queryOptions(), enabled: needsUsageCurrency });
+  const currencyKnown = Boolean(budgets.data?.length) || aiUsage.data !== undefined;
   const deploymentCurrency = budgets.data?.[0]?.currency ?? aiUsage.data?.currency ?? null;
   const targetText = (scope: string, target: string) =>
     scope === 'org' ? t('scope.org') : scope === 'module' ? t('scopeModule', { module: moduleName(target) }) : t('scopeAgent', { name: agents.find((a) => a.id === target)?.displayName ?? target });
@@ -1140,7 +1142,12 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
           })}
         </DataTable>
       )}
-      {perms.manage && <BudgetForm agents={agents} currency={deploymentCurrency} />}
+      {perms.manage && needsUsageCurrency && aiUsage.error && (
+        <div className="mt-3">
+          <LoadError error={aiUsage.error} refetch={aiUsage.refetch} isFetching={aiUsage.isFetching} />
+        </div>
+      )}
+      {perms.manage && <BudgetForm agents={agents} currency={deploymentCurrency} ready={currencyKnown} />}
     </section>
   );
 }
