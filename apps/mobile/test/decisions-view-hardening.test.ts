@@ -320,7 +320,9 @@ vi.mock('../src/screens/meetings/actions.ts', () => ({
 const {
   DecisionsView,
   buildDecisionFilterOptions,
+  capDecisionSearchInput,
   clampDecisionsRetryAfterSeconds,
+  decisionRowKey,
   formatDecisionDate,
   isDecisionsBoundUser,
   isStaleDecisionsSessionError,
@@ -1392,5 +1394,203 @@ describe('Offline recovery, option dedup, typed filters and unmount cleanup (#11
     const spinner = findElements(empty, (el) => el.type === stubComponents.ActivityIndicator)[0]!;
     expect(spinner.props.accessibilityRole).toBe('progressbar');
     expect(spinner.props.accessibilityLabel).toBe(t('meetings.decisions.loading'));
+  });
+});
+
+describe('Role query key, revocation filter wipe, isActiveTab guard, search cap, and a11y/header stability (#11008)', () => {
+  it('includes role in decisionsQueryKey so role changes do not reuse stale role-scoped cache', () => {
+    renderView(defaultProps({ role: 'member' }));
+    const memberKey = queryHarness.registered?.queryKey;
+    expect(memberKey?.[9]).toBe('member');
+
+    renderView(defaultProps({ role: 'admin' }));
+    const adminKey = queryHarness.registered?.queryKey;
+    expect(adminKey?.[9]).toBe('admin');
+    expect(adminKey).not.toEqual(memberKey);
+  });
+
+  it('wipes local search/filter state and hides confidential filter chips and search input on revocation', () => {
+    vi.useFakeTimers();
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage()]),
+    });
+    const props = defaultProps();
+    let tree = renderView(props);
+
+    // Type a search term and select a series chip before revocation
+    const input = findElements(tree, (el) => el.type === stubComponents.TextInput)[0]!;
+    (input.props.onChangeText as (v: string) => void)('chiết khấu');
+    const seriesChip = findElements(tree, (el) => el.type === stubComponents.ChoiceChip).find(
+      (el) => el.props.label === 'Chuỗi kinh doanh Q4',
+    )!;
+    (seriesChip.props.onPress as () => void)();
+    vi.advanceTimersByTime(500);
+    tree = renderView(props);
+    expect(queryHarness.registered?.queryKey[5]).toBe('chiết khấu');
+    expect(queryHarness.registered?.queryKey[6]).toBe(SERIES_1);
+
+    // Trigger same-scope revocation while previous data is still present
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage()]),
+      isError: true,
+      error: makeQueryError('auth', { epoch: 1, scope: `${SERVER}\0${ORG_A}\0${USER_1}` }),
+    });
+    const revokedTree = renderView(props);
+
+    expect(getFlatListProps(revokedTree).data).toEqual([]);
+    expect(findElements(revokedTree, (el) => el.type === stubComponents.ChoiceChip)).toHaveLength(0);
+    expect(findElements(revokedTree, (el) => el.type === stubComponents.TextInput)).toHaveLength(0);
+    expect(
+      findElements(
+        revokedTree,
+        (el) => el.type === stubComponents.SecondaryButton && el.props.label === t('meetings.decisions.retry'),
+      ),
+    ).toHaveLength(0);
+    const dangerBanners = findElements(
+      revokedTree,
+      (el) => el.type === stubComponents.Banner && el.props.tone === 'danger',
+    );
+    expect(dangerBanners).toHaveLength(1);
+    expect(dangerBanners[0]!.props.accessibilityRole).toBe('alert');
+    expect(dangerBanners[0]!.props.accessibilityLiveRegion).toBe('assertive');
+    expect(queryHarness.registered?.queryKey[5]).toBe('');
+    expect(queryHarness.registered?.queryKey[6]).toBe('');
+  });
+
+  it('blocks onOpenMeeting when isActiveTab is false', () => {
+    const onOpenMeeting = vi.fn();
+    const row = makeDecisionRow();
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage({ rows: [row] })]),
+    });
+
+    const inactiveTree = renderView(defaultProps({ isActiveTab: false, onOpenMeeting }));
+    const inactiveCard = renderCardElement(inactiveTree, row);
+    const inactivePressable = findElements(
+      inactiveCard,
+      (el) => el.type === stubComponents.Pressable,
+    )[0]!;
+    expect(inactivePressable.props.disabled).toBe(true);
+    (inactivePressable.props.onPress as () => void)();
+    expect(onOpenMeeting).not.toHaveBeenCalled();
+
+    // Switching from active to inactive also blocks a previously captured card handler
+    resetHooks();
+    const activeTree = renderView(defaultProps({ isActiveTab: true, onOpenMeeting }));
+    const activeCard = renderCardElement(activeTree, row);
+    const activePressable = findElements(
+      activeCard,
+      (el) => el.type === stubComponents.Pressable,
+    )[0]!;
+    renderView(defaultProps({ isActiveTab: false, onOpenMeeting }));
+    (activePressable.props.onPress as () => void)();
+    expect(onOpenMeeting).not.toHaveBeenCalled();
+  });
+
+  it('caps search input by Unicode code points without splitting surrogate pairs', () => {
+    const emoji = '\u{1F600}';
+    const capped = capDecisionSearchInput(emoji.repeat(5), 3);
+    expect(Array.from(capped)).toHaveLength(3);
+    expect(capped).toBe(emoji.repeat(3));
+    expect(capDecisionSearchInput(`a${emoji}b`, 2)).toBe(`a${emoji}`);
+    expect(capDecisionSearchInput(emoji.repeat(3), 4)).toBe(emoji.repeat(3));
+    expect(capDecisionSearchInput('abc', 3)).toBe('abc');
+    expect(capDecisionSearchInput('abc', 0)).toBe('');
+    expect(capDecisionSearchInput('abc', -1)).toBe('');
+    expect(capDecisionSearchInput(null, 3)).toBe('');
+
+    const props = defaultProps();
+    const tree = renderView(props);
+    const input = findElements(tree, (el) => el.type === stubComponents.TextInput)[0]!;
+    (input.props.onChangeText as (v: string) => void)(emoji.repeat(250));
+    const afterTree = renderView(props);
+    const afterInput = findElements(afterTree, (el) => el.type === stubComponents.TextInput)[0]!;
+    const value = String(afterInput.props.value ?? '');
+    expect(Array.from(value)).toHaveLength(200);
+    expect(value).toBe(emoji.repeat(200));
+  });
+
+  it('uses stable decisionRowKey and memoized ListHeaderComponent across unrelated renders', () => {
+    const row = makeDecisionRow({ meetingId: MEETING_1, position: 3 });
+    expect(decisionRowKey(row)).toBe(`${MEETING_1}:3`);
+
+    const data = makeInfiniteData([makeDecisionPage({ rows: [row] })]);
+    queryHarness.state = makeQueryState({
+      data,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+    });
+    const props = defaultProps();
+    const tree1 = renderView(props);
+    const list1 = getFlatListProps(tree1);
+    expect(list1.keyExtractor).toBe(decisionRowKey);
+
+    // Changing pagination footer state alone must preserve the memoized ListHeaderComponent reference
+    queryHarness.state = makeQueryState({
+      data,
+      hasNextPage: true,
+      isFetchingNextPage: true,
+    });
+    const tree2 = renderView(props);
+    const list2 = getFlatListProps(tree2);
+    expect(list2.keyExtractor).toBe(decisionRowKey);
+    expect(list2.ListHeaderComponent).toBe(list1.ListHeaderComponent);
+  });
+
+  it('enforces TextInput 44px target & hint, live regions on word/result caps, and filter section headers', () => {
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage({ capped: true })]),
+    });
+    const props = defaultProps();
+    let tree = renderView(props);
+
+    const input = findElements(tree, (el) => el.type === stubComponents.TextInput)[0]!;
+    expect(input.props.accessibilityHint).toBe(t('meetings.decisions.searchPlaceholder'));
+    const inputStyles = input.props.style as Array<Record<string, unknown>>;
+    expect(inputStyles.some((s) => s?.minHeight === 44)).toBe(true);
+
+    // Trigger wordsMaxHint live region
+    (input.props.onChangeText as (v: string) => void)('a b c d e f g h i j k l m n o p');
+    tree = renderView(props);
+    const alertViews = findElements(
+      tree,
+      (el) =>
+        el.type === stubComponents.View &&
+        el.props.accessibilityRole === 'alert' &&
+        el.props.accessibilityLiveRegion === 'polite',
+    );
+    expect(
+      alertViews.some((el) =>
+        collectText(el).includes(t('meetings.decisions.wordsMaxHint', { count: '8' })),
+      ),
+    ).toBe(true);
+
+    // Capped footer notice has polite live region
+    const footer = getFlatListProps(tree).ListFooterComponent as ReactNode;
+    const footerPolite = findElements(
+      footer,
+      (el) => el.type === stubComponents.View && el.props.accessibilityLiveRegion === 'polite',
+    );
+    expect(
+      footerPolite.some((el) => collectText(el).includes(t('meetings.decisions.capped'))),
+    ).toBe(true);
+
+    // Filter section headings use accessibilityRole="header" and chips carry group-contextual labels
+    const headers = findElements(
+      tree,
+      (el) => el.type === stubComponents.Text && el.props.accessibilityRole === 'header',
+    ).map((el) => collectText(el));
+    expect(headers).toContain(t('meetings.decisions.filterSeriesLabel'));
+    expect(headers).toContain(t('meetings.decisions.filterDealLabel'));
+    expect(headers).toContain(t('meetings.decisions.filterProjectLabel'));
+
+    const chips = findElements(tree, (el) => el.type === stubComponents.ChoiceChip);
+    expect(
+      chips.some(
+        (el) =>
+          el.props.accessibilityLabel ===
+          `${t('meetings.decisions.filterSeriesLabel')}: Chuỗi kinh doanh Q4`,
+      ),
+    ).toBe(true);
   });
 });
