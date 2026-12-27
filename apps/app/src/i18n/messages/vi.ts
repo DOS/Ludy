@@ -456,6 +456,13 @@ export const vi = {
       moveDown: 'Di chuyển xuống',
       actions: 'Tùy chọn cho {name}',
     },
+    appOrderMenu: {
+      moveUp: 'Di chuyển lên',
+      moveDown: 'Di chuyển xuống',
+      resetDefault: 'Đặt lại thứ tự mặc định',
+      movedAnnouncement: 'Đã chuyển {name} đến vị trí {position} trên {total}.',
+      resetAnnouncement: 'Đã đặt lại thứ tự ứng dụng về mặc định.',
+    },
     unreadBadge: 'Chưa đọc',
     appsLabel: 'Ứng dụng',
     appSwitcherLabel: 'Chuyển ứng dụng',

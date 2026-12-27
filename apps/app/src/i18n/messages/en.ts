@@ -427,6 +427,13 @@ export const en = {
       moveDown: 'Move down',
       actions: 'Actions for {name}',
     },
+    appOrderMenu: {
+      moveUp: 'Move up',
+      moveDown: 'Move down',
+      resetDefault: 'Reset default order',
+      movedAnnouncement: '{name} moved to position {position} of {total}.',
+      resetAnnouncement: 'App order reset to default.',
+    },
     unreadBadge: 'Unread',
     appsLabel: 'Apps',
     appSwitcherLabel: 'Switch app',
