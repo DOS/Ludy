@@ -210,10 +210,13 @@ export const adsAutopilotPolicyPropose = defineCommand({
     if (existing?.status === 'active' && existing.standing === true && existing.policy_hash === policyHash) {
       throw new DomainError('ADS_AUTOPILOT_UNCHANGED', 409, 'Chính sách Uy Autopilot này đang hoạt động với đúng cấu hình như vậy');
     }
+    const capSummary = input.autoPauseEnabled
+      ? `trần tuần ${input.weeklyCap} / tháng ${input.monthlyCap} ${currency}`
+      : `giới hạn tự phân bổ tuần ${input.weeklyCap} / tháng ${input.monthlyCap} ${currency} (không tự tắt chiến dịch)`;
     return {
       kind: ADS_AUTOPILOT_POLICY_ACTIVATE_KIND,
       command: ADS_AUTOPILOT_POLICY_ACTIVATE_COMMAND,
-      title: `Bật Uy Autopilot cho ${account.name.slice(0, 120)}: trần tuần ${input.weeklyCap} / tháng ${input.monthlyCap} ${currency}`.slice(0, 300),
+      title: `Bật Uy Autopilot cho ${account.name.slice(0, 120)}: ${capSummary}`.slice(0, 300),
       payload: zAdsAutopilotPolicyActivatePayload.parse({
         adAccountId,
         adAccountName: account.name.slice(0, 200),
@@ -522,6 +525,28 @@ export const adsAutopilotRun = defineCommand({
       if (typeof snapshot.winnerLaunchId === 'string') openRebalanceLaunchIds.add(snapshot.winnerLaunchId.toLowerCase());
     };
 
+    // Track account time zones across Step 2 and Step 3 for consistent local-day notification dedupe.
+    const accountTimeZones = new Map<string, string>();
+    const timeZoneForAccount = async (adAccountId: string): Promise<string> => {
+      const cached = accountTimeZones.get(adAccountId);
+      if (cached) return cached;
+      const row = await ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select('time_zone')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', adAccountId)
+        .executeTakeFirst();
+      const tz = row?.time_zone ?? 'Asia/Ho_Chi_Minh';
+      accountTimeZones.set(adAccountId, tz);
+      return tz;
+    };
+    // Dedupe zero-PII autopilot pause notifications per (adAccountId, day) within one sweep,
+    // preferring `budget_cap_reached` when multiple pause reasons reconcile on the same account.
+    const appliedPauseNotices = new Map<
+      string,
+      { adAccountId: string; legalEntityId: string; reasonCode: AdsAutopilotReasonCode; day: string }
+    >();
+
     const RECONCILE_PAGE_SIZE = 100;
     let lastOpenActionId: string | null = null;
     let hasMoreOpenActions = true;
@@ -534,6 +559,7 @@ export const adsAutopilotRun = defineCommand({
           'ad_account_id',
           'legal_entity_id',
           'action_kind',
+          'reason_code',
           'policy_hash',
           'policy_proposal_id',
           'state',
@@ -573,6 +599,21 @@ export const adsAutopilotRun = defineCommand({
           .where('id', '=', action.id)
           .execute();
         actionsReconciled++;
+        if (nextState === 'applied' && action.action_kind === 'auto_pause') {
+          const tz = await timeZoneForAccount(action.ad_account_id);
+          const day = todayIn(tz, ctx.now);
+          const noticeKey = `${action.ad_account_id}:${day}`;
+          const reasonCode = action.reason_code as AdsAutopilotReasonCode;
+          const prev = appliedPauseNotices.get(noticeKey);
+          if (!prev || reasonCode === 'budget_cap_reached') {
+            appliedPauseNotices.set(noticeKey, {
+              adAccountId: action.ad_account_id,
+              legalEntityId: action.legal_entity_id,
+              reasonCode,
+              day,
+            });
+          }
+        }
         continue;
       }
 
@@ -902,8 +943,19 @@ export const adsAutopilotRun = defineCommand({
       }
     }
 
+    for (const notice of appliedPauseNotices.values()) {
+      ctx.emit('ads.autopilot.notified', {
+        adAccountId: notice.adAccountId,
+        noticeKind: 'paused',
+        reasonCode: notice.reasonCode,
+        day: notice.day,
+        legalEntityId: notice.legalEntityId,
+      });
+    }
+
     // Step 3: Evaluate active standing policies when org switches allow autonomous operation.
     // Paginate via keyset cursor on ap.id so orgs with >50 active policies are never truncated.
+    const notifiedEscalations = new Set<string>();
     if (setting.write_enabled && !setting.launches_blocked) {
       let lastPolicyId: string | null = null;
       for (;;) {
@@ -1167,6 +1219,20 @@ export const adsAutopilotRun = defineCommand({
             if (!inserted) continue;
             actionsCreated++;
 
+            if (initialState === 'escalated') {
+              const escKey = `${policy.ad_account_id}:${today}`;
+              if (!notifiedEscalations.has(escKey)) {
+                notifiedEscalations.add(escKey);
+                ctx.emit('ads.autopilot.notified', {
+                  adAccountId: policy.ad_account_id,
+                  noticeKind: 'escalated',
+                  reasonCode: decision.reasonCode,
+                  day: today,
+                  legalEntityId: policy.legal_entity_id,
+                });
+              }
+            }
+
             if (decision.actionKind === 'auto_pause') {
               const objs = launchObjectsById.get(decision.launchId);
               if (objs) {
@@ -1345,36 +1411,46 @@ export const adsAutopilotState = defineQuery({
         'ap.approved_by',
         'ap.approved_at',
         sql<string | null>`pg_catalog.to_char(ap.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`.as('expires_at'),
+        'a.time_zone',
+        sql<string | null>`a.synced_through::text`.as('synced_through'),
         'ap.updated_at',
       ])
       .where('ap.org_id', '=', ctx.orgId);
     if (input.adAccountId) policyQ = policyQ.where('ap.ad_account_id', '=', input.adAccountId.toLowerCase());
     const rows = await policyQ.orderBy('ap.updated_at', 'desc').orderBy('ap.id', 'asc').limit(50).execute();
 
-    const policies: AdsAutopilotPolicyView[] = rows.map((r) => ({
-      id: r.id,
-      adAccountId: r.ad_account_id,
-      adAccountName: r.account_name,
-      currency: r.currency,
-      resultKind: r.result_kind,
-      weeklyCap: r.weekly_cap,
-      monthlyCap: r.monthly_cap,
-      targetCpa: r.target_cpa,
-      targetRoas: r.target_roas,
-      maxZeroResultSpend: r.max_zero_result_spend,
-      autoPauseEnabled: r.auto_pause_enabled,
-      autoRebalanceEnabled: r.auto_rebalance_enabled,
-      maxShiftPct: r.max_shift_pct,
-      status: r.status as AdsAutopilotPolicyStatus,
-      standing: r.standing === true,
-      pausedReason: r.paused_reason as AdsAutopilotPausedReason | null,
-      policyHash: r.policy_hash,
-      proposalId: r.proposal_id,
-      approvedBy: r.approved_by,
-      approvedAt: r.approved_at ? new Date(r.approved_at).toISOString() : null,
-      expiresAt: r.expires_at,
-      updatedAt: new Date(r.updated_at).toISOString(),
-    }));
+    const now = new Date();
+    const policies: AdsAutopilotPolicyView[] = rows.map((r) => {
+      const today = todayIn(r.time_zone ?? 'Asia/Ho_Chi_Minh', now);
+      const minFreshDay = addDays(today, -1);
+      const figuresStale = !r.synced_through || r.synced_through < minFreshDay;
+      return {
+        id: r.id,
+        adAccountId: r.ad_account_id,
+        adAccountName: r.account_name,
+        currency: r.currency,
+        resultKind: r.result_kind,
+        weeklyCap: r.weekly_cap,
+        monthlyCap: r.monthly_cap,
+        targetCpa: r.target_cpa,
+        targetRoas: r.target_roas,
+        maxZeroResultSpend: r.max_zero_result_spend,
+        autoPauseEnabled: r.auto_pause_enabled,
+        autoRebalanceEnabled: r.auto_rebalance_enabled,
+        maxShiftPct: r.max_shift_pct,
+        status: r.status as AdsAutopilotPolicyStatus,
+        standing: r.standing === true,
+        pausedReason: r.paused_reason as AdsAutopilotPausedReason | null,
+        policyHash: r.policy_hash,
+        proposalId: r.proposal_id,
+        approvedBy: r.approved_by,
+        approvedAt: r.approved_at ? new Date(r.approved_at).toISOString() : null,
+        expiresAt: r.expires_at,
+        syncedThrough: r.synced_through,
+        figuresStale,
+        updatedAt: new Date(r.updated_at).toISOString(),
+      };
+    });
 
     const pendingRows = await ctx.trx
       .selectFrom('ludy_kernel.proposal')

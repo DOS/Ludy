@@ -63,4 +63,24 @@ describe('the Ads items of Home', () => {
     expect(todayItemsOf([])).toEqual([]);
     for (const item of todayItemsOf([pace(), day(), cpr(1, '2.00')])) expect(Object.keys(item).every((k) => ['kind', 'app', 'id', 'title', 'count', 'amount', 'currency', 'severity', 'href'].includes(k))).toBe(true);
   });
+
+  it('includes deduplicated Autopilot pause and escalation warnings ahead of spend flags (#13256)', () => {
+    const otherAccountId = '0190c4a1-0000-7000-8000-000000000002';
+    const items = todayItemsOf(
+      [pace()],
+      [
+        { adAccountId: accountId, accountName: 'Cửa hàng', kind: 'escalate' },
+        { adAccountId: otherAccountId, accountName: 'Kho', kind: 'pause' },
+        { adAccountId: accountId, accountName: 'Cửa hàng', kind: 'pause' },
+        { adAccountId: accountId, accountName: 'Cửa hàng', kind: 'pause' },
+      ],
+    );
+    expect(items).toEqual([
+      { kind: 'flag', app: 'ads', id: `autopilot:pause:${accountId}`, title: { key: 'ads.autopilotPaused', params: { account: 'Cửa hàng' } }, severity: 'warn', href: '/ads' },
+      { kind: 'flag', app: 'ads', id: `autopilot:pause:${otherAccountId}`, title: { key: 'ads.autopilotPaused', params: { account: 'Kho' } }, severity: 'warn', href: '/ads' },
+      { kind: 'flag', app: 'ads', id: `autopilot:escalate:${accountId}`, title: { key: 'ads.autopilotEscalated', params: { account: 'Cửa hàng' } }, severity: 'warn', href: '/ads' },
+      { kind: 'flag', app: 'ads', id: 'pace:org', title: { key: 'ads.paceOrg', params: {} }, amount: '300000', currency: 'VND', severity: 'warn', href: '/ads' },
+    ]);
+    expect(zTodayItems.safeParse(items).success).toBe(true);
+  });
 });

@@ -137,7 +137,10 @@ export async function runAdsAutopilotForOrg(deps: AdsAutopilotRunDeps, orgId: st
   try {
     due = await deps.runtime.query<AdsAutopilotDueResult>('ads.autopilot.due', {}, options);
   } catch (error) {
-    if (error instanceof DomainError && !passing(error)) return empty;
+    if (error instanceof DomainError && !passing(error)) {
+      console.warn(`[ads-autopilot] ${orgId}: ads.autopilot.due refused (${error.code})`);
+      return empty;
+    }
     throw error;
   }
   if (due.activeCount === 0 && due.openActionCount === 0) return empty;
@@ -146,7 +149,10 @@ export async function runAdsAutopilotForOrg(deps: AdsAutopilotRunDeps, orgId: st
   try {
     ran = await deps.runtime.execute<AdsAutopilotRunResult>('ads.autopilot.run', {}, options);
   } catch (error) {
-    if (error instanceof DomainError && !passing(error)) return empty;
+    if (error instanceof DomainError && !passing(error)) {
+      console.warn(`[ads-autopilot] ${orgId}: ads.autopilot.run refused (${error.code})`);
+      return empty;
+    }
     throw error;
   }
 

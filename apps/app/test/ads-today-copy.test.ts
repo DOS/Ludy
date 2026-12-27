@@ -15,6 +15,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'ads.dayAccountMonthly', params: { account: 'Cửa hàng', ...day } },
   { key: 'ads.cpr', params: { campaign: 'Chiến dịch A', account: 'Cửa hàng', ratio: '3.00' } },
   { key: 'ads.cprMore', params: { count: 2 } },
+  { key: 'ads.autopilotPaused', params: { account: 'Cửa hàng' } },
+  { key: 'ads.autopilotEscalated', params: { account: 'Cửa hàng' } },
 ];
 
 // The keys come from the read at run time, so the translator is used with plain text keys.

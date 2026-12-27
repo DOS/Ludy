@@ -14,7 +14,7 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
+import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
@@ -66,6 +66,10 @@ export const COWORKER_PROVISION_STUCK = 'kernel.coworker_provision_stuck';
 // Commercial monthly/storage soft quota ceiling crossed (#12738 Slice 1E, Section 4.4): told once per month per resource
 // to the org's owners and admins, never muted.
 export const QUOTA_WARNING = 'kernel.quota_warning';
+// Uy Autopilot applied a stop-loss / cap auto-pause or raised an escalation (#13256): told once per account per day to
+// owners and admins, never muted, works with AI off and without MCP grants.
+export const ADS_AUTOPILOT_PAUSED = 'ads.autopilot_paused';
+export const ADS_AUTOPILOT_ESCALATED = 'ads.autopilot_escalated';
 
 export interface NotifyInput {
   // '<module>.<kind>', for example 'finance.bank_attention'.
@@ -199,6 +203,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'projects.recurring.advanced',
   'projects.comms.message.posted',
   'projects.work_order.submitted',
+  'ads.autopilot.notified',
 ] as const;
 
 export const notificationDispatch = defineCommand({
@@ -729,6 +734,37 @@ export const notificationDispatch = defineCommand({
             databaseClock: true,
           });
         }
+        return { sent };
+      }
+      case 'ads.autopilot.notified': {
+        if (!ctx.installed('ads') || (await offAppsOf(ctx.trx, ctx.orgId)).includes('ads')) {
+          return { sent: 0 };
+        }
+        const e = z
+          .object({
+            adAccountId: zId,
+            noticeKind: z.enum(['paused', 'escalated']),
+            reasonCode: z.enum(ADS_AUTOPILOT_REASON_CODES),
+            day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            legalEntityId: zId,
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const kind = e.data.noticeKind === 'paused' ? ADS_AUTOPILOT_PAUSED : ADS_AUTOPILOT_ESCALATED;
+        const sent = await notifyMembers(ctx, {
+          kind,
+          users: await ownersAndAdmins(ctx),
+          key: `${kind}:${e.data.adAccountId}:${e.data.day}`,
+          subject: { type: 'ads.ad_account', id: e.data.adAccountId },
+          legalEntityId: e.data.legalEntityId,
+          detail: {
+            adAccountId: e.data.adAccountId,
+            reasonCode: e.data.reasonCode,
+            day: e.data.day,
+          },
+          eventId: event.id,
+          required: true,
+        });
         return { sent };
       }
       default:
