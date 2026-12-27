@@ -660,6 +660,22 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
         legalEntityId: entityB1,
       }),
     });
+    const base = makePurchasePayload({ legalEntityId: entityB1, extractionMethod: 'einvoice_xml', signatureStatus: 'verified', total: '300', invoiceNumber: 'CO-1' });
+    const line = base.lines[0]!;
+    const invoice = await insertProposal({
+      orgId: orgB,
+      legalEntityId: entityB1,
+      status: 'pending',
+      title: 'Tagged invoice',
+      payload: zPurchaseProposal.parse({
+        ...base,
+        lines: [
+          { ...line, lineNo: 1, amount: '100', unitPrice: '100', costObject: project },
+          { ...line, lineNo: 2, amount: '100', unitPrice: '100', costObject: contract },
+          { ...line, lineNo: 3, amount: '100', unitPrice: '100' },
+        ],
+      }),
+    });
     const items = await rt.query<Array<{ id: string; costObjects?: unknown }>>('kernel.inbox.list', { status: 'pending' }, { actor: asOwner(), orgId: orgB });
     const tagsOf = (id: string) => {
       const item = items.find((i) => i.id === id);
@@ -670,5 +686,6 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     expect(tagsOf(optedOut)).toBeUndefined();
     expect(tagsOf(untagged)).toBeUndefined();
     expect(tagsOf(journal)).toEqual([contract]);
+    expect(tagsOf(invoice)).toEqual([contract, { kind: 'project', code: 'PRJ-1' }]);
   });
 });
