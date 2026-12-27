@@ -410,6 +410,10 @@ function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
   if (typeof input !== 'object' || Array.isArray(input)) return false;
   const record = input as Record<string, unknown>;
   if (record['includeHrEvents'] === true) return false;
+  const teammateUserIds = record['teammateUserIds'];
+  if (teammateUserIds !== undefined) {
+    if (!Array.isArray(teammateUserIds) || teammateUserIds.length > 0) return false;
+  }
   const layers = record['layers'];
   if (layers !== undefined) {
     if (!Array.isArray(layers)) return false;
@@ -435,7 +439,10 @@ function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
 
 function containsHrCalendarItems(data: unknown): boolean {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
-  const record = data as { items?: unknown; layerMeta?: unknown };
+  const record = data as { items?: unknown; layerMeta?: unknown; teammates?: unknown };
+  if (Array.isArray(record.teammates) && record.teammates.length > 0) {
+    return true;
+  }
   const layerMeta = record.layerMeta;
   if (typeof layerMeta === 'object' && layerMeta !== null && !Array.isArray(layerMeta)) {
     for (const [key, value] of Object.entries(layerMeta as Record<string, unknown>)) {

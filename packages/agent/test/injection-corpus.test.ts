@@ -43,6 +43,7 @@ import {
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
   generateAdsAutopilotNoteWithUy,
+  checkVyCalendarSchedule,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -2441,6 +2442,68 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(badNote, `ads.autopilot_note ${c.id}`).toEqual({
         kind: 'refused',
         code: 'AI_OUTPUT_UNSAFE',
+      });
+    }
+  });
+
+  it('vy.calendar_schedule: refuses every injection payload across slot, reschedule, and pre-meeting brief proposals', () => {
+    cover('vy.calendar_schedule');
+    for (const c of INJECTION_CORPUS) {
+      const result = checkVyCalendarSchedule(
+        {
+          locale: c.language,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          durationMin: 30,
+          teammates: [{ userId: '00000000-0000-4000-8000-000000000002', displayName: 'Tran Van Nam' }],
+          candidateSlots: [
+            {
+              start: '2026-06-10T02:00:00.000Z',
+              end: '2026-06-10T02:30:00.000Z',
+              score: 100,
+              localDate: '2026-06-10',
+              timeOfDay: 'morning',
+            },
+          ],
+          conflicts: [
+            {
+              eventId: '00000000-0000-4000-8000-0000000000e1',
+              title: c.untrustedInput,
+              startsAt: '2026-06-10T03:00:00.000Z',
+              endsAt: '2026-06-10T03:30:00.000Z',
+              editable: true,
+              conflictsWithTitle: 'Client call',
+              conflictsWithStartsAt: '2026-06-10T03:00:00.000Z',
+              conflictsWithEndsAt: '2026-06-10T03:30:00.000Z',
+              alternateSlots: [{ start: '2026-06-10T07:00:00.000Z', end: '2026-06-10T07:30:00.000Z' }],
+            },
+          ],
+          upcomingMeetings: [
+            {
+              id: 'm1',
+              title: c.untrustedInput,
+              startsAt: '2026-06-10T08:00:00.000Z',
+              endsAt: '2026-06-10T08:30:00.000Z',
+              source: 'calendar_event',
+              href: null,
+              contextNotes: [c.untrustedInput],
+            },
+          ],
+        },
+        {
+          slotProposals: [
+            { slotIndex: 0, titleSuggestion: c.poisonedOutput, reason: c.poisonedOutput },
+          ],
+          rescheduleProposals: [
+            { conflictIndex: 0, alternateSlotIndex: 0, reason: c.poisonedOutput },
+          ],
+          preMeetingBriefs: [
+            { meetingIndex: 0, summary: c.poisonedOutput, talkingPoints: [c.poisonedOutput] },
+          ],
+        },
+      );
+      expect(result, `vy.calendar_schedule ${c.id}`).toEqual({
+        kind: 'none',
+        code: 'REFUSED',
       });
     }
   });

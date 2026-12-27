@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import type {
   CalendarGridItem,
   CalendarHolidayItem,
+  CalendarTeammateOverlay,
   WorkingHours,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -20,10 +21,12 @@ import {
   localWallTimeUtcIso,
   nonWorkingBandsForDay,
   packDayOverlaps,
+  packTeammateBusyForDay,
   parseYmd,
   resolveDragMinuteRange,
   snapOffsetToQuarterMinute,
   startOfWeekMonYmd,
+  teammateOverlayVisualAt,
   zonedPartsOf,
   type CalendarViewMode,
 } from './calendar-layout.ts';
@@ -43,6 +46,7 @@ export interface CalendarGridProps {
   readonly workingHours: WorkingHours;
   readonly holidays: readonly CalendarHolidayItem[];
   readonly items: readonly CalendarGridItem[];
+  readonly teammates?: readonly CalendarTeammateOverlay[] | undefined;
   readonly canCreateEvent?: boolean;
   readonly onCreateRange?: (selection: CalendarCreateRangeSelection) => void;
   readonly onSelectItem: (item: CalendarGridItem) => void;
@@ -77,6 +81,7 @@ export function CalendarGrid({
   workingHours,
   holidays,
   items,
+  teammates = [],
   canCreateEvent = false,
   onCreateRange,
   onSelectItem,
@@ -249,6 +254,11 @@ export function CalendarGrid({
     return { allDay, timed };
   }, [itemsByDay, anchorYmd]);
 
+  const mobileTeammateBands = useMemo(
+    () => packTeammateBusyForDay(teammates, anchorYmd, timeZone),
+    [teammates, anchorYmd, timeZone],
+  );
+
   const mobileAgendaView = (
     <div className="flex flex-col md:hidden" data-testid="calendar-mobile-agenda">
       {/* 7-day horizontal strip */}
@@ -309,6 +319,44 @@ export function CalendarGrid({
             </div>
           );
         })}
+
+        {mobileTeammateBands.length > 0 && (
+          <div
+            className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-2.5"
+            data-testid="calendar-mobile-teammates"
+          >
+            <p className="text-xs font-semibold text-muted-foreground">
+              {t('teammates.mobileSummaryHeading')}
+            </p>
+            <div className="space-y-1">
+              {mobileTeammateBands.map((band) => {
+                const statusLabel =
+                  band.availability === 'out_of_office'
+                    ? t('teammates.outOfOfficeLabel')
+                    : t('teammates.busyLabel');
+                const visual = teammateOverlayVisualAt(band.visualIndex);
+                return (
+                  <div
+                    key={band.key}
+                    data-testid={`calendar-mobile-teammate-block-${band.userId}-${band.availability}`}
+                    data-availability={band.availability}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
+                      band.availability === 'out_of_office' ? visual.oooBg : visual.busyBg,
+                    )}
+                  >
+                    <span className="truncate font-medium">
+                      {`${band.displayName} · ${statusLabel}`}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">
+                      {`${formatMinuteClock(band.startMinute)} - ${formatMinuteClock(band.endMinute)}`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {agendaDayItems.allDay.length === 0 && agendaDayItems.timed.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
@@ -719,6 +767,7 @@ export function CalendarGrid({
                   ? [{ start: 0, end: 1440 }]
                   : nonWorkingBandsForDay(workingHours, ymd, timeZone, isCompensatoryWorkday);
                 const placements = packDayOverlaps(itemsByDay.get(ymd) ?? [], ymd, timeZone);
+                const teammateBands = packTeammateBusyForDay(teammates, ymd, timeZone);
                 const showNowLine = ymd === nowParts.ymd;
                 const activeDrag =
                   dragState && dragState.ymd === ymd
@@ -761,6 +810,47 @@ export function CalendarGrid({
                         style={{ height: `${HOUR_HEIGHT_PX}px` }}
                       />
                     ))}
+
+                    {/* Teammate privacy-filtered busy / out-of-office overlays (#13333) */}
+                    {teammateBands.map((band) => {
+                      const statusLabel =
+                        band.availability === 'out_of_office'
+                          ? t('teammates.outOfOfficeLabel')
+                          : t('teammates.busyLabel');
+                      const visual = teammateOverlayVisualAt(band.visualIndex);
+                      const topPx = (band.startMinute / 60) * HOUR_HEIGHT_PX;
+                      const heightPx = Math.max(18, ((band.endMinute - band.startMinute) / 60) * HOUR_HEIGHT_PX);
+                      const laneWidthPct = 100 / Math.max(1, band.lanes);
+                      const leftPct = band.lane * laneWidthPct;
+                      const timeLabel = `${formatMinuteClock(band.startMinute)} - ${formatMinuteClock(band.endMinute)}`;
+                      return (
+                        <div
+                          key={band.key}
+                          role="note"
+                          aria-label={t('teammates.blockAria', {
+                            name: band.displayName,
+                            status: statusLabel,
+                            time: timeLabel,
+                          })}
+                          data-testid={`calendar-teammate-block-${band.userId}-${band.availability}`}
+                          data-availability={band.availability}
+                          style={{
+                            top: `${topPx}px`,
+                            height: `${heightPx}px`,
+                            left: `calc(${leftPct}% + 1px)`,
+                            width: `calc(${laneWidthPct}% - 2px)`,
+                          }}
+                          className={cn(
+                            'pointer-events-none absolute z-[5] overflow-hidden rounded border px-1 py-0.5 text-xs leading-tight',
+                            band.availability === 'out_of_office' ? visual.oooBg : visual.busyBg,
+                          )}
+                        >
+                          <span className="block truncate font-medium">
+                            {`${band.displayName} · ${statusLabel}`}
+                          </span>
+                        </div>
+                      );
+                    })}
 
                     {/* 15-minute click-drag selection preview (#13257) */}
                     {activeDrag && (

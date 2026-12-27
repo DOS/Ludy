@@ -8,7 +8,11 @@ import {
   CALENDAR_EVENT_MAX_ATTENDEES,
   CALENDAR_EVENT_MAX_DAYS,
   CALENDAR_LAYER_IDS,
+  CALENDAR_OPEN_SLOTS_DEFAULT_LIMIT,
+  CALENDAR_OPEN_SLOTS_MAX_LIMIT,
   CALENDAR_RANGE_MAX_DAYS,
+  CALENDAR_TEAMMATE_OVERLAY_MAX,
+  CALENDAR_UNIFIED_MAX_DAYS,
   CALENDAR_UNIFIED_MAX_ITEMS,
   CALENDAR_UNIFIED_MAX_PER_LAYER,
   DEFAULT_ON_CALENDAR_LAYERS,
@@ -19,10 +23,13 @@ import {
   isVietnamPack,
   listEffectiveHolidaysForYear,
   safeCalendarJoinUrl,
+  sharedFreeSlots,
   zCalendarEventAdd,
   zCalendarEventCancel,
   zCalendarEventRsvp,
   zCalendarEventUpdate,
+  zCalendarFindOpenSlotsInput,
+  zCalendarFindOpenSlotsResult,
   zCalendarRange,
   zCalendarSlotsQuery,
   zCalendarUnifiedRangeInput,
@@ -32,12 +39,18 @@ import {
   zonedInstant,
   type CalendarAttendeeRsvpStatus,
   type CalendarAttendeeView,
+  type CalendarConflictPair,
   type CalendarEventRsvpResult,
   type CalendarEventView,
+  type CalendarFindOpenSlotsResult,
   type CalendarGridItem,
   type CalendarHolidayItem,
   type CalendarLayerId,
   type CalendarLayerMeta,
+  type CalendarOpenSlot,
+  type CalendarTeammateAvailability,
+  type CalendarTeammateBusyBlock,
+  type CalendarTeammateOverlay,
   type CalendarUnifiedRangeResult,
   type Interval,
   type ModuleId,
@@ -46,6 +59,7 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { calendarConnectionCommands, calendarConnectionQueries } from './calendar-connections.ts';
@@ -87,6 +101,12 @@ export interface CalendarLayerReadResult {
   coveredAgendaKeys?: string[];
   /** Time intervals actually synced in calendar_agenda per connection (including declined & write-back echoes). */
   coveredAgendaIntervals?: CoveredAgendaInterval[];
+  /** Non-declined, non-writeback synced agenda busy intervals in each calendar's native time zone (uncapped by display items). */
+  agendaBusyIntervals?: ReadonlyArray<{ id: string; startsAt: number; endsAt: number }>;
+  /** True when calendar_agenda hit input.limit so open-slot calculation fails closed beyond lastAgendaStartsAt. */
+  agendaTruncated?: boolean;
+  /** Latest startsAt among fetched agenda rows when agendaTruncated is true. */
+  lastAgendaStartsAt?: number;
   /** Explicit availability override when a mounted module is gated by pack or role. */
   available?: boolean;
 }
@@ -1056,6 +1076,713 @@ function mapKernelEventToGridItem(
   };
 }
 
+interface TeammateBusySqlRow {
+  user_id: string;
+  starts_at: Date | string;
+  ends_at: Date | string;
+  availability: string;
+}
+
+function mergeTeammateBusyBlocks(
+  rawBlocks: readonly { startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }[],
+): CalendarTeammateBusyBlock[] {
+  if (rawBlocks.length === 0) return [];
+  const mergeByStatus = (target: CalendarTeammateAvailability): Array<{ startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }> => {
+    const filtered = rawBlocks
+      .filter((b) => b.availability === target && b.endsAt > b.startsAt)
+      .sort((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt);
+    const out: Array<{ startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }> = [];
+    for (const block of filtered) {
+      const prev = out[out.length - 1];
+      if (!prev || block.startsAt > prev.endsAt) {
+        out.push({ startsAt: block.startsAt, endsAt: block.endsAt, availability: target });
+      } else if (block.endsAt > prev.endsAt) {
+        prev.endsAt = block.endsAt;
+      }
+    }
+    return out;
+  };
+  const ooo = mergeByStatus('out_of_office');
+  const busy = mergeByStatus('busy');
+  // Trim plain busy intervals wherever an out_of_office block already covers that exact time.
+  const trimmedBusy: Array<{ startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }> = [];
+  for (const b of busy) {
+    const remaining = subtractCoveredIntervals(b.startsAt, b.endsAt, ooo);
+    for (const slice of remaining) {
+      trimmedBusy.push({ startsAt: slice.startsAt, endsAt: slice.endsAt, availability: 'busy' });
+    }
+  }
+  const combined = [...ooo, ...trimmedBusy]
+    .sort((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt || a.availability.localeCompare(b.availability))
+    .slice(0, 500);
+  return combined.map((b) => ({
+    startsAt: new Date(b.startsAt).toISOString(),
+    endsAt: new Date(b.endsAt).toISOString(),
+    availability: b.availability,
+  }));
+}
+
+async function queryTeammateBusyRaw(
+  ctx: QueryContext,
+  userIds: readonly string[],
+  from: Date,
+  to: Date,
+  opts?: { readonly excludeEventId?: string | undefined; readonly appsOff?: ReadonlySet<string> | undefined },
+): Promise<TeammateBusySqlRow[]> {
+  if (userIds.length === 0) return [];
+  const excludedApps: string[] = [];
+  for (const mod of ['meetings', 'hr'] as const) {
+    const enabled =
+      typeof ctx.appEnabled === 'function'
+        ? await ctx.appEnabled(mod)
+        : ctx.installed(mod) && !(opts?.appsOff?.has(mod) ?? false);
+    if (!enabled) excludedApps.push(mod);
+  }
+  const excludeAppsVal = excludedApps.join(',');
+  const excludeEventVal = opts?.excludeEventId ?? '';
+  try {
+    await sql`
+      SELECT
+        pg_catalog.set_config('ludy.calendar_busy_exclude_apps', ${excludeAppsVal}, true),
+        pg_catalog.set_config('ludy.calendar_busy_exclude_event_id', ${excludeEventVal}, true)
+    `.execute(ctx.trx);
+    const res = await sql<TeammateBusySqlRow>`
+      SELECT user_id, starts_at, ends_at, availability
+      FROM ludy_kernel.calendar_teammate_busy(${[...userIds]}::uuid[], ${from}::timestamptz, ${to}::timestamptz)
+    `.execute(ctx.trx);
+    await sql`
+      SELECT
+        pg_catalog.set_config('ludy.calendar_busy_exclude_apps', '', true),
+        pg_catalog.set_config('ludy.calendar_busy_exclude_event_id', '', true)
+    `.execute(ctx.trx);
+    return res.rows;
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('CALENDAR_TEAMMATE_NOT_MEMBER')) {
+      throw new DomainError('CALENDAR_TEAMMATE_NOT_MEMBER', 422, 'Đồng nghiệp được chọn không còn hoạt động trong tổ chức');
+    }
+    if (msg.includes('CALENDAR_TEAMMATE_BUSY_TOO_MANY_USERS')) {
+      throw new DomainError('VALIDATION', 422, `Chỉ chọn tối đa ${CALENDAR_TEAMMATE_OVERLAY_MAX} đồng nghiệp cùng lúc`);
+    }
+    if (msg.includes('CALENDAR_TEAMMATE_BUSY_RANGE_INVALID')) {
+      throw new DomainError('VALIDATION', 422, `Khoảng thời gian xem lịch đồng nghiệp tối đa ${CALENDAR_UNIFIED_MAX_DAYS} ngày`);
+    }
+    throw error;
+  }
+}
+
+async function readTeammateBusyOverlays(
+  ctx: QueryContext,
+  callerUserId: string,
+  rawTeammateIds: readonly string[] | undefined,
+  from: Date,
+  to: Date,
+  appsOff?: ReadonlySet<string>,
+): Promise<CalendarTeammateOverlay[] | undefined> {
+  if (!rawTeammateIds || rawTeammateIds.length === 0) return undefined;
+  const unique = [...new Set(rawTeammateIds)].filter((id) => id !== callerUserId);
+  if (unique.length === 0) return undefined;
+  if (unique.length > CALENDAR_TEAMMATE_OVERLAY_MAX) {
+    throw new DomainError('VALIDATION', 422, `Chỉ chọn tối đa ${CALENDAR_TEAMMATE_OVERLAY_MAX} đồng nghiệp cùng lúc`);
+  }
+  // Execute calendar_teammate_busy before memberProfiles so a SQL validation error (e.g. CALENDAR_TEAMMATE_NOT_MEMBER)
+  // never races with a concurrent query on the same transaction and produces 25P02.
+  const rows = await queryTeammateBusyRaw(ctx, unique, from, to, { appsOff });
+  const profiles = await memberProfiles(ctx.trx, unique);
+  const byUser = new Map<string, Array<{ startsAt: number; endsAt: number; availability: CalendarTeammateAvailability }>>();
+  for (const id of unique) byUser.set(id, []);
+  for (const row of rows) {
+    const list = byUser.get(row.user_id);
+    if (!list) continue;
+    const startMs = new Date(row.starts_at).getTime();
+    const endMs = new Date(row.ends_at).getTime();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    const availability: CalendarTeammateAvailability =
+      row.availability === 'out_of_office' ? 'out_of_office' : 'busy';
+    list.push({ startsAt: startMs, endsAt: endMs, availability });
+  }
+  return unique.map((id) => {
+    const profile = profiles.get(id);
+    const displayName = (profile?.displayName?.trim() || profile?.email || 'Thành viên').slice(0, 200);
+    return {
+      userId: id,
+      displayName,
+      busy: mergeTeammateBusyBlocks(byUser.get(id) ?? []),
+    };
+  });
+}
+
+async function readWorkingHoursMap(ctx: Reader, userIds: readonly string[]): Promise<Map<string, WorkingHours>> {
+  const unique = [...new Set(userIds)];
+  const result = new Map<string, WorkingHours>();
+  if (unique.length === 0) return result;
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.availability_rule')
+    .select(['user_id', 'weekday', 'start_minute', 'end_minute', 'time_zone'])
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', 'in', unique)
+    .orderBy('user_id', 'asc')
+    .orderBy('weekday', 'asc')
+    .orderBy('start_minute', 'asc')
+    .execute();
+  const grouped = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const list = grouped.get(r.user_id);
+    if (list) list.push(r);
+    else grouped.set(r.user_id, [r]);
+  }
+  for (const id of unique) {
+    const memberRows = grouped.get(id);
+    const first = memberRows?.[0];
+    if (!first || !memberRows || memberRows.length === 0) {
+      result.set(id, DEFAULT_WORKING_HOURS);
+    } else {
+      result.set(id, {
+        timeZone: first.time_zone,
+        windows: memberRows.map((r) => ({ weekday: r.weekday, start: r.start_minute, end: r.end_minute })),
+      });
+    }
+  }
+  return result;
+}
+
+function localHourMinuteOf(atMs: number, timeZone: string): { localDate: string; minuteOfDay: number } {
+  const localDate = zonedDate(timeZone, atMs);
+  const midnightMs = zonedInstant(timeZone, localDate, 0);
+  const minuteOfDay = Math.max(0, Math.min(1439, Math.floor((atMs - midnightMs) / 60_000)));
+  return { localDate, minuteOfDay };
+}
+
+function scoreOpenSlot(
+  slot: Interval,
+  rangeFromMs: number,
+  timeZone: string,
+): CalendarOpenSlot {
+  const { localDate, minuteOfDay } = localHourMinuteOf(slot.start, timeZone);
+  let score = 80;
+  let timeOfDay: 'morning' | 'afternoon' | 'other' = 'other';
+  if (minuteOfDay >= 9 * 60 && minuteOfDay < 11 * 60 + 30) {
+    score += 15;
+    timeOfDay = 'morning';
+  } else if (minuteOfDay >= 14 * 60 && minuteOfDay < 16 * 60 + 30) {
+    score += 15;
+    timeOfDay = 'afternoon';
+  } else if (minuteOfDay >= 8 * 60 && minuteOfDay < 12 * 60) {
+    score += 5;
+    timeOfDay = 'morning';
+  } else if (minuteOfDay >= 12 * 60 && minuteOfDay < 13 * 60 + 30) {
+    score -= 25;
+    timeOfDay = 'other';
+  } else if (minuteOfDay >= 13 * 60 + 30 && minuteOfDay < 17 * 60) {
+    score += 5;
+    timeOfDay = 'afternoon';
+  } else {
+    score -= 15;
+    timeOfDay = 'other';
+  }
+  const dayOffset = Math.max(0, Math.floor((slot.start - rangeFromMs) / DAY_MS));
+  score -= Math.min(15, dayOffset * 2);
+  score = Math.max(0, Math.min(100, score));
+  return {
+    start: new Date(slot.start).toISOString(),
+    end: new Date(slot.end).toISOString(),
+    score,
+    localDate,
+    timeOfDay,
+  };
+}
+
+async function detectCallerConflicts(
+  ctx: QueryContext,
+  userId: string,
+  from: Date,
+  to: Date,
+  managedResolvers: readonly ManagedCalendarEventsResolver[],
+  meetingsResult?: CalendarLayerReadResult,
+): Promise<CalendarConflictPair[]> {
+  const windowStart = new Date(from.getTime() - EVENT_MAX_MS);
+  const [ownRows, invitedRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['id', 'user_id', 'starts_at', 'ends_at', 'title', 'kind', 'all_day', 'source_id', 'external_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('status', '=', 'active')
+      .where('all_day', '=', false)
+      .where('starts_at', '<', to)
+      .where('starts_at', '>', windowStart)
+      .where('ends_at', '>', from)
+      .orderBy('starts_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(200)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_attendee as a')
+      .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+        join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.event_id'),
+      )
+      .select(['e.id', 'e.user_id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.kind', 'e.all_day', 'e.source_id', 'e.external_id'])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.user_id', '=', userId)
+      .where('a.rsvp_status', '=', 'accepted')
+      .where('e.status', '=', 'active')
+      .where('e.all_day', '=', false)
+      .where('e.kind', 'in', ['manual', 'time_off'])
+      .where('e.starts_at', '<', to)
+      .where('e.starts_at', '>', windowStart)
+      .where('e.ends_at', '>', from)
+      .orderBy('e.starts_at', 'asc')
+      .orderBy('e.id', 'asc')
+      .limit(100)
+      .execute(),
+  ]);
+
+  const coveredAgendaKeys = new Set<string>(meetingsResult?.coveredAgendaKeys ?? []);
+  const rawCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const iv of meetingsResult?.coveredAgendaIntervals ?? []) {
+    const list = rawCoveredByConn.get(iv.connectionId) ?? [];
+    list.push({ startsAt: iv.startsAt, endsAt: iv.endsAt });
+    rawCoveredByConn.set(iv.connectionId, list);
+  }
+  const mergedCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const [connId, list] of rawCoveredByConn) {
+    mergedCoveredByConn.set(connId, mergeCoveredIntervals(list));
+  }
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const byKey = new Map<
+    string,
+    {
+      key: string;
+      id: string;
+      user_id: string;
+      startMs: number;
+      endMs: number;
+      title: string;
+      kind: CalendarEventView['kind'];
+      source_id: string | null;
+      external_id: string | null;
+    }
+  >();
+  for (const r of [...ownRows, ...invitedRows]) {
+    if (byKey.has(r.id)) continue;
+    const startMs = new Date(r.starts_at).getTime();
+    const endMs = new Date(r.ends_at).getTime();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    const isExternal = r.kind === 'google' || r.kind === 'microsoft' || r.kind === 'caldav';
+    if (isExternal && r.source_id !== null) {
+      if (r.external_id !== null && coveredAgendaKeys.has(`${r.source_id}:${r.external_id}`)) {
+        continue;
+      }
+      const covered = mergedCoveredByConn.get(r.source_id);
+      if (covered && covered.length > 0) {
+        const remaining = subtractCoveredIntervals(startMs, endMs, covered);
+        if (remaining.length === 0) continue;
+        remaining.forEach((slice, idx) => {
+          const sliceKey = remaining.length === 1 ? r.id : `${r.id}#${idx}`;
+          if (byKey.has(sliceKey)) return;
+          byKey.set(sliceKey, {
+            key: sliceKey,
+            id: r.id,
+            user_id: r.user_id,
+            startMs: slice.startsAt,
+            endMs: slice.endsAt,
+            title: (r.title?.trim() || defaultEventTitle(r.kind as CalendarEventView['kind'])).slice(0, 240),
+            kind: r.kind as CalendarEventView['kind'],
+            source_id: r.source_id,
+            external_id: r.external_id,
+          });
+        });
+        continue;
+      }
+    }
+    byKey.set(r.id, {
+      key: r.id,
+      id: r.id,
+      user_id: r.user_id,
+      startMs,
+      endMs,
+      title: (r.title?.trim() || defaultEventTitle(r.kind as CalendarEventView['kind'])).slice(0, 240),
+      kind: r.kind as CalendarEventView['kind'],
+      source_id: r.source_id,
+      external_id: r.external_id,
+    });
+  }
+  for (const item of meetingsResult?.items ?? []) {
+    if (item.source !== 'external_agenda' || item.allDay) continue;
+    if (byKey.has(item.id)) continue;
+    const rawId = item.id.startsWith('ag:') ? item.id.slice(3) : item.id;
+    if (!UUID_RE.test(rawId)) continue;
+    const startMs = Date.parse(item.startsAt);
+    const endMs = Date.parse(item.endsAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    byKey.set(item.id, {
+      key: item.id,
+      id: rawId,
+      user_id: userId,
+      startMs,
+      endMs,
+      title: (item.title.trim() || 'Cuộc họp').slice(0, 240),
+      kind: 'google',
+      source_id: null,
+      external_id: null,
+    });
+  }
+  const events = [...byKey.values()].sort(
+    (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.key.localeCompare(b.key),
+  );
+  if (events.length < 2) return [];
+
+  // Map write-back links so genuine independent same-time conflicts are NOT suppressed as echoes.
+  const localIds = events.filter((e) => e.kind === 'manual' || e.kind === 'time_off').map((e) => e.id);
+  const linkedExternalKeysByEventId = new Map<string, Set<string>>();
+  if (localIds.length > 0) {
+    const linkRows = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_link')
+      .select(['event_id', 'connection_id', 'external_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('event_id', 'in', localIds)
+      .execute();
+    for (const lr of linkRows) {
+      let set = linkedExternalKeysByEventId.get(lr.event_id);
+      if (!set) {
+        set = new Set<string>();
+        linkedExternalKeysByEventId.set(lr.event_id, set);
+      }
+      set.add(`${lr.connection_id}:${lr.external_id}`);
+    }
+  }
+  const isWriteBackEcho = (x: (typeof events)[number], y: (typeof events)[number]): boolean => {
+    if (y.source_id && y.external_id && linkedExternalKeysByEventId.get(x.id)?.has(`${y.source_id}:${y.external_id}`)) {
+      return true;
+    }
+    if (x.source_id && x.external_id && linkedExternalKeysByEventId.get(y.id)?.has(`${x.source_id}:${x.external_id}`)) {
+      return true;
+    }
+    return false;
+  };
+
+  const viewerCanEdit = ctx.role !== 'viewer';
+  const managedEventIds = new Set<string>();
+  if (managedResolvers.length > 0 && viewerCanEdit) {
+    const candidateManualIds = events
+      .filter((e) => e.kind === 'manual' && e.user_id === userId)
+      .map((e) => e.id);
+    if (candidateManualIds.length > 0) {
+      const activeManagedResolvers = managedResolvers.filter((r) => ctx.installed(r.module));
+      const sets = await Promise.all(activeManagedResolvers.map((r) => r.findManagedIds(ctx, candidateManualIds)));
+      for (const set of sets) {
+        for (const id of set) managedEventIds.add(id);
+      }
+    }
+  }
+
+  const isEditable = (e: (typeof events)[number]): boolean =>
+    viewerCanEdit &&
+    e.user_id === userId &&
+    (e.kind === 'manual' || e.kind === 'time_off') &&
+    !managedEventIds.has(e.id);
+
+  const pairs: CalendarConflictPair[] = [];
+  const seenEvents = new Set<string>();
+  for (let i = 0; i < events.length && pairs.length < 20; i += 1) {
+    const a = events[i]!;
+    for (let j = i + 1; j < events.length && pairs.length < 20; j += 1) {
+      const b = events[j]!;
+      if (b.startMs >= a.endMs) break;
+      // Skip proven write-back echo pairs linked via ludy_kernel.calendar_event_link.
+      if (isWriteBackEcho(a, b)) continue;
+      // Prefer reporting the editable event as the primary item so the user/Vy can reschedule it cleanly.
+      const aEdit = isEditable(a);
+      const bEdit = isEditable(b);
+      const primary = !aEdit && bEdit ? b : a;
+      const other = primary === a ? b : a;
+      if (seenEvents.has(primary.key)) continue;
+      seenEvents.add(primary.key);
+      pairs.push({
+        eventId: primary.id,
+        title: primary.title,
+        startsAt: new Date(primary.startMs).toISOString(),
+        endsAt: new Date(primary.endMs).toISOString(),
+        editable: isEditable(primary),
+        conflictsWithTitle: other.title,
+        conflictsWithStartsAt: new Date(other.startMs).toISOString(),
+        conflictsWithEndsAt: new Date(other.endMs).toISOString(),
+      });
+    }
+  }
+  return pairs;
+}
+
+async function callerBusyIntervals(
+  ctx: QueryContext,
+  userId: string,
+  from: Date,
+  to: Date,
+  exceptEventId: string | undefined,
+  meetingsAgenda: CalendarLayerReadResult | undefined,
+): Promise<Interval[]> {
+  if (!meetingsAgenda) {
+    return busyOf(ctx, userId, from, to, exceptEventId);
+  }
+  const windowStart = new Date(from.getTime() - EVENT_MAX_MS);
+  const [ownRows, invitedRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['starts_at', 'ends_at', 'kind', 'source_id', 'external_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('status', '=', 'active')
+      .$if(exceptEventId !== undefined, (q) => q.where('id', '<>', exceptEventId as string))
+      .where('starts_at', '<', to)
+      .where('starts_at', '>', windowStart)
+      .where('ends_at', '>', from)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_attendee as a')
+      .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+        join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.event_id'),
+      )
+      .select(['e.starts_at', 'e.ends_at'])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.user_id', '=', userId)
+      .where('a.rsvp_status', '=', 'accepted')
+      .where('e.status', '=', 'active')
+      .where('e.kind', 'in', ['manual', 'time_off'])
+      .$if(exceptEventId !== undefined, (q) => q.where('e.id', '<>', exceptEventId as string))
+      .where('e.starts_at', '<', to)
+      .where('e.starts_at', '>', windowStart)
+      .where('e.ends_at', '>', from)
+      .execute(),
+  ]);
+
+  const coveredKeys = new Set<string>(meetingsAgenda.coveredAgendaKeys ?? []);
+  const rawCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const iv of meetingsAgenda.coveredAgendaIntervals ?? []) {
+    const list = rawCoveredByConn.get(iv.connectionId) ?? [];
+    list.push({ startsAt: iv.startsAt, endsAt: iv.endsAt });
+    rawCoveredByConn.set(iv.connectionId, list);
+  }
+  const mergedCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const [connId, list] of rawCoveredByConn) {
+    mergedCoveredByConn.set(connId, mergeCoveredIntervals(list));
+  }
+
+  const out: Interval[] = [];
+  for (const r of ownRows) {
+    const start = new Date(r.starts_at).getTime();
+    const end = new Date(r.ends_at).getTime();
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const isExternal = r.kind === 'google' || r.kind === 'microsoft' || r.kind === 'caldav';
+    if (isExternal && r.source_id !== null) {
+      if (r.external_id !== null && coveredKeys.has(`${r.source_id}:${r.external_id}`)) {
+        continue;
+      }
+      const covered = mergedCoveredByConn.get(r.source_id);
+      if (covered && covered.length > 0) {
+        for (const slice of subtractCoveredIntervals(start, end, covered)) {
+          out.push({ start: slice.startsAt, end: slice.endsAt });
+        }
+        continue;
+      }
+    }
+    out.push({ start, end });
+  }
+  for (const r of invitedRows) {
+    const start = new Date(r.starts_at).getTime();
+    const end = new Date(r.ends_at).getTime();
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      out.push({ start, end });
+    }
+  }
+  // Re-add non-declined, non-writeback synced agenda intervals using their native calendar time zone bounds
+  // (uncapped by the 150-item display limit) so declined invites stay excluded while cross-timezone all-day
+  // events and >150-item ranges remain accurate. Fail closed on the tail if agendaRows hit input.limit.
+  if (meetingsAgenda.agendaBusyIntervals !== undefined) {
+    for (const iv of meetingsAgenda.agendaBusyIntervals) {
+      if (exceptEventId !== undefined && iv.id === exceptEventId) continue;
+      if (Number.isFinite(iv.startsAt) && Number.isFinite(iv.endsAt) && iv.endsAt > iv.startsAt) {
+        out.push({ start: iv.startsAt, end: iv.endsAt });
+      }
+    }
+  } else {
+    for (const item of meetingsAgenda.items) {
+      if (item.source !== 'external_agenda' || item.rsvpStatus === 'declined') continue;
+      if (exceptEventId !== undefined && (item.id === exceptEventId || item.id === `ag:${exceptEventId}`)) continue;
+      const start = Date.parse(item.startsAt);
+      const end = Date.parse(item.endsAt);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        out.push({ start, end });
+      }
+    }
+  }
+  if (meetingsAgenda.agendaTruncated) {
+    const tailStart = Math.max(
+      from.getTime(),
+      Math.min(to.getTime(), meetingsAgenda.lastAgendaStartsAt ?? from.getTime()),
+    );
+    if (to.getTime() > tailStart) {
+      out.push({ start: tailStart, end: to.getTime() });
+    }
+  }
+  return out;
+}
+
+export function buildCalendarFindOpenSlotsQuery(options: CalendarUnifiedOptions = {}) {
+  return defineQuery({
+    name: 'kernel.calendar.find_open_slots',
+    input: zCalendarFindOpenSlotsInput,
+    access: ALL,
+    handler: async (ctx, input): Promise<CalendarFindOpenSlotsResult> => {
+      const userId = userOf(ctx.actor);
+      const from = new Date(input.from);
+      const to = new Date(input.to);
+      const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+      const durationMin = input.durationMin ?? 30;
+      const stepMin = input.stepMin ?? Math.min(30, durationMin);
+      const limit = Math.min(CALENDAR_OPEN_SLOTS_MAX_LIMIT, input.limit ?? CALENDAR_OPEN_SLOTS_DEFAULT_LIMIT);
+      const now = options.now ? options.now() : new Date();
+
+      const teammateIds = [...new Set(input.userIds ?? [])].filter((id) => id !== userId);
+      if (teammateIds.length > CALENDAR_TEAMMATE_OVERLAY_MAX) {
+        throw new DomainError('VALIDATION', 422, `Chỉ chọn tối đa ${CALENDAR_TEAMMATE_OVERLAY_MAX} đồng nghiệp cùng lúc`);
+      }
+      const participantUserIds = [userId, ...teammateIds];
+
+      const tenant = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['apps_off', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const appsOff = new Set<string>(tenant?.apps_off ?? []);
+
+      let hrActive = false;
+      if (options.holidayOverrides) {
+        hrActive =
+          typeof ctx.appEnabled === 'function'
+            ? await ctx.appEnabled(options.holidayOverrides.module)
+            : ctx.installed(options.holidayOverrides.module) && !appsOff.has(options.holidayOverrides.module);
+      }
+
+      const fromDate = zonedDate(timeZone, from.getTime());
+      const toDate = zonedDate(timeZone, Math.max(from.getTime(), to.getTime() - 1));
+      const readInput: CalendarLayerReadInput = {
+        from,
+        to,
+        fromDate,
+        toDate,
+        timeZone,
+        userId,
+        ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+        limit: CALENDAR_UNIFIED_MAX_PER_LAYER + 1,
+        now,
+      };
+
+      const meetingsProvider = (options.providers ?? []).find((p) => p.layer === 'meetings');
+      let meetingsActive = false;
+      if (meetingsProvider) {
+        meetingsActive =
+          meetingsProvider.module === undefined
+            ? true
+            : typeof ctx.appEnabled === 'function'
+              ? await ctx.appEnabled(meetingsProvider.module)
+              : ctx.installed(meetingsProvider.module) && !appsOff.has(meetingsProvider.module);
+      }
+
+      // Note: run callerBusyExtra and teammateBusyRows sequentially if excludeEventId is set so transaction-local
+      // set_config('ludy.calendar_busy_exclude_event_id') stays cleanly scoped to the caller lookup only.
+      const [workingHoursMap, holidayOverrides, meetingsAgenda] = await Promise.all([
+        readWorkingHoursMap(ctx, participantUserIds),
+        options.holidayOverrides && hrActive
+          ? options.holidayOverrides.readOverrides(ctx, readInput)
+          : Promise.resolve([] as OrgHolidayOverrideEntry[]),
+        meetingsProvider && meetingsActive
+          ? meetingsProvider.readRange(ctx, readInput)
+          : Promise.resolve(undefined),
+      ]);
+      const [callerBusyDirect, conflicts] = await Promise.all([
+        callerBusyIntervals(ctx, userId, from, to, input.excludeEventId, meetingsAgenda),
+        detectCallerConflicts(ctx, userId, from, to, options.managedEvents ?? [], meetingsAgenda),
+      ]);
+      const callerBusyExtra = await queryTeammateBusyRaw(ctx, [userId], from, to, {
+        excludeEventId: input.excludeEventId,
+        appsOff,
+      });
+      const teammateBusyRows =
+        teammateIds.length > 0 ? await queryTeammateBusyRaw(ctx, teammateIds, from, to, { appsOff }) : [];
+
+      const busyByUser = new Map<string, Interval[]>();
+      const callerBusy: Interval[] = [...callerBusyDirect];
+      for (const row of callerBusyExtra) {
+        // When meetingsAgenda was already reconciled against external FreeBusy blocks (dropping declined invites),
+        // only add out_of_office rows (e.g. approved HR leave) from callerBusyExtra so declined FreeBusy blocks are not re-added.
+        if (meetingsAgenda && row.availability !== 'out_of_office') continue;
+        const start = new Date(row.starts_at).getTime();
+        const end = new Date(row.ends_at).getTime();
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+          callerBusy.push({ start, end });
+        }
+      }
+      busyByUser.set(userId, callerBusy);
+      for (const tid of teammateIds) busyByUser.set(tid, []);
+      for (const row of teammateBusyRows) {
+        const list = busyByUser.get(row.user_id);
+        if (!list) continue;
+        const start = new Date(row.starts_at).getTime();
+        const end = new Date(row.ends_at).getTime();
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+          list.push({ start, end });
+        }
+      }
+
+      const skipVietnamHolidays = isVietnamPack(tenant);
+      const fromMs = from.getTime();
+      const toMs = to.getTime();
+      const nowMs = now.getTime();
+      const horizonDays = Math.max(
+        CALENDAR_UNIFIED_MAX_DAYS + 1,
+        Math.ceil(Math.max(0, toMs - nowMs) / DAY_MS) + 2,
+      );
+
+      const shared = sharedFreeSlots(
+        participantUserIds.map((pid) => ({
+          hours: workingHoursMap.get(pid) ?? DEFAULT_WORKING_HOURS,
+          busy: busyByUser.get(pid) ?? [],
+          skipVietnamHolidays,
+          ...(holidayOverrides.length > 0 ? { holidayOverrides } : {}),
+          rules: {
+            durationMin,
+            stepMin,
+            bufferBeforeMin: 0,
+            bufferAfterMin: 0,
+            minNoticeMin: 0,
+            horizonDays,
+            dailyLimit: null,
+          },
+          from: fromMs,
+          to: toMs,
+          now: nowMs,
+        })),
+      );
+      const scored = shared
+        .map((slot) => scoreOpenSlot(slot, fromMs, timeZone))
+        .sort((a, b) => b.score - a.score || a.start.localeCompare(b.start));
+
+      return zCalendarFindOpenSlotsResult.parse({
+        from: from.toISOString(),
+        to: to.toISOString(),
+        timeZone,
+        durationMin,
+        participantUserIds,
+        slots: scored.slice(0, limit),
+        totalAvailable: shared.length,
+        conflicts,
+      });
+    },
+  });
+}
+
 export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions = {}) {
   const providers = options.providers ?? [];
   const providersByLayer = new Map<CalendarLayerId, CalendarLayerProvider[]>();
@@ -1126,6 +1853,10 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
         const available = hasKernelNative || layerProviders.some((p) => isModuleActive(p.module));
         layerMeta[id] = { available, truncated: false, count: 0 };
       }
+
+      // Validate and read teammate overlays before launching concurrent layer queries on ctx.trx so a SQL refusal
+      // (such as CALENDAR_TEAMMATE_NOT_MEMBER) fails fast instead of aborting sibling queries with 25P02.
+      const teammates = await readTeammateBusyOverlays(ctx, userId, input.teammateUserIds, from, to, appsOff);
 
       // Read optional HR holiday overrides when HR is mounted and enabled, regardless of whether hr_events layer is toggled on.
       const holidayOverridesPromise =
@@ -1286,13 +2017,93 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
         items: combined,
         truncated,
         layerMeta,
+        ...(teammates !== undefined ? { teammates } : {}),
       });
     },
   });
 }
 
+export interface CalendarVyScheduleGate {
+  readonly aiAllowed: boolean;
+  readonly aiStopped: boolean;
+  readonly aiBudgetSpent: boolean;
+}
+
+export const calendarVyScheduleGate = defineQuery({
+  name: 'kernel.calendar.vy_schedule_gate',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<CalendarVyScheduleGate> => {
+    const userId = userOf(ctx.actor);
+    const { rows } = await sql<{ vy_use: boolean; stopped: boolean; spent: boolean }>`
+      WITH member_vy AS (
+        SELECT a.id
+        FROM ludy_kernel.agent a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.kind = 'member_vy'
+          AND a.member_user_id = ${userId}::uuid
+        LIMIT 1
+      ),
+      gm_targets AS (
+        SELECT 'gm'::text AS target
+        UNION
+        SELECT pg_catalog.lower(e.id::text)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+        UNION
+        SELECT pg_catalog.lower(e.external_agent_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_agent_id IS NOT NULL
+        UNION
+        SELECT pg_catalog.lower(e.external_grant_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_grant_id IS NOT NULL
+      )
+      SELECT
+        ludy_kernel.ctx_vy_use() AS vy_use,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (
+                k.scope = 'org'
+                OR (k.scope = 'module' AND k.target = 'kernel')
+                OR (k.scope = 'agent' AND k.target = (SELECT mv.id::text FROM member_vy mv))
+                OR (k.scope = 'agent' AND pg_catalog.lower(k.target) IN (SELECT gt.target FROM gm_targets gt))
+              )
+          )
+        ) AS stopped,
+        ludy_kernel.ai_budget_exhausted(
+          ${ctx.orgId}::uuid,
+          'kernel',
+          (SELECT mv.id FROM member_vy mv)
+        ) AS spent
+    `.execute(ctx.trx);
+    const row = rows[0];
+    return {
+      aiAllowed: ctx.role !== 'viewer' && row?.vy_use === true,
+      aiStopped: row?.stopped === true,
+      aiBudgetSpent: row?.spent === true,
+    };
+  },
+});
+
 export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
-  return [calendarGet, buildCalendarUnifiedRangeQuery(options), calendarSlots, ...calendarConnectionQueries];
+  return [
+    calendarGet,
+    buildCalendarUnifiedRangeQuery(options),
+    buildCalendarFindOpenSlotsQuery(options),
+    calendarVyScheduleGate,
+    calendarSlots,
+    ...calendarConnectionQueries,
+  ];
 }
 
 export function buildCalendarCommands(options: CalendarCommandsOptions = {}) {

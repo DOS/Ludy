@@ -264,19 +264,23 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
             .execute()
         : [];
 
-    let truncated = agendaRows.length >= input.limit || meetingRows.length >= input.limit;
+    const agendaTruncated = agendaRows.length >= input.limit;
+    let truncated = agendaTruncated || meetingRows.length >= input.limit;
     const writeBackExternalKeys = new Set<string>(
       writeBackLinks.map((l) => `${l.connection_id}:${l.external_id}`),
     );
     const coveredAgendaKeys: string[] = [];
     const coveredAgendaIntervals: CoveredAgendaInterval[] = [];
+    const agendaBusyIntervals: Array<{ id: string; startsAt: number; endsAt: number }> = [];
+    let lastAgendaStartsAt: number | undefined;
 
     // Record every synced agenda row's key & interval (including declined and write-back echoes) so raw
     // external busy blocks covered by synced agenda data are suppressed while uncovered busy blocks remain visible.
     // All-day agenda rows store UTC date-only midnights, whereas provider FreeBusy busy blocks span local midnights
     // in the calendar's own time zone (including genuine 'UTC' calendars, falling back to input.timeZone only if invalid).
     for (const row of agendaRows) {
-      coveredAgendaKeys.push(`${row.connection_id}:${row.external_id}`);
+      const externalKey = `${row.connection_id}:${row.external_id}`;
+      coveredAgendaKeys.push(externalKey);
       let startMs: number;
       let endMs: number;
       if (row.all_day) {
@@ -291,11 +295,19 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         endMs = new Date(row.ends_at).getTime();
       }
       if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        lastAgendaStartsAt = lastAgendaStartsAt === undefined ? startMs : Math.max(lastAgendaStartsAt, startMs);
         coveredAgendaIntervals.push({
           connectionId: row.connection_id,
           startsAt: startMs,
           endsAt: endMs,
         });
+        if (row.rsvp_status !== 'declined' && !writeBackExternalKeys.has(externalKey)) {
+          agendaBusyIntervals.push({
+            id: row.id,
+            startsAt: startMs,
+            endsAt: endMs,
+          });
+        }
       }
     }
 
@@ -413,6 +425,9 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
       truncated,
       coveredAgendaKeys,
       coveredAgendaIntervals,
+      agendaBusyIntervals,
+      agendaTruncated,
+      ...(lastAgendaStartsAt !== undefined ? { lastAgendaStartsAt } : {}),
     };
   },
 };
