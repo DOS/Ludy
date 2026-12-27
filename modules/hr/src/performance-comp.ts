@@ -391,7 +391,9 @@ async function computeBudgetImpactForScope(
     proposedMonthlyEmployerCostDelta: ReturnType<typeof money>;
     oneTimeBonusAmount: ReturnType<typeof money>;
     subjectEmployeeId?: string | undefined;
-    subjectBeforeForTargetMonth?: ((includeEmployerBurden: boolean) => ReturnType<typeof money>) | undefined;
+    subjectBeforeForTargetMonth?:
+      | ((includeEmployerBurden: boolean, hasSubjectInBaseRun: boolean) => ReturnType<typeof money> | undefined)
+      | undefined;
   },
 ): Promise<HrPerformanceCompBudgetImpact | null> {
   const fiscalYear = Number(spec.targetMonth.slice(0, 4));
@@ -457,6 +459,7 @@ async function computeBudgetImpactForScope(
   // Prefer an exact-month run (matching currency), else the latest locked run on or before targetMonth.
   let committed = ZERO;
   let subjectBaseLineTotal = ZERO;
+  let subjectLineCount = 0;
   const exactRun = await trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'month'])
@@ -492,6 +495,9 @@ async function computeBudgetImpactForScope(
         spec.subjectEmployeeId
           ? sql<string>`COALESCE(SUM(CASE WHEN ${plan.employer_burden_included} THEN pl.employer_cost ELSE pl.gross END) FILTER (WHERE pl.employee_id = ${spec.subjectEmployeeId}::uuid), 0)::text`.as('subject_total')
           : sql<string>`'0'`.as('subject_total'),
+        spec.subjectEmployeeId
+          ? sql<number>`COUNT(*) FILTER (WHERE pl.employee_id = ${spec.subjectEmployeeId}::uuid)::int`.as('subject_line_count')
+          : sql<number>`0`.as('subject_line_count'),
       ])
       .where('pl.org_id', '=', orgId)
       .where('pl.run_id', '=', baseRun.id)
@@ -506,6 +512,7 @@ async function computeBudgetImpactForScope(
     const agg = await q.executeTakeFirst();
     committed = money(agg?.total ?? '0');
     subjectBaseLineTotal = money(agg?.subject_total ?? '0');
+    subjectLineCount = Number(agg?.subject_line_count ?? 0);
   } else {
     let empQ = trx
       .selectFrom('ludy_hr.payroll_employee as e')
@@ -665,9 +672,13 @@ async function computeBudgetImpactForScope(
   if (baseRun && baseRun.month < spec.targetMonth && spec.subjectBeforeForTargetMonth) {
     // Reconcile the earlier baseRun's actual subject line (0 when not yet in baseRun) to the
     // target-month baseline so proposedMonthlyIncrease stays the proposal's true before/after delta.
-    committed = committed
-      .minus(subjectBaseLineTotal)
-      .plus(spec.subjectBeforeForTargetMonth(plan.employer_burden_included));
+    const subjectBaseline = spec.subjectBeforeForTargetMonth(
+      plan.employer_burden_included,
+      subjectLineCount > 0,
+    );
+    if (subjectBaseline !== undefined) {
+      committed = committed.minus(subjectBaseLineTotal).plus(subjectBaseline);
+    }
   }
   const projectedTotal = committed.plus(proposedMonthly).plus(spec.oneTimeBonusAmount);
   const headroomAfter = capDec.minus(projectedTotal);
@@ -989,11 +1000,17 @@ async function runSimulationInternal(
     payrollEffectiveMonth,
   );
 
-  const makeBeforeForTargetMonth = (termRow: typeof baseline, snap: HrJobPayChangeSnapshotFigure) =>
-    termRow.pay_basis !== 'monthly' || afterTerms.payBasis !== 'monthly'
-      ? undefined
-      : (includeEmployerBurden: boolean) =>
-          money(includeEmployerBurden ? snap.totalEmployerCost : snap.gross);
+  const makeBeforeForTargetMonth =
+    (termRow: typeof baseline, snap: HrJobPayChangeSnapshotFigure) =>
+    (includeEmployerBurden: boolean, hasSubjectInBaseRun: boolean) => {
+      if (termRow.pay_basis === 'piece_rate' || afterTerms.payBasis === 'piece_rate') {
+        return undefined;
+      }
+      if (hasSubjectInBaseRun && (termRow.pay_basis !== 'monthly' || afterTerms.payBasis !== 'monthly')) {
+        return undefined;
+      }
+      return money(includeEmployerBurden ? snap.totalEmployerCost : snap.gross);
+    };
 
   let bonusMonthGrossDeltaDec = ZERO;
   let bonusMonthEmployerCostDeltaDec = ZERO;

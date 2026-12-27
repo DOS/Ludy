@@ -691,7 +691,9 @@ export async function validateAllowanceChangesForOrg(
                 .where('employee_id', '=', employeeId)
                 .where('code', '=', item.code)
                 .where('active', '=', true)
-                .where('effective_from', '<=', dayAfterIso(effTo))
+                .where((eb) =>
+                  eb.or([eb('effective_from', 'is', null), eb('effective_from', '<=', dayAfterIso(effTo))]),
+                )
                 .where((eb) =>
                   eb.or([eb('effective_to', 'is', null), eb('effective_to', '>', effTo)]),
                 )
@@ -1031,6 +1033,7 @@ export async function applyAllowanceChangesLocked(
     currency: string;
     localizationPack: LocalizationPack;
     rawAllowanceChanges: unknown;
+    excludeChangeId?: string | undefined;
   },
 ): Promise<{ applied: number; affectedMonths: string[] }> {
   const { payrollEffectiveMonth } = resolvePayrollEffectiveMonth(spec.effectiveOn);
@@ -1049,6 +1052,16 @@ export async function applyAllowanceChangesLocked(
     parsed,
     { allowSatisfiedDeactivate: true },
   );
+  if (spec.excludeChangeId) {
+    await assertNoEarlierOverlappingScheduledUpsert(
+      ctx.trx,
+      ctx.orgId,
+      spec.employeeId,
+      spec.excludeChangeId,
+      spec.effectiveOn,
+      validated,
+    );
+  }
 
   const affectedMonths = new Set<string>([payrollEffectiveMonth]);
   for (const item of validated) {
@@ -2016,6 +2029,7 @@ async function applyLifecycleChangeLocked(
       currency: change.currency,
       localizationPack: locale.localizationPack,
       rawAllowanceChanges: change.allowance_changes,
+      excludeChangeId: change.id,
     });
     await syncOpenDraftRunsForEmployeeAllowances(ctx, change.legal_entity_id, change.employee_id);
   }
