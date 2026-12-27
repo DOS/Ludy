@@ -4,6 +4,7 @@
 // - R2 human owner/admin approval on canonical content hash before activation
 // - Zero-side-effect dry-run preview simulator
 // - Bounded worker execution with live consent/ZNS opt-in, quiet hours (UTC+7), and frequency cap guards
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -23,6 +24,8 @@ import {
   lintEmailCampaignContent,
   tableWrite,
   validateJourneyGraph,
+  vietnamDayBounds,
+  vietnamToday,
   zEmailJourneyCreateInput,
   zEmailJourneyDecideInput,
   zEmailJourneyDryRunInput,
@@ -65,6 +68,7 @@ import {
 import {
   enforceMarketingGuardInTx,
   getContextEmailQuota,
+  progressWarmupIfDueInTx,
   readMarketingSetting,
   resolveOrgMarketingFrom,
   type CampaignRenderContextResult,
@@ -97,9 +101,32 @@ const ADMINS = ['owner', 'admin'] as const;
 const RECENT_ENROLLMENTS_LIMIT = 50;
 const MAX_INLINE_STEPS_PER_TICK = 5;
 const DEFER_DOMAIN_MS = 15 * 60_000;
-const DEFER_CAP_MS = 60 * 60_000;
+const DEFER_GUARD_PAUSED_MS = 6 * 60 * 60_000;
+const DEFER_CAP_JITTER_MIN_MS = 60_000;
+const DEFER_CAP_JITTER_SPAN_MS = 9 * 60_000;
+const BULK_CAP_DEFER_LIMIT = 200;
 const LIVE_TRIGGER_KIND_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS);
 const LIVE_CONDITION_FIELD_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS);
+
+export type EmailJourneyOrgCapDeferReason = 'guard_paused' | 'daily_cap' | 'monthly_cap';
+export type EmailJourneyDeferReason = 'quiet_hours' | 'domain' | EmailJourneyOrgCapDeferReason;
+
+// Deterministic 1..10 minute spread per enrollment id to prevent thundering herds at midnight UTC+7.
+function capDeferJitterMs(enrollmentId: string): number {
+  const hashInt = createHash('sha256').update(enrollmentId, 'utf8').digest().readUInt32BE(0);
+  return DEFER_CAP_JITTER_MIN_MS + (hashInt % (DEFER_CAP_JITTER_SPAN_MS + 1));
+}
+
+function capDeferBaseWakeAt(now: Date, reason: EmailJourneyOrgCapDeferReason): Date {
+  if (reason === 'guard_paused') {
+    return new Date(now.getTime() + DEFER_GUARD_PAUSED_MS);
+  }
+  return vietnamDayBounds(vietnamToday(now)).end;
+}
+
+function computeCapDeferWakeAt(now: Date, reason: EmailJourneyOrgCapDeferReason, enrollmentId: string): Date {
+  return new Date(capDeferBaseWakeAt(now, reason).getTime() + capDeferJitterMs(enrollmentId));
+}
 
 function assertJourneyLiveCapabilitiesSupported(graph: JourneyGraph): void {
   const issues = findUnsupportedLiveJourneyIssues(graph);
@@ -335,6 +362,12 @@ async function loadJourneyDetail(
      WHERE org_id = ${ctx.orgId}::uuid AND journey_id = ${journeyId}::uuid
      GROUP BY node_id, outcome`.execute(ctx.trx);
 
+  const { rows: reachedAgg } = await sql<{ node_id: string; reached_cnt: string }>`
+    SELECT node_id, pg_catalog.count(DISTINCT enrollment_id)::text AS reached_cnt
+      FROM ludy_email.journey_step_log
+     WHERE org_id = ${ctx.orgId}::uuid AND journey_id = ${journeyId}::uuid
+     GROUP BY node_id`.execute(ctx.trx);
+
   const { rows: activeNodeAgg } = await sql<{ current_node_id: string; cnt: string }>`
     SELECT current_node_id, pg_catalog.count(*)::text AS cnt
       FROM ludy_email.journey_enrollment
@@ -346,11 +379,14 @@ async function loadJourneyDetail(
   const activeByNode = new Map<string, number>();
   for (const a of activeNodeAgg) activeByNode.set(a.current_node_id, Number(a.cnt));
 
+  const reachedByNode = new Map<string, number>();
+  for (const r of reachedAgg) reachedByNode.set(r.node_id, Number(r.reached_cnt));
+
   const statByNode = new Map<string, EmailJourneyNodeStat>();
   for (const node of graph.nodes) {
     statByNode.set(node.id, {
       nodeId: node.id,
-      reached: 0,
+      reached: reachedByNode.get(node.id) ?? 0,
       executed: 0,
       branchYes: 0,
       branchNo: 0,
@@ -363,7 +399,6 @@ async function loadJourneyDetail(
     const stat = statByNode.get(agg.node_id);
     if (!stat) continue;
     const n = Number(agg.cnt);
-    stat.reached += n;
     if (agg.outcome === 'executed' || agg.outcome === 'entered' || agg.outcome === 'exited' || agg.outcome === 'scheduled_wait') {
       stat.executed += n;
     } else if (agg.outcome === 'branch_yes') {
@@ -1710,12 +1745,17 @@ export interface EmailJourneyDispatchResult {
   action: 'noop' | 'progressed' | 'waiting' | 'deferred' | 'completed' | 'exited' | 'failed' | 'skipped_inactive';
   stepsProcessed: number;
   exitReason?: EmailJourneyExitReason | null;
+  deferReason?: EmailJourneyDeferReason;
+  deferUntil?: string;
+  deferredEnrollmentIds?: string[];
 }
 
 export const emailJourneyDispatchEnrollment = defineCommand({
   name: 'email.journey.dispatch_enrollment',
   input: z.strictObject({
     enrollmentId: zId,
+    orgEmailDeferReason: z.enum(['guard_paused', 'daily_cap', 'monthly_cap']).optional(),
+    orgEmailDeferUntil: z.string().datetime().optional(),
   }),
   risk: 'R2',
   sideEffect: 'external',
@@ -1877,6 +1917,132 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           executed_at: ctx.now,
         })
         .execute();
+    };
+
+    const logCapDeferralDeduped = async (
+      node: JourneyNode,
+      currentStepCount: number,
+      reason: EmailJourneyOrgCapDeferReason,
+      wakeAt: Date,
+    ) => {
+      const latest = await ctx.trx
+        .selectFrom('ludy_email.journey_step_log')
+        .select(['outcome'])
+        .where('org_id', '=', ctx.orgId)
+        .where('enrollment_id', '=', enrollment.id)
+        .where('node_id', '=', node.id)
+        .orderBy('executed_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (latest?.outcome === 'deferred_cap') return;
+      await logStep({
+        nodeId: node.id,
+        nodeType: node.type,
+        stepIndex: Math.min(100, Math.max(1, currentStepCount + 1)),
+        outcome: 'deferred_cap',
+        nextNodeId: node.id,
+        detail: { reason, wakeAt: wakeAt.toISOString() },
+      });
+    };
+
+    const bulkDeferOrgEmailEnrollments = async (
+      reason: EmailJourneyOrgCapDeferReason,
+      excludeEnrollmentId: string,
+    ): Promise<string[]> => {
+      const { rows: siblings } = await sql<{
+        id: string;
+        journey_id: string;
+        current_node_id: string;
+        step_count: number;
+      }>`
+        SELECT e.id, e.journey_id, e.current_node_id, e.step_count
+          FROM ludy_email.journey_enrollment e
+          JOIN ludy_email.journey j
+            ON j.org_id = e.org_id AND j.id = e.journey_id
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND e.id <> ${excludeEnrollmentId}::uuid
+           AND e.status = 'active'
+           AND e.next_run_at IS NOT NULL
+           AND e.next_run_at <= ${ctx.now}
+           AND j.status = 'active'
+           AND j.approved_content_hash IS NOT NULL
+           AND j.approved_content_hash = j.content_hash
+           AND EXISTS (
+             SELECT 1
+               FROM pg_catalog.jsonb_array_elements(j.graph -> 'nodes') AS n
+              WHERE n ->> 'id' = e.current_node_id
+                AND n ->> 'type' = 'action_email'
+           )
+         ORDER BY e.next_run_at ASC, e.id ASC
+         LIMIT ${BULK_CAP_DEFER_LIMIT}
+         FOR UPDATE OF e SKIP LOCKED`.execute(ctx.trx);
+
+      if (siblings.length === 0) return [];
+
+      const ids: string[] = [];
+      const journeyIds: string[] = [];
+      const nodeIds: string[] = [];
+      const stepIndexes: number[] = [];
+      const wakeAtIsos: string[] = [];
+      for (const sibling of siblings) {
+        ids.push(sibling.id);
+        journeyIds.push(sibling.journey_id);
+        nodeIds.push(sibling.current_node_id);
+        stepIndexes.push(Math.min(100, Math.max(1, sibling.step_count + 1)));
+        wakeAtIsos.push(computeCapDeferWakeAt(ctx.now, reason, sibling.id).toISOString());
+      }
+
+      await sql`
+        UPDATE ludy_email.journey_enrollment AS e
+           SET next_run_at = v.wake_at,
+               updated_at = ${ctx.now}
+          FROM pg_catalog.unnest(${ids}::uuid[], ${wakeAtIsos}::timestamptz[]) AS v(id, wake_at)
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND e.id = v.id`.execute(ctx.trx);
+
+      await sql`
+        INSERT INTO ludy_email.journey_step_log (
+          org_id,
+          journey_id,
+          enrollment_id,
+          node_id,
+          node_type,
+          step_index,
+          outcome,
+          next_node_id,
+          detail,
+          executed_at
+        )
+        SELECT
+          ${ctx.orgId}::uuid,
+          v.journey_id,
+          v.enrollment_id,
+          v.node_id,
+          'action_email',
+          v.step_index,
+          'deferred_cap',
+          v.node_id,
+          pg_catalog.jsonb_build_object('reason', ${reason}::text, 'wakeAt', v.wake_at_iso),
+          ${ctx.now}
+        FROM pg_catalog.unnest(
+          ${ids}::uuid[],
+          ${journeyIds}::uuid[],
+          ${nodeIds}::text[],
+          ${stepIndexes}::smallint[],
+          ${wakeAtIsos}::text[]
+        ) AS v(enrollment_id, journey_id, node_id, step_index, wake_at_iso)
+        WHERE COALESCE((
+          SELECT l.outcome
+            FROM ludy_email.journey_step_log l
+           WHERE l.org_id = ${ctx.orgId}::uuid
+             AND l.enrollment_id = v.enrollment_id
+             AND l.node_id = v.node_id
+           ORDER BY l.executed_at DESC, l.id DESC
+           LIMIT 1
+        ), '') <> 'deferred_cap'`.execute(ctx.trx);
+
+      return ids;
     };
 
     const finishEnrollment = async (
@@ -2094,7 +2260,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();
-          return { action: 'deferred', stepsProcessed };
+          return { action: 'deferred', stepsProcessed, deferReason: 'quiet_hours', deferUntil: wakeAt.toISOString() };
         }
 
         if (sendsCount24h >= effectiveMaxSends) {
@@ -2139,20 +2305,21 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();
-          return { action: 'deferred', stepsProcessed };
+          return { action: 'deferred', stepsProcessed, deferReason: 'domain', deferUntil: wakeAt.toISOString() };
         }
 
-        const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
-        if (guard.paused) {
-          const wakeAt = new Date(ctx.now.getTime() + DEFER_CAP_MS);
-          await logStep({
-            nodeId: node.id,
-            nodeType: node.type,
-            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
-            outcome: 'deferred_cap',
-            nextNodeId: node.id,
-            detail: { reason: 'guard_paused' },
-          });
+        // Fast-path when the same worker sweep tick already observed an org-wide cap or guard pause
+        // and the deferral window has not yet rolled over (avoids re-locking marketing_setting and
+        // re-running computeGuardMetrics on remaining claimed rows for this org).
+        if (
+          input.orgEmailDeferReason &&
+          input.orgEmailDeferUntil &&
+          Date.parse(input.orgEmailDeferUntil) > ctx.now.getTime()
+        ) {
+          const deferReason = input.orgEmailDeferReason;
+          const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
             .set({
@@ -2166,27 +2333,63 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();
-          return { action: 'deferred', stepsProcessed };
+          ctx.audit({ journeyId: journey.id, enrollmentId: enrollment.id, outcome: 'deferred_cap', deferReason, fastPath: true });
+          return { action: 'deferred', stepsProcessed, deferReason, deferUntil: baseWakeAt.toISOString() };
         }
+
+        const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
+        if (guard.paused) {
+          const deferReason: EmailJourneyOrgCapDeferReason = 'guard_paused';
+          const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
+          await ctx.trx
+            .updateTable('ludy_email.journey_enrollment')
+            .set({
+              current_node_id: node.id,
+              status: 'active',
+              next_run_at: wakeAt,
+              step_count: stepCount,
+              context_snapshot: JSON.stringify(snapshot),
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', enrollment.id)
+            .execute();
+          const deferredEnrollmentIds = await bulkDeferOrgEmailEnrollments(deferReason, enrollment.id);
+          ctx.audit({
+            journeyId: journey.id,
+            enrollmentId: enrollment.id,
+            outcome: 'deferred_cap',
+            deferReason,
+            bulkDeferredCount: deferredEnrollmentIds.length,
+          });
+          return {
+            action: 'deferred',
+            stepsProcessed,
+            deferReason,
+            deferUntil: baseWakeAt.toISOString(),
+            deferredEnrollmentIds,
+          };
+        }
+
+        // Shared warm-up progression for journey-only orgs under the same health limits (#13215).
+        const warmup = await progressWarmupIfDueInTx(ctx, ctx.now);
+
         const commercialJourneyQuota = getContextEmailQuota(ctx);
         const commercialJourneyOver =
           commercialJourneyQuota && commercialJourneyQuota.hard !== null
             ? (await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true })) >=
               commercialJourneyQuota.hard
             : false;
-        if (
-          commercialJourneyOver ||
-          guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap ||
-          guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap
-        ) {
-          const wakeAt = new Date(ctx.now.getTime() + DEFER_CAP_MS);
-          await logStep({
-            nodeId: node.id,
-            nodeType: node.type,
-            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
-            outcome: 'deferred_cap',
-            nextNodeId: node.id,
-          });
+        const monthlyOver =
+          commercialJourneyOver || guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap;
+        const dailyOver = guard.status.metrics.sentToday >= warmup.effectiveDailyCap;
+        if (monthlyOver || dailyOver) {
+          const deferReason: EmailJourneyOrgCapDeferReason = monthlyOver ? 'monthly_cap' : 'daily_cap';
+          const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
+          const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
+          await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
             .set({
@@ -2200,7 +2403,21 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();
-          return { action: 'deferred', stepsProcessed };
+          const deferredEnrollmentIds = await bulkDeferOrgEmailEnrollments(deferReason, enrollment.id);
+          ctx.audit({
+            journeyId: journey.id,
+            enrollmentId: enrollment.id,
+            outcome: 'deferred_cap',
+            deferReason,
+            bulkDeferredCount: deferredEnrollmentIds.length,
+          });
+          return {
+            action: 'deferred',
+            stepsProcessed,
+            deferReason,
+            deferUntil: baseWakeAt.toISOString(),
+            deferredEnrollmentIds,
+          };
         }
 
         // Re-query 24h per-address marketing frequency cap AFTER enforceMarketingGuardInTx acquires the

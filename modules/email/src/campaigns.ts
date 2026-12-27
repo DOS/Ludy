@@ -685,6 +685,7 @@ async function computeGuardMetrics(
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
 
   const todayStr = vietnamToday(now);
+  const { start: todayStart, end: todayEnd } = vietnamDayBounds(todayStr);
   const { rows: todayRows } = await sql<{ today_cnt: string }>`
     SELECT pg_catalog.count(*)::text AS today_cnt
       FROM ludy_kernel.mail_message m
@@ -692,7 +693,8 @@ async function computeGuardMetrics(
        AND m.stream = 'marketing'
        AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-       AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
+       AND m.created_at >= ${todayStart}
+       AND m.created_at < ${todayEnd}`.execute(ctx.trx);
 
   const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
   const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
@@ -753,6 +755,88 @@ export function setContextEmailQuota(ctx: CommandContext, quota: SoftHardQuota |
 
 export function getContextEmailQuota(ctx: CommandContext): SoftHardQuota | null {
   return contextEmailQuotas.get(ctx) ?? null;
+}
+
+export async function progressWarmupIfDueInTx(
+  ctx: CommandContext,
+  now: Date,
+): Promise<{
+  settingRow: MarketingSettingRow;
+  warmupDailyCap: number;
+  effectiveDailyCap: number;
+  scaled: boolean;
+}> {
+  const settingRow = await ensureMarketingSettingForWrite(ctx);
+  const todayStr = vietnamToday(now);
+  const lastScaled =
+    settingRow.warmup_last_scaled_on instanceof Date
+      ? settingRow.warmup_last_scaled_on.toISOString().slice(0, 10)
+      : settingRow.warmup_last_scaled_on;
+  let effectiveWarmupCap = settingRow.warmup_daily_cap;
+  let scaled = false;
+
+  if ((!lastScaled || lastScaled < todayStr) && settingRow.warmup_daily_cap < settingRow.max_daily_cap) {
+    const { start: yesterdayStart, end: todayStart } = warmupYesterdayWindow(now);
+    const { rows: prevRows } = await sql<{
+      sent_cnt: string;
+      complaints: string;
+      hard_bounces: string;
+    }>`
+      SELECT
+        pg_catalog.count(DISTINCT m.id)::text AS sent_cnt,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' OR m.status = 'complained' THEN m.id END)::text AS complaints,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' OR m.status = 'bounced' THEN m.id END)::text AS hard_bounces
+        FROM ludy_kernel.mail_message m
+        LEFT JOIN ludy_kernel.mail_event e
+          ON e.org_id = m.org_id
+         AND e.message_id = m.id
+         AND e.kind IN ('complaint', 'bounce_hard')
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+         AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
+         AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);
+    const decision = evaluateWarmupScale({
+      currentWarmupCap: settingRow.warmup_daily_cap,
+      maxDailyCap: settingRow.max_daily_cap,
+      yesterdaySentCount: Number(prevRows[0]?.sent_cnt ?? '0'),
+      yesterdayHardBounceCount: Number(prevRows[0]?.hard_bounces ?? '0'),
+      yesterdayComplaintCount: Number(prevRows[0]?.complaints ?? '0'),
+    });
+    if (decision.shouldScale) {
+      effectiveWarmupCap = decision.nextCap;
+      scaled = true;
+      await ctx.trx
+        .updateTable('ludy_email.marketing_setting')
+        .set({
+          warmup_daily_cap: effectiveWarmupCap,
+          warmup_last_scaled_on: todayStr,
+          updated_at: now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .execute();
+    } else if (!lastScaled) {
+      await ctx.trx
+        .updateTable('ludy_email.marketing_setting')
+        .set({ warmup_last_scaled_on: todayStr, updated_at: now })
+        .where('org_id', '=', ctx.orgId)
+        .execute();
+    }
+  } else if (!lastScaled) {
+    await ctx.trx
+      .updateTable('ludy_email.marketing_setting')
+      .set({ warmup_last_scaled_on: todayStr, updated_at: now })
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+  }
+
+  return {
+    settingRow,
+    warmupDailyCap: effectiveWarmupCap,
+    effectiveDailyCap: Math.min(effectiveWarmupCap, settingRow.max_daily_cap),
+    scaled,
+  };
 }
 
 export async function enforceMarketingGuardInTx(
@@ -3037,62 +3121,8 @@ export const emailCampaignDispatch = defineCommand({
     }
 
     // Progress warm-up daily cap across Vietnam calendar days only when yesterday reached at least half
-    // of the cap and stayed strictly under the hard-bounce and complaint pause thresholds (#8208).
-    const settingRow = await ensureMarketingSettingForWrite(ctx);
-    const todayStr = vietnamToday(ctx.now);
-    const lastScaled =
-      settingRow.warmup_last_scaled_on instanceof Date
-        ? settingRow.warmup_last_scaled_on.toISOString().slice(0, 10)
-        : settingRow.warmup_last_scaled_on;
-    let effectiveWarmupCap = settingRow.warmup_daily_cap;
-    if (lastScaled && lastScaled < todayStr && settingRow.warmup_daily_cap < settingRow.max_daily_cap) {
-      const { start: yesterdayStart, end: todayStart } = warmupYesterdayWindow(ctx.now);
-      const { rows: prevRows } = await sql<{
-        sent_cnt: string;
-        complaints: string;
-        hard_bounces: string;
-      }>`
-        SELECT
-          pg_catalog.count(DISTINCT m.id)::text AS sent_cnt,
-          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' OR m.status = 'complained' THEN m.id END)::text AS complaints,
-          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' OR m.status = 'bounced' THEN m.id END)::text AS hard_bounces
-          FROM ludy_kernel.mail_message m
-          LEFT JOIN ludy_kernel.mail_event e
-            ON e.org_id = m.org_id
-           AND e.message_id = m.id
-           AND e.kind IN ('complaint', 'bounce_hard')
-         WHERE m.org_id = ${ctx.orgId}::uuid
-           AND m.stream = 'marketing'
-           AND m.source IN ('email.campaign', 'email.welcome')
-           AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
-           AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
-           AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);
-      const decision = evaluateWarmupScale({
-        currentWarmupCap: settingRow.warmup_daily_cap,
-        maxDailyCap: settingRow.max_daily_cap,
-        yesterdaySentCount: Number(prevRows[0]?.sent_cnt ?? '0'),
-        yesterdayHardBounceCount: Number(prevRows[0]?.hard_bounces ?? '0'),
-        yesterdayComplaintCount: Number(prevRows[0]?.complaints ?? '0'),
-      });
-      if (decision.shouldScale) {
-        effectiveWarmupCap = decision.nextCap;
-        await ctx.trx
-          .updateTable('ludy_email.marketing_setting')
-          .set({
-            warmup_daily_cap: effectiveWarmupCap,
-            warmup_last_scaled_on: todayStr,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .execute();
-      }
-    } else if (!lastScaled) {
-      await ctx.trx
-        .updateTable('ludy_email.marketing_setting')
-        .set({ warmup_last_scaled_on: todayStr, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .execute();
-    }
+    // of the cap and stayed strictly under the hard-bounce and complaint pause thresholds (#8208, #13215).
+    const { settingRow, effectiveDailyCap } = await progressWarmupIfDueInTx(ctx, ctx.now);
 
     if (!campaign.recipient_snapshot_done) {
       const audience = await loadAudienceRow(ctx, campaign.audience_id);
@@ -3305,8 +3335,7 @@ export const emailCampaignDispatch = defineCommand({
       }
     }
 
-    const dailyLimit = Math.min(effectiveWarmupCap, settingRow.max_daily_cap);
-    const remainingDaily = Math.max(0, dailyLimit - guardCheck.status.metrics.sentToday);
+    const remainingDaily = Math.max(0, effectiveDailyCap - guardCheck.status.metrics.sentToday);
     let remainingMonthly = Math.max(
       0,
       guardCheck.status.metrics.effectiveMonthlyCap - guardCheck.status.metrics.sentThisMonth,
