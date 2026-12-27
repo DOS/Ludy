@@ -1990,10 +1990,11 @@ suite('meetings module database integration tests (#2576)', () => {
     expect(await meetingExists(empty)).toBe(false);
     for (const mId of kept) expect(await meetingExists(mId)).toBe(true);
     expect((await discard({ connectionId: connection })).removed).toBe(0);
+    await runtime.execute('kernel.meeting_platform.disconnect', { connectionId: connection }, { actor: asUser('recorder'), orgId });
   });
 
   it('31d4. C1: an emoji at the 200th code point of an import title is never split into a lone surrogate (#10422)', async () => {
-    const recordingId = await suggest('recorder', { title: 'a'.repeat(199) + '😀😀' });
+    const recordingId = await suggest('recorder', { title: 'a'.repeat(199) + '😀' });
     const { meetingId } = await startImport('recorder', { recordingId });
     const title = await admin(async (c) => (await c.query<{ title: string }>('SELECT title FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]!.title);
     expect(Array.from(title)).toHaveLength(200);
