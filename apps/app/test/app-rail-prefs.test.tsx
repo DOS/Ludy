@@ -2,20 +2,28 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
+  appRailHiddenStorageKey,
   appRailOrderStorageKey,
   applyAppRailOrder,
   mergeVisibleAppRailOrder,
   moveAppRailId,
   readAppRailCollapsed,
+  readAppRailHidden,
   readAppRailOrder,
   reorderAppRailIds,
   resetAppRailCollapsed,
+  resetAppRailHidden,
   resetAppRailOrder,
   setAppRailCollapsed,
+  setAppRailHidden,
   setAppRailOrder,
+  subscribeAppRailHidden,
   subscribeAppRailOrder,
+  toggleAppRailHidden,
   useAppRailCollapsed,
+  useAppRailHidden,
   useAppRailOrder,
 } from '../src/lib/app-rail-prefs.ts';
 import type { AppId } from '../src/lib/apps.ts';
@@ -31,6 +39,16 @@ function TestOrderComponent({ orgKey, apps }: { orgKey: string; apps: ReadonlyAr
     <div
       data-order={orderedApps.map((a) => a.id).join(',')}
       data-custom={String(hasCustomOrder)}
+    />
+  );
+}
+
+function TestHiddenComponent({ orgKey }: { orgKey: string | null }) {
+  const { hiddenIds, hasHiddenApps } = useAppRailHidden(orgKey);
+  return (
+    <div
+      data-hidden={hiddenIds.join(',')}
+      data-has-hidden={String(hasHiddenApps)}
     />
   );
 }
@@ -63,11 +81,13 @@ describe('app-rail-prefs', () => {
     });
     resetAppRailCollapsed();
     resetAppRailOrder();
+    resetAppRailHidden();
   });
 
   afterEach(() => {
     resetAppRailCollapsed();
     resetAppRailOrder();
+    resetAppRailHidden();
     vi.unstubAllGlobals();
   });
 
@@ -233,5 +253,95 @@ describe('app-rail-prefs', () => {
       <TestOrderComponent orgKey="acme" apps={[{ id: 'teamwork' }, { id: 'finance' }]} />,
     );
     expect(html).toBe('<div data-order="teamwork,finance" data-custom="false"></div>');
+  });
+
+  it('builds org-scoped hidden-app storage keys safely and fails closed on empty/null orgKey (#13302)', () => {
+    expect(appRailHiddenStorageKey('acme')).toBe(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`);
+    expect(appRailHiddenStorageKey('  acme  ')).toBe(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`);
+    expect(appRailHiddenStorageKey('')).toBeNull();
+    expect(appRailHiddenStorageKey('   ')).toBeNull();
+    expect(appRailHiddenStorageKey(null)).toBeNull();
+
+    // Fail-closed: null or empty orgKey never reads or writes localStorage.
+    expect(setAppRailHidden(null, ['finance'])).toEqual([]);
+    expect(toggleAppRailHidden('', 'finance')).toEqual([]);
+    expect(readAppRailHidden(null)).toEqual([]);
+    expect(store.size).toBe(0);
+  });
+
+  it('persists unpinned AppIds per org, validates allowlist, toggles cleanly, and clears on reset (#13302)', () => {
+    expect(readAppRailHidden('acme')).toEqual([]);
+
+    expect(toggleAppRailHidden('acme', 'finance')).toEqual(['finance']);
+    expect(toggleAppRailHidden('acme', 'hr')).toEqual(['finance', 'hr']);
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['finance', 'hr']));
+
+    // Toggling an already hidden app re-pins it; emptying removes the storage key cleanly.
+    expect(toggleAppRailHidden('acme', 'finance')).toEqual(['hr']);
+    expect(toggleAppRailHidden('acme', 'hr')).toEqual([]);
+    expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
+
+    // Org isolation & strict allowlist validation (no unknown IDs, duplicates, or PII).
+    setAppRailHidden('acme', ['crm', 'analytics']);
+    setAppRailHidden('beta', ['sign']);
+    expect(readAppRailHidden('acme')).toEqual(['crm', 'analytics']);
+    expect(readAppRailHidden('beta')).toEqual(['sign']);
+
+    store.set('ludy-app-rail-hidden:acme', '{bad-json');
+    expect(readAppRailHidden('acme')).toEqual([]);
+    store.set(
+      'ludy-app-rail-hidden:acme',
+      JSON.stringify(['owner@example.com', 'vy', 'marketing', 'marketing', 42, 'sign']),
+    );
+    expect(readAppRailHidden('acme')).toEqual(['marketing', 'sign']);
+
+    // Fail-closed: explicit null or blank orgKey to resetAppRailOrder/resetAppRailHidden never wipes other orgs.
+    setAppRailOrder('beta', ['crm', 'finance']);
+    resetAppRailHidden(null);
+    resetAppRailHidden('');
+    resetAppRailHidden('   ');
+    resetAppRailOrder(null);
+    resetAppRailOrder('');
+    resetAppRailOrder('   ');
+    expect(readAppRailHidden('acme')).toEqual(['marketing', 'sign']);
+    expect(readAppRailHidden('beta')).toEqual(['sign']);
+    expect(readAppRailOrder('beta')).toEqual(['crm', 'finance']);
+
+    // Single-org reset keeps other org intact; full reset (omitted orgKey) clears all orgs.
+    resetAppRailHidden('acme');
+    expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
+    expect(readAppRailHidden('beta')).toEqual(['sign']);
+
+    resetAppRailHidden();
+    expect(store.has('ludy-app-rail-hidden:beta')).toBe(false);
+    expect(readAppRailHidden('beta')).toEqual([]);
+    resetAppRailOrder();
+    expect(readAppRailOrder('beta')).toEqual([]);
+  });
+
+  it('syncs hidden apps across tabs on storage events and falls back to memory when localStorage throws (#13302)', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeAppRailHidden('acme', listener);
+
+    store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'sign']));
+    for (const cb of storageListeners) {
+      cb({ key: 'ludy-app-rail-hidden:acme', storageArea: window.localStorage } as StorageEvent);
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(readAppRailHidden('acme')).toEqual(['finance', 'sign']);
+
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    toggleAppRailHidden('acme', 'crm');
+    expect(readAppRailHidden('acme')).toEqual(['finance', 'sign', 'crm']);
+
+    unsubscribe();
+  });
+
+  it('SSR useAppRailHidden uses empty hidden list for getServerSnapshot (#13302)', () => {
+    store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance']));
+    const html = renderToStaticMarkup(<TestHiddenComponent orgKey="acme" />);
+    expect(html).toBe('<div data-hidden="" data-has-hidden="false"></div>');
   });
 });
