@@ -1274,8 +1274,8 @@ export const streamCheck = defineQuery({
 export function kernelQueries(
   options: OrgDetailOptions & {
     overview?: readonly OverviewContribution[];
-    calendarLayers?: readonly CalendarLayerProvider[];
-    calendarHolidayOverrides?: CalendarHolidayOverridesProvider;
+    calendarLayers?: readonly CalendarLayerProvider[] | undefined;
+    calendarHolidayOverrides?: CalendarHolidayOverridesProvider | undefined;
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
     // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
     now?: (() => Date) | undefined;

@@ -25,7 +25,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CalendarEventPopover } from '../components/calendar/calendar-event-popover.tsx';
 import { CalendarGrid } from '../components/calendar/calendar-grid.tsx';
 import {
-  itemOverlapsDay,
+  indexItemsByDay,
   parseYmd,
   readCalendarLayerPrefs,
   shiftAnchorDate,
@@ -201,9 +201,10 @@ export function CalendarPage() {
   const workingHours = unifiedQuery.data?.workingHours ?? DEFAULT_WORKING_HOURS;
 
   const eventDays = useMemo(() => {
+    const byDay = indexItemsByDay(range.days, items, timeZone);
     const set = new Set<string>();
-    for (const day of range.days) {
-      if (items.some((item) => itemOverlapsDay(item, day, timeZone))) set.add(day);
+    for (const [day, list] of byDay) {
+      if (list.length > 0) set.add(day);
     }
     return set;
   }, [range.days, items, timeZone]);
@@ -383,7 +384,7 @@ export function CalendarPage() {
         )}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {unifiedQuery.isError ? (
+          {enabledLayers.length > 0 && unifiedQuery.isError ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <p className="text-sm text-destructive">{t('loadError')}</p>
               <p className="text-xs text-muted-foreground">{errorMessage(unifiedQuery.error)}</p>
@@ -391,7 +392,7 @@ export function CalendarPage() {
                 {t('retry')}
               </Button>
             </div>
-          ) : unifiedQuery.isPending && !unifiedQuery.data ? (
+          ) : enabledLayers.length > 0 && unifiedQuery.isPending && !unifiedQuery.data ? (
             <div className="space-y-3 p-4" data-testid="calendar-loading-skeleton">
               <Skeleton className="h-8 w-full" />
               <Skeleton className="h-64 w-full" />
@@ -419,9 +420,9 @@ export function CalendarPage() {
         </div>
       </div>
 
-      {/* Mobile Filter & Mini-Calendar Sheet */}
+      {/* Mobile Filter & Mini-Calendar Sheet (wide enough for 7 x 44px mini-month touch targets on 375px) */}
       <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
-        <SheetContent side="left" closeLabel={t('filtersSheetClose')} className="max-w-xs">
+        <SheetContent side="left" closeLabel={t('filtersSheetClose')} className="w-[min(96vw,348px)] max-w-none">
           <SheetHeader>
             <SheetTitle>{t('filtersSheetTitle')}</SheetTitle>
           </SheetHeader>

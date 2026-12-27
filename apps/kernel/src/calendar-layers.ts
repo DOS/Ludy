@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unified Calendar Slice 1 (#13243): composition-root CalendarLayerProvider registry in apps/kernel.
-// Keeps packages/kernel 100% free of imports from modules/*; disabled modules (LUDY_MODULES or tenant.apps_off)
-// are never registered or queried, avoiding missing-table errors and unnecessary DB scans.
+// Keeps packages/kernel 100% free of imports from modules/*; disabled or unentitled modules
+// (LUDY_MODULES, tenant.apps_off, entitlements) are never registered or queried.
 import { sql } from 'kysely';
 import {
+  CALENDAR_UNIFIED_MAX_ITEMS,
   CALENDAR_UNIFIED_MAX_PER_LAYER,
+  DEFAULT_ON_CALENDAR_LAYERS,
   DEFAULT_TIME_ZONE,
   isGlobalPack,
   isTimeZone,
@@ -12,27 +14,51 @@ import {
   zonedDate,
   zonedInstant,
   type CalendarGridItem,
+  type CalendarUnifiedRangeInput,
+  type CalendarUnifiedRangeResult,
+  type HrHolidayOverrideKind,
   type HrTeamLeaveCalendarReadResult,
   type ModuleId,
   type OrgHolidayOverrideEntry,
   type TaxCalendarHubOut,
+  type TaxCalendarObligation,
 } from '@ludy/kernel-contract';
 import type {
   CalendarHolidayOverridesProvider,
   CalendarLayerProvider,
   CalendarLayerReadInput,
   CalendarLayerReadResult,
+  CoveredAgendaInterval,
 } from '@ludy/kernel';
-import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 
 const MINUTE_MS = 60_000;
 const DEFAULT_TODO_DURATION_MIN = 30;
 const DEFAULT_SOCIAL_SLOT_MIN = 30;
 const DEFAULT_MEETING_DURATION_SEC = 1800;
+const TAX_CALENDAR_MIN_YEAR = 2020;
+const TAX_CALENDAR_MAX_YEAR = 2100;
+
+const OPTIONAL_LAYER_UNAVAILABLE_CODES = new Set<string>([
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'MODULE_NOT_INSTALLED',
+  'QUERY_NOT_FOUND',
+  'APP_DISABLED',
+  'NOT_ENTITLED',
+  'HR_SELF_NOT_LINKED',
+  'LEGAL_ENTITY_NOT_ALLOWED',
+  'LEGAL_ENTITY_REQUIRED',
+]);
 
 function addDaysYmd(ymd: string, deltaDays: number): string {
   const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+function isoDate(value: Date | string): string {
+  if (typeof value === 'string') return value.slice(0, 10);
+  return value.toISOString().slice(0, 10);
 }
 
 function safeZone(value: string | null | undefined, fallback: string): string {
@@ -78,7 +104,7 @@ export const notesCalendarLayerProvider: CalendarLayerProvider = {
       .where('org_id', '=', ctx.orgId)
       .where('owner_user_id', '=', input.userId)
       .where('deleted_at', 'is', null)
-      .where('status', '<>', 'done')
+      .where('status', '=', 'open')
       .where((eb) =>
         eb.or([
           eb.and([
@@ -158,15 +184,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
   async readRange(ctx: QueryContext, input: CalendarLayerReadInput): Promise<CalendarLayerReadResult> {
     const todayYmd = zonedDate(DEFAULT_TIME_ZONE, input.now.getTime());
 
-    const [activeReadConnections, agendaRows, meetingRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.calendar_connection')
-        .select(['id', 'provider'])
-        .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', input.userId)
-        .where('status', '=', 'active')
-        .where('read_events', '=', true)
-        .execute(),
+    const [agendaRows, writeBackLinks, meetingRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_meetings.calendar_agenda as a')
         .innerJoin('ludy_kernel.calendar_connection as c', (join) =>
@@ -197,6 +215,15 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         .orderBy('a.id', 'asc')
         .limit(input.limit)
         .execute(),
+      // Identify Ludy's own write-back copies (bookings/todos pushed to external calendars) so we don't render
+      // duplicate `ag:` rows alongside `bk:` / `td:` items while still suppressing raw external busy blocks.
+      ctx.trx
+        .selectFrom('ludy_kernel.calendar_event_link')
+        .select(['connection_id', 'external_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .where('state', 'in', ['synced', 'pending'])
+        .execute(),
       ctx.trx
         .selectFrom('ludy_meetings.meeting as m')
         .select(['m.id', 'm.title', 'm.started_at', 'm.ended_at', 'm.length_seconds', 'm.status'])
@@ -219,19 +246,34 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
     ]);
 
     let truncated = agendaRows.length >= input.limit || meetingRows.length >= input.limit;
-    const agendaCoveredConnectionIds = activeReadConnections.map((c) => c.id);
+    const writeBackExternalKeys = new Set<string>(
+      writeBackLinks.map((l) => `${l.connection_id}:${l.external_id}`),
+    );
     const coveredAgendaKeys: string[] = [];
+    const coveredAgendaIntervals: CoveredAgendaInterval[] = [];
 
-    // Record every synced (connection_id:external_id) as covered (including declined rows so declined events never fall back to busy).
+    // Record every synced agenda row's key & interval (including declined and write-back echoes) so raw
+    // external busy blocks covered by synced agenda data are suppressed while uncovered busy blocks remain visible.
     for (const row of agendaRows) {
       coveredAgendaKeys.push(`${row.connection_id}:${row.external_id}`);
+      const startMs = new Date(row.starts_at).getTime();
+      const endMs = new Date(row.ends_at).getTime();
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        coveredAgendaIntervals.push({
+          connectionId: row.connection_id,
+          startsAt: startMs,
+          endsAt: endMs,
+        });
+      }
     }
 
-    // Deduplicate twin invites across connections (external_id + starts_at), keeping the linked row if present.
+    // Deduplicate twin invites across connections (external_id + starts_at), skipping declined rows and
+    // Ludy write-back copies (which are already represented by crm_bookings / my_tasks / my_calendar).
     const dedupedAgenda: typeof agendaRows = [];
     const seenAgendaIdx = new Map<string, number>();
     for (const row of agendaRows) {
       if (row.rsvp_status === 'declined') continue;
+      if (writeBackExternalKeys.has(`${row.connection_id}:${row.external_id}`)) continue;
       const startMs = new Date(row.starts_at).getTime();
       const key = `${row.external_id.trim().normalize('NFC')}\0${startMs}`;
       const existingIdx = seenAgendaIdx.get(key);
@@ -326,13 +368,13 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
       items,
       truncated,
       coveredAgendaKeys,
-      agendaCoveredConnectionIds,
+      coveredAgendaIntervals,
     };
   },
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 3. CRM Bookings provider (layer: 'crm_bookings')
+// 3. CRM Bookings provider (layer: 'crm_bookings') - matches loadBookings/bookingGet authorization rules
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const crmBookingsCalendarLayerProvider: CalendarLayerProvider = {
@@ -342,6 +384,7 @@ export const crmBookingsCalendarLayerProvider: CalendarLayerProvider = {
     if (ctx.role === 'viewer') {
       return { items: [], available: false };
     }
+    const isManager = ctx.role === 'owner' || ctx.role === 'admin';
     const rows = await ctx.trx
       .selectFrom('ludy_crm.booking as b')
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
@@ -364,18 +407,20 @@ export const crmBookingsCalendarLayerProvider: CalendarLayerProvider = {
       .where('b.status', 'in', ['confirmed', 'awaiting_deposit'])
       .where('b.starts_at', '<', input.to)
       .where('b.ends_at', '>', input.from)
-      .where((eb) =>
-        eb.or([
-          eb('ev.user_id', '=', input.userId),
-          eb('e.host_user_id', '=', input.userId),
-          sql<boolean>`${input.userId}::uuid = ANY(e.co_host_user_ids)`,
-          sql<boolean>`EXISTS (
-            SELECT 1 FROM ludy_kernel.calendar_event h
-            WHERE h.org_id = b.org_id
-              AND h.id = ANY(b.hold_event_ids)
-              AND h.user_id = ${input.userId}::uuid
-          )`,
-        ]),
+      // Managers (owner/admin) see org bookings; regular members see only event types they lead or slots held on their own calendar.
+      .$if(!isManager, (q) =>
+        q.where((eb) =>
+          eb.or([
+            eb('e.host_user_id', '=', input.userId),
+            eb('ev.user_id', '=', input.userId),
+            sql<boolean>`EXISTS (
+              SELECT 1 FROM ludy_kernel.calendar_event h
+              WHERE h.org_id = b.org_id
+                AND h.id = ANY(b.hold_event_ids)
+                AND h.user_id = ${input.userId}::uuid
+            )`,
+          ]),
+        ),
       )
       .orderBy('b.starts_at', 'asc')
       .orderBy('b.id', 'asc')
@@ -416,7 +461,8 @@ export const crmBookingsCalendarLayerProvider: CalendarLayerProvider = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 4. HR provider (layer: 'hr_events') - reuses hr.team.leave_calendar.read verbatim + manager recruiting interviews
+// 4. HR provider (layer: 'hr_events') - manager recruiting interviews inside unified_range;
+//    audited sensitive team OOO leave calendar is merged via top-level readUnifiedCalendarRange().
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
@@ -430,56 +476,9 @@ export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
     const supersededEventIds: string[] = [];
     let truncated = false;
 
-    // 4a. Team OOO leave calendar via hr.team.leave_calendar.read verbatim (enforces staff_peer privacy & le_scope).
-    let leaveAvailable = true;
-    try {
-      const leaveLookup = await ctx.query<HrTeamLeaveCalendarReadResult>('hr.team.leave_calendar.read', {
-        startOn: input.fromDate,
-        endOn: input.toDate,
-        ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
-      });
-      if (leaveLookup.status !== 'ok') {
-        leaveAvailable = false;
-      } else {
-        const leaveRes = leaveLookup.value;
-        const isPeer = leaveRes.viewerCapability === 'staff_peer';
-        for (const entry of leaveRes.entries) {
-          if (items.length >= CALENDAR_UNIFIED_MAX_PER_LAYER) {
-            truncated = true;
-            break;
-          }
-          const bounds = localAllDayBounds(input.timeZone, entry.startOn, addDaysYmd(entry.endOn, 1));
-          items.push({
-            id: `lv:${entry.id}`,
-            layer: 'hr_events',
-            source: 'hr_leave',
-            title: trimTitle(`${entry.employeeName} (Nghỉ phép)`, 'Nghỉ phép'),
-            startsAt: bounds.startsAt,
-            endsAt: bounds.endsAt,
-            allDay: true,
-            timeZone: input.timeZone,
-            status: entry.status === 'approved' ? 'confirmed' : 'pending',
-            joinUrl: null,
-            href: isPeer ? '/hr/my' : '/hr/attendance',
-            meta: {
-              ...(entry.departmentName ? { departmentName: entry.departmentName.slice(0, 120) } : {}),
-              isSelf: entry.isSelf,
-            },
-          });
-        }
-      }
-    } catch (error: unknown) {
-      if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_NOT_INSTALLED')) {
-        leaveAvailable = false;
-      } else {
-        throw error;
-      }
-    }
-
-    // 4b. Scheduled recruiting interviews (owner/admin only; opening role title only, NEVER candidate PII).
+    // Scheduled recruiting interviews (owner/admin only; opening role title only, NEVER candidate PII).
     const isManager = ctx.role === 'owner' || ctx.role === 'admin';
-    if (isManager && items.length < CALENDAR_UNIFIED_MAX_PER_LAYER) {
-      const remaining = CALENDAR_UNIFIED_MAX_PER_LAYER - items.length + 1;
+    if (isManager) {
       const interviewRows = await ctx.trx
         .selectFrom('ludy_hr.candidate as c')
         .leftJoin('ludy_hr.job_opening as o', (j) => j.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
@@ -499,11 +498,11 @@ export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
         .$if(input.legalEntityId !== undefined, (q) => q.where('c.legal_entity_id', '=', input.legalEntityId as string))
         .orderBy('c.interview_starts_at', 'asc')
         .orderBy('c.id', 'asc')
-        .limit(remaining)
+        .limit(input.limit)
         .execute();
 
-      if (interviewRows.length >= remaining) truncated = true;
-      for (const row of interviewRows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER - items.length)) {
+      if (interviewRows.length >= input.limit) truncated = true;
+      for (const row of interviewRows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER)) {
         if (row.interview_event_id) supersededEventIds.push(row.interview_event_id);
         const startMs = new Date(row.interview_starts_at as Date).getTime();
         const endMs = new Date(row.interview_ends_at as Date).getTime();
@@ -525,9 +524,6 @@ export const hrEventsCalendarLayerProvider: CalendarLayerProvider = {
       }
     }
 
-    if (!leaveAvailable && !isManager) {
-      return { items: [], available: false };
-    }
     return { items, truncated, supersededEventIds };
   },
 };
@@ -539,7 +535,7 @@ export const hrHolidayOverridesProvider: CalendarHolidayOverridesProvider = {
     const endYear = Number(input.toDate.slice(0, 4));
     const rows = await ctx.trx
       .selectFrom('ludy_hr.org_holiday_override')
-      .select(['override_date', 'kind', 'label'])
+      .select(['id', 'override_date', 'kind', 'label', 'note'])
       .where('org_id', '=', ctx.orgId)
       .$if(input.legalEntityId !== undefined, (q) => q.where('legal_entity_id', '=', input.legalEntityId as string))
       .where('override_date', '>=', `${startYear}-01-01`)
@@ -548,8 +544,16 @@ export const hrHolidayOverridesProvider: CalendarHolidayOverridesProvider = {
       .limit(200)
       .execute();
     return rows.flatMap((r) =>
-      r.kind === 'company_holiday' || r.kind === 'compensatory_workday'
-        ? [{ date: r.override_date, kind: r.kind, label: r.label }]
+      r.kind === 'holiday' || r.kind === 'compensatory_workday'
+        ? [
+            {
+              id: r.id,
+              overrideDate: isoDate(r.override_date),
+              kind: r.kind as HrHolidayOverrideKind,
+              label: r.label,
+              note: r.note,
+            },
+          ]
         : [],
     );
   },
@@ -559,13 +563,12 @@ export const hrHolidayOverridesProvider: CalendarHolidayOverridesProvider = {
 // 5. Finance Tax Deadlines provider (layer: 'finance_tax') - VN-only, scoped to single legalEntityId under le_scope RLS
 // ---------------------------------------------------------------------------------------------------------------------
 
-const TAX_OBLIGATION_TITLES: Record<string, string> = {
+const TAX_OBLIGATION_TITLES: Record<TaxCalendarObligation, string> = {
   vat_return: 'Tờ khai thuế GTGT',
-  pit_monthly: 'Thuế TNCN tháng',
-  pit_quarterly: 'Thuế TNCN quý',
+  pit_withholding: 'Thuế TNCN khấu trừ',
   cit_provisional: 'Tạm nộp thuế TNDN',
-  cit_annual: 'Quyết toán thuế TNDN năm',
-  pit_annual: 'Quyết toán thuế TNCN năm',
+  cit_finalization: 'Quyết toán thuế TNDN năm',
+  pit_finalization: 'Quyết toán thuế TNCN năm',
   financial_statements: 'Báo cáo tài chính năm',
   license_fee: 'Lệ phí môn bài',
   fct_withholding: 'Thuế nhà thầu nước ngoài (FCT)',
@@ -586,7 +589,13 @@ export const financeTaxCalendarLayerProvider: CalendarLayerProvider = {
 
     const startYear = Number(input.fromDate.slice(0, 4));
     const endYear = Number(input.toDate.slice(0, 4));
-    const years = startYear === endYear ? [startYear] : [startYear, endYear];
+    const years = (startYear === endYear ? [startYear] : [startYear, endYear]).filter(
+      (y) => Number.isInteger(y) && y >= TAX_CALENDAR_MIN_YEAR && y <= TAX_CALENDAR_MAX_YEAR,
+    );
+    if (years.length === 0) {
+      return { items: [], truncated: false };
+    }
+
     const items: CalendarGridItem[] = [];
     const seen = new Set<string>();
     let truncated = false;
@@ -612,7 +621,7 @@ export const financeTaxCalendarLayerProvider: CalendarLayerProvider = {
             break;
           }
           const bounds = localAllDayBounds(input.timeZone, item.dueDate, addDaysYmd(item.dueDate, 1));
-          const obligationLabel = TAX_OBLIGATION_TITLES[item.obligation] ?? item.obligation;
+          const obligationLabel = TAX_OBLIGATION_TITLES[item.obligation];
           items.push({
             id: `tx:${item.id}`,
             layer: 'finance_tax',
@@ -633,7 +642,7 @@ export const financeTaxCalendarLayerProvider: CalendarLayerProvider = {
         }
       }
     } catch (error: unknown) {
-      if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+      if (error instanceof DomainError && OPTIONAL_LAYER_UNAVAILABLE_CODES.has(error.code)) {
         return { items: [], available: false };
       }
       throw error;
@@ -644,13 +653,28 @@ export const financeTaxCalendarLayerProvider: CalendarLayerProvider = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 6. Social Scheduled Posts provider (layer: 'social_posts')
+// 6. Social Scheduled Posts provider (layer: 'social_posts') - enforces channel_access scope + queue_slot_at
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
   layer: 'social_posts',
   module: 'social',
   async readRange(ctx: QueryContext, input: CalendarLayerReadInput): Promise<CalendarLayerReadResult> {
+    // Enforce per-member social channel_access scope identically to modules/social/src/channel-access.ts.
+    let allowedConnectionIds: string[] | null = null;
+    if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+      const accessRows = await ctx.trx
+        .selectFrom('ludy_kernel.channel_access')
+        .select('channel_connection_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .execute();
+      if (accessRows.length > 0) {
+        allowedConnectionIds = accessRows.map((r) => r.channel_connection_id);
+      }
+    }
+
+    const effectiveSlot = sql`COALESCE(pv.scheduled_at, pv.queue_slot_at, pv.published_at)`;
     const rows = await ctx.trx
       .selectFrom('ludy_social.post_variant as pv')
       .innerJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'pv.org_id').onRef('p.id', '=', 'pv.post_id'))
@@ -661,6 +685,7 @@ export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
         'pv.title',
         'pv.body',
         'pv.scheduled_at',
+        'pv.queue_slot_at',
         'pv.published_at',
         'p.title as post_title',
         'p.body as post_body',
@@ -670,9 +695,10 @@ export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
       .where('pv.removed_at', 'is', null)
       .where('p.archived_at', 'is', null)
       .where('pv.status', 'in', ['scheduled', 'published'])
-      .where(sql<boolean>`COALESCE(pv.scheduled_at, pv.published_at) >= ${input.from}::timestamptz`)
-      .where(sql<boolean>`COALESCE(pv.scheduled_at, pv.published_at) < ${input.to}::timestamptz`)
-      .orderBy(sql`COALESCE(pv.scheduled_at, pv.published_at)`, 'asc')
+      .$if(allowedConnectionIds !== null, (q) => q.where('pv.channel_connection_id', 'in', allowedConnectionIds!))
+      .where(sql<boolean>`${effectiveSlot} >= ${input.from}::timestamptz`)
+      .where(sql<boolean>`${effectiveSlot} < ${input.to}::timestamptz`)
+      .orderBy(effectiveSlot, 'asc')
       .orderBy('pv.id', 'asc')
       .limit(input.limit)
       .execute();
@@ -680,7 +706,7 @@ export const socialPostsCalendarLayerProvider: CalendarLayerProvider = {
     const truncated = rows.length >= input.limit;
     const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
     const items: CalendarGridItem[] = trimmed.flatMap((row) => {
-      const at = row.scheduled_at ?? row.published_at;
+      const at = row.scheduled_at ?? row.queue_slot_at ?? row.published_at;
       if (!at) return [];
       const startMs = new Date(at).getTime();
       if (!Number.isFinite(startMs)) return [];
@@ -724,4 +750,115 @@ export function calendarLayerProviders(enabledModules: readonly ModuleId[]): Cal
 
 export function calendarHolidayOverridesFor(enabledModules: readonly ModuleId[]): CalendarHolidayOverridesProvider | undefined {
   return enabledModules.includes('hr') ? hrHolidayOverridesProvider : undefined;
+}
+
+/**
+ * Top-level Unified Calendar composition helper used by `rpc.ts` (`calendar.unifiedRange`) and DB tests.
+ * Runs `kernel.calendar.unified_range` and, when `hr_events` is requested and available, invokes
+ * `hr.team.leave_calendar.read` as a separate top-level audited sensitive `runtime.query()` so Runtime's
+ * sensitive-read audit trail and `staff_peer` privacy enforcement stay 100% intact.
+ */
+export async function readUnifiedCalendarRange(
+  runtime: Pick<Runtime, 'query'>,
+  input: CalendarUnifiedRangeInput,
+  ctx: { actor: Actor; orgId: string },
+): Promise<CalendarUnifiedRangeResult> {
+  const base = await runtime.query<CalendarUnifiedRangeResult>('kernel.calendar.unified_range', input, ctx);
+  const requestedLayers = new Set(input.layers ?? DEFAULT_ON_CALENDAR_LAYERS);
+  if (!requestedLayers.has('hr_events') || !base.layerMeta.hr_events.available) {
+    return base;
+  }
+
+  const fromMs = new Date(base.from).getTime();
+  const toMs = new Date(base.to).getTime();
+  const startOn = zonedDate(base.timeZone, fromMs);
+  const endOn = zonedDate(base.timeZone, Math.max(fromMs, toMs - 1));
+
+  try {
+    const leaveRes = await runtime.query<HrTeamLeaveCalendarReadResult>(
+      'hr.team.leave_calendar.read',
+      {
+        startOn,
+        endOn,
+        ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+      },
+      ctx,
+    );
+    const isPeer = leaveRes.viewerCapability === 'staff_peer';
+    const existingHrCount = base.layerMeta.hr_events.count;
+    let hrCount = existingHrCount;
+    let hrTruncated = base.layerMeta.hr_events.truncated;
+    const leaveItems: CalendarGridItem[] = [];
+
+    for (const entry of leaveRes.entries) {
+      if (hrCount >= CALENDAR_UNIFIED_MAX_PER_LAYER) {
+        hrTruncated = true;
+        break;
+      }
+      const bounds = localAllDayBounds(base.timeZone, entry.startOn, addDaysYmd(entry.endOn, 1));
+      leaveItems.push({
+        id: `lv:${entry.id}`,
+        layer: 'hr_events',
+        source: 'hr_leave',
+        title: trimTitle(`${entry.employeeName} (Nghỉ phép)`, 'Nghỉ phép'),
+        startsAt: bounds.startsAt,
+        endsAt: bounds.endsAt,
+        allDay: true,
+        timeZone: base.timeZone,
+        status: entry.status === 'approved' ? 'confirmed' : 'pending',
+        joinUrl: null,
+        href: isPeer ? '/hr/my' : '/hr/attendance',
+        meta: {
+          ...(entry.departmentName ? { departmentName: entry.departmentName.slice(0, 120) } : {}),
+          isSelf: entry.isSelf,
+        },
+      });
+      hrCount += 1;
+    }
+
+    if (leaveItems.length === 0) {
+      return base;
+    }
+
+    const mergedItems = [...base.items, ...leaveItems].sort(
+      (a, b) => a.startsAt.localeCompare(b.startsAt) || a.endsAt.localeCompare(b.endsAt) || a.id.localeCompare(b.id),
+    );
+    let truncated = base.truncated || hrTruncated;
+    if (mergedItems.length > CALENDAR_UNIFIED_MAX_ITEMS) {
+      mergedItems.length = CALENDAR_UNIFIED_MAX_ITEMS;
+      truncated = true;
+    }
+
+    return {
+      ...base,
+      items: mergedItems,
+      truncated,
+      layerMeta: {
+        ...base.layerMeta,
+        hr_events: {
+          available: true,
+          truncated: hrTruncated,
+          count: hrCount,
+        },
+      },
+    };
+  } catch (error: unknown) {
+    if (error instanceof DomainError && OPTIONAL_LAYER_UNAVAILABLE_CODES.has(error.code)) {
+      if (base.layerMeta.hr_events.count === 0) {
+        return {
+          ...base,
+          layerMeta: {
+            ...base.layerMeta,
+            hr_events: {
+              available: false,
+              truncated: false,
+              count: 0,
+            },
+          },
+        };
+      }
+      return base;
+    }
+    throw error;
+  }
 }

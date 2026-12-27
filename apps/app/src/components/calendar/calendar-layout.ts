@@ -189,14 +189,12 @@ export function monthGridDays(year: number, month: number): string[] {
   return Array.from({ length: 42 }, (_, idx) => addDaysYmd(start, idx));
 }
 
-export function zonedPartsOf(date: Date, timeZone: string): {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  ymd: string;
-} {
+const ZONED_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const ZONED_FORMATTER_CACHE_MAX = 32;
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const cached = ZONED_FORMATTER_CACHE.get(timeZone);
+  if (cached) return cached;
   try {
     const formatter = new Intl.DateTimeFormat('en-CA', {
       timeZone,
@@ -207,6 +205,27 @@ export function zonedPartsOf(date: Date, timeZone: string): {
       minute: '2-digit',
       hour12: false,
     });
+    if (ZONED_FORMATTER_CACHE.size >= ZONED_FORMATTER_CACHE_MAX) {
+      const oldestKey = ZONED_FORMATTER_CACHE.keys().next().value;
+      if (oldestKey !== undefined) ZONED_FORMATTER_CACHE.delete(oldestKey);
+    }
+    ZONED_FORMATTER_CACHE.set(timeZone, formatter);
+    return formatter;
+  } catch {
+    return null;
+  }
+}
+
+export function zonedPartsOf(date: Date, timeZone: string): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  ymd: string;
+} {
+  const formatter = getZonedFormatter(timeZone);
+  if (formatter) {
     const parts = formatter.formatToParts(date);
     const num = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? '0');
     const year = num('year');
@@ -216,19 +235,18 @@ export function zonedPartsOf(date: Date, timeZone: string): {
     const hour = rawHour === 24 ? 0 : rawHour;
     const minute = num('minute');
     return { year, month, day, hour, minute, ymd: formatYmd(year, month, day) };
-  } catch {
-    const year = date.getUTCFullYear();
-    const month = date.getUTCMonth() + 1;
-    const day = date.getUTCDate();
-    return {
-      year,
-      month,
-      day,
-      hour: date.getUTCHours(),
-      minute: date.getUTCMinutes(),
-      ymd: formatYmd(year, month, day),
-    };
   }
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  const day = date.getUTCDate();
+  return {
+    year,
+    month,
+    day,
+    hour: date.getUTCHours(),
+    minute: date.getUTCMinutes(),
+    ymd: formatYmd(year, month, day),
+  };
 }
 
 export function todayLocalYmd(timeZone: string, now: Date = new Date()): string {
@@ -297,14 +315,127 @@ export function shiftAnchorDate(view: CalendarViewMode, anchorYmd: string, direc
   return addMonthsYmd(anchorYmd, direction);
 }
 
+export interface DayUtcBounds {
+  readonly ymd: string;
+  readonly startMs: number;
+  readonly endMs: number;
+}
+
+export function dayBoundsUtcMs(dayYmd: string, timeZone: string): DayUtcBounds {
+  return {
+    ymd: dayYmd,
+    startMs: localMidnightUtcMs(dayYmd, timeZone),
+    endMs: localMidnightUtcMs(addDaysYmd(dayYmd, 1), timeZone),
+  };
+}
+
+export function itemOverlapsBounds(item: CalendarGridItem, startMs: number, endMs: number): boolean {
+  const itemStart = Date.parse(item.startsAt);
+  const itemEnd = Date.parse(item.endsAt);
+  if (Number.isNaN(itemStart) || Number.isNaN(itemEnd)) return false;
+  const effectiveEnd = itemEnd > itemStart ? itemEnd : itemStart + 60_000;
+  return itemStart < endMs && effectiveEnd > startMs;
+}
+
 export function itemOverlapsDay(item: CalendarGridItem, dayYmd: string, timeZone: string): boolean {
-  const dayStart = localMidnightUtcMs(dayYmd, timeZone);
-  const dayEnd = localMidnightUtcMs(addDaysYmd(dayYmd, 1), timeZone);
-  const startMs = Date.parse(item.startsAt);
-  const endMs = Date.parse(item.endsAt);
-  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
-  const effectiveEnd = endMs > startMs ? endMs : startMs + 60_000;
-  return startMs < dayEnd && effectiveEnd > dayStart;
+  const { startMs, endMs } = dayBoundsUtcMs(dayYmd, timeZone);
+  return itemOverlapsBounds(item, startMs, endMs);
+}
+
+/**
+ * Precomputes each day's UTC bounds once and indexes items by overlapping day in O(days + items * touchedDays),
+ * avoiding repeated Intl.DateTimeFormat / midnight calculations inside render loops.
+ */
+export function indexItemsByDay(
+  days: readonly string[],
+  items: readonly CalendarGridItem[],
+  timeZone: string,
+): Map<string, CalendarGridItem[]> {
+  const map = new Map<string, CalendarGridItem[]>();
+  if (days.length === 0) return map;
+  const bounds = days.map((ymd) => dayBoundsUtcMs(ymd, timeZone));
+  for (const b of bounds) map.set(b.ymd, []);
+  for (const item of items) {
+    const itemStart = Date.parse(item.startsAt);
+    const itemEnd = Date.parse(item.endsAt);
+    if (Number.isNaN(itemStart) || Number.isNaN(itemEnd)) continue;
+    const effectiveEnd = itemEnd > itemStart ? itemEnd : itemStart + 60_000;
+    for (const b of bounds) {
+      if (itemStart < b.endMs && effectiveEnd > b.startMs) {
+        map.get(b.ymd)!.push(item);
+      }
+    }
+  }
+  return map;
+}
+
+export interface MinuteBand {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Computes non-working minute bands [0..1440] on `dayYmd` in `displayTimeZone`, preserving multiple shifts
+ * per day (e.g. 08:00-12:00 and 13:00-17:00 so lunch break stays shaded) and converting from `workingHours.timeZone`.
+ */
+export function nonWorkingBandsForDay(
+  workingHours: { readonly timeZone: string; readonly windows: ReadonlyArray<{ readonly weekday: number; readonly start: number; readonly end: number }> },
+  dayYmd: string,
+  displayTimeZone: string,
+): MinuteBand[] {
+  const workTz = workingHours.timeZone || displayTimeZone;
+  const { startMs: dayStart, endMs: dayEnd } = dayBoundsUtcMs(dayYmd, displayTimeZone);
+  const daySpanMs = Math.max(60_000, dayEnd - dayStart);
+
+  // Check yesterday, today, and tomorrow in workingHours.timeZone so timezone offsets crossing midnight are exact.
+  const candidateYmds = [addDaysYmd(dayYmd, -1), dayYmd, addDaysYmd(dayYmd, 1)];
+  const workIntervals: MinuteBand[] = [];
+  for (const srcYmd of candidateYmds) {
+    const weekday = isoWeekdayOfYmd(srcYmd);
+    const srcMidnight = localMidnightUtcMs(srcYmd, workTz);
+    for (const w of workingHours.windows) {
+      if (w.weekday !== weekday || w.end <= w.start) continue;
+      const wStartMs = srcMidnight + w.start * 60_000;
+      const wEndMs = srcMidnight + w.end * 60_000;
+      if (wStartMs >= dayEnd || wEndMs <= dayStart) continue;
+      const clampedStart = Math.max(dayStart, wStartMs);
+      const clampedEnd = Math.min(dayEnd, wEndMs);
+      const startMin = Math.max(0, Math.min(1440, Math.round(((clampedStart - dayStart) / daySpanMs) * 1440)));
+      const endMin = Math.max(0, Math.min(1440, Math.round(((clampedEnd - dayStart) / daySpanMs) * 1440)));
+      if (endMin > startMin) {
+        workIntervals.push({ start: startMin, end: endMin });
+      }
+    }
+  }
+
+  if (workIntervals.length === 0) {
+    return [{ start: 0, end: 1440 }];
+  }
+
+  workIntervals.sort((a, b) => a.start - b.start || a.end - b.end);
+  const mergedWork: MinuteBand[] = [workIntervals[0]!];
+  for (let i = 1; i < workIntervals.length; i += 1) {
+    const cur = workIntervals[i]!;
+    const last = mergedWork[mergedWork.length - 1]!;
+    if (cur.start <= last.end) {
+      mergedWork[mergedWork.length - 1] = { start: last.start, end: Math.max(last.end, cur.end) };
+    } else {
+      mergedWork.push(cur);
+    }
+  }
+
+  const nonWork: MinuteBand[] = [];
+  let cursor = 0;
+  for (const band of mergedWork) {
+    if (band.start > cursor) {
+      nonWork.push({ start: cursor, end: band.start });
+    }
+    cursor = Math.max(cursor, band.end);
+  }
+  if (cursor < 1440) {
+    nonWork.push({ start: cursor, end: 1440 });
+  }
+  return nonWork;
 }
 
 export interface TimedGridPlacement {

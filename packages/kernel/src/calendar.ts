@@ -5,8 +5,6 @@
 //
 // Holidays and the slot rules are pure functions in @ludy/kernel-contract (calendar.ts).
 import {
-  CALENDAR_AGENDA_AHEAD_DAYS,
-  CALENDAR_AGENDA_BACK_DAYS,
   CALENDAR_LAYER_IDS,
   CALENDAR_RANGE_MAX_DAYS,
   CALENDAR_UNIFIED_MAX_ITEMS,
@@ -49,9 +47,14 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // Events are at most this long (the table's calendar_event_length), so a range query looks this far back.
 const EVENT_MAX_MS = 31 * 86_400_000;
-const DAY_MS = 86_400_000;
 // The most events one calendar read returns.
 const MAX_EVENTS = 1000;
+
+export interface CoveredAgendaInterval {
+  connectionId: string;
+  startsAt: number;
+  endsAt: number;
+}
 
 export interface CalendarLayerReadInput {
   from: Date;
@@ -72,15 +75,15 @@ export interface CalendarLayerReadResult {
   supersededEventIds?: string[];
   /** Synced external agenda keys (`connectionId:externalId`) covered by calendar_agenda (including declined). */
   coveredAgendaKeys?: string[];
-  /** Active read_events connection IDs whose [-7d, +45d] cache window supersedes raw external busy blocks. */
-  agendaCoveredConnectionIds?: string[];
+  /** Time intervals actually synced in calendar_agenda per connection (including declined & write-back echoes). */
+  coveredAgendaIntervals?: CoveredAgendaInterval[];
   /** Explicit availability override when a mounted module is gated by pack or role. */
   available?: boolean;
 }
 
 export interface CalendarLayerProvider {
   readonly layer: CalendarLayerId;
-  /** Module required to be installed and enabled (not in tenant.apps_off). Omit for kernel-native providers. */
+  /** Module required to be installed, entitled, and enabled (not in tenant.apps_off). Omit for kernel-native providers. */
   readonly module?: ModuleId;
   readRange(ctx: QueryContext, input: CalendarLayerReadInput): Promise<CalendarLayerReadResult>;
 }
@@ -91,9 +94,9 @@ export interface CalendarHolidayOverridesProvider {
 }
 
 export interface CalendarUnifiedOptions {
-  providers?: readonly CalendarLayerProvider[];
-  holidayOverrides?: CalendarHolidayOverridesProvider;
-  now?: () => Date;
+  providers?: readonly CalendarLayerProvider[] | undefined;
+  holidayOverrides?: CalendarHolidayOverridesProvider | undefined;
+  now?: (() => Date) | undefined;
 }
 
 type Reader = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -399,15 +402,65 @@ function collectUnifiedHolidays(
   for (let year = startYear; year <= endYear; year += 1) {
     for (const h of listEffectiveHolidaysForYear(year, overrides, { includeVietnamDefaults })) {
       if (h.date >= fromDate && h.date <= toDate) {
+        const kind: CalendarHolidayItem['kind'] =
+          h.source === 'statutory'
+            ? 'public_holiday'
+            : h.kind === 'compensatory_workday'
+              ? 'compensatory_workday'
+              : 'company_holiday';
         out.push({
           date: h.date,
           name: h.name.slice(0, 120),
-          kind: h.kind,
+          kind,
         });
       }
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function mergeCoveredIntervals(
+  raw: ReadonlyArray<{ startsAt: number; endsAt: number }>,
+): Array<{ startsAt: number; endsAt: number }> {
+  if (raw.length === 0) return [];
+  const sorted = [...raw]
+    .filter((iv) => Number.isFinite(iv.startsAt) && Number.isFinite(iv.endsAt) && iv.endsAt > iv.startsAt)
+    .sort((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt);
+  if (sorted.length === 0) return [];
+  const merged: Array<{ startsAt: number; endsAt: number }> = [sorted[0]!];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cur = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (cur.startsAt <= last.endsAt) {
+      last.endsAt = Math.max(last.endsAt, cur.endsAt);
+    } else {
+      merged.push({ startsAt: cur.startsAt, endsAt: cur.endsAt });
+    }
+  }
+  return merged;
+}
+
+function subtractCoveredIntervals(
+  startMs: number,
+  endMs: number,
+  covered: ReadonlyArray<{ startsAt: number; endsAt: number }>,
+): Array<{ startsAt: number; endsAt: number }> {
+  if (endMs <= startMs || covered.length === 0) return [{ startsAt: startMs, endsAt: endMs }];
+  const remaining: Array<{ startsAt: number; endsAt: number }> = [];
+  let cursor = startMs;
+  for (const iv of covered) {
+    if (iv.endsAt <= cursor) continue;
+    if (iv.startsAt >= endMs) break;
+    if (iv.startsAt > cursor) {
+      remaining.push({ startsAt: cursor, endsAt: Math.min(iv.startsAt, endMs) });
+    }
+    cursor = Math.max(cursor, iv.endsAt);
+    if (cursor >= endMs) break;
+  }
+  if (cursor < endMs) {
+    remaining.push({ startsAt: cursor, endsAt: endMs });
+  }
+  return remaining;
 }
 
 function defaultEventTitle(kind: CalendarEventView['kind']): string {
@@ -478,8 +531,24 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
           .executeTakeFirst(),
       ]);
       const appsOff = new Set<string>(tenant?.apps_off ?? []);
+      const moduleCandidates = new Set<ModuleId>();
+      for (const p of providers) {
+        if (p.module !== undefined) moduleCandidates.add(p.module);
+      }
+      if (options.holidayOverrides) moduleCandidates.add(options.holidayOverrides.module);
+
+      const enabledByModule = new Map<ModuleId, boolean>();
+      if (typeof ctx.appEnabled === 'function') {
+        const appEnabled = ctx.appEnabled;
+        const checks = await Promise.all([...moduleCandidates].map(async (m) => [m, await appEnabled(m)] as const));
+        for (const [m, ok] of checks) enabledByModule.set(m, ok);
+      } else {
+        for (const m of moduleCandidates) {
+          enabledByModule.set(m, ctx.installed(m) && !appsOff.has(m));
+        }
+      }
       const isModuleActive = (mod: ModuleId | undefined): boolean =>
-        mod === undefined ? true : ctx.installed(mod) && !appsOff.has(mod);
+        mod === undefined ? true : enabledByModule.get(mod) === true;
 
       const readInput: CalendarLayerReadInput = {
         from,
@@ -540,7 +609,7 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
       // Aggregate O(N) deduplication sets across all returned provider results.
       const supersededEventIds = new Set<string>();
       const coveredAgendaKeys = new Set<string>();
-      const agendaCoveredConnectionIds = new Set<string>();
+      const rawCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
       const itemsByLayer = new Map<CalendarLayerId, CalendarGridItem[]>();
       for (const id of CALENDAR_LAYER_IDS) itemsByLayer.set(id, []);
 
@@ -556,15 +625,24 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
         if (result.truncated) layerMeta[layer].truncated = true;
         for (const id of result.supersededEventIds ?? []) supersededEventIds.add(id);
         for (const key of result.coveredAgendaKeys ?? []) coveredAgendaKeys.add(key);
-        for (const connId of result.agendaCoveredConnectionIds ?? []) agendaCoveredConnectionIds.add(connId);
+        for (const iv of result.coveredAgendaIntervals ?? []) {
+          const list = rawCoveredByConn.get(iv.connectionId) ?? [];
+          list.push({ startsAt: iv.startsAt, endsAt: iv.endsAt });
+          rawCoveredByConn.set(iv.connectionId, list);
+        }
         itemsByLayer.get(layer)!.push(...result.items);
       }
 
-      // Deduplicate kernel calendar_event rows in O(N) against richer module layers (bookings, todos, interviews, external agenda).
+      const mergedCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+      for (const [connId, list] of rawCoveredByConn) {
+        mergedCoveredByConn.set(connId, mergeCoveredIntervals(list));
+      }
+
+      // Deduplicate kernel calendar_event rows against richer module layers (bookings, todos, interviews, external agenda).
+      // External busy blocks are hidden/trimmed ONLY where synced calendar_agenda rows (including declined/write-back echoes)
+      // actually cover their time interval; any uncovered busy time (sync failure, cap overflow, Outlook all-day, >45d out) stays visible.
       if (requestedLayers.has('my_calendar')) {
         if (kernelEvents.truncated) layerMeta.my_calendar.truncated = true;
-        const agendaWindowStartMs = now.getTime() - CALENDAR_AGENDA_BACK_DAYS * DAY_MS;
-        const agendaWindowEndMs = now.getTime() + CALENDAR_AGENDA_AHEAD_DAYS * DAY_MS;
         const myCalendarItems = itemsByLayer.get('my_calendar')!;
         for (const row of kernelEvents.rows) {
           if (supersededEventIds.has(row.id)) continue;
@@ -573,13 +651,25 @@ export function buildCalendarUnifiedRangeQuery(options: CalendarUnifiedOptions =
             if (row.external_id !== null && coveredAgendaKeys.has(`${row.source_id}:${row.external_id}`)) {
               continue;
             }
-            if (
-              agendaCoveredConnectionIds.has(row.source_id) &&
-              row.starts_at.getTime() >= agendaWindowStartMs &&
-              row.ends_at.getTime() <= agendaWindowEndMs
-            ) {
-              // Inside the synced [-7d, +45d] agenda cache window, calendar_agenda supersedes raw external busy blocks;
-              // beyond +45d (or before -7d), busy blocks remain visible as fallback.
+            const covered = mergedCoveredByConn.get(row.source_id);
+            if (covered && covered.length > 0) {
+              const startMs = row.starts_at.getTime();
+              const endMs = row.ends_at.getTime();
+              const remaining = subtractCoveredIntervals(startMs, endMs, covered);
+              if (remaining.length === 0) continue;
+              if (remaining.length === 1 && remaining[0]!.startsAt === startMs && remaining[0]!.endsAt === endMs) {
+                myCalendarItems.push(mapKernelEventToGridItem(row, timeZone));
+              } else {
+                const base = mapKernelEventToGridItem(row, timeZone);
+                remaining.forEach((slice, idx) => {
+                  myCalendarItems.push({
+                    ...base,
+                    id: remaining.length === 1 ? base.id : `${base.id}:${idx}`,
+                    startsAt: new Date(slice.startsAt).toISOString(),
+                    endsAt: new Date(slice.endsAt).toISOString(),
+                  });
+                });
+              }
               continue;
             }
           }

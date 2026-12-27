@@ -13,9 +13,10 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   CALENDAR_LAYER_VISUALS,
   addDaysYmd,
+  indexItemsByDay,
   isTentativeOrPending,
   isoWeekdayOfYmd,
-  itemOverlapsDay,
+  nonWorkingBandsForDay,
   packDayOverlaps,
   parseYmd,
   startOfWeekMonYmd,
@@ -80,20 +81,6 @@ export function CalendarGrid({
   const nowParts = useMemo(() => zonedPartsOf(nowDate, timeZone), [nowDate, timeZone]);
   const nowMinute = nowParts.hour * 60 + nowParts.minute;
 
-  // Working-hours lookup by ISO weekday (1=Mon..7=Sun).
-  const workingByWeekday = useMemo(() => {
-    const map = new Map<number, { start: number; end: number }>();
-    for (const w of workingHours.windows) {
-      const prev = map.get(w.weekday);
-      if (prev) {
-        map.set(w.weekday, { start: Math.min(prev.start, w.start), end: Math.max(prev.end, w.end) });
-      } else {
-        map.set(w.weekday, { start: w.start, end: w.end });
-      }
-    }
-    return map;
-  }, [workingHours.windows]);
-
   // Auto-scroll time grid to working hours start (or 08:00) on mount / view change.
   useEffect(() => {
     if (view === 'month') return;
@@ -117,34 +104,40 @@ export function CalendarGrid({
     return map;
   }, [holidays]);
 
-  const allDayByDay = useMemo(() => {
-    const map = new Map<string, CalendarGridItem[]>();
-    for (const day of days) {
-      const matched = items.filter((item) => item.allDay && itemOverlapsDay(item, day, timeZone));
-      if (matched.length > 0) map.set(day, matched);
-    }
-    return map;
-  }, [days, items, timeZone]);
-
-  const displayTitle = (item: CalendarGridItem): string =>
-    item.source === 'external_busy' && (!item.title || item.title === 'Busy')
-      ? t('popover.busyTitle')
-      : item.title;
-
   // Mobile 7-day strip around anchorYmd (used for compact 375px Day/Agenda view).
   const mobileWeekDays = useMemo(() => {
     const start = startOfWeekMonYmd(anchorYmd);
     return Array.from({ length: 7 }, (_, i) => addDaysYmd(start, i));
   }, [anchorYmd]);
 
+  // Precompute items indexed by day ONCE per render for all visible + mobile strip days (O(days + items)).
+  const itemsByDay = useMemo(() => {
+    const uniqueDays = Array.from(new Set([...days, ...mobileWeekDays, anchorYmd]));
+    return indexItemsByDay(uniqueDays, items, timeZone);
+  }, [days, mobileWeekDays, anchorYmd, items, timeZone]);
+
+  const allDayByDay = useMemo(() => {
+    const map = new Map<string, CalendarGridItem[]>();
+    for (const day of days) {
+      const matched = (itemsByDay.get(day) ?? []).filter((item) => item.allDay);
+      if (matched.length > 0) map.set(day, matched);
+    }
+    return map;
+  }, [days, itemsByDay]);
+
+  const displayTitle = (item: CalendarGridItem): string =>
+    item.source === 'external_busy' && (!item.title || item.title === 'Busy')
+      ? t('popover.busyTitle')
+      : item.title;
+
   const agendaDayItems = useMemo(() => {
-    const matching = items.filter((item) => itemOverlapsDay(item, anchorYmd, timeZone));
+    const matching = itemsByDay.get(anchorYmd) ?? [];
     const allDay = matching.filter((item) => item.allDay);
     const timed = matching
       .filter((item) => !item.allDay)
       .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
     return { allDay, timed };
-  }, [items, anchorYmd, timeZone]);
+  }, [itemsByDay, anchorYmd]);
 
   const mobileAgendaView = (
     <div className="flex flex-col md:hidden" data-testid="calendar-mobile-agenda">
@@ -155,7 +148,7 @@ export function CalendarGrid({
           const weekdayIdx = isoWeekdayOfYmd(ymd) - 1;
           const isSelected = ymd === anchorYmd;
           const isToday = ymd === todayYmd;
-          const hasItems = items.some((item) => itemOverlapsDay(item, ymd, timeZone));
+          const hasItems = (itemsByDay.get(ymd)?.length ?? 0) > 0;
           return (
             <button
               key={ymd}
@@ -277,13 +270,72 @@ export function CalendarGrid({
     </div>
   );
 
-  // Month view (desktop, or mobile when explicitly switched to month)
+  // Month view (desktop full grid + compact mobile month grid when explicitly switched to month)
   if (view === 'month') {
     const anchorParts = parseYmd(anchorYmd);
     const activeMonth = anchorParts?.month ?? 1;
     return (
       <>
-        {mobileAgendaView}
+        {/* Compact mobile month grid so switching to Month on 375px shows the actual selected month */}
+        <div className="flex flex-col md:hidden" data-testid="calendar-mobile-month-grid">
+          <div className="grid grid-cols-7 border-b border-border bg-muted/20 text-center text-[11px] font-medium text-muted-foreground">
+            {WEEKDAY_KEYS.map((wk) => (
+              <div key={wk} className="py-1.5">
+                {t(`weekdayShort.${wk}`)}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-y-0.5 p-1">
+            {days.map((ymd) => {
+              const parts = parseYmd(ymd);
+              const inMonth = parts?.month === activeMonth;
+              const isToday = ymd === todayYmd;
+              const isSelected = ymd === anchorYmd;
+              const dayItems = itemsByDay.get(ymd) ?? [];
+              const dayHoliday = holidaysByDay.get(ymd)?.[0];
+              return (
+                <button
+                  key={ymd}
+                  type="button"
+                  onClick={() => onSelectDay(ymd)}
+                  aria-label={ymd}
+                  aria-pressed={isSelected}
+                  className={cn(
+                    'flex min-h-11 flex-col items-center justify-center rounded-lg px-0.5 py-1 text-xs tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    !inMonth && 'text-muted-foreground/50',
+                    isSelected && !isToday && 'bg-accent font-semibold text-accent-foreground',
+                    isToday && 'bg-primary font-semibold text-primary-foreground',
+                    !isSelected && !isToday && 'hover:bg-muted',
+                  )}
+                >
+                  <span>{parts?.day ?? ''}</span>
+                  <div className="mt-0.5 flex items-center gap-0.5">
+                    {dayItems.slice(0, 3).map((it) => (
+                      <span
+                        key={it.id}
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1 rounded-full',
+                          isToday ? 'bg-primary-foreground' : CALENDAR_LAYER_VISUALS[it.layer].dotBg,
+                        )}
+                      />
+                    ))}
+                    {dayItems.length === 0 && dayHoliday && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1 rounded-full',
+                          isToday ? 'bg-primary-foreground/80' : 'bg-muted-foreground/70',
+                        )}
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div
           className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
           data-testid="calendar-month-grid"
@@ -301,9 +353,9 @@ export function CalendarGrid({
               const inMonth = parts?.month === activeMonth;
               const isToday = ymd === todayYmd;
               const dayHolidays = holidaysByDay.get(ymd) ?? [];
-              const dayItems = items
-                .filter((item) => itemOverlapsDay(item, ymd, timeZone))
-                .sort((a, b) => Number(b.allDay) - Number(a.allDay) || Date.parse(a.startsAt) - Date.parse(b.startsAt));
+              const dayItems = [...(itemsByDay.get(ymd) ?? [])].sort(
+                (a, b) => Number(b.allDay) - Number(a.allDay) || Date.parse(a.startsAt) - Date.parse(b.startsAt),
+              );
               const visible = dayItems.slice(0, 3);
               const extraCount = dayItems.length - visible.length;
 
@@ -438,10 +490,10 @@ export function CalendarGrid({
           </div>
         </div>
 
-        {/* All-day strip */}
+        {/* All-day strip (bounded height + independent scroll so timed grid below is never crushed) */}
         {hasAnyAllDayRow && (
           <div
-            className="grid shrink-0 grid-cols-[56px_1fr] border-b border-border bg-muted/15"
+            className="grid max-h-28 shrink-0 grid-cols-[56px_1fr] overflow-y-auto border-b border-border bg-muted/15"
             data-testid="calendar-all-day-strip"
           >
             <div className="flex items-center justify-end border-r border-border/60 pr-2 text-[10px] font-medium text-muted-foreground">
@@ -518,10 +570,11 @@ export function CalendarGrid({
               style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
             >
               {days.map((ymd) => {
-                const weekday = isoWeekdayOfYmd(ymd);
-                const workRule = workingByWeekday.get(weekday);
                 const isHoliday = (holidaysByDay.get(ymd)?.length ?? 0) > 0;
-                const placements = packDayOverlaps(items, ymd, timeZone);
+                const shadedBands = isHoliday
+                  ? [{ start: 0, end: 1440 }]
+                  : nonWorkingBandsForDay(workingHours, ymd, timeZone);
+                const placements = packDayOverlaps(itemsByDay.get(ymd) ?? [], ymd, timeZone);
                 const showNowLine = ymd === nowParts.ymd;
 
                 return (
@@ -530,32 +583,18 @@ export function CalendarGrid({
                     data-testid={`calendar-day-col-${ymd}`}
                     className="relative border-r border-border/60 last:border-r-0"
                   >
-                    {/* Non-working hours shading */}
-                    {isHoliday || !workRule ? (
+                    {/* Non-working hours shading (preserves mid-day breaks & workingHours.timeZone conversion) */}
+                    {shadedBands.map((band) => (
                       <div
+                        key={`${band.start}-${band.end}`}
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-muted/30"
+                        className="pointer-events-none absolute inset-x-0 bg-muted/30"
+                        style={{
+                          top: `${(band.start / 60) * HOUR_HEIGHT_PX}px`,
+                          height: `${((band.end - band.start) / 60) * HOUR_HEIGHT_PX}px`,
+                        }}
                       />
-                    ) : (
-                      <>
-                        {workRule.start > 0 && (
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 top-0 bg-muted/30"
-                            style={{ height: `${(workRule.start / 60) * HOUR_HEIGHT_PX}px` }}
-                          />
-                        )}
-                        {workRule.end < 1440 && (
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 bottom-0 bg-muted/30"
-                            style={{
-                              height: `${((1440 - workRule.end) / 60) * HOUR_HEIGHT_PX}px`,
-                            }}
-                          />
-                        )}
-                      </>
-                    )}
+                    ))}
 
                     {/* Hour grid hairlines */}
                     {HOURS.map((hour) => (

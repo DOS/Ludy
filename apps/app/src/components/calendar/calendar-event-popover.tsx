@@ -108,7 +108,14 @@ export function CalendarEventPopover({ slug, item, timeZone, onClose }: Calendar
             <div className="space-y-3 py-1 text-sm">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <ProjectIcon name="clock" className="size-3.5 shrink-0" />
-                <span>{t('popover.timeZone', { zone: item.timeZone || timeZone })}</span>
+                <span>
+                  {t('popover.timeZone', {
+                    zone:
+                      item.timeZone && item.timeZone !== timeZone
+                        ? `${timeZone} (${item.timeZone})`
+                        : timeZone,
+                  })}
+                </span>
               </div>
 
               {item.rsvpStatus && (

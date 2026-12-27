@@ -586,7 +586,9 @@ export function moduleDefinitions(
           inboundDomain: config.INBOUND_DOMAIN ?? null,
           overview: overviewContributions(config),
           calendarLayers: calendarLayerProviders(config.LUDY_MODULES),
-          calendarHolidayOverrides: calendarHolidayOverridesFor(config.LUDY_MODULES),
+          ...(calendarHolidayOverridesFor(config.LUDY_MODULES) !== undefined
+            ? { calendarHolidayOverrides: calendarHolidayOverridesFor(config.LUDY_MODULES) }
+            : {}),
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,

@@ -125,7 +125,7 @@ export function CalendarSidebar({
   };
 
   return (
-    <div className="flex flex-col gap-5 p-3" data-testid="calendar-sidebar-content">
+    <div className="flex flex-col gap-5 p-3 max-md:px-2" data-testid="calendar-sidebar-content">
       {/* Mini-month picker */}
       <section aria-label={miniTitle}>
         <div className="mb-2 flex items-center justify-between gap-1">
@@ -181,7 +181,7 @@ export function CalendarSidebar({
                 aria-label={ymd}
                 aria-pressed={isSelected}
                 className={cn(
-                  'relative mx-auto flex size-7 flex-col items-center justify-center rounded-md text-xs tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring max-md:min-h-10 max-md:min-w-10',
+                  'relative mx-auto flex size-7 flex-col items-center justify-center rounded-md text-xs tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring max-md:min-h-11 max-md:min-w-11',
                   inCurrentMonth ? 'text-foreground' : 'text-muted-foreground/50',
                   isSelected && !isToday && 'bg-accent font-semibold text-accent-foreground',
                   isToday && 'bg-primary font-semibold text-primary-foreground',

@@ -400,9 +400,13 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
   return { outcome: 'synced', added: done.added, removed: done.removed };
 }
 
-// How far back and ahead the member's meetings and inbound to-do sync window reach (#13243): from 7 days ago to 45 days ahead.
+// How far back and ahead the member's meetings agenda cache reaches (#13243): from 7 days ago to 45 days ahead.
 const AGENDA_BACK_MS = 7 * DAY_MS;
 const AGENDA_AHEAD_MS = 45 * DAY_MS;
+// Inbound 2-way to-do reconciliation stays bounded to the original [-1d, +7d] horizon (#7086, #13243) so far-out
+// timeblocks beyond +7d are never untimeblocked when external providers truncate or omit them.
+const TODO_INBOUND_BACK_MS = 1 * DAY_MS;
+const TODO_INBOUND_AHEAD_MS = 7 * DAY_MS;
 const MINUTE_MS = 60_000;
 const TODO_DURATION_MIN = 15;
 const TODO_DURATION_MAX = 480;
@@ -457,9 +461,11 @@ async function readAgendaAndInboundTodos(
       }
     }
     if (todoInboundOn) {
+      const todoFrom = new Date(at.getTime() - TODO_INBOUND_BACK_MS);
+      const todoTo = new Date(at.getTime() + TODO_INBOUND_AHEAD_MS);
       try {
         await withConnectionLock(deps, job.connectionId, () =>
-          reconcileInboundTodoEvents(deps, job, state.provider, from, to, answer.events, answer.truncated === true, outboundWriteBackOk, options),
+          reconcileInboundTodoEvents(deps, job, state.provider, todoFrom, todoTo, answer.events, answer.truncated === true, outboundWriteBackOk, options),
         );
       } catch (error: unknown) {
         console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} inbound todo sync failed: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
@@ -581,8 +587,8 @@ async function reconcileCaldavInboundTodos(
     const candidateLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
     if (candidateLinks.length === 0) return;
 
-    const fromMs = at.getTime() - AGENDA_BACK_MS;
-    const toMs = at.getTime() + AGENDA_AHEAD_MS;
+    const fromMs = at.getTime() - TODO_INBOUND_BACK_MS;
+    const toMs = at.getTime() + TODO_INBOUND_AHEAD_MS;
     const windowLinks = candidateLinks
       .filter((link) => {
         const startMs = Date.parse(link.startsAt);

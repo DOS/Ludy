@@ -719,6 +719,7 @@ async function matchedMeetingsForSuggestions(
         SELECT e.id, e.meeting_id
         FROM ludy_meetings.calendar_agenda e
         WHERE e.org_id = ${ctx.orgId}::uuid AND e.user_id = ${userId}::uuid
+          AND e.all_day = false AND e.rsvp_status <> 'declined'
           AND e.starts_at < rec.win_end AND e.ends_at > rec.win_start
         LIMIT 2
       ) a
@@ -746,11 +747,13 @@ async function matchedMeetingsForSuggestions(
             AND EXISTS (
               SELECT 1 FROM ludy_meetings.calendar_agenda x
               WHERE x.org_id = m.org_id AND x.user_id = ${userId}::uuid AND x.id = ev.event_id
+                AND x.all_day = false AND x.rsvp_status <> 'declined'
                 AND x.starts_at < ${meetingEnd} + ${slack} AND x.ends_at > m.started_at - ${slack}
             )
             AND NOT EXISTS (
               SELECT 1 FROM ludy_meetings.calendar_agenda y
               WHERE y.org_id = m.org_id AND y.user_id = ${userId}::uuid AND y.id <> ev.event_id
+                AND y.all_day = false AND y.rsvp_status <> 'declined'
                 AND y.starts_at < ${meetingEnd} + ${slack} AND y.ends_at > m.started_at - ${slack}
             )
           )
