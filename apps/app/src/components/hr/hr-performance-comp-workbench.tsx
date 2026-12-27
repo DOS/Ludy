@@ -170,6 +170,52 @@ export function perfCompAddendumCanState(
   return addendumCanState(sim);
 }
 
+/** Matches `modules/hr/src/job-pay-changes.ts` `resolvePayrollEffectiveMonth`: 1st stays in month, >1st moves to 1st of next month. */
+export function resolvePerfCompPayrollBoundary(effectiveOn: string): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) return undefined;
+  return effectiveOn.endsWith('-01') ? effectiveOn : firstOfNextMonth(effectiveOn);
+}
+
+/** Excludes historically ended allowance rows (`effectiveTo < payrollBoundary`) so HR never edits/ends stale rows. */
+export function filterActiveAllowancesForBoundary<T extends { effectiveTo: string | null }>(
+  allowances: readonly T[],
+  payrollBoundary: string | undefined,
+): T[] {
+  if (!payrollBoundary) return [...allowances];
+  return allowances.filter((row) => row.effectiveTo === null || row.effectiveTo >= payrollBoundary);
+}
+
+/** True when any staged allowance upsert carries an `effectiveTo` earlier than the active `payrollBoundary`. */
+export function stagedHasBoundaryConflict(
+  changes: readonly HrPerformanceCompAllowanceChange[],
+  payrollBoundary: string | undefined,
+): boolean {
+  if (!payrollBoundary) return false;
+  return changes.some((ch) => ch.op === 'upsert' && Boolean(ch.effectiveTo) && ch.effectiveTo! < payrollBoundary);
+}
+
+function decimalsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) return a === b;
+  if (!/^\d+(?:\.\d+)?$/.test(a.trim()) || !/^\d+(?:\.\d+)?$/.test(b.trim())) return a.trim() === b.trim();
+  return money(a.trim()).eq(money(b.trim()));
+}
+
+function snapshotRateOf(snap: Pick<HrPerformanceCompSimulateResult['before'], 'payBasis' | 'baseWage' | 'hourlyRate' | 'pieceRate'>): string | null {
+  if (snap.payBasis === 'hourly') return snap.hourlyRate;
+  if (snap.payBasis === 'piece_rate') return snap.pieceRate;
+  return snap.baseWage;
+}
+
+/** Detects when a future-dated pay term starts between today and `effectiveOn` so merit % never uses a stale base. */
+export function hasEffectiveTermMismatch(
+  basisUsed: HrJobPayChangePayBasis,
+  rateUsed: string | null,
+  simBefore: HrPerformanceCompSimulateResult['before'],
+): boolean {
+  if (basisUsed !== simBefore.payBasis) return true;
+  return !decimalsEqual(rateUsed, snapshotRateOf(simBefore));
+}
+
 function currentRateOf(item: Pick<HrPerformanceCompWorkbenchItem, 'payBasis' | 'currentBaseWage' | 'currentHourlyRate' | 'currentPieceRate'>): string | null {
   if (item.payBasis === 'hourly') return item.currentHourlyRate;
   if (item.payBasis === 'piece_rate') return item.currentPieceRate;
@@ -880,6 +926,7 @@ export function HrPerformanceCompWorkbench({
   const [allowEffectiveTo, setAllowEffectiveTo] = useState('');
   const [allowEditingId, setAllowEditingId] = useState<string | null>(null);
   const [meritPctInvalid, setMeritPctInvalid] = useState(false);
+  const [meritBaseRateOverride, setMeritBaseRateOverride] = useState<string | null>(null);
 
   const [created, setCreated] = useState<HrPerformanceCompProposeResult | null>(createdOverride ?? null);
   const submittedRef = useRef(false);
@@ -937,6 +984,7 @@ export function HrPerformanceCompWorkbench({
     setEffectiveOn(nextMonthDate);
     setMeritPct('');
     setMeritPctInvalid(false);
+    setMeritBaseRateOverride(null);
     setTargetAmountRaw('');
     setNewJobTitle(nextParticipant?.jobTitle ?? '');
     setBonusAmountRaw('');
@@ -953,20 +1001,23 @@ export function HrPerformanceCompWorkbench({
 
   const activeBasis: HrJobPayChangePayBasis = activeParticipant?.payBasis ?? 'monthly';
   const currentRate = activeParticipant ? currentRateOf(activeParticipant) : null;
+  const effectiveMeritBaseRate = meritBaseRateOverride ?? currentRate;
   // Server `assertCurrencyPrecision` enforces `currency` minor units on base/hourly/piece/bonus alike.
   const targetPrecision = Math.min(minorUnits, 2);
   const normalizedTargetAmount = normalizePositiveMoneyInput(targetAmountRaw, currency, locale);
   const normalizedBonusAmount = normalizePositiveMoneyInput(bonusAmountRaw, currency, locale);
 
-  const handleMeritPctChange = (raw: string) => {
+  const handleMeritPctChange = (raw: string, baseOverride?: string | null) => {
     const sanitized = raw.replace(/[^\d.,-]/g, '');
     setMeritPct(sanitized);
     if (sanitized.trim() === '') {
       setMeritPctInvalid(false);
+      setMeritBaseRateOverride(null);
       setTargetAmountRaw('');
       return;
     }
-    const computed = computeMeritTargetAmount(currentRate, sanitized, targetPrecision);
+    const baseForCalc = baseOverride !== undefined ? baseOverride : effectiveMeritBaseRate;
+    const computed = computeMeritTargetAmount(baseForCalc, sanitized, targetPrecision);
     if (computed !== null) {
       setMeritPctInvalid(false);
       setTargetAmountRaw(locale === 'vi' ? computed.replace('.', ',') : computed);
@@ -1097,7 +1148,11 @@ export function HrPerformanceCompWorkbench({
 
   const hasValidBonusMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(bonusPeriodMonth);
   const bonusMonthInvalid = normalizedBonusAmount !== null && !hasValidBonusMonth;
-  const payrollBoundary = /^\d{4}-\d{2}-\d{2}$/.test(effectiveOn) ? `${effectiveOn.slice(0, 7)}-01` : undefined;
+  const payrollBoundary = resolvePerfCompPayrollBoundary(effectiveOn);
+  const visibleAllowances = activeParticipant
+    ? filterActiveAllowancesForBoundary(activeParticipant.activeAllowances, payrollBoundary)
+    : [];
+  const stagedDateConflict = stagedHasBoundaryConflict(allowanceChanges, payrollBoundary);
   const hasTitleChange =
     changeKind === 'promotion' &&
     newJobTitle.trim() !== '' &&
@@ -1108,6 +1163,10 @@ export function HrPerformanceCompWorkbench({
   const checks: readonly HrPerformanceCompCheck[] =
     briefOverride?.checks ?? (liveAsking ? (checksQ.data?.checks ?? []) : []);
   const blocked = checks.some((check) => check.severity === 'block');
+  const termMismatch =
+    sim !== undefined &&
+    meritPct.trim() !== '' &&
+    hasEffectiveTermMismatch(activeBasis, effectiveMeritBaseRate, sim.before);
   const hasLifecycleChange = sim !== undefined
     ? sim.hasPayChange || sim.hasAllowanceChange || hasTitleChange
     : (normalizedTargetAmount !== null && normalizedTargetAmount !== currentRate) ||
@@ -1146,7 +1205,19 @@ export function HrPerformanceCompWorkbench({
   };
 
   const handlePropose = () => {
-    if (!simInput || !sim || blocked || meritPctInvalid || bonusMonthInvalid || submittedRef.current || proposeMut.isPending) return;
+    if (
+      !simInput ||
+      !sim ||
+      blocked ||
+      termMismatch ||
+      stagedDateConflict ||
+      meritPctInvalid ||
+      bonusMonthInvalid ||
+      submittedRef.current ||
+      proposeMut.isPending
+    ) {
+      return;
+    }
     submittedRef.current = true;
     const payload: HrPerformanceCompProposeInput = {
       ...simInput,
@@ -1166,6 +1237,8 @@ export function HrPerformanceCompWorkbench({
     (simulationOverride !== undefined || settled) &&
     (briefOverride !== undefined || (!checksQ.error && !checksQ.isPending)) &&
     !blocked &&
+    !termMismatch &&
+    !stagedDateConflict &&
     !meritPctInvalid &&
     !targetAmountInvalid &&
     !bonusAmountInvalid &&
@@ -1456,6 +1529,7 @@ export function HrPerformanceCompWorkbench({
                           onChange={(ev) => {
                             setMeritPct('');
                             setMeritPctInvalid(false);
+                            setMeritBaseRateOverride(null);
                             setTargetAmountRaw(sanitizeHrMoneyInput(ev.target.value));
                           }}
                           data-testid="hr-perf-comp-target-amount"
@@ -1478,18 +1552,46 @@ export function HrPerformanceCompWorkbench({
                       )}
                     </div>
 
+                    {termMismatch && sim && (
+                      <Alert variant="destructive" data-testid="hr-perf-comp-term-mismatch">
+                        <AlertTitle>{t('termMismatchTitle')}</AlertTitle>
+                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            {t('termMismatchBody', {
+                              rate: hrMoney.format(snapshotRateOf(sim.before) ?? '0', sim.currency),
+                              date: effectiveOn,
+                            })}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={TARGET}
+                            onClick={() => {
+                              const nextBase = snapshotRateOf(sim.before);
+                              setMeritBaseRateOverride(nextBase);
+                              handleMeritPctChange(meritPct, nextBase);
+                            }}
+                            data-testid="hr-perf-comp-recompute-merit"
+                          >
+                            {t('termMismatchRecompute')}
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
                     {/* Allowance changes editor */}
                     <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h6 className="text-xs font-medium text-foreground">{t('allowances.title')}</h6>
                         <span className="text-xs text-muted-foreground tabular-nums">
-                          {t('allowances.currentCount', { count: f.number(activeParticipant.activeAllowances.length) })}
+                          {t('allowances.currentCount', { count: f.number(visibleAllowances.length) })}
                         </span>
                       </div>
 
-                      {activeParticipant.activeAllowances.length > 0 && (
-                        <ul className="space-y-1.5 text-xs">
-                          {activeParticipant.activeAllowances.map((a) => (
+                      {visibleAllowances.length > 0 && (
+                        <ul className="space-y-1.5 text-xs" data-testid="hr-perf-comp-active-allowances">
+                          {visibleAllowances.map((a) => (
                             <li
                               key={a.id}
                               className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-card px-2.5 py-1.5"
@@ -1500,6 +1602,14 @@ export function HrPerformanceCompWorkbench({
                                   {hrMoney.format(a.amount, activeParticipant.currency)}
                                   {a.calcBasis === 'per_worked_day' ? ` ${t('allowances.perDay')}` : ` ${t('allowances.perMonth')}`}
                                 </span>
+                                {(a.effectiveFrom || a.effectiveTo) && (
+                                  <span className="ml-2 text-muted-foreground tabular-nums">
+                                    {t('allowances.dateRange', {
+                                      from: a.effectiveFrom ?? '-',
+                                      to: a.effectiveTo ?? t('allowances.openEnded'),
+                                    })}
+                                  </span>
+                                )}
                               </div>
                               <div className="flex flex-wrap gap-1">
                                 <Button
@@ -1665,6 +1775,9 @@ export function HrPerformanceCompWorkbench({
                       {allowExemptInvalid && <ErrorText>{t('allowances.invalidExempt')}</ErrorText>}
                       {allowCapDaysInvalid && <ErrorText>{t('allowances.invalidCapDays')}</ErrorText>}
                       {allowDateRangeInvalid && <ErrorText>{t('allowances.invalidDateRange')}</ErrorText>}
+                      {stagedDateConflict && payrollBoundary && (
+                        <ErrorText>{t('allowances.stagedBoundaryConflict', { date: payrollBoundary })}</ErrorText>
+                      )}
 
                       {allowanceChanges.length > 0 && (
                         <ul className="space-y-1 text-xs" data-testid="hr-perf-comp-staged-allowances">
@@ -1782,8 +1895,15 @@ export function HrPerformanceCompWorkbench({
                         <span>{signEnabled ? t('fields.withAddendumSign') : t('fields.withAddendum')}</span>
                       </label>
                     </div>
-                    {!addendumAllowed && (
-                      <p className="text-xs text-muted-foreground">{t('fields.addendumMonthlyVndOnly')}</p>
+                    {sim !== undefined && !perfCompAddendumCanState(sim) && (
+                      <p className="text-xs text-muted-foreground" data-testid="hr-perf-comp-addendum-vnd-note">
+                        {t('fields.addendumMonthlyVndOnly')}
+                      </p>
+                    )}
+                    {sim !== undefined && perfCompAddendumCanState(sim) && !hasLifecycleChange && (
+                      <p className="text-xs text-muted-foreground" data-testid="hr-perf-comp-addendum-lifecycle-note">
+                        {t('fields.addendumNeedsLifecycleChange')}
+                      </p>
                     )}
 
                     {/* Simulation Result */}

@@ -95,9 +95,13 @@ const {
   buildStagedAllowanceUpsert,
   computeBudgetEnvelopePct,
   computeMeritTargetAmount,
+  filterActiveAllowancesForBoundary,
+  hasEffectiveTermMismatch,
   mergeStagedAllowanceChange,
   parseAllowanceCapDays,
   perfCompAddendumCanState,
+  resolvePerfCompPayrollBoundary,
+  stagedHasBoundaryConflict,
 } = await import('../src/components/hr/hr-performance-comp-workbench.tsx');
 const { HrRaiseSimulatorPanel } = await import('../src/components/hr-stage8c-panels.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
@@ -649,6 +653,75 @@ describe('Stage 47 S47-4 performance compensation workbench UI (#13213)', () => 
         defaultLabel: 'Meal',
       }),
     ).toEqual({ ok: false, error: 'dateRange' });
+  });
+
+  it('resolves payroll boundaries, excludes ended allowance rows, and flags future-dated term or boundary conflicts', () => {
+    expect(resolvePerfCompPayrollBoundary('2027-01-01')).toBe('2027-01-01');
+    expect(resolvePerfCompPayrollBoundary('2027-01-15')).toBe('2027-02-01');
+    expect(resolvePerfCompPayrollBoundary('2026-12-15')).toBe('2027-01-01');
+
+    const visible = filterActiveAllowancesForBoundary(
+      [
+        { id: 'old', effectiveTo: '2026-12-31' },
+        { id: 'ending-exact', effectiveTo: '2027-01-01' },
+        { id: 'open', effectiveTo: null },
+      ],
+      '2027-01-01',
+    );
+    expect(visible.map((r) => r.id)).toEqual(['ending-exact', 'open']);
+
+    const simBefore = makeSimulation('vn').before;
+    expect(hasEffectiveTermMismatch('monthly', '20000000', simBefore)).toBe(false);
+    expect(hasEffectiveTermMismatch('monthly', '20000000.00', simBefore)).toBe(false);
+    expect(hasEffectiveTermMismatch('monthly', '25000000', simBefore)).toBe(true);
+    expect(hasEffectiveTermMismatch('hourly', '20000000', simBefore)).toBe(true);
+
+    expect(
+      stagedHasBoundaryConflict(
+        [{ op: 'upsert', code: 'lunch', label: 'Meal', amount: '700000', namedInContract: true, calcBasis: 'flat_monthly', effectiveTo: '2027-01-31' }],
+        '2027-02-01',
+      ),
+    ).toBe(true);
+    expect(
+      stagedHasBoundaryConflict(
+        [{ op: 'upsert', code: 'lunch', label: 'Meal', amount: '700000', namedInContract: true, calcBasis: 'flat_monthly', effectiveTo: '2027-02-01' }],
+        '2027-02-01',
+      ),
+    ).toBe(false);
+  });
+
+  it('hides ended allowance rows from the active list and shows lifecycle note on bonus-only monthly VND sims', () => {
+    const wb = makeWorkbench('vn', true);
+    wb.items[0]!.activeAllowances.push({
+      id: '00000000-0000-7000-8000-000000004799',
+      code: 'lunch',
+      label: 'Ended lunch',
+      amount: '500000',
+      taxExemptAmount: '500000',
+      calcBasis: 'flat_monthly',
+      prorateCapDays: null,
+      namedInContract: true,
+      effectiveFrom: '2020-01-01',
+      effectiveTo: '2020-12-31',
+    });
+    const bonusOnlySim: HrPerformanceCompSimulateResult = {
+      ...makeSimulation('vn', false),
+      hasPayChange: false,
+      hasAllowanceChange: false,
+      hasBonusProposal: true,
+    };
+    const html = wrap(
+      <HrPerformanceCompWorkbench
+        cycleId={CYCLE_ID}
+        workbenchOverride={wb}
+        simulationOverride={bonusOnlySim}
+      />,
+      'vi',
+    );
+    expect(html).not.toContain('Ended lunch');
+    expect(html).toContain('Phụ cấp ăn trưa');
+    expect(html).toContain('data-testid="hr-perf-comp-addendum-lifecycle-note"');
+    expect(html).not.toContain('data-testid="hr-perf-comp-addendum-vnd-note"');
   });
 
   it('shows an explicit alert when selected participant is missing from the loaded list', () => {
