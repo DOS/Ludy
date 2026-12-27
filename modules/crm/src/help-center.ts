@@ -13,6 +13,7 @@ import {
   HELP_CENTER_LIST_LIMIT_MAX,
   zHelpArticleCreateInput,
   zHelpArticleDeleteInput,
+  zHelpArticleDraftFromConversationInput,
   zHelpArticleGetInput,
   zHelpArticleListInput,
   zHelpArticleUpdateInput,
@@ -42,7 +43,9 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const iso = (value: Date | string): string => new Date(value).toISOString();
 const isoOrNull = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
 
-function requireHumanUser(ctx: CommandContext): string {
+function requireHumanUser(
+  ctx: Pick<CommandContext, 'actor' | 'agent' | 'memberVy' | 'memberBriefing'>,
+): string {
   if (
     ctx.actor.type !== 'user' ||
     ctx.actor.mcp ||
@@ -55,6 +58,24 @@ function requireHumanUser(ctx: CommandContext): string {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng trên ứng dụng mới thực hiện được thao tác này');
   }
   return ctx.actor.userId;
+}
+
+export const HELP_FAQ_EXTRACT_MESSAGES_MAX = 20;
+
+export interface HelpCenterFaqExtractSource {
+  conversationId: string;
+  conversationStatus: string;
+  language: 'vi' | 'en';
+  wordsAllowed: boolean;
+  aiStopped: boolean;
+  knownPii: {
+    names: string[];
+    phones: string[];
+    emails: string[];
+    addresses: string[];
+    orderCodes: string[];
+  };
+  messages: Array<{ direction: 'in' | 'out'; body: string }>;
 }
 
 // Converts Vietnamese or Latin titles into URL-safe lowercase ASCII slugs (e.g. "Chính sách đổi trả" -> "chinh-sach-doi-tra").
@@ -496,6 +517,136 @@ export const helpCenterArticleGet = defineQuery({
   handler: async (ctx, input): Promise<HelpArticleItem> => loadArticleById(ctx, input.id),
 });
 
+export const helpCenterFaqExtractSource = defineQuery({
+  name: 'crm.help_center.faq_extract_source',
+  input: zHelpArticleDraftFromConversationInput,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<HelpCenterFaqExtractSource> => {
+    requireHumanUser(ctx);
+
+    const convRows = await sql<{
+      id: string;
+      status: string;
+      party_id: string | null;
+      sender_unverified: boolean;
+      display_name: string | null;
+      party_name: string | null;
+      party_phone: string | null;
+      party_email: string | null;
+      party_address: string | null;
+    }>`
+      SELECT c.id,
+             c.status,
+             c.party_id,
+             c.sender_unverified,
+             ci.display_name,
+             p.name AS party_name,
+             p.phone AS party_phone,
+             p.email AS party_email,
+             p.address AS party_address
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.conversation_identity ci
+        ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      LEFT JOIN ludy_kernel.party p
+        ON p.org_id = c.org_id AND p.id = c.party_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.id = ${input.conversationId}::uuid
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    const conv = convRows.rows[0];
+    if (!conv) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const [tenant, convSetting, aiGateRes, orderRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      sql<{ auto_draft: boolean }>`
+        SELECT auto_draft
+        FROM ludy_kernel.conversation_setting
+        WHERE org_id = ${ctx.orgId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx),
+      sql<{ ai_stopped: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('crm', 'conversation')))
+          )
+        ) AS ai_stopped
+      `.execute(ctx.trx),
+      sql<{ number: string }>`
+        SELECT o.number
+        FROM ludy_crm.sales_order o
+        WHERE o.org_id = ${ctx.orgId}::uuid
+          AND (
+            o.conversation_id = ${conv.id}::uuid
+            OR (${conv.party_id}::uuid IS NOT NULL AND o.party_id = ${conv.party_id}::uuid)
+          )
+        ORDER BY o.created_at DESC, o.id DESC
+        LIMIT 20
+      `.execute(ctx.trx),
+    ]);
+
+    const language: 'vi' | 'en' = tenant?.localization_pack === 'global' ? 'en' : 'vi';
+    const wordsAllowed = convSetting.rows[0]?.auto_draft ?? true;
+    const aiStopped = aiGateRes.rows[0]?.ai_stopped === true;
+
+    const cleanList = (values: Array<string | null | undefined>): string[] =>
+      [...new Set(values.map((v) => (v ?? '').trim()).filter((v) => v.length >= 2))];
+
+    const knownPii = {
+      names: cleanList([conv.party_name, conv.display_name]),
+      phones: cleanList([conv.party_phone]),
+      emails: cleanList([conv.party_email]),
+      addresses: cleanList([conv.party_address]),
+      orderCodes: cleanList(orderRows.rows.map((r) => r.number)),
+    };
+
+    const messages: Array<{ direction: 'in' | 'out'; body: string }> = [];
+    if (wordsAllowed && !aiStopped) {
+      const msgRows = await sql<{ direction: string; body: string }>`
+        SELECT m.direction, pg_catalog.left(m.body, 800) AS body
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ${conv.id}::uuid
+          AND m.direction IN ('in', 'out')
+          AND m.platform_removed_at IS NULL
+          AND m.body <> ''
+          AND (
+            m.direction = 'out'
+            OR (NOT ${conv.sender_unverified}::boolean AND (m.kind <> 'email' OR m.sender_verified IS TRUE))
+          )
+        ORDER BY m.id DESC
+        LIMIT ${HELP_FAQ_EXTRACT_MESSAGES_MAX}
+      `.execute(ctx.trx);
+
+      for (const row of msgRows.rows.reverse()) {
+        if (row.direction === 'in' || row.direction === 'out') {
+          messages.push({ direction: row.direction, body: row.body });
+        }
+      }
+    }
+
+    return {
+      conversationId: conv.id,
+      conversationStatus: conv.status,
+      language,
+      wordsAllowed,
+      aiStopped,
+      knownPii,
+      messages,
+    };
+  },
+});
+
 // ---- Commands ----
 
 export const helpCenterSettingsUpdate = defineCommand({
@@ -667,10 +818,21 @@ export const helpCenterStarterSeed = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
+        .onConflict((oc) => oc.columns(['org_id', 'slug']).doNothing())
         .returning('id')
-        .executeTakeFirstOrThrow();
-      collectionId = inserted.id;
-      createdCollections = 1;
+        .executeTakeFirst();
+      if (inserted) {
+        collectionId = inserted.id;
+        createdCollections = 1;
+      } else {
+        const raced = await ctx.trx
+          .selectFrom('ludy_crm.help_collection')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('slug', '=', HELP_CENTER_STARTER_COLLECTION.slug)
+          .executeTakeFirstOrThrow();
+        collectionId = raced.id;
+      }
     }
 
     const existingSlugs = new Set(
@@ -698,7 +860,7 @@ export const helpCenterStarterSeed = defineCommand({
         skippedArticles += 1;
         continue;
       }
-      await ctx.trx
+      const insertedArticle = await ctx.trx
         .insertInto('ludy_crm.help_article')
         .values({
           org_id: ctx.orgId,
@@ -714,8 +876,14 @@ export const helpCenterStarterSeed = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .execute();
-      createdArticles += 1;
+        .onConflict((oc) => oc.columns(['org_id', 'slug']).doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      if (insertedArticle) {
+        createdArticles += 1;
+      } else {
+        skippedArticles += 1;
+      }
     }
 
     ctx.audit({
@@ -1022,4 +1190,5 @@ export const helpCenterQueries = [
   helpCenterCollectionList,
   helpCenterArticleList,
   helpCenterArticleGet,
+  helpCenterFaqExtractSource,
 ] as const;

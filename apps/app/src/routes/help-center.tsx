@@ -4,8 +4,8 @@
 //   manage collections and Markdown articles with live safe <Markdown /> preview, and copy public links.
 // - Zero coworker chat drawers or separate coworker ask buttons (Vy is the single Q&A interface across Ludy).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HELP_CENTER_ARTICLE_BODY_MAX,
@@ -60,6 +60,8 @@ type CollectionFilter = 'all' | 'uncategorized' | string;
 
 export function HelpCenterPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const { article: initialArticleId } = useSearch({ strict: false }) as { article?: string };
+  const navigate = useNavigate();
   const t = useTranslations('helpCenter');
   const tc = useTranslations('common');
   const f = useFormat();
@@ -93,7 +95,12 @@ export function HelpCenterPage() {
   const [colDesc, setColDesc] = useState('');
   const [colPosition, setColPosition] = useState('0');
 
-  const [articleDialog, setArticleDialog] = useState<{ mode: 'create' | 'edit'; item?: HelpArticleItem } | null>(null);
+  const [articleDialog, setArticleDialog] = useState<{
+    mode: 'create' | 'edit';
+    item?: HelpArticleItem;
+    fromConversationDraft?: boolean;
+  } | null>(null);
+  const openedArticleParamRef = useRef<string | null>(null);
   const [artTitle, setArtTitle] = useState('');
   const [artSlug, setArtSlug] = useState('');
   const [artSlugTouched, setArtSlugTouched] = useState(false);
@@ -124,6 +131,16 @@ export function HelpCenterPage() {
     }),
   );
 
+  const hasArticleFilter = statusFilter !== 'all' || collectionFilter !== 'all' || debouncedQuery !== '';
+  const summaryArticlesQuery = useQuery({
+    ...orpc.crm.helpCenter.articleList.queryOptions({ input: { limit: 100 } }),
+    enabled: hasArticleFilter,
+  });
+  const initialArticleQuery = useQuery({
+    ...orpc.crm.helpCenter.articleGet.queryOptions({ input: { id: initialArticleId ?? '' } }),
+    enabled: Boolean(initialArticleId),
+    retry: false,
+  });
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.helpCenter.key() });
   };
@@ -259,6 +276,7 @@ export function HelpCenterPage() {
   const settings = settingsQuery.data;
   const collections = collectionsQuery.data?.items ?? [];
   const allArticles = articlesQuery.data?.items ?? [];
+  const summaryArticles = hasArticleFilter ? (summaryArticlesQuery.data?.items ?? allArticles) : allArticles;
 
   const activeCollections = useMemo(
     () => collections.filter((c) => c.archivedAt === null),
@@ -274,13 +292,18 @@ export function HelpCenterPage() {
     let published = 0;
     let draft = 0;
     let helpfulYes = 0;
-    for (const art of allArticles) {
+    for (const art of summaryArticles) {
       if (art.status === 'published') published += 1;
       else if (art.status === 'draft') draft += 1;
       helpfulYes += art.helpfulYes;
     }
     return { published, draft, helpfulYes };
-  }, [allArticles]);
+  }, [summaryArticles]);
+
+  const uncategorizedCount = useMemo(
+    () => summaryArticles.filter((a) => a.collectionId === null).length,
+    [summaryArticles],
+  );
 
   const filteredArticles = allArticles;
 
@@ -337,7 +360,7 @@ export function HelpCenterPage() {
     setArticleDialog({ mode: 'create' });
   };
 
-  const openEditArticle = (item: HelpArticleItem) => {
+  const openEditArticle = (item: HelpArticleItem, options?: { fromConversationDraft?: boolean }) => {
     setArtTitle(item.title);
     setArtSlug(item.slug);
     setArtSlugTouched(true);
@@ -347,8 +370,20 @@ export function HelpCenterPage() {
     setArtBodyMd(item.bodyMd);
     setArtTab('write');
     saveArticleMutation.reset();
-    setArticleDialog({ mode: 'edit', item });
+    setArticleDialog({
+      mode: 'edit',
+      item,
+      ...(options?.fromConversationDraft ? { fromConversationDraft: true } : {}),
+    });
   };
+
+  useEffect(() => {
+    if (!initialArticleId || openedArticleParamRef.current === initialArticleId) return;
+    if (!initialArticleQuery.data) return;
+    openedArticleParamRef.current = initialArticleId;
+    openEditArticle(initialArticleQuery.data, { fromConversationDraft: initialArticleQuery.data.status === 'draft' });
+    void navigate({ to: '/$slug/help-center', params: { slug }, search: {}, replace: true });
+  }, [initialArticleId, initialArticleQuery.data, navigate, slug]);
 
   const handleCopy = async (text: string, okMsg: string) => {
     const ok = await copyTextToClipboard(text);
@@ -446,7 +481,7 @@ export function HelpCenterPage() {
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span className="text-xs font-medium text-muted-foreground">{t('publicLinkLabel')}:</span>
                 <code
-                  className="rounded bg-muted px-2 py-0.5 font-mono text-xs text-foreground"
+                  className="break-all rounded bg-muted px-2 py-0.5 font-mono text-xs text-foreground"
                   data-testid="help-center-public-url"
                 >
                   {portalUrl}
@@ -550,7 +585,7 @@ export function HelpCenterPage() {
                   data-testid="help-center-filter-all"
                 >
                   <span>{t('collectionAll')}</span>
-                  <span className="text-xs tabular-nums text-muted-foreground">{allArticles.length}</span>
+                  <span className="text-xs tabular-nums text-muted-foreground">{summaryArticles.length}</span>
                 </button>
               </li>
               <li>
@@ -567,7 +602,7 @@ export function HelpCenterPage() {
                 >
                   <span>{t('collectionUncategorized')}</span>
                   <span className="text-xs tabular-nums text-muted-foreground">
-                    {allArticles.filter((a) => a.collectionId === null).length}
+                    {uncategorizedCount}
                   </span>
                 </button>
               </li>
@@ -938,6 +973,15 @@ export function HelpCenterPage() {
             </DialogTitle>
           </DialogHeader>
           <form className="space-y-4" onSubmit={handleArticleSubmit}>
+            {articleDialog?.fromConversationDraft && (
+              <p
+                className="rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2.5 text-xs text-foreground"
+                role="status"
+                data-testid="help-center-draft-review-banner"
+              >
+                {t('draftFromConversation.reviewBanner')}
+              </p>
+            )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="hc-art-title">{t('articleTitleLabel')}</Label>

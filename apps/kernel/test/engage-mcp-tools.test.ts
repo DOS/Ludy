@@ -34,6 +34,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_conversions_health: 'ads.mcp.conversions_health',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
+  ludy_help_articles_search: 'crm.mcp.help_articles',
   ludy_zns_status: 'crm.mcp.zns_status',
   ludy_whatsapp_template_status: 'crm.mcp.whatsapp_template_status',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
@@ -79,6 +80,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(module('ludy_sales_week_summary')).toBe('crm');
     expect(module('ludy_bookings_list')).toBe('crm');
     expect(module('ludy_booking_slots')).toBe('crm');
+    expect(module('ludy_help_articles_search')).toBe('crm');
     expect(module('ludy_zns_status')).toBe('crm');
     expect(module('ludy_ads_spend')).toBe('ads');
     expect(module('ludy_social_metrics_totals')).toBe('social');
@@ -100,6 +102,9 @@ describe('the Engage reads in the tool list (#3860)', () => {
       ['ludy_booking_slots', { windows: Array.from({ length: 6 }, () => ({ date: '2026-12-07', from: 540, to: 600 })) }],
       ['ludy_booking_slots', { windows: [{ date: '2026-12-07', from: 600, to: 540 }] }],
       ['ludy_booking_slots', { windows: [{ date: '2026-02-30', from: 540, to: 600 }] }],
+      ['ludy_help_articles_search', { limit: 0 }],
+      ['ludy_help_articles_search', { limit: 11 }],
+      ['ludy_help_articles_search', { query: 'x'.repeat(121) }],
       ['ludy_conversations_list', { limit: 31 }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001', limit: 51 }],
       ['ludy_social_metrics_summary', { limit: 51 }],
@@ -124,6 +129,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
       ['ludy_quote_presets', {}, { limit: 25 }],
       ['ludy_sales_orders_list', {}, { limit: 20 }],
       ['ludy_bookings_list', {}, { limit: 25, period: 'upcoming' }],
+      ['ludy_help_articles_search', {}, { limit: 5 }],
       ['ludy_conversations_list', {}, { limit: 15 }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001' }, { limit: 30 }],
       ['ludy_social_metrics_summary', {}, { limit: 25, days: 30 }],
@@ -146,6 +152,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_deal', {})).toBe(1);
     expect(rows('ludy_bookings_list', { bookings: some(2), truncated: false })).toBe(2);
     expect(rows('ludy_booking_slots', { eventTypes: some(3), truncated: false })).toBe(3);
+    expect(rows('ludy_help_articles_search', { enabled: true, articles: some(3), truncated: false, tainted: true })).toBe(3);
     expect(rows('ludy_zns_status', {})).toBe(1);
     expect(rows('ludy_conversations_list', { conversations: some(5), more: false, next: null })).toBe(5);
     expect(rows('ludy_conversation', { messages: some(30) })).toBe(31);

@@ -2056,10 +2056,14 @@ const feedbackRoute = createRoute({
   path: 'feedback',
   component: FeedbackPage,
 });
-// CRM Customer Support Help Center admin workspace (#13306).
+// CRM Customer Support Help Center admin workspace (#13306, #13307).
 const helpCenterRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'help-center',
+  validateSearch: (search: Record<string, unknown>): { article?: string } => {
+    const raw = typeof search.article === 'string' ? search.article.trim() : '';
+    return raw ? { article: raw } : {};
+  },
   component: HelpCenterPage,
 });
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.

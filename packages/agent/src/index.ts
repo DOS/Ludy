@@ -22,6 +22,7 @@ export * from './inbox-comment-mining.ts';
 export * from './crm-custom-fields.ts';
 export * from './crm-csat-recovery.ts';
 export * from './crm-order-return-triage.ts';
+export * from './help-article-draft.ts';
 export * from './crm-loyalty.ts';
 export * from './crm-lifecycle.ts';
 export * from './crm-lead-scoring.ts';

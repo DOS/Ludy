@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderPaymentStatus, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, plainText, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderPaymentStatus, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -1406,4 +1406,165 @@ export const mcpItemsList = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpItemsList, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
+// ---- help center articles (#13307, docs/plan/help-center.md Slice 2) ----
+// Company-grant read for Dy (`ludy_help_articles_search`, crm.mcp.help_articles): searches published
+// Help Center articles only when the org's public Help Center is enabled (never drafts, archived
+// articles, or articles in archived collections; zero PII or internal author ids). All org-authored
+// text is sanitized via plainLine/plainText and marked `tainted: true`.
+export const MCP_HELP_ARTICLES_DEFAULT = 5;
+export const MCP_HELP_ARTICLES_MAX = 10;
+export const MCP_HELP_ARTICLE_EXCERPT_MAX = 2000;
+export const MCP_HELP_ARTICLES_QUERY_MAX = 120;
+const MCP_HELP_ARTICLES_SCAN_MAX = 201;
+
+export const zMcpHelpArticlesInput = z.strictObject({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MCP_HELP_ARTICLES_QUERY_MAX)
+    .optional()
+    .describe('Optional search words (Vietnamese or English, accent-insensitive) matched across title, summary, collection, and body.'),
+  collectionSlug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Optional active Help Center collection slug to filter by.'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_HELP_ARTICLES_MAX)
+    .default(MCP_HELP_ARTICLES_DEFAULT)
+    .describe(`How many published articles to return (1 to ${MCP_HELP_ARTICLES_MAX}, default ${MCP_HELP_ARTICLES_DEFAULT}).`),
+});
+
+export interface McpHelpArticle {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  excerpt: string;
+  collectionSlug: string | null;
+  collectionTitle: string | null;
+  url: string;
+  updatedAt: string;
+  tainted: true;
+}
+
+export interface McpHelpArticles {
+  enabled: boolean;
+  articles: McpHelpArticle[];
+  truncated: boolean;
+  tainted: true;
+}
+
+function helpArticleWords(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replaceAll('đ', 'd')
+    .replaceAll('Đ', 'd')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w !== '');
+}
+
+export const mcpHelpArticles = defineQuery({
+  name: 'crm.mcp.help_articles',
+  input: zMcpHelpArticlesInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpHelpArticles> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+
+    const settings = await ctx.trx
+      .selectFrom('ludy_crm.help_center_settings')
+      .select(['enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+
+    if (!settings?.enabled) {
+      return { enabled: false, articles: [], truncated: false, tainted: true };
+    }
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+
+    let q = ctx.trx
+      .selectFrom('ludy_crm.help_article as a')
+      .leftJoin('ludy_crm.help_collection as c', (j) =>
+        j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.collection_id'),
+      )
+      .select([
+        'a.id',
+        'a.slug',
+        'a.title',
+        'a.summary',
+        'a.body_md',
+        'a.updated_at',
+        'c.slug as collection_slug',
+        'c.title as collection_title',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.status', '=', 'published')
+      .where((eb) => eb.or([eb('a.collection_id', 'is', null), eb('c.archived_at', 'is', null)]));
+
+    if (input.collectionSlug !== undefined) {
+      q = q.where('c.slug', '=', input.collectionSlug).where('c.archived_at', 'is', null);
+    }
+
+    const rows = await q
+      .orderBy('a.position', 'asc')
+      .orderBy('a.updated_at', 'desc')
+      .orderBy('a.id', 'asc')
+      .limit(MCP_HELP_ARTICLES_SCAN_MAX)
+      .execute();
+
+    const wanted = input.query === undefined ? [] : helpArticleWords(input.query);
+    const matching =
+      wanted.length === 0
+        ? rows
+        : rows
+            .map((r, index) => {
+              const headHay = helpArticleWords(`${r.title} ${r.summary} ${r.collection_title ?? ''}`).join(' ');
+              const fullHay = `${headHay} ${helpArticleWords(r.body_md).join(' ')}`;
+              if (!wanted.every((w) => fullHay.includes(w))) return null;
+              const headHits = wanted.filter((w) => headHay.includes(w)).length;
+              return { row: r, headHits, index };
+            })
+            .filter((item): item is { row: (typeof rows)[number]; headHits: number; index: number } => item !== null)
+            .sort((a, b) => b.headHits - a.headHits || a.index - b.index)
+            .map((item) => item.row);
+
+    const baseOrigin = (process.env.PUBLIC_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const orgSlugEnc = encodeURIComponent(tenant.slug);
+    const limit = input.limit ?? MCP_HELP_ARTICLES_DEFAULT;
+    const articles: McpHelpArticle[] = matching.slice(0, limit).map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      title: plainLine(r.title, 200),
+      summary: plainLine(r.summary, 400),
+      excerpt: plainText(r.body_md, MCP_HELP_ARTICLE_EXCERPT_MAX).text,
+      collectionSlug: r.collection_slug,
+      collectionTitle: r.collection_title === null ? null : plainLine(r.collection_title, 120),
+      url: `${baseOrigin}/-/help/${orgSlugEnc}/${encodeURIComponent(r.slug)}`,
+      updatedAt: iso(r.updated_at),
+      tainted: true,
+    }));
+
+    return {
+      enabled: true,
+      articles,
+      truncated: matching.length > articles.length || rows.length === MCP_HELP_ARTICLES_SCAN_MAX,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpItemsList, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots, mcpHelpArticles];

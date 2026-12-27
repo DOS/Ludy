@@ -304,6 +304,11 @@ import {
   type OrderReturnTriageDraftInput,
 } from './crm-order-return-triage.ts';
 import {
+  draftHelpArticleFromConversationWithDy,
+  type HelpArticleDraftFromConversationCheckResult,
+  type HelpArticleDraftFromConversationInput,
+} from './help-article-draft.ts';
+import {
   createProjectCustomFieldFillGenerator,
   createProjectCustomFieldSchemaGenerator,
   suggestProjectCustomFieldSchema,
@@ -4696,6 +4701,15 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<OrderReturnTriageCheckResult> {
     return draftOrderReturnTriageWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's PII-scrubbed Help Center FAQ draft extracted from a resolved Inbox conversation (#13307, Slice 2):
+   * metered under crm.help_article_draft, fenced untrusted conversation messages, zero DB writes. */
+  draftHelpArticleFromConversation(
+    input: HelpArticleDraftFromConversationInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<HelpArticleDraftFromConversationCheckResult> {
+    return draftHelpArticleFromConversationWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   /** Dy's polite lead-in and closing for suggesting a customer's active self-service portal hub link in Inbox (Wave F3, #12389):

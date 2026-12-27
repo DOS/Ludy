@@ -2482,6 +2482,44 @@ export function ConversationThread({
       if (inFlightReadSeq.current !== null && inFlightReadSeq.current <= seq) inFlightReadSeq.current = null;
     },
   });
+  const tFaq = useTranslations('helpCenter.draftFromConversation');
+  const draftFaq = useMutation({
+    mutationFn: (id: string) => client.crm.helpCenter.draftFromConversation({ conversationId: id }),
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (res, _id, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      if (res.ai === 'used' && res.article) {
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.helpCenter.key() });
+        toast(tFaq('created'), 'success');
+        if (typeof window !== 'undefined') {
+          const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
+          const base = orgMatch ? orgMatch[1] : context?.org ? `/${encodeURIComponent(context.org)}` : null;
+          if (base) {
+            const targetPath = `${base}/help-center?article=${encodeURIComponent(res.article.id)}`;
+            window.history.pushState({}, '', targetPath);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }
+        }
+        return;
+      }
+      const key =
+        res.ai === 'budget'
+          ? 'budget'
+          : res.ai === 'no_text'
+            ? 'noText'
+            : res.ai === 'refused'
+              ? 'refused'
+              : res.ai === 'busy'
+                ? 'busy'
+                : res.ai === 'failed'
+                  ? 'failed'
+                  : 'off';
+      toast(tFaq(key), 'error');
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
   const unread = data?.conversation.unread ?? false;
   // Marks what the member has seen, not what has arrived: a message that comes in while the thread is open stays unread until they
   // acknowledge it ("Đã xem"), which moves `seen`.
@@ -2552,6 +2590,7 @@ export function ConversationThread({
   const filteredTimeline = timelineFilter === 'notes' ? timeline.filter((item) => item.kind === 'note') : timeline;
   const noteCount = data.notes.length;
   const name = contactName(c.contact);
+  const canDraftFaq = canWriteThread && !aiOff && getConfig().aiEnabled === true && Boolean(installedModules()?.includes('crm'));
   const copyThreadLink = () => {
     if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
     const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
@@ -2607,6 +2646,20 @@ export function ConversationThread({
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
+                  {canDraftFaq && c.status === 'resolved' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      loading={draftFaq.isPending}
+                      disabled={draftFaq.isPending}
+                      onClick={() => draftFaq.mutate(c.id)}
+                      data-testid="conversation-faq-draft-button"
+                      className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
+                    >
+                      {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
+                    </Button>
+                  )}
                   {headerActions}
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -2628,6 +2681,15 @@ export function ConversationThread({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
+                      {canDraftFaq && (
+                        <DropdownMenuItem
+                          disabled={draftFaq.isPending}
+                          onClick={() => draftFaq.mutate(c.id)}
+                          data-testid="conversation-faq-draft-menu-item"
+                        >
+                          {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
+                        </DropdownMenuItem>
+                      )}
                       {data.parentId && onOpenConversation && (
                         <DropdownMenuItem onClick={() => onOpenConversation(data.parentId as string)}>
                           {t('openParentComment')}
