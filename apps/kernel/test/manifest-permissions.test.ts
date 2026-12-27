@@ -198,6 +198,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.payslip.dispute.resolve: hr.payroll.run',
       'command hr.payslip.email.send: hr.payroll.run',
       'command hr.payslip.publish: hr.payroll.run',
+      'command hr.performance_comp.propose: hr.payroll.run',
       'command hr.policy.publish: hr.payroll.run',
       'command hr.probation.decide: hr.payroll.run',
       'command hr.profile_change.decide: hr.payroll.run',

@@ -565,6 +565,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_ads_conversions_api.sql',
       // #13111 (Wave J4 2-way sales rep mailbox sync): org_purge restates the full table list adding ludy_crm.rep_mailbox_proposal, rep_mailbox_message, rep_mailbox_credential, and rep_mailbox_connection ahead of rep_style_profile, preserving the meetings translation policy intact.
       'ludy_crm_rep_mailbox_sync.sql',
+      // #13211 (Stage 47 S47-2 performance-linked compensation): org_purge restates the full table list moving ludy_hr.review_participant and review_cycle after employee_lifecycle_change and kpi_commission_entry, preserving the meetings translation policy intact.
+      'ludy_hr_stage47_performance_comp.sql',
     ]);
   });
 });

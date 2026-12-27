@@ -2387,6 +2387,8 @@ export const jobPayChangeApprove = defineCommand({
         .executeTakeFirstOrThrow();
     }
 
+    const count = (raw: unknown): number => (Array.isArray(raw) ? raw.length : 0);
+    const allowanceChangeCount = count(updated.allowance_changes);
     ctx.audit({
       changeId: updated.id,
       employeeId: updated.employee_id,
@@ -2396,7 +2398,7 @@ export const jobPayChangeApprove = defineCommand({
       status: updated.status,
       hasPayChange: hasPay,
       hasAllowanceChanges: hasAllowances,
-      allowanceChangeCount: Array.isArray(updated.allowance_changes) ? updated.allowance_changes.length : 0,
+      allowanceChangeCount,
       ...(updated.applied_employment_id !== null ? { appliedEmploymentId: updated.applied_employment_id } : {}),
     });
 

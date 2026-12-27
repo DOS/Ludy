@@ -436,7 +436,20 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
 
   it('computes per_worked_day budget fallback, ignores explicit null rates in noDelta, checks ceilings on allowance-only changes, and states allowance terms in addendum summary', async () => {
     const o = await setupOrg('vn-p2');
-    const empId = await o.addEmployee('Tran Van P2 S47', '46000000');
+    // Include an unused hourlyRate on the monthly employment row to verify explicit null rates stay no-ops.
+    const addedP2 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Van P2 S47',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        payBasis: 'monthly',
+        baseWage: '46000000',
+        hourlyRate: '100000',
+      },
+    });
+    const empId = addedP2.employeeId as string;
 
     // Seed a per_worked_day lunch allowance (100,000/day, cap 26 -> 2,600,000/month fallback).
     await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
@@ -458,12 +471,6 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       payrollCapVnd: '50000000',
       employerBurdenIncluded: false,
     });
-
-    // Attach an unused hourly_rate on the monthly employment row to verify explicit null rate stays a no-op.
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_employment SET hourly_rate = 100000 WHERE org_id = $1 AND employee_id = $2`,
-      [o.orgId, empId],
-    );
 
     const { participantId } = await o.createFinalizedReview(empId, true);
 

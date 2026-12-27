@@ -2187,6 +2187,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPerformanceCompBrief: async () => ({
+      output: {
+        summary: 'Performance compensation proposal for E1 takes effect on 2026-10-01: gross pay rises from 4000.00 USD to 4600.00 USD.',
+        highlights: ['Includes 1 allowance update and a 500.00 USD one-time bonus within budget headroom.'],
+        nextActions: ['Review the proposal for E1 before MFA approval.'],
+      },
+      usage: zeroUsage,
+    }),
     hrLeaveCalendarBrief: async () => ({
       output: {
         summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
