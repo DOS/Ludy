@@ -519,10 +519,15 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
       await adminClient.end();
     }
 
-    await expect(purgeOrg(worker, 30, { ref: purgeOrgId, reason: 'test' })).resolves.toEqual({
+    const purgeOutcome = await purgeOrg(worker, 30, { ref: purgeOrgId, reason: 'test' });
+    expect(purgeOutcome).toMatchObject({
       kind: 'purged',
       orgId: purgeOrgId,
     });
+    if (purgeOutcome.kind === 'purged') {
+      expect(purgeOutcome.result.counts.deleted['ludy_kernel.calendar_event_attendee']).toBe(1);
+      expect(purgeOutcome.result.counts.deleted['ludy_kernel.calendar_event']).toBe(1);
+    }
 
     const remainingAttendees = await sqlAdmin<{ n: string }>(
       'SELECT COUNT(*)::text AS n FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1',
