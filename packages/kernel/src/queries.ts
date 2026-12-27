@@ -1136,6 +1136,59 @@ export function isSignFileSource(source: string): boolean {
   return SIGN_FILE_SOURCES.has(source);
 }
 
+export function isHrEvidenceFileSource(source: string): boolean {
+  return source === 'hr_evidence';
+}
+
+async function canReadHrEvidenceFile(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  file: Pick<AccessibleOrgFile, 'id'>,
+): Promise<boolean> {
+  const { rows: ctxRows } = await sql<{
+    actor_type: string | null;
+    user_id: string | null;
+    le_scope: string[] | null;
+  }>`
+    SELECT ludy_kernel.ctx_actor_type() AS actor_type,
+           ludy_kernel.ctx_user_id()::text AS user_id,
+           ludy_kernel.ctx_le_scope()::text[] AS le_scope
+  `.execute(ctx.trx);
+  const actorType = ctxRows[0]?.actor_type ?? null;
+  const userId = ctxRows[0]?.user_id ?? null;
+  const leScope = ctxRows[0]?.le_scope ?? [];
+  if (actorType === 'system') return true;
+  if (actorType !== 'user' || !userId) return false;
+
+  const member = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (!member || member.role === 'viewer') return false;
+
+  // Attached evidence: rely on ludy_hr.employee_certificate RLS (owner/admin in le_scope,
+  // or member linked to that exact employee via ludy_hr.is_self_employee), plus an explicit
+  // defense-in-depth le_scope check on legal_entity_id.
+  const attached = await sql<{ ok: number }>`
+    SELECT 1 AS ok
+      FROM ludy_hr.employee_certificate c
+     WHERE c.org_id = ${ctx.orgId}::uuid
+       AND c.file_id = ${file.id}::uuid
+       AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
+     LIMIT 1
+  `.execute(ctx.trx);
+  if (attached.rows.length > 0) return true;
+
+  // Unattached upload/detached evidence: any owner/admin with whole-org scope ('*') may preview and attach
+  // so deduplicated re-uploads by another HR manager never brick the file (#13235). Requiring '*' guarantees
+  // zero rows from employee_certificate truly means unattached (never hidden by le_scope RLS).
+  if ((member.role === 'owner' || member.role === 'admin') && leScope.includes('*')) {
+    return true;
+  }
+  return false;
+}
+
 export interface AccessibleOrgFile {
   id: string;
   filename: string;
@@ -1176,6 +1229,11 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
   if (isSignFileSource(file.source)) {
     const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
     if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  }
+  // HR evidence files (#13235) are readable only by HR managers within legal-entity scope, the linked employee
+  // via ludy_hr.employee_certificate RLS, or a whole-org owner/admin when unattached (404 non-existence parity).
+  if (isHrEvidenceFileSource(file.source)) {
+    if (!(await canReadHrEvidenceFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');

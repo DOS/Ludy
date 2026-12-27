@@ -542,6 +542,9 @@ export function beginUploadCommand(
       if (ctx.actor.extension && input.purpose !== 'meeting_audio' && input.purpose !== 'meeting_video') {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy chỉ tải lên được âm thanh và hình của cuộc họp', { rule: 'extension_scope' });
       }
+      if (input.purpose === 'hr_evidence' && ctx.role !== 'owner' && ctx.role !== 'admin') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
+      }
       // Resolve commercial storage quota before acquiring the per-user upload lock (Section 3.5 / 4.4).
       const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
       // import: a spreadsheet for a module's import (#465), at most 10 MB.

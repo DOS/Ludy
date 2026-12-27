@@ -62,14 +62,15 @@ import {
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
 const TRAINING_HOURS_RE = /^\d{1,5}(?:\.\d{1,2})?$/;
 const EVIDENCE_ACCEPT = 'application/pdf,image/jpeg,image/png,image/webp';
-// Always upload HR certificate evidence with purpose 'agreement' (isolated, PDF/JPG/PNG/WEBP, <=25 MB,
-// never emits kernel.file.ingested and never raises Finance purchase proposals).
-const CERTIFICATE_UPLOAD_PURPOSE = 'agreement' as const;
+// Always upload HR certificate evidence with dedicated purpose 'hr_evidence' (isolated, PDF/JPG/PNG/WEBP,
+// <=25 MB, never emits kernel.file.ingested, never collides with 'agreement', HR/self-scoped on read).
+const CERTIFICATE_UPLOAD_PURPOSE = 'hr_evidence' as const;
 
 type ExpiryFilter = 'all' | '30d' | '60d' | 'expired';
 type WorkspaceView = 'ledger' | 'matrix';
@@ -193,6 +194,7 @@ function CertificateEvidenceField({
   uploading,
   onUploadingChange,
   testIdPrefix,
+  orgSlug,
 }: {
   id: string;
   fileId: string | null;
@@ -200,6 +202,7 @@ function CertificateEvidenceField({
   uploading: boolean;
   onUploadingChange: (next: boolean) => void;
   testIdPrefix: string;
+  orgSlug?: string;
 }) {
   const t = useTranslations('hrEmployees.certificates');
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -219,10 +222,11 @@ function CertificateEvidenceField({
     const file = ev.target.files?.[0];
     if (!file) return;
     const seq = ++uploadSeqRef.current;
+    const startedOrg = orgSlug || getCurrentOrg() || undefined;
     setUploadError(null);
     onUploadingChange(true);
     try {
-      const uploaded = await uploadFiles([file], CERTIFICATE_UPLOAD_PURPOSE);
+      const uploaded = await uploadFiles([file], CERTIFICATE_UPLOAD_PURPOSE, startedOrg);
       if (!mountedRef.current || seq !== uploadSeqRef.current) return;
       const stored = uploaded.files[0];
       if (stored?.fileId) {
@@ -308,6 +312,7 @@ function CertificateEditorForm({
   initial,
   mode,
   defaultToday,
+  orgSlug,
   onDone,
   onCancel,
 }: {
@@ -316,6 +321,7 @@ function CertificateEditorForm({
   initial?: HrCertificateView | null;
   mode: 'create' | 'edit' | 'renew';
   defaultToday?: string;
+  orgSlug?: string;
   onDone: () => Promise<void> | void;
   onCancel: () => void;
 }) {
@@ -643,6 +649,7 @@ function CertificateEditorForm({
         uploading={uploading}
         onUploadingChange={setUploading}
         testIdPrefix="hr-cert"
+        {...(orgSlug ? { orgSlug } : {})}
       />
       <div className="space-y-1 sm:col-span-2 lg:col-span-3">
         <Label htmlFor={`hr-cert-note-${formId}`}>{t('noteLabel')}</Label>
@@ -699,12 +706,14 @@ function CertificateEditorForm({
 function RenewalDrawerForm({
   item,
   effectiveToday,
+  orgSlug,
   onPendingChange,
   onClose,
   onDone,
 }: {
   item: HrCertificateView;
   effectiveToday: string;
+  orgSlug?: string;
   onPendingChange: (pending: boolean) => void;
   onClose: () => void;
   onDone: (renewedId: string) => Promise<void> | void;
@@ -927,6 +936,7 @@ function RenewalDrawerForm({
             uploading={uploading}
             onUploadingChange={setUploading}
             testIdPrefix="hr-renew"
+            {...(orgSlug ? { orgSlug } : {})}
           />
         </div>
         <div className="space-y-1 sm:col-span-2">
@@ -983,12 +993,14 @@ export function HrCertificateRenewalDrawer({
   open,
   item,
   today,
+  orgSlug,
   onClose,
   onDone,
 }: {
   open: boolean;
   item: HrCertificateView | null;
   today?: string;
+  orgSlug?: string;
   onClose: () => void;
   onDone: (renewedId: string) => Promise<void> | void;
 }) {
@@ -1015,6 +1027,7 @@ export function HrCertificateRenewalDrawer({
             key={item.id}
             item={item}
             effectiveToday={effectiveToday}
+            {...(orgSlug ? { orgSlug } : {})}
             onPendingChange={setPending}
             onClose={onClose}
             onDone={onDone}
@@ -1125,6 +1138,11 @@ export function HrCertificatesWorkspace({
     summaryMut.reset();
   };
 
+  const cancelMatrixLookup = () => {
+    matrixLookupSeqRef.current += 1;
+    setMatrixLookupErr(null);
+  };
+
   const revokeMut = useMutation({
     mutationFn: ({ certificateId, reason }: { certificateId: string; reason: string }) =>
       client.hr.certificates.revoke({
@@ -1132,6 +1150,7 @@ export function HrCertificatesWorkspace({
         reason: reason.trim() ? reason.trim() : null,
       }),
     onSuccess: async () => {
+      cancelMatrixLookup();
       setRevokingId(null);
       setRevokeReason('');
       clearSummary();
@@ -1227,6 +1246,7 @@ export function HrCertificatesWorkspace({
               size="sm"
               className={PHONE_TARGET}
               onClick={() => {
+                cancelMatrixLookup();
                 setView('ledger');
                 if (composerMode === 'create') {
                   setComposerMode('none');
@@ -1251,7 +1271,10 @@ export function HrCertificatesWorkspace({
           variant={view === 'ledger' ? 'default' : 'outline'}
           aria-pressed={view === 'ledger'}
           className={PHONE_TARGET}
-          onClick={() => setView('ledger')}
+          onClick={() => {
+            cancelMatrixLookup();
+            setView('ledger');
+          }}
           data-testid="hr-cert-view-ledger"
         >
           {t('ledgerViewBtn')}
@@ -1262,7 +1285,10 @@ export function HrCertificatesWorkspace({
           variant={view === 'matrix' ? 'default' : 'outline'}
           aria-pressed={view === 'matrix'}
           className={PHONE_TARGET}
-          onClick={() => setView('matrix')}
+          onClick={() => {
+            cancelMatrixLookup();
+            setView('matrix');
+          }}
           data-testid="hr-cert-view-matrix"
         >
           {t('matrixViewBtn')}
@@ -1317,6 +1343,7 @@ export function HrCertificatesWorkspace({
             departments={departments}
             legalEntityId={legalEntityId}
             onLegalEntityChange={(next) => {
+              cancelMatrixLookup();
               setLegalEntityId(next);
               clearSummary();
             }}
@@ -1415,6 +1442,7 @@ export function HrCertificatesWorkspace({
                 className={PHONE_TARGET}
                 value={legalEntityId}
                 onChange={(ev) => {
+                  cancelMatrixLookup();
                   setLegalEntityId(ev.target.value);
                   clearSummary();
                 }}
@@ -1477,13 +1505,16 @@ export function HrCertificatesWorkspace({
               initial={activeItem}
               mode={composerMode}
               {...(data?.todayVn ? { defaultToday: data.todayVn } : {})}
+              {...(orgSlug ? { orgSlug } : {})}
               onDone={async () => {
+                cancelMatrixLookup();
                 setComposerMode('none');
                 setActiveItem(null);
                 clearSummary();
                 await listQ.refetch();
               }}
               onCancel={() => {
+                cancelMatrixLookup();
                 setComposerMode('none');
                 setActiveItem(null);
               }}
@@ -1563,22 +1594,28 @@ export function HrCertificatesWorkspace({
                         </div>
                       </TableCell>
                       <TableCell>
-                        <CertificateExpiryMeta
-                          expiryState={item.expiryState}
-                          daysRemaining={item.daysRemaining}
-                          label={t(`expiryStates.${item.expiryState}`)}
-                          overdueText={
-                            item.daysRemaining !== null && item.daysRemaining < 0
-                              ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
-                              : null
-                          }
-                          dueTodayText={t('dueTodayInline')}
-                          daysLeftText={
-                            item.daysRemaining !== null && item.daysRemaining > 0
-                              ? t('daysLeftInline', { days: String(item.daysRemaining) })
-                              : null
-                          }
-                        />
+                        {item.status === 'valid' && item.completionStatus !== 'completed' ? (
+                          <Badge variant="secondary" data-testid="hr-cert-expiry-badge">
+                            {t(`completionStatuses.${item.completionStatus}`)}
+                          </Badge>
+                        ) : (
+                          <CertificateExpiryMeta
+                            expiryState={item.expiryState}
+                            daysRemaining={item.daysRemaining}
+                            label={t(`expiryStates.${item.expiryState}`)}
+                            overdueText={
+                              item.daysRemaining !== null && item.daysRemaining < 0
+                                ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                                : null
+                            }
+                            dueTodayText={t('dueTodayInline')}
+                            daysLeftText={
+                              item.daysRemaining !== null && item.daysRemaining > 0
+                                ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                                : null
+                            }
+                          />
+                        )}
                       </TableCell>
                       <TableCell className="text-right">
                         {item.status === 'valid' && item.employeeStatus === 'active' && (
@@ -1589,6 +1626,7 @@ export function HrCertificatesWorkspace({
                               variant="outline"
                               className={PHONE_TARGET}
                               onClick={() => {
+                                cancelMatrixLookup();
                                 setActiveItem(item);
                                 setComposerMode('edit');
                               }}
@@ -1602,7 +1640,10 @@ export function HrCertificatesWorkspace({
                                 size="xs"
                                 variant="outline"
                                 className={PHONE_TARGET}
-                                onClick={() => setRenewItem(item)}
+                                onClick={() => {
+                                  cancelMatrixLookup();
+                                  setRenewItem(item);
+                                }}
                                 data-testid="hr-cert-renew-btn"
                               >
                                 {t('renewBtn')}
@@ -1653,6 +1694,7 @@ export function HrCertificatesWorkspace({
                                 variant="ghost"
                                 className={PHONE_TARGET}
                                 onClick={() => {
+                                  cancelMatrixLookup();
                                   setRevokingId(item.id);
                                   setRevokeReason('');
                                 }}
@@ -1677,8 +1719,10 @@ export function HrCertificatesWorkspace({
         open={renewItem !== null}
         item={renewItem}
         {...(data?.todayVn ? { today: data.todayVn } : {})}
+        {...(orgSlug ? { orgSlug } : {})}
         onClose={() => setRenewItem(null)}
         onDone={async (renewedId) => {
+          cancelMatrixLookup();
           setRenewItem((cur) => (cur?.id === renewedId ? null : cur));
           clearSummary();
           await listQ.refetch();
@@ -1691,10 +1735,12 @@ export function HrCertificatesWorkspace({
 export function HrEmployeeCertificatesPanel({
   employeeId,
   active,
+  orgSlug,
   initialConfirmRevokeId = null,
 }: {
   employeeId: string;
   active: boolean;
+  orgSlug?: string;
   initialConfirmRevokeId?: string | null;
 }) {
   const t = useTranslations('hrEmployees.certificates');
@@ -1767,6 +1813,7 @@ export function HrEmployeeCertificatesPanel({
           initial={activeItem}
           mode={composerMode}
           {...(listQ.data?.todayVn ? { defaultToday: listQ.data.todayVn } : {})}
+          {...(orgSlug ? { orgSlug } : {})}
           onDone={async () => {
             setComposerMode('none');
             setActiveItem(null);
@@ -1817,22 +1864,28 @@ export function HrEmployeeCertificatesPanel({
                     ? t('expiresInline', { date: f.date(item.expiresOn) })
                     : t('noExpiryLabel')}
                 </div>
-                <CertificateExpiryMeta
-                  expiryState={item.expiryState}
-                  daysRemaining={item.daysRemaining}
-                  label={t(`expiryStates.${item.expiryState}`)}
-                  overdueText={
-                    item.daysRemaining !== null && item.daysRemaining < 0
-                      ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
-                      : null
-                  }
-                  dueTodayText={t('dueTodayInline')}
-                  daysLeftText={
-                    item.daysRemaining !== null && item.daysRemaining > 0
-                      ? t('daysLeftInline', { days: String(item.daysRemaining) })
-                      : null
-                  }
-                />
+                {item.status === 'valid' && item.completionStatus !== 'completed' ? (
+                  <Badge variant="secondary" data-testid="hr-cert-expiry-badge">
+                    {t(`completionStatuses.${item.completionStatus}`)}
+                  </Badge>
+                ) : (
+                  <CertificateExpiryMeta
+                    expiryState={item.expiryState}
+                    daysRemaining={item.daysRemaining}
+                    label={t(`expiryStates.${item.expiryState}`)}
+                    overdueText={
+                      item.daysRemaining !== null && item.daysRemaining < 0
+                        ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                        : null
+                    }
+                    dueTodayText={t('dueTodayInline')}
+                    daysLeftText={
+                      item.daysRemaining !== null && item.daysRemaining > 0
+                        ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                        : null
+                    }
+                  />
+                )}
                 <CertificateEvidenceActions
                   fileId={item.fileId}
                   recordKind={item.recordKind}
@@ -1912,6 +1965,7 @@ export function HrEmployeeCertificatesPanel({
         open={renewItem !== null}
         item={renewItem}
         {...(listQ.data?.todayVn ? { today: listQ.data.todayVn } : {})}
+        {...(orgSlug ? { orgSlug } : {})}
         onClose={() => setRenewItem(null)}
         onDone={async (renewedId) => {
           setRenewItem((cur) => (cur?.id === renewedId ? null : cur));
@@ -2058,7 +2112,7 @@ export function HrSelfCertificatesCard() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    {item.completionStatus !== 'completed' ? (
+                    {item.status === 'valid' && item.completionStatus !== 'completed' ? (
                       <Badge variant="secondary" data-testid="hr-my-cert-expiry-badge">
                         {t(`completionStatuses.${item.completionStatus}`)}
                       </Badge>
