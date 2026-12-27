@@ -12,10 +12,12 @@ import {
   isTerminalRecentStatus,
   loadRecentMeetings,
   mapServerStatusToRecent,
+  MAX_RECENT_ACCOUNTS,
   MAX_RECENT_MEETINGS,
   meetingWebUrl,
   RECENT_MEETING_FILTER_IDS,
   RECENT_MEETING_MAX_AGE_MS,
+  RECENT_MEETING_MAX_FUTURE_SKEW_MS,
   RECENT_MEETINGS_KEY,
   recentMeetingsAccountKey,
   recentMeetingsToCheck,
@@ -152,9 +154,6 @@ describe('recent meetings storage & retention (#8684)', () => {
     expect(listB).toHaveLength(1);
     expect(listB[0]?.title).toBe('Org B Secret');
 
-    // Retention pruning after > 7 days.
-    expect(await loadRecentMeetings(area, keyA, now + RECENT_MEETING_MAX_AGE_MS + 60_000)).toEqual([]);
-
     // Status update and removal stay scoped to keyA.
     const updated = await updateRecentMeetingStatus(area, keyA, ID_6, 'completed', 245, now);
     expect(updated.changed).toBe(true);
@@ -175,6 +174,16 @@ describe('recent meetings storage & retention (#8684)', () => {
 
     await clearRecentMeetingsForAccount(area, keyB, now);
     expect(await loadRecentMeetings(area, keyB, now)).toEqual([]);
+
+    // Retention pruning after > 7 days removes expired items both in memory and on disk (#10081).
+    await recordRecentMeeting(
+      area,
+      keyA,
+      { meetingId: ID_6, title: 'Expiring meeting', recordedAtMs: now, lengthSeconds: 90 },
+      now,
+    );
+    expect(await loadRecentMeetings(area, keyA, now + RECENT_MEETING_MAX_AGE_MS + 60_000)).toEqual([]);
+    expect(await area.get(RECENT_MEETINGS_KEY)).toEqual({});
   });
 
   it('serializes concurrent storage mutations without losing updates and prunes beyond 20 accounts', async () => {
@@ -934,5 +943,200 @@ describe('recent recordings triage status filters (#9708)', () => {
       await settleRecent();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('recent meetings disk-persisted pruning (#10081)', () => {
+  const KEY = 'https://app.ludy.vn|https://api.ludy.vn|org-1|tok-1';
+  const OTHER_KEY = 'https://app.ludy.vn|https://api.ludy.vn|org-2|tok-2';
+  const ABSENT_KEY = 'https://app.ludy.vn|https://api.ludy.vn|org-absent|tok-absent';
+  const NOW = 1_800_000_000_000;
+  const stored = (accounts: Record<string, unknown>) => ({ v: 1, accounts });
+  const entry = (
+    id: string,
+    recordedAtMs: number,
+    extra: Partial<RecentMeetingEntry> = {},
+  ): RecentMeetingEntry => ({
+    meetingId: id,
+    title: 'Meeting title',
+    recordedAtMs,
+    lengthSeconds: 60,
+    status: 'completed',
+    ...extra,
+  });
+
+  it('serializes loadRecentMeetings behind a queued clear and a queued record', async () => {
+    const area = memoryStorage();
+    await recordRecentMeeting(area, KEY, entry(ID_1, NOW - 1000), NOW);
+    const clearing = clearRecentMeetingsForAccount(area, KEY, NOW);
+    const loadAfterClear = loadRecentMeetings(area, KEY, NOW);
+    const recording = recordRecentMeeting(area, KEY, entry(ID_2, NOW - 500), NOW);
+    const loadAfterRecord = loadRecentMeetings(area, KEY, NOW);
+    await clearing;
+    expect(await loadAfterClear).toEqual([]);
+    await recording;
+    expect((await loadAfterRecord).map((e) => e.meetingId)).toEqual([ID_2]);
+  });
+
+  it('prunes expired, far-future, invalid-key, and empty accounts from disk on load and skips writes on clean reads', async () => {
+    const area = memoryStorage();
+    await area.set({
+      [RECENT_MEETINGS_KEY]: stored({
+        [KEY]: [
+          entry(ID_1, NOW - RECENT_MEETING_MAX_AGE_MS - 10, { title: 'Expired secret' }),
+          entry(ID_2, NOW - 1000, { title: 'Live meeting' }),
+          entry(ID_3, NOW + RECENT_MEETING_MAX_FUTURE_SKEW_MS + 60_000, { title: 'Future spoof' }),
+        ],
+        [OTHER_KEY]: [],
+        'malformed-key': [entry(ID_4, NOW - 1000)],
+      }),
+    });
+    const setSpy = vi.spyOn(area, 'set');
+    const removeSpy = vi.spyOn(area, 'remove');
+
+    expect((await loadRecentMeetings(area, KEY, NOW)).map((e) => e.meetingId)).toEqual([ID_2]);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy).toHaveBeenCalledTimes(0);
+
+    const raw = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY] as {
+      accounts: Record<string, RecentMeetingEntry[]>;
+    };
+    expect(Object.keys(raw.accounts)).toEqual([KEY]);
+    expect(raw.accounts[KEY]).toHaveLength(1);
+    expect(JSON.stringify(raw)).not.toContain('Expired secret');
+    expect(JSON.stringify(raw)).not.toContain('Future spoof');
+
+    // Subsequent clean read writes nothing.
+    expect((await loadRecentMeetings(area, KEY, NOW)).map((e) => e.meetingId)).toEqual([ID_2]);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy).toHaveBeenCalledTimes(0);
+
+    // Loading after 7 days removes RECENT_MEETINGS_KEY completely from storage.
+    expect(await loadRecentMeetings(area, KEY, NOW + RECENT_MEETING_MAX_AGE_MS + 10)).toEqual([]);
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(await area.get(RECENT_MEETINGS_KEY)).toEqual({});
+  });
+
+  it('prunes excess accounts beyond MAX_RECENT_ACCOUNTS and corrupt envelopes on load', async () => {
+    const area = memoryStorage();
+    const accounts: Record<string, unknown[]> = {};
+    for (let i = 0; i < MAX_RECENT_ACCOUNTS + 2; i += 1) {
+      const k = `https://app.ludy.vn|https://api.ludy.vn|org-${i}|tok-${i}`;
+      accounts[k] = [entry(ID_1, NOW - (MAX_RECENT_ACCOUNTS + 2 - i) * 1000)];
+    }
+    await area.set({ [RECENT_MEETINGS_KEY]: stored(accounts) });
+    const setSpy = vi.spyOn(area, 'set');
+    const newestKey = `https://app.ludy.vn|https://api.ludy.vn|org-${MAX_RECENT_ACCOUNTS + 1}|tok-${MAX_RECENT_ACCOUNTS + 1}`;
+
+    expect(await loadRecentMeetings(area, newestKey, NOW)).toHaveLength(1);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    const raw = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY] as { accounts: Record<string, unknown[]> };
+    expect(Object.keys(raw.accounts)).toHaveLength(MAX_RECENT_ACCOUNTS);
+
+    // Corrupt non-object envelope stored under RECENT_MEETINGS_KEY is removed on load.
+    const corruptArea = memoryStorage();
+    await corruptArea.set({ [RECENT_MEETINGS_KEY]: 'corrupt-envelope' });
+    expect(await loadRecentMeetings(corruptArea, KEY, NOW)).toEqual([]);
+    expect(await corruptArea.get(RECENT_MEETINGS_KEY)).toEqual({});
+  });
+
+  it('tolerates write-back errors or read-only storage areas during loadRecentMeetings pruning', async () => {
+    const failingWriteArea: StorageArea = {
+      async get() {
+        return {
+          [RECENT_MEETINGS_KEY]: stored({
+            [KEY]: [entry(ID_1, NOW - RECENT_MEETING_MAX_AGE_MS - 10), entry(ID_2, NOW - 1000)],
+          }),
+        };
+      },
+      async set() {
+        throw new Error('quota exceeded');
+      },
+      async remove() {
+        throw new Error('quota exceeded');
+      },
+    };
+    expect((await loadRecentMeetings(failingWriteArea, KEY, NOW)).map((e) => e.meetingId)).toEqual([ID_2]);
+
+    const readOnlyArea = {
+      async get() {
+        return {
+          [RECENT_MEETINGS_KEY]: stored({
+            [KEY]: [entry(ID_1, NOW - RECENT_MEETING_MAX_AGE_MS - 10), entry(ID_2, NOW - 1000)],
+          }),
+        };
+      },
+    } as unknown as StorageArea;
+    expect((await loadRecentMeetings(readOnlyArea, KEY, NOW)).map((e) => e.meetingId)).toEqual([ID_2]);
+  });
+
+  it('persists 7-day pruning on no-op mutator calls without rewriting clean storage', async () => {
+    const seedExpired = async () => {
+      const area = memoryStorage();
+      await area.set({
+        [RECENT_MEETINGS_KEY]: stored({
+          [KEY]: [entry(ID_1, NOW - RECENT_MEETING_MAX_AGE_MS - 10, { title: 'Stale title' })],
+        }),
+      });
+      return area;
+    };
+
+    // No-op recordRecentMeeting (rejected far-future item) still purges expired disk entries.
+    const areaRecord = await seedExpired();
+    expect(
+      await recordRecentMeeting(
+        areaRecord,
+        KEY,
+        entry(ID_2, NOW + RECENT_MEETING_MAX_FUTURE_SKEW_MS + 60_000),
+        NOW,
+      ),
+    ).toEqual([]);
+    expect(await areaRecord.get(RECENT_MEETINGS_KEY)).toEqual({});
+
+    // No-op updateRecentMeetingStatus (target already expired) purges expired disk entries.
+    const areaUpdate = await seedExpired();
+    expect(await updateRecentMeetingStatus(areaUpdate, KEY, ID_1, 'completed', 60, NOW)).toEqual({
+      changed: false,
+      items: [],
+    });
+    expect(await areaUpdate.get(RECENT_MEETINGS_KEY)).toEqual({});
+
+    // No-op removeRecentMeeting (target already expired) purges expired disk entries.
+    const areaRemove = await seedExpired();
+    expect(await removeRecentMeeting(areaRemove, KEY, ID_1, NOW)).toEqual({
+      removed: false,
+      items: [],
+    });
+    expect(await areaRemove.get(RECENT_MEETINGS_KEY)).toEqual({});
+
+    // No-op clearRecentMeetingsForAccount / clearRecentMeetingsForOrg on unrelated account purges expired disk entries.
+    const areaClearAcct = await seedExpired();
+    await clearRecentMeetingsForAccount(areaClearAcct, ABSENT_KEY, NOW);
+    expect(await areaClearAcct.get(RECENT_MEETINGS_KEY)).toEqual({});
+
+    const areaClearOrg = await seedExpired();
+    await clearRecentMeetingsForOrg(
+      areaClearOrg,
+      { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-absent' },
+      NOW,
+    );
+    expect(await areaClearOrg.get(RECENT_MEETINGS_KEY)).toEqual({});
+
+    // Clean storage: no-op mutators perform zero writes.
+    const cleanArea = memoryStorage();
+    await recordRecentMeeting(cleanArea, KEY, entry(ID_2, NOW - 1000), NOW);
+    const setSpy = vi.spyOn(cleanArea, 'set');
+    const removeSpy = vi.spyOn(cleanArea, 'remove');
+    await recordRecentMeeting(cleanArea, KEY, entry(ID_3, NOW + RECENT_MEETING_MAX_FUTURE_SKEW_MS + 60_000), NOW);
+    await updateRecentMeetingStatus(cleanArea, KEY, ID_3, 'completed', 60, NOW);
+    await removeRecentMeeting(cleanArea, KEY, ID_3, NOW);
+    await clearRecentMeetingsForAccount(cleanArea, ABSENT_KEY, NOW);
+    await clearRecentMeetingsForOrg(
+      cleanArea,
+      { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-absent' },
+      NOW,
+    );
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(removeSpy).not.toHaveBeenCalled();
   });
 });
