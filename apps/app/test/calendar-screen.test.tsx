@@ -12,15 +12,20 @@ import {
   DEFAULT_ON_CALENDAR_LAYERS,
   DEFAULT_WORKING_HOURS,
   type CalendarConnectionView,
+  type CalendarFindOpenSlotsResult,
   type CalendarGridItem,
   type CalendarLayerId,
+  type CalendarTeammateOverlay,
   type CalendarUnifiedRangeResult,
+  type CalendarVyScheduleResult,
 } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import {
   CALENDAR_LAYER_PREFS_PREFIX,
+  hasOverlappingTimedItems,
   nonWorkingBandsForDay,
   packDayOverlaps,
+  packTeammateBusyForDay,
   readCalendarLayerPrefs,
   resolveDragMinuteRange,
   snapOffsetToQuarterMinute,
@@ -40,7 +45,12 @@ const state = vi.hoisted(() => ({
   cancelEventCalls: [] as Array<Record<string, unknown>>,
   rsvpEventCalls: [] as Array<Record<string, unknown>>,
   unifiedRangeCalls: [] as Array<Record<string, unknown>>,
+  findOpenSlotsCalls: [] as Array<Record<string, unknown>>,
+  vyScheduleCalls: [] as Array<Record<string, unknown>>,
   items: [] as CalendarGridItem[],
+  teammates: [] as CalendarTeammateOverlay[],
+  openSlotsResult: null as CalendarFindOpenSlotsResult | null,
+  vyScheduleResult: null as CalendarVyScheduleResult | null,
   connections: [] as CalendarConnectionView[],
   providers: ['google_calendar'] as Array<'google_calendar' | 'microsoft_calendar'>,
   members: [
@@ -158,7 +168,9 @@ vi.mock('../src/lib/api.ts', async () => {
       };
     }
     if (key === 'calendar.unifiedRange') {
-      state.unifiedRangeCalls.push((input ?? {}) as Record<string, unknown>);
+      const inp = (input ?? {}) as Record<string, unknown>;
+      state.unifiedRangeCalls.push(inp);
+      const requested = Array.isArray(inp.teammateUserIds) ? (inp.teammateUserIds as string[]) : [];
       const result: CalendarUnifiedRangeResult = {
         from: '2026-06-08T00:00:00.000Z',
         to: '2026-06-15T00:00:00.000Z',
@@ -166,6 +178,9 @@ vi.mock('../src/lib/api.ts', async () => {
         workingHours: DEFAULT_WORKING_HOURS,
         holidays: [],
         items: [...state.items],
+        ...(requested.length > 0
+          ? { teammates: state.teammates.filter((tm) => requested.includes(tm.userId)) }
+          : {}),
         truncated: false,
         layerMeta: {
           my_calendar: { available: true, truncated: false, count: 1 },
@@ -179,9 +194,39 @@ vi.mock('../src/lib/api.ts', async () => {
       };
       return result;
     }
+    if (key === 'calendar.findOpenSlots') {
+      state.findOpenSlotsCalls.push((input ?? {}) as Record<string, unknown>);
+      return (
+        state.openSlotsResult ?? {
+          from: '2026-06-08T00:00:00.000Z',
+          to: '2026-06-15T00:00:00.000Z',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          durationMin: 30,
+          participantUserIds: ['00000000-0000-4000-8000-0000000000u1'],
+          slots: [],
+          totalAvailable: 0,
+          conflicts: [],
+        }
+      );
+    }
+    if (key === 'calendar.vySchedulePropose') {
+      state.vyScheduleCalls.push((input ?? {}) as Record<string, unknown>);
+      return (
+        state.vyScheduleResult ?? {
+          ai: 'off',
+          proposedByAi: false,
+          tainted: true,
+          slotProposals: [],
+          rescheduleProposals: [],
+          preMeetingBriefs: [],
+        }
+      );
+    }
     if (key === 'calendar.connections') return [...state.connections];
     if (key === 'calendar.providers') return [...state.providers];
     if (key === 'org.get') return { orgId: '00000000-0000-4000-8000-0000000000a1', members: [...state.members] };
+    if (key === 'chart.get') return { agents: [] };
+    if (key === 'chart.templates') return [];
     return {};
   };
 
@@ -448,6 +493,15 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     state.cancelEventCalls = [];
     state.rsvpEventCalls = [];
     state.unifiedRangeCalls = [];
+    state.findOpenSlotsCalls = [];
+    state.vyScheduleCalls = [];
+    state.teammates = [];
+    state.openSlotsResult = null;
+    state.vyScheduleResult = null;
+    state.members = [
+      { userId: '00000000-0000-4000-8000-0000000000u1', email: 'lan@acme.test', displayName: 'Nguyen Thi Lan', role: 'owner' },
+      { userId: '00000000-0000-4000-8000-0000000000u2', email: 'nam@acme.test', displayName: 'Tran Van Nam', role: 'member' },
+    ];
     state.providers = ['google_calendar'];
     state.connections = [
       {
@@ -824,5 +878,263 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(state.cancelEventCalls).toEqual([{ eventId: ownEventId }]);
+  });
+
+  it('supports teammate free/busy overlay (cap 5), deterministic open-slot finder with AI off, and Vy proposals (#13333)', async () => {
+    // Pure layout helpers check
+    const packed = packTeammateBusyForDay(
+      [
+        {
+          userId: '00000000-0000-4000-8000-0000000000u2',
+          displayName: 'Tran Van Nam',
+          busy: [
+            { startsAt: '2026-06-10T02:00:00.000Z', endsAt: '2026-06-10T03:30:00.000Z', availability: 'busy' },
+            { startsAt: '2026-06-10T06:00:00.000Z', endsAt: '2026-06-10T08:00:00.000Z', availability: 'out_of_office' },
+          ],
+        },
+      ],
+      '2026-06-10',
+      'Asia/Ho_Chi_Minh',
+    );
+    expect(packed).toHaveLength(2);
+    expect(packed[0]).toMatchObject({ startMinute: 9 * 60, endMinute: 10 * 60 + 30, availability: 'busy' });
+    expect(packed[1]).toMatchObject({ startMinute: 13 * 60, endMinute: 15 * 60, availability: 'out_of_office' });
+    expect(hasOverlappingTimedItems(state.items)).toBe(true);
+
+    // Seed 6 other org members to verify cap at 5
+    state.members = [
+      { userId: '00000000-0000-4000-8000-0000000000u1', email: 'lan@acme.test', displayName: 'Nguyen Thi Lan', role: 'owner' },
+      { userId: '00000000-0000-4000-8000-0000000000u2', email: 'nam@acme.test', displayName: 'Tran Van Nam', role: 'member' },
+      { userId: '00000000-0000-4000-8000-0000000000u3', email: 'hoa@acme.test', displayName: 'Le Thi Hoa', role: 'member' },
+      { userId: '00000000-0000-4000-8000-0000000000u4', email: 'minh@acme.test', displayName: 'Pham Van Minh', role: 'member' },
+      { userId: '00000000-0000-4000-8000-0000000000u5', email: 'thu@acme.test', displayName: 'Do Thi Thu', role: 'member' },
+      { userId: '00000000-0000-4000-8000-0000000000u6', email: 'khoa@acme.test', displayName: 'Vu Dang Khoa', role: 'member' },
+      { userId: '00000000-0000-4000-8000-0000000000u7', email: 'an@acme.test', displayName: 'Bui Gia An', role: 'member' },
+    ];
+    state.teammates = [
+      {
+        userId: '00000000-0000-4000-8000-0000000000u2',
+        displayName: 'Tran Van Nam',
+        busy: [
+          { startsAt: '2026-06-10T02:00:00.000Z', endsAt: '2026-06-10T03:00:00.000Z', availability: 'busy' },
+          { startsAt: '2026-06-10T07:00:00.000Z', endsAt: '2026-06-10T09:00:00.000Z', availability: 'out_of_office' },
+        ],
+      },
+    ];
+    const conflictEventId = '00000000-0000-4000-8000-0000000000e5';
+    state.items = [
+      makeItem({
+        id: `ev:${conflictEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Internal Plan Sync',
+        startsAt: '2026-06-10T02:00:00.000Z',
+        endsAt: '2026-06-10T03:00:00.000Z',
+        editable: true,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: 'ag:overlap',
+        title: 'Client Call',
+        startsAt: '2026-06-10T02:30:00.000Z',
+        endsAt: '2026-06-10T03:30:00.000Z',
+      }),
+    ];
+    state.openSlotsResult = {
+      from: '2026-06-08T00:00:00.000Z',
+      to: '2026-06-15T00:00:00.000Z',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      durationMin: 30,
+      participantUserIds: ['00000000-0000-4000-8000-0000000000u1', '00000000-0000-4000-8000-0000000000u2'],
+      slots: [
+        {
+          start: '2026-06-10T04:00:00.000Z',
+          end: '2026-06-10T04:30:00.000Z',
+          score: 96,
+          localDate: '2026-06-10',
+          timeOfDay: 'morning',
+        },
+      ],
+      totalAvailable: 1,
+      conflicts: [
+        {
+          eventId: conflictEventId,
+          title: 'Internal Plan Sync',
+          startsAt: '2026-06-10T02:00:00.000Z',
+          endsAt: '2026-06-10T03:00:00.000Z',
+          editable: true,
+          conflictsWithTitle: 'Client Call',
+          conflictsWithStartsAt: '2026-06-10T02:30:00.000Z',
+          conflictsWithEndsAt: '2026-06-10T03:30:00.000Z',
+        },
+      ],
+    };
+    state.vyScheduleResult = {
+      ai: 'off',
+      proposedByAi: false,
+      tainted: true,
+      slotProposals: [],
+      rescheduleProposals: [],
+      preMeetingBriefs: [],
+    };
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Initial unifiedRange call omits teammateUserIds when none selected
+    expect(state.unifiedRangeCalls[0]?.teammateUserIds).toBeUndefined();
+    // Inline conflict bar appears even before opening the finder
+    expect(container.querySelector('[data-testid="calendar-inline-conflict-bar"]')).not.toBeNull();
+
+    // Select teammate Nam -> overlays busy + out_of_office blocks without private titles
+    const namCheckbox = container.querySelector(
+      '[data-testid="calendar-teammate-checkbox-00000000-0000-4000-8000-0000000000u2"]',
+    ) as FakeDomNode | null;
+    expect(namCheckbox).not.toBeNull();
+    await act(async () => {
+      namCheckbox!.dispatchEvent({ type: 'change', bubbles: true });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(
+      container.querySelector('[data-testid="calendar-teammate-block-00000000-0000-4000-8000-0000000000u2-busy"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="calendar-teammate-block-00000000-0000-4000-8000-0000000000u2-out_of_office"]',
+      ),
+    ).not.toBeNull();
+
+    // Select 4 more teammates -> hits cap of 5 and disables 6th checkbox
+    for (const id of [
+      '00000000-0000-4000-8000-0000000000u3',
+      '00000000-0000-4000-8000-0000000000u4',
+      '00000000-0000-4000-8000-0000000000u5',
+      '00000000-0000-4000-8000-0000000000u6',
+    ]) {
+      const box = container.querySelector(`[data-testid="calendar-teammate-checkbox-${id}"]`) as FakeDomNode | null;
+      await act(async () => {
+        box!.dispatchEvent({ type: 'change', bubbles: true });
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    }
+    expect(container.querySelector('[data-testid="calendar-teammates-limit-note"]')).not.toBeNull();
+    const sixthBox = container.querySelector(
+      '[data-testid="calendar-teammate-checkbox-00000000-0000-4000-8000-0000000000u7"]',
+    ) as FakeDomNode | null;
+    expect(sixthBox?.getAttribute('disabled')).not.toBeNull();
+
+    // Open deterministic "Tìm giờ trống" panel with AI off -> zero Vy proposal surfaces, clicking slot pre-fills modal
+    const finderToggle = container.querySelector('[data-testid="calendar-open-slots-toggle"]') as FakeDomNode | null;
+    expect(finderToggle).not.toBeNull();
+    await act(async () => {
+      clickNode(finderToggle!);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelector('[data-testid="calendar-schedule-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-vy-proposals-section"]')).toBeNull();
+
+    const firstSlotBtn = container.querySelector('[data-testid="calendar-open-slot-btn-0"]') as FakeDomNode | null;
+    expect(firstSlotBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(firstSlotBtn!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]')).not.toBeNull();
+    // Close modal before testing AI-enabled Vy proposals
+    const cancelModalBtn = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-modal-cancel"]',
+    ) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(cancelModalBtn!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // Enable metered Vy proposals -> renders ProposalSurface cards with approve/dismiss and zero "Hỏi Vy" triggers
+    state.vyScheduleResult = {
+      ai: 'used',
+      proposedByAi: true,
+      tainted: true,
+      slotProposals: [
+        {
+          id: 'vy-slot-1',
+          kind: 'schedule_slot',
+          start: '2026-06-10T04:00:00.000Z',
+          end: '2026-06-10T04:30:00.000Z',
+          attendeeUserIds: ['00000000-0000-4000-8000-0000000000u2'],
+          titleSuggestion: 'Hop dong bo nhom',
+          reason: 'Khung gio sang ranh chung.',
+          requiresApproval: true,
+        },
+      ],
+      rescheduleProposals: [
+        {
+          id: 'vy-resched-1',
+          kind: 'reschedule_conflict',
+          eventId: conflictEventId,
+          eventTitle: 'Internal Plan Sync',
+          currentStartsAt: '2026-06-10T02:00:00.000Z',
+          currentEndsAt: '2026-06-10T03:00:00.000Z',
+          proposedStart: '2026-06-10T08:00:00.000Z',
+          proposedEnd: '2026-06-10T09:00:00.000Z',
+          conflictsWithTitle: 'Client Call',
+          reason: 'Chuyen sang 15:00 de tranh trung gio.',
+          requiresApproval: true,
+        },
+      ],
+      preMeetingBriefs: [
+        {
+          id: 'vy-brief-1',
+          kind: 'pre_meeting_brief',
+          eventTitle: 'Client Call',
+          startsAt: '2026-06-10T02:30:00.000Z',
+          endsAt: '2026-06-10T03:30:00.000Z',
+          source: 'meeting_agenda',
+          href: '/meetings',
+          summary: 'Chuan bi noi dung bao gia va tien do trien khai.',
+          talkingPoints: ['Chot pham vi giao hang'],
+        },
+      ],
+    };
+    await act(async () => {
+      await state.qc.invalidateQueries();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(container.querySelector('[data-testid="calendar-vy-proposals-section"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-vy-slot-proposal-vy-slot-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-vy-reschedule-proposal-vy-resched-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-vy-brief-vy-brief-1"]')).not.toBeNull();
+
+    // 1-click approve reschedule opens edit modal pre-filled with proposed time
+    const approveReschedBtn = container.querySelector(
+      '[data-testid="calendar-vy-approve-reschedule-vy-resched-1"]',
+    ) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(approveReschedBtn!);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]')).not.toBeNull();
+    // 1-click dismiss removes the brief card cleanly
+    const dismissBriefBtn = container.querySelector(
+      '[data-testid="calendar-vy-dismiss-vy-brief-1"]',
+    ) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(dismissBriefBtn!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(container.querySelector('[data-testid="calendar-vy-brief-vy-brief-1"]')).toBeNull();
+
+    // Enforce DESIGN.md 1.1: zero "Hỏi <name>" coworker chatbot triggers
+    expect((globalThis.document.body.textContent ?? '')).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
   });
 });

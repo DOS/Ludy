@@ -21,6 +21,8 @@ import {
   GOOGLE_CALENDAR_EVENTS_READ_SCOPE,
   MODULE_IDS,
   zonedDate,
+  zonedInstant,
+  type CalendarFindOpenSlotsResult,
   type CalendarUnifiedRangeInput,
   type CalendarUnifiedRangeResult,
 } from '@ludy/kernel-contract';
@@ -31,12 +33,14 @@ import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { socialQueries } from '@ludy/mod-social';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
   calendarHolidayOverridesFor,
   calendarLayerProviders,
   managedCalendarEventsFor,
   readUnifiedCalendarRange,
 } from '../src/calendar-layers.ts';
+import { calendarVyScheduleAi, proposeCalendarSchedule } from '../src/calendar-vy-schedule-ai.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -136,7 +140,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       ],
     });
 
-    for (const key of ['owner', 'admin', 'lan']) {
+    for (const key of ['owner', 'admin', 'lan', 'viewer']) {
       users[key] = await upsertIdentity(createDb(appPool), {
         issuer: 'ucal',
         subject: key,
@@ -153,8 +157,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     ).rows[0]!.id;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
-      [orgA, users.admin, users.lan],
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgA, users.admin, users.lan, users.viewer],
     );
   }, 300_000);
 
@@ -173,6 +177,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_attendee WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.org_holiday_override WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1', [orgA]);
@@ -798,5 +804,238 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
         ),
       ),
     ).toBe('HR_INTERVIEW_SLOT_TAKEN');
+  });
+
+  it('finds shared open slots deterministically with AI off, respects working hours/holidays/OOO, and supports metered Vy proposals (#13333)', async () => {
+    // Pick a deterministic Monday-Wednesday window well into the future so minNoticeMin never trims slots.
+    const tz = 'Asia/Ho_Chi_Minh';
+    const monYmd = '2027-07-05'; // Monday
+    const tueYmd = '2027-07-06'; // Tuesday (will be marked extra_holiday)
+    const wedYmd = '2027-07-07'; // Wednesday (Lan will be approved OOO)
+    const satYmd = '2027-07-10'; // Saturday (will be marked compensatory_workday)
+    const fromIso = new Date(zonedInstant(tz, monYmd, 0)).toISOString();
+    const toIso = new Date(zonedInstant(tz, '2027-07-11', 0)).toISOString();
+
+    // 1. Without teammateUserIds, unifiedRange omits teammates (zero extra teammate busy queries).
+    const baseRange = await query('owner', {
+      from: fromIso,
+      to: toIso,
+      timeZone: tz,
+      layers: ['my_calendar'],
+    });
+    expect(baseRange.teammates).toBeUndefined();
+
+    // 2. Set custom working hours: owner works 08:00-17:00 Mon-Fri; Lan works 10:00-16:00 Mon-Fri (intersection: 10:00-16:00).
+    await runtime.execute(
+      'kernel.calendar.hours.save',
+      {
+        timeZone: tz,
+        windows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, start: 8 * 60, end: 17 * 60 })),
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    await runtime.execute(
+      'kernel.calendar.hours.save',
+      {
+        timeZone: tz,
+        windows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, start: 10 * 60, end: 16 * 60 })),
+      },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+
+    // 3. Seed owner overlapping events on Monday 10:00-11:00 and 10:30-11:30 (conflict!), plus Lan busy 11:00-12:00.
+    const ownerEv1 = await runtime.execute<{ id: string }>(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(zonedInstant(tz, monYmd, 10 * 60)).toISOString(),
+        endsAt: new Date(zonedInstant(tz, monYmd, 11 * 60)).toISOString(),
+        timeZone: tz,
+        title: 'Owner Weekly Sync',
+        kind: 'manual',
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    await runtime.execute(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(zonedInstant(tz, monYmd, 10 * 60 + 30)).toISOString(),
+        endsAt: new Date(zonedInstant(tz, monYmd, 11 * 60 + 30)).toISOString(),
+        timeZone: tz,
+        title: 'Owner Overlapping Call',
+        kind: 'manual',
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    await runtime.execute(
+      'kernel.calendar.event.add',
+      {
+        startsAt: new Date(zonedInstant(tz, monYmd, 11 * 60)).toISOString(),
+        endsAt: new Date(zonedInstant(tz, monYmd, 12 * 60)).toISOString(),
+        timeZone: tz,
+        title: 'Lan Private Focus',
+        kind: 'manual',
+      },
+      { actor: asUser('lan'), orgId: orgA },
+    );
+
+    // 4. Add HR holiday overrides: Tuesday extra_holiday, Saturday compensatory_workday, and Lan approved leave on Wednesday.
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.org_holiday_override (org_id, id, legal_entity_id, on_date, kind, name, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'extra_holiday', 'Company Off Day', $6),
+         ($1, $5, $3, $7, 'compensatory_workday', 'Saturday Make-up Day', $6)`,
+      [orgA, randomUUID(), orgALegalEntityId, tueYmd, randomUUID(), users.owner, satYmd],
+    );
+    const deptId = randomUUID();
+    const lanEmpId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, created_by)
+       VALUES ($1, $2, $3, 'Product', 'PRD', $4)`,
+      [orgA, deptId, orgALegalEntityId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, user_id, department_id, created_by)
+       VALUES ($1, $2, $3, 'Lan', 'active', $4, $5, $6)`,
+      [orgA, lanEmpId, orgALegalEntityId, users.lan, deptId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason, created_by)
+       VALUES ($1, $2, $3, $4, $5, '2027-07', $6, $6, 'annual', '1.0', 'approved', 'Family trip', $7)`,
+      [orgA, randomUUID(), orgALegalEntityId, lanEmpId, deptId, wedYmd, users.lan],
+    );
+
+    // 5. Run deterministic kernel.calendar.find_open_slots (zero AI involved).
+    const open = await runtime.query<CalendarFindOpenSlotsResult>(
+      'kernel.calendar.find_open_slots',
+      {
+        from: fromIso,
+        to: toIso,
+        timeZone: tz,
+        userIds: [users.lan!],
+        durationMin: 60,
+        limit: 30,
+        legalEntityId: orgALegalEntityId,
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+
+    expect(open.participantUserIds).toEqual([users.owner, users.lan]);
+    expect(open.slots.length).toBeGreaterThan(0);
+    // No slot on Tuesday (extra_holiday) or Wednesday (Lan approved OOO).
+    expect(open.slots.some((s) => s.localDate === tueYmd)).toBe(false);
+    expect(open.slots.some((s) => s.localDate === wedYmd)).toBe(false);
+    // Monday slots start >= 12:00 (after owner's 10:00-11:30 and Lan's 11:00-12:00) and end <= 16:00 (Lan's hours).
+    const monSlots = open.slots.filter((s) => s.localDate === monYmd);
+    expect(monSlots.length).toBeGreaterThan(0);
+    const monNoon = zonedInstant(tz, monYmd, 12 * 60);
+    const monEnd = zonedInstant(tz, monYmd, 16 * 60);
+    for (const slot of monSlots) {
+      expect(Date.parse(slot.start)).toBeGreaterThanOrEqual(monNoon);
+      expect(Date.parse(slot.end)).toBeLessThanOrEqual(monEnd);
+    }
+    // Caller conflict detected on Monday with editable: true.
+    expect(open.conflicts.some((c) => c.eventId === ownerEv1.id && c.editable)).toBe(true);
+
+    // Excluding ownerEv1 opens up an earlier Monday slot when owner queries alone.
+    const openExcluding = await runtime.query<CalendarFindOpenSlotsResult>(
+      'kernel.calendar.find_open_slots',
+      {
+        from: fromIso,
+        to: toIso,
+        timeZone: tz,
+        durationMin: 60,
+        limit: 30,
+        excludeEventId: ownerEv1.id,
+        legalEntityId: orgALegalEntityId,
+      },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    const mon930 = zonedInstant(tz, monYmd, 9 * 60 + 30);
+    expect(openExcluding.slots.some((s) => s.localDate === monYmd && Date.parse(s.start) === mon930)).toBe(true);
+
+    // 6. proposeCalendarSchedule returns ai: 'off' cleanly when AI reader is null.
+    const offProposal = await proposeCalendarSchedule(
+      calendarVyScheduleAi(null, new DraftBudget()),
+      runtime,
+      { from: fromIso, to: toIso, timeZone: tz, teammateUserIds: [users.lan!], durationMin: 60, locale: 'vi' },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    expect(offProposal).toEqual({
+      ai: 'off',
+      proposedByAi: false,
+      tainted: true,
+      slotProposals: [],
+      rescheduleProposals: [],
+      preMeetingBriefs: [],
+    });
+
+    // 7. Viewer without vy.use and orgs under an active AI kill switch get ai: 'off' with ZERO model calls.
+    let readerCalls = 0;
+    const fakeReader = {
+      vyCalendarSchedule: async (facts: { candidateSlots: readonly unknown[]; conflicts: readonly unknown[] }) => {
+        readerCalls += 1;
+        return {
+          kind: 'ok' as const,
+          proposals: {
+            slotProposals:
+              facts.candidateSlots.length > 0
+                ? [
+                    {
+                      id: 'vy-slot:0',
+                      kind: 'schedule_slot' as const,
+                      start: open.slots[0]!.start,
+                      end: open.slots[0]!.end,
+                      attendeeUserIds: [users.lan!],
+                      titleSuggestion: 'Hop dong bo du an',
+                      reason: 'Khung gio sang ranh chung cho ca hai nguoi.',
+                      requiresApproval: true as const,
+                    },
+                  ]
+                : [],
+            rescheduleProposals: [],
+            preMeetingBriefs: [],
+          },
+        };
+      },
+    };
+
+    const viewerProposal = await proposeCalendarSchedule(
+      calendarVyScheduleAi(fakeReader, new DraftBudget()),
+      runtime,
+      { from: fromIso, to: toIso, timeZone: tz, durationMin: 60, locale: 'vi' },
+      { actor: asUser('viewer'), orgId: orgA },
+    );
+    expect(viewerProposal.ai).toBe('off');
+    expect(readerCalls).toBe(0);
+
+    const ksId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by)
+       VALUES ($1, $2, 'org', '*', 'test pause', $3)`,
+      [orgA, ksId, users.owner],
+    );
+    const stoppedProposal = await proposeCalendarSchedule(
+      calendarVyScheduleAi(fakeReader, new DraftBudget()),
+      runtime,
+      { from: fromIso, to: toIso, timeZone: tz, teammateUserIds: [users.lan!], durationMin: 60, locale: 'vi' },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    expect(stoppedProposal.ai).toBe('off');
+    expect(readerCalls).toBe(0);
+    await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1`, [ksId]);
+
+    // 8. proposeCalendarSchedule returns grounded, approval-gated proposals when reader is active.
+    const usedProposal = await proposeCalendarSchedule(
+      calendarVyScheduleAi(fakeReader, new DraftBudget()),
+      runtime,
+      { from: fromIso, to: toIso, timeZone: tz, teammateUserIds: [users.lan!], durationMin: 60, locale: 'vi' },
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    expect(readerCalls).toBe(1);
+    expect(usedProposal.ai).toBe('used');
+    expect(usedProposal.proposedByAi).toBe(true);
+    expect(usedProposal.tainted).toBe(true);
+    expect(usedProposal.slotProposals).toHaveLength(1);
+    expect(usedProposal.slotProposals[0]?.requiresApproval).toBe(true);
   });
 });

@@ -572,6 +572,7 @@ import {
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
+import { calendarVyScheduleAi, proposeCalendarSchedule } from './calendar-vy-schedule-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import {
@@ -2573,6 +2574,12 @@ export function createRpcHandler(
   // Dy's brief before a booking linked to a deal (#3115): the same reader and model, a budget of its own. It is told the deal's facts and, while the org allows AI on customers' words, the latest messages the
   // member may read; what it answers is a summary and 2 to 3 points that are refused when they hold a figure, a link or a name the facts do not hold. Computed when read; nothing is stored or sent.
   const meetingBriefCoworker = meetingBriefAi(conversationReader?.meetingBrief ? { meetingBrief: conversationReader.meetingBrief.bind(conversationReader) } : null, suggestionBudget());
+  const calendarVyCoworker = calendarVyScheduleAi(
+    conversationReader?.vyCalendarSchedule
+      ? { vyCalendarSchedule: conversationReader.vyCalendarSchedule.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   // Dy's pre-meeting research brief (#4992, PM2): PM1 facts plus optional confirmed company homepage fetch, sharing the drafts' rate budget.
   const meetingResearchCoworker = meetingResearchAi(conversationReader?.meetingResearch ? { meetingResearch: conversationReader.meetingResearch.bind(conversationReader) } : null, drafts);
   // Dy's opt-in contact signature extraction (#6496, Phase 1c of #6362): on-demand signature extraction, sharing the drafts' rate budget.
@@ -10543,6 +10550,14 @@ export function createRpcHandler(
       get: os.calendar.get.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.get', input, { actor, orgId }))),
       unifiedRange: os.calendar.unifiedRange.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => readUnifiedCalendarRange(runtime, input, { actor, orgId })),
+      ),
+      findOpenSlots: os.calendar.findOpenSlots.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.find_open_slots', input, { actor, orgId })),
+      ),
+      vySchedulePropose: os.calendar.vySchedulePropose.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          proposeCalendarSchedule(calendarVyCoworker, runtime, input, { actor, orgId }, { meter: aiMeter ? aiMeter(actor) : null }),
+        ),
       ),
       slots: os.calendar.slots.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.calendar.slots', input, { actor, orgId }))),
       saveHours: os.calendar.saveHours.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.hours.save', input, { actor, orgId }))),

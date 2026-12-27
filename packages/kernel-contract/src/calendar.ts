@@ -5,7 +5,7 @@
 //
 // Reference for the slot rules: Cal.diy (MIT, https://github.com/calcom/cal.diy), studied for behavior; no code copied.
 import { z } from 'zod';
-import { isVietnamHoliday } from './holidays.ts';
+import { isCompensatoryWorkday, isEffectiveHoliday, isVietnamHoliday, type OrgHolidayOverrideEntry } from './holidays.ts';
 import { zAgendaRsvpStatus } from './meeting-agenda.ts';
 import { zId } from './schemas.ts';
 
@@ -38,6 +38,13 @@ export type CalendarAttendeeRsvpStatus = z.infer<typeof zCalendarAttendeeRsvpSta
 export const CALENDAR_RSVP_RESPONSES = ['accepted', 'tentative', 'declined'] as const;
 export const CALENDAR_EVENT_MAX_ATTENDEES = 50;
 export const CALENDAR_JOIN_URL_MAX = 2048;
+// Unified Calendar Slice 3 (#13333): teammate free/busy overlay & shared open-slot bounds.
+export const CALENDAR_TEAMMATE_OVERLAY_MAX = 5;
+export const CALENDAR_OPEN_SLOTS_DEFAULT_LIMIT = 12;
+export const CALENDAR_OPEN_SLOTS_MAX_LIMIT = 30;
+export const CALENDAR_TEAMMATE_AVAILABILITIES = ['busy', 'out_of_office'] as const;
+export const zCalendarTeammateAvailability = z.enum(CALENDAR_TEAMMATE_AVAILABILITIES);
+export type CalendarTeammateAvailability = z.infer<typeof zCalendarTeammateAvailability>;
 
 function isUnsafeCalendarUrlCode(cp: number): boolean {
   return (
@@ -446,6 +453,8 @@ export interface SlotQuery {
   busy: readonly Interval[];
   // Whether Vietnamese public holidays have no slots (the default for an org in Vietnam).
   skipVietnamHolidays: boolean;
+  // Optional HR org holiday / compensatory-workday overrides applied on top of Vietnam public holidays (#13333).
+  holidayOverrides?: readonly OrgHolidayOverrideEntry[];
   rules: SlotRules;
   from: number;
   to: number;
@@ -477,11 +486,23 @@ export function freeSlots(q: SlotQuery): Interval[] {
   let date = zonedDate(hours.timeZone, earliest - DAY_MS);
   const lastDate = zonedDate(hours.timeZone, latestStart + DAY_MS);
   for (let guard = 0; date <= lastDate && guard < CALENDAR_RANGE_MAX_DAYS + 3; guard++, date = nextDate(date)) {
-    if (q.skipVietnamHolidays && isVietnamHoliday(date)) continue;
+    const isHoliday = q.skipVietnamHolidays
+      ? q.holidayOverrides && q.holidayOverrides.length > 0
+        ? isEffectiveHoliday(date, q.holidayOverrides)
+        : isVietnamHoliday(date)
+      : false;
+    if (isHoliday) continue;
     // A day whose limit is reached offers nothing; below it, every free slot is offered.
     if (rules.dailyLimit !== null && (q.bookedPerDay?.get(date) ?? 0) >= rules.dailyLimit) continue;
     const weekday = weekdayOf(date);
-    const windows = hours.windows.filter((w) => w.weekday === weekday).sort((a, b) => a.start - b.start);
+    let windows = hours.windows.filter((w) => w.weekday === weekday).sort((a, b) => a.start - b.start);
+    // On an HR compensatory workday falling on a weekend, fall back to Monday working windows when that day has none.
+    if (windows.length === 0 && q.holidayOverrides && q.holidayOverrides.length > 0 && isCompensatoryWorkday(date, q.holidayOverrides)) {
+      const fallbackWeekday = hours.windows.some((w) => w.weekday === 1) ? 1 : hours.windows[0]?.weekday;
+      if (fallbackWeekday !== undefined) {
+        windows = hours.windows.filter((w) => w.weekday === fallbackWeekday).sort((a, b) => a.start - b.start);
+      }
+    }
     for (const w of windows) {
       const windowStart = zonedInstant(hours.timeZone, date, w.start);
       const windowEnd = zonedInstant(hours.timeZone, date, w.end);
@@ -568,6 +589,7 @@ export const zCalendarUnifiedRangeInput = z
     timeZone: zTimeZone.optional().default(DEFAULT_TIME_ZONE),
     layers: z.array(zCalendarLayerId).min(1).max(CALENDAR_LAYER_IDS.length).optional(),
     legalEntityId: zId.optional(),
+    teammateUserIds: z.array(zId).max(CALENDAR_TEAMMATE_OVERLAY_MAX).optional(),
   })
   .refine((v) => Date.parse(v.to) > Date.parse(v.from), {
     message: 'to must be after from',
@@ -580,6 +602,20 @@ export const zCalendarUnifiedRangeInput = z
     path: ['to'],
   });
 export type CalendarUnifiedRangeInput = z.input<typeof zCalendarUnifiedRangeInput>;
+
+export const zCalendarTeammateBusyBlock = z.strictObject({
+  startsAt: zInstant,
+  endsAt: zInstant,
+  availability: zCalendarTeammateAvailability,
+});
+export type CalendarTeammateBusyBlock = z.infer<typeof zCalendarTeammateBusyBlock>;
+
+export const zCalendarTeammateOverlay = z.strictObject({
+  userId: zId,
+  displayName: z.string().max(200),
+  busy: z.array(zCalendarTeammateBusyBlock).max(500),
+});
+export type CalendarTeammateOverlay = z.infer<typeof zCalendarTeammateOverlay>;
 
 export const zCalendarGridItem = z.strictObject({
   id: z.string().min(1).max(200),
@@ -626,8 +662,141 @@ export const zCalendarUnifiedRangeResult = z.strictObject({
   items: z.array(zCalendarGridItem).max(CALENDAR_UNIFIED_MAX_ITEMS),
   truncated: z.boolean(),
   layerMeta: z.record(zCalendarLayerId, zCalendarLayerMeta),
+  teammates: z.array(zCalendarTeammateOverlay).max(CALENDAR_TEAMMATE_OVERLAY_MAX).optional(),
 });
 export type CalendarUnifiedRangeResult = z.infer<typeof zCalendarUnifiedRangeResult>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Unified Calendar Slice 3 (#13333): deterministic multi-member open-slot finder & metered Vy scheduling proposals
+
+export const zCalendarFindOpenSlotsInput = z
+  .strictObject({
+    userIds: z.array(zId).max(CALENDAR_TEAMMATE_OVERLAY_MAX).optional(),
+    from: zInstant,
+    to: zInstant,
+    durationMin: z.number().int().min(15).max(480).default(30),
+    stepMin: z.number().int().min(15).max(120).optional(),
+    timeZone: zTimeZone.optional().default(DEFAULT_TIME_ZONE),
+    limit: z.number().int().min(1).max(CALENDAR_OPEN_SLOTS_MAX_LIMIT).optional().default(CALENDAR_OPEN_SLOTS_DEFAULT_LIMIT),
+    legalEntityId: zId.optional(),
+    excludeEventId: zId.optional(),
+  })
+  .refine((v) => Date.parse(v.to) > Date.parse(v.from), {
+    message: 'to must be after from',
+    path: ['to'],
+  })
+  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= CALENDAR_UNIFIED_MAX_DAYS * DAY_MS + 3_600_000, {
+    message: `open-slot search spans at most ${CALENDAR_UNIFIED_MAX_DAYS} days`,
+    path: ['to'],
+  });
+export type CalendarFindOpenSlotsInput = z.input<typeof zCalendarFindOpenSlotsInput>;
+
+export const zCalendarOpenSlot = z.strictObject({
+  start: zInstant,
+  end: zInstant,
+  score: z.number().int().min(0).max(100),
+  localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  timeOfDay: z.enum(['morning', 'afternoon', 'other']),
+});
+export type CalendarOpenSlot = z.infer<typeof zCalendarOpenSlot>;
+
+export const zCalendarConflictPair = z.strictObject({
+  eventId: zId,
+  title: z.string().max(240),
+  startsAt: zInstant,
+  endsAt: zInstant,
+  editable: z.boolean(),
+  conflictsWithTitle: z.string().max(240),
+  conflictsWithStartsAt: zInstant,
+  conflictsWithEndsAt: zInstant,
+});
+export type CalendarConflictPair = z.infer<typeof zCalendarConflictPair>;
+
+export const zCalendarFindOpenSlotsResult = z.strictObject({
+  from: zInstant,
+  to: zInstant,
+  timeZone: zTimeZone,
+  durationMin: z.number().int().min(15).max(480),
+  participantUserIds: z.array(zId).max(CALENDAR_TEAMMATE_OVERLAY_MAX + 1),
+  slots: z.array(zCalendarOpenSlot).max(CALENDAR_OPEN_SLOTS_MAX_LIMIT),
+  totalAvailable: z.number().int().min(0),
+  conflicts: z.array(zCalendarConflictPair).max(20),
+});
+export type CalendarFindOpenSlotsResult = z.infer<typeof zCalendarFindOpenSlotsResult>;
+
+export const CALENDAR_VY_AI_STATES = ['off', 'busy', 'budget', 'failed', 'used'] as const;
+export const zCalendarVyAiState = z.enum(CALENDAR_VY_AI_STATES);
+export type CalendarVyAiState = z.infer<typeof zCalendarVyAiState>;
+
+export const zCalendarVyScheduleInput = z
+  .strictObject({
+    from: zInstant,
+    to: zInstant,
+    timeZone: zTimeZone.optional().default(DEFAULT_TIME_ZONE),
+    teammateUserIds: z.array(zId).max(CALENDAR_TEAMMATE_OVERLAY_MAX).optional(),
+    durationMin: z.number().int().min(15).max(480).optional().default(30),
+    legalEntityId: zId.optional(),
+    locale: z.enum(['vi', 'en']).optional().default('vi'),
+  })
+  .refine((v) => Date.parse(v.to) > Date.parse(v.from), {
+    message: 'to must be after from',
+    path: ['to'],
+  })
+  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= CALENDAR_UNIFIED_MAX_DAYS * DAY_MS + 3_600_000, {
+    message: `scheduling proposal range spans at most ${CALENDAR_UNIFIED_MAX_DAYS} days`,
+    path: ['to'],
+  });
+export type CalendarVyScheduleInput = z.input<typeof zCalendarVyScheduleInput>;
+
+export const zCalendarVySlotProposal = z.strictObject({
+  id: z.string().min(1).max(120),
+  kind: z.literal('schedule_slot'),
+  start: zInstant,
+  end: zInstant,
+  attendeeUserIds: z.array(zId).max(CALENDAR_TEAMMATE_OVERLAY_MAX),
+  titleSuggestion: z.string().max(160),
+  reason: z.string().max(280),
+  requiresApproval: z.literal(true),
+});
+export type CalendarVySlotProposal = z.infer<typeof zCalendarVySlotProposal>;
+
+export const zCalendarVyRescheduleProposal = z.strictObject({
+  id: z.string().min(1).max(120),
+  kind: z.literal('reschedule_conflict'),
+  eventId: zId,
+  eventTitle: z.string().max(240),
+  currentStartsAt: zInstant,
+  currentEndsAt: zInstant,
+  proposedStart: zInstant,
+  proposedEnd: zInstant,
+  conflictsWithTitle: z.string().max(240),
+  reason: z.string().max(280),
+  requiresApproval: z.literal(true),
+});
+export type CalendarVyRescheduleProposal = z.infer<typeof zCalendarVyRescheduleProposal>;
+
+export const zCalendarVyPreMeetingBrief = z.strictObject({
+  id: z.string().min(1).max(120),
+  kind: z.literal('pre_meeting_brief'),
+  eventTitle: z.string().max(240),
+  startsAt: zInstant,
+  endsAt: zInstant,
+  source: z.enum(['meeting_agenda', 'crm_booking', 'calendar_event']),
+  href: z.string().max(300).nullable(),
+  summary: z.string().max(320),
+  talkingPoints: z.array(z.string().max(200)).max(3),
+});
+export type CalendarVyPreMeetingBrief = z.infer<typeof zCalendarVyPreMeetingBrief>;
+
+export const zCalendarVyScheduleResult = z.strictObject({
+  ai: zCalendarVyAiState,
+  proposedByAi: z.boolean(),
+  tainted: z.literal(true),
+  slotProposals: z.array(zCalendarVySlotProposal).max(3),
+  rescheduleProposals: z.array(zCalendarVyRescheduleProposal).max(3),
+  preMeetingBriefs: z.array(zCalendarVyPreMeetingBrief).max(3),
+});
+export type CalendarVyScheduleResult = z.infer<typeof zCalendarVyScheduleResult>;
 // The grant a provider's connection must carry for the member's meetings to be read through it, or null for a provider that has none.
 export function calendarReadScope(provider: string): string | null {
   return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_READ_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_READ_SCOPE : null;

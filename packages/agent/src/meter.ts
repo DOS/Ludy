@@ -72,6 +72,8 @@ export const AI_FEATURES = {
   'kernel.coworker_chat': 'kernel',
   // Pillar 3 External MCP Connectors read-only tool invocation by Vy (gm) (#11758): counts against kernel budget and requires withAiScope.
   'kernel.external_mcp_tool': 'kernel',
+  // Unified Calendar Slice 3 (#13333): metered Vy scheduling proposals (optimal shared slots, conflict reschedules, pre-meeting briefs) grounded strictly on deterministic candidates; always tainted, human approval required.
+  'vy.calendar_schedule': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // AI Creative Asset Studio (Wave K2, #13207): metered 3-variant Vietnamese ad copy and OpenAI-compatible image generation.

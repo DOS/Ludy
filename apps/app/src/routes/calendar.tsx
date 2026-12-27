@@ -9,6 +9,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  CALENDAR_TEAMMATE_OVERLAY_MAX,
   DEFAULT_WORKING_HOURS,
   type CalendarGridItem,
   type CalendarLayerId,
@@ -34,6 +35,7 @@ import {
 import { CalendarGrid, type CalendarCreateRangeSelection } from '../components/calendar/calendar-grid.tsx';
 import {
   addDaysYmd,
+  hasOverlappingTimedItems,
   indexItemsByDay,
   localMidnightUtcMs,
   localWallTimeUtcIso,
@@ -46,6 +48,10 @@ import {
   zonedPartsOf,
   type CalendarViewMode,
 } from '../components/calendar/calendar-layout.ts';
+import {
+  CalendarSchedulePanel,
+  type CalendarScheduleSlotSelection,
+} from '../components/calendar/calendar-schedule-panel.tsx';
 import { CalendarSidebar } from '../components/calendar/calendar-sidebar.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -134,6 +140,9 @@ export function CalendarPage() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
+  const [slotDurationMin, setSlotDurationMin] = useState(30);
+  const [selectedTeammateIds, setSelectedTeammateIds] = useState<string[]>([]);
   const [selectedItem, setSelectedItem] = useState<CalendarGridItem | null>(null);
   const [eventModalDraft, setEventModalDraft] = useState<CalendarEventModalDraft | null>(null);
 
@@ -149,9 +158,14 @@ export function CalendarPage() {
   const canConnectCalendar = role !== 'viewer';
   const canEditCalendar = role !== 'viewer';
 
+  // Reset selected teammates when switching organizations so stale cross-org user IDs are never queried.
+  useEffect(() => {
+    setSelectedTeammateIds([]);
+  }, [orgId]);
+
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
-    enabled: canEditCalendar,
+    enabled: Boolean(orgId),
     staleTime: 60_000,
   });
 
@@ -179,11 +193,48 @@ export function CalendarPage() {
         timeZone,
         layers: enabledLayers.length > 0 ? enabledLayers : ['my_calendar'],
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(selectedTeammateIds.length > 0 ? { teammateUserIds: selectedTeammateIds } : {}),
       },
     }),
     enabled: enabledLayers.length > 0,
     staleTime: 30_000,
     refetchInterval: pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
+  });
+
+  const rawItems = enabledLayers.length > 0 ? (unifiedQuery.data?.items ?? []) : [];
+  const hasLocalConflict = useMemo(() => hasOverlappingTimedItems(rawItems), [rawItems]);
+
+  const openSlotsQuery = useQuery({
+    ...orpc.calendar.findOpenSlots.queryOptions({
+      input: {
+        from: range.fromIso,
+        to: range.toIso,
+        timeZone,
+        durationMin: slotDurationMin,
+        ...(selectedTeammateIds.length > 0 ? { userIds: selectedTeammateIds } : {}),
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: Boolean(orgId) && (finderOpen || selectedTeammateIds.length > 0 || hasLocalConflict),
+    staleTime: 30_000,
+  });
+
+  const vyLocale: 'vi' | 'en' = locale.toLowerCase().startsWith('en') ? 'en' : 'vi';
+  const vyScheduleQuery = useQuery({
+    ...orpc.calendar.vySchedulePropose.queryOptions({
+      input: {
+        from: range.fromIso,
+        to: range.toIso,
+        timeZone,
+        durationMin: slotDurationMin,
+        locale: vyLocale,
+        ...(selectedTeammateIds.length > 0 ? { teammateUserIds: selectedTeammateIds } : {}),
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: Boolean(orgId) && finderOpen,
+    staleTime: 300_000,
+    refetchOnWindowFocus: false,
   });
 
   const connectionsQuery = useQuery({
@@ -215,10 +266,14 @@ export function CalendarPage() {
     void queryClient.invalidateQueries({
       predicate: (query) => {
         const first = query.queryKey[0];
-        if (Array.isArray(first)) {
-          return first[0] === 'calendar' && (first[1] === 'unifiedRange' || first[1] === 'get');
-        }
-        return first === 'calendar' && (query.queryKey[1] === 'unifiedRange' || query.queryKey[1] === 'get');
+        const key = Array.isArray(first) ? first : query.queryKey;
+        return (
+          key[0] === 'calendar' &&
+          (key[1] === 'unifiedRange' ||
+            key[1] === 'get' ||
+            key[1] === 'findOpenSlots' ||
+            key[1] === 'vySchedulePropose')
+        );
       },
     });
   };
@@ -311,7 +366,10 @@ export function CalendarPage() {
     },
   });
 
-  const openCreateEventModal = (selection?: CalendarCreateRangeSelection) => {
+  const openCreateEventModal = (
+    selection?: CalendarCreateRangeSelection,
+    overrides?: { readonly title?: string | undefined; readonly attendeeUserIds?: readonly string[] | undefined },
+  ) => {
     if (!canEditCalendar) return;
     let startsAt: string;
     let endsAt: string;
@@ -332,17 +390,20 @@ export function CalendarPage() {
     }
     setEventModalDraft({
       mode: 'create',
-      title: '',
+      title: overrides?.title ?? '',
       startsAt,
       endsAt,
       allDay,
       joinUrl: '',
       syncExternal: false,
-      attendeeUserIds: [],
+      attendeeUserIds: overrides?.attendeeUserIds ? [...overrides.attendeeUserIds] : [],
     });
   };
 
-  const openEditEventModal = (item: CalendarGridItem) => {
+  const openEditEventModal = (
+    item: CalendarGridItem,
+    proposedRange?: { readonly startsAt: string; readonly endsAt: string },
+  ) => {
     if (!canEditCalendar || item.source !== 'calendar_event' || !item.id.startsWith('ev:')) return;
     const meta = item.meta ?? {};
     setSelectedItem(null);
@@ -352,12 +413,53 @@ export function CalendarPage() {
       kind: meta.kind === 'time_off' ? 'time_off' : 'manual',
       eventTimeZone: item.timeZone,
       title: meta.untitled === true ? '' : item.title,
-      startsAt: item.startsAt,
-      endsAt: item.endsAt,
-      allDay: item.allDay,
+      startsAt: proposedRange?.startsAt ?? item.startsAt,
+      endsAt: proposedRange?.endsAt ?? item.endsAt,
+      allDay: proposedRange ? false : item.allDay,
       joinUrl: item.joinUrl ?? '',
       syncExternal: Boolean(item.syncExternal),
       attendeeUserIds: (item.attendees ?? []).map((a) => a.userId),
+    });
+  };
+
+  const handleToggleTeammate = (teammateUserId: string, checked: boolean) => {
+    setSelectedTeammateIds((prev) => {
+      if (!checked) return prev.filter((id) => id !== teammateUserId);
+      if (prev.includes(teammateUserId) || prev.length >= CALENDAR_TEAMMATE_OVERLAY_MAX) return prev;
+      return [...prev, teammateUserId];
+    });
+  };
+
+  const handlePickSharedSlot = (selection: CalendarScheduleSlotSelection) => {
+    openCreateEventModal(
+      { startsAt: selection.startsAt, endsAt: selection.endsAt, allDay: false },
+      { title: selection.title, attendeeUserIds: selection.attendeeUserIds },
+    );
+  };
+
+  const handleRescheduleConflict = (eventId: string, proposedStart?: string, proposedEnd?: string) => {
+    const matched = rawItems.find((it) => it.id === `ev:${eventId}`);
+    if (matched) {
+      openEditEventModal(
+        matched,
+        proposedStart && proposedEnd ? { startsAt: proposedStart, endsAt: proposedEnd } : undefined,
+      );
+      return;
+    }
+    const conflict = openSlotsQuery.data?.conflicts.find((c) => c.eventId === eventId);
+    if (!conflict || !canEditCalendar) return;
+    setEventModalDraft({
+      mode: 'edit',
+      eventId: conflict.eventId,
+      kind: 'manual',
+      eventTimeZone: timeZone,
+      title: conflict.title,
+      startsAt: proposedStart ?? conflict.startsAt,
+      endsAt: proposedEnd ?? conflict.endsAt,
+      allDay: false,
+      joinUrl: '',
+      syncExternal: false,
+      attendeeUserIds: [],
     });
   };
 
@@ -400,10 +502,21 @@ export function CalendarPage() {
     toast(willPin ? t('pinnedToast') : t('unpinnedToast'));
   };
 
-  const items = enabledLayers.length > 0 ? (unifiedQuery.data?.items ?? []) : [];
+  const items = rawItems;
   const holidays = unifiedQuery.data?.holidays ?? [];
   const layerMeta = unifiedQuery.data?.layerMeta ?? {};
   const workingHours = unifiedQuery.data?.workingHours ?? DEFAULT_WORKING_HOURS;
+  const teammateOverlays = unifiedQuery.data?.teammates ?? [];
+  const conflicts = openSlotsQuery.data?.conflicts ?? [];
+
+  const selectedTeammateParticipants = useMemo(() => {
+    const members = orgQuery.data?.members ?? [];
+    const byId = new Map(members.map((m) => [m.userId, m.displayName?.trim() || m.email]));
+    return selectedTeammateIds.map((id) => ({
+      userId: id,
+      displayName: byId.get(id) ?? teammateOverlays.find((tm) => tm.userId === id)?.displayName ?? id,
+    }));
+  }, [orgQuery.data?.members, selectedTeammateIds, teammateOverlays]);
 
   const eventDays = useMemo(() => {
     const byDay = indexItemsByDay(range.days, items, timeZone);
@@ -432,11 +545,16 @@ export function CalendarPage() {
       connectionsReady={connectionsQuery.isSuccess}
       connectingGoogle={connectGoogleMutation.isPending}
       canConnectCalendar={canConnectCalendar}
+      currentUserId={userId}
+      members={orgQuery.data?.members ?? []}
+      selectedTeammateIds={selectedTeammateIds}
       onSelectDate={(ymd) => {
         setRouteSearch({ date: ymd });
         setMobileFiltersOpen(false);
       }}
       onToggleLayer={handleToggleLayer}
+      onToggleTeammate={handleToggleTeammate}
+      onClearTeammates={() => setSelectedTeammateIds([])}
       onConnectGoogle={() => connectGoogleMutation.mutate()}
     />
   );
@@ -525,6 +643,19 @@ export function CalendarPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={finderOpen ? 'secondary' : 'outline'}
+            size="sm"
+            aria-expanded={finderOpen}
+            className="max-md:min-h-11"
+            onClick={() => setFinderOpen((open) => !open)}
+            data-testid="calendar-open-slots-toggle"
+          >
+            <ProjectIcon name="clock" className="size-4" />
+            <span>{t('scheduler.openFinderButton')}</span>
+          </Button>
+
           {canEditCalendar && (
             <Button
               type="button"
@@ -592,6 +723,56 @@ export function CalendarPage() {
         </div>
       )}
 
+      {/* Compact inline conflict banner when finder panel is closed (works 100% with AI off) */}
+      {!finderOpen && conflicts.length > 0 && (
+        <div
+          className="shrink-0 border-b border-border bg-warning/10 px-3 py-2 md:px-4"
+          data-testid="calendar-inline-conflict-bar"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+              <ProjectIcon name="alertTriangle" className="size-4 shrink-0 text-warning" />
+              <span className="truncate">
+                {t('scheduler.conflictsHeading', { count: String(conflicts.length) })}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={() => setFinderOpen(true)}
+              data-testid="calendar-inline-conflict-open-finder"
+            >
+              {t('scheduler.openFinderButton')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Deterministic shared open-slot finder + metered Vy proposals panel (#13333) */}
+      {finderOpen && (
+        <div className="max-h-[45dvh] shrink-0 overflow-y-auto">
+          <CalendarSchedulePanel
+            slug={slug}
+            timeZone={timeZone}
+            canEditCalendar={canEditCalendar}
+            durationMin={slotDurationMin}
+            onDurationChange={setSlotDurationMin}
+            selectedTeammates={selectedTeammateParticipants}
+            openSlotsResult={openSlotsQuery.data}
+            openSlotsLoading={openSlotsQuery.isPending}
+            openSlotsError={openSlotsQuery.isError}
+            onRetryOpenSlots={() => void openSlotsQuery.refetch()}
+            vyResult={vyScheduleQuery.data}
+            vyLoading={vyScheduleQuery.isPending}
+            onPickSlot={handlePickSharedSlot}
+            onRescheduleConflict={handleRescheduleConflict}
+            onClose={() => setFinderOpen(false)}
+          />
+        </div>
+      )}
+
       {/* Main split workspace: collapsible 240px desktop sidebar + responsive calendar grid */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && (
@@ -628,6 +809,7 @@ export function CalendarPage() {
               workingHours={workingHours}
               holidays={holidays}
               items={items}
+              teammates={teammateOverlays}
               canCreateEvent={canEditCalendar}
               onCreateRange={(selection) => openCreateEventModal(selection)}
               onSelectItem={setSelectedItem}
