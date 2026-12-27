@@ -28,6 +28,7 @@ import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glo
 import { heldDatesOf, swappedDateGuard, swappedDateGuardOver } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
+import { spelledFigureGuard } from './spelled-figures.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
@@ -298,7 +299,9 @@ export function checkSummary(
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(segments.flatMap((s) => numbersIn(s.text)));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
-  const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
+  // A figure written in words that the transcript does not hold, in words or in digits (#12272: "bảy tỷ", "hai mươi ba giờ" have no digit run for the test above to read).
+  const foreignSpelled = spelledFigureGuard(transcriptText);
+  const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n)) || foreignSpelled(text);
   // A date with day and month swapped, or a weekday the transcript never says (#7180): the figures above are a set, so "5/3" passes when the transcript says "3/5". An item's "when" that fails it is blanked,
   // so no machine date (and no "clean" item) is made from it; a line that fails it is removed like one with a foreign figure.
   const swappedDate = swappedDateGuard(transcriptText);
