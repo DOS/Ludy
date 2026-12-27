@@ -241,8 +241,7 @@ const PENDING_TABLES = new Set<string>([
   // #13109 (Wave J2, graduated from Step 0 #13115): ludy_crm.lead_score_rule and ludy_crm.lead_score_snapshot graduated to active RLS checks.
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, definer-only ludy_crm.rep_mailbox_credential (MACHINERY), ludy_crm.rep_mailbox_message, and ludy_crm.rep_mailbox_proposal graduated to active RLS checks.
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_article, ludy_crm.help_center_settings, and ludy_crm.help_collection graduated to active RLS checks.
-  // #13308 (Help Center Slice 3 Step 0): zero-PII consent and hourly cap proof per public Help Center web_inquiry submission (org_id, PRIMARY KEY (org_id, id), nullable conversation_id, consent_version, consented_at, created_at, apply_tenant_rls); lands in PENDING_TABLES before its migration.
-  'ludy_crm.help_center_inquiry',
+  // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_inquiry graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
@@ -3717,7 +3716,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13308 (Help Center Slice 3 Step 0): zero-PII consent and hourly rate-limit proof per public Help Center web_inquiry submission (org_id, PRIMARY KEY (org_id, id), nullable conversation_id, consent_version, consented_at, created_at, apply_tenant_rls); lands in PENDING_TABLES before its migration.
+  // #13308 (Help Center Slice 3, graduated from Step 0 #13342): zero-PII consent and hourly rate-limit proof per public Help Center web_inquiry submission (org_id, PRIMARY KEY (org_id, id), nullable conversation_id, consent_version, consented_at, created_at, apply_tenant_rls).
   'ludy_crm.help_center_inquiry': {
     update: { set: 'consent_version = consent_version' },
     make: (o) => ({

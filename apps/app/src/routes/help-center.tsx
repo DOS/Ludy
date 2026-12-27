@@ -46,6 +46,8 @@ import { Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } f
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildHelpCenterEmbedSnippet,
+  parseHelpCenterEmbedOriginsText,
   publicHelpArticleUrl,
   publicHelpCenterUrl,
   slugifyHelpTitle,
@@ -90,6 +92,9 @@ export function HelpCenterPage() {
   const [settingsSubtitle, setSettingsSubtitle] = useState('');
   const [settingsEmail, setSettingsEmail] = useState('');
   const [settingsBookingId, setSettingsBookingId] = useState('');
+  const [settingsEmbedEnabled, setSettingsEmbedEnabled] = useState(false);
+  const [settingsEmbedOriginsText, setSettingsEmbedOriginsText] = useState('');
+  const [settingsEmbedError, setSettingsEmbedError] = useState<string | null>(null);
 
   const [collectionDialog, setCollectionDialog] = useState<{ mode: 'create' | 'edit'; item?: HelpCollectionItem } | null>(null);
   const [colTitle, setColTitle] = useState('');
@@ -162,6 +167,8 @@ export function HelpCenterPage() {
       subtitle: string;
       supportEmail: string | null;
       bookingEventTypeId: string | null;
+      embedEnabled: boolean;
+      embedAllowedOrigins: string[];
     }) => client.crm.helpCenter.settingsUpdate(input),
     onSuccess: () => {
       setSettingsOpen(false);
@@ -313,6 +320,8 @@ export function HelpCenterPage() {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const orgSlug = settings?.orgSlug || slug;
   const portalUrl = publicHelpCenterUrl(origin, orgSlug);
+  const embedReady = Boolean(settings?.enabled && settings?.embedEnabled && settings.embedAllowedOrigins.length > 0);
+  const embedSnippet = buildHelpCenterEmbedSnippet(origin, orgSlug, settings?.title);
 
   const openSettingsModal = () => {
     if (!settings) return;
@@ -320,6 +329,9 @@ export function HelpCenterPage() {
     setSettingsSubtitle(settings.subtitle);
     setSettingsEmail(settings.supportEmail ?? '');
     setSettingsBookingId(settings.bookingEventTypeId ?? '');
+    setSettingsEmbedEnabled(settings.embedEnabled);
+    setSettingsEmbedOriginsText(settings.embedAllowedOrigins.join('\n'));
+    setSettingsEmbedError(null);
     saveSettingsMutation.reset();
     setSettingsOpen(true);
   };
@@ -398,11 +410,23 @@ export function HelpCenterPage() {
   const handleSettingsSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!settingsTitle.trim()) return;
+    const parsedOrigins = parseHelpCenterEmbedOriginsText(settingsEmbedOriginsText);
+    if (parsedOrigins.tooMany) {
+      setSettingsEmbedError(t('embedOriginsTooMany'));
+      return;
+    }
+    if (parsedOrigins.invalid.length > 0) {
+      setSettingsEmbedError(t('embedOriginInvalid', { origin: parsedOrigins.invalid[0]! }));
+      return;
+    }
+    setSettingsEmbedError(null);
     saveSettingsMutation.mutate({
       title: settingsTitle.trim(),
       subtitle: settingsSubtitle.trim(),
       supportEmail: settingsEmail.trim() === '' ? null : settingsEmail.trim(),
       bookingEventTypeId: settingsBookingId === '' ? null : settingsBookingId,
+      embedEnabled: settingsEmbedEnabled,
+      embedAllowedOrigins: parsedOrigins.origins,
     });
   };
 
@@ -547,6 +571,46 @@ export function HelpCenterPage() {
               <ErrorText>{errorMessage(togglePortalMutation.error ?? seedStarterMutation.error)}</ErrorText>
             </div>
           )}
+          <div
+            className="mt-4 space-y-2.5 border-t border-border pt-4"
+            data-testid="help-center-embed-bar"
+          >
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-semibold text-foreground">{t('embedSectionTitle')}</h3>
+                  <Badge variant={embedReady ? 'success' : 'outline'}>
+                    {embedReady
+                      ? t('embedStatusReady', { count: String(settings.embedAllowedOrigins.length) })
+                      : t('embedStatusOff')}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('embedSectionHint')}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {embedReady && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    onClick={() => void handleCopy(embedSnippet, t('embedSnippetCopied'))}
+                    data-testid="help-center-copy-embed-snippet"
+                  >
+                    {t('embedCopySnippet')}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {embedReady && (
+              <pre
+                className="overflow-x-auto rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-xs text-foreground"
+                data-testid="help-center-embed-snippet"
+              >
+                <code>{embedSnippet}</code>
+              </pre>
+            )}
+          </div>
         </Card>
       )}
 
@@ -871,6 +935,37 @@ export function HelpCenterPage() {
                 </NativeSelect>
               </div>
             )}
+            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
+                <span className="text-sm font-medium text-foreground">{t('embedToggleLabel')}</span>
+                <Switch
+                  checked={settingsEmbedEnabled}
+                  onCheckedChange={(checked) => {
+                    setSettingsEmbedEnabled(checked);
+                    setSettingsEmbedError(null);
+                  }}
+                  aria-label={t('embedToggleLabel')}
+                  data-testid="hc-settings-embed-toggle"
+                />
+              </label>
+              <div className="space-y-1.5">
+                <Label htmlFor="hc-settings-embed-origins">{t('embedOriginsLabel')}</Label>
+                <Textarea
+                  id="hc-settings-embed-origins"
+                  rows={3}
+                  value={settingsEmbedOriginsText}
+                  onChange={(e) => {
+                    setSettingsEmbedOriginsText(e.target.value);
+                    setSettingsEmbedError(null);
+                  }}
+                  placeholder={t('embedOriginsPlaceholder')}
+                  className="font-mono text-xs"
+                  data-testid="hc-settings-embed-origins"
+                />
+                <p className="text-xs text-muted-foreground">{t('embedOriginsHint')}</p>
+              </div>
+              {settingsEmbedError && <ErrorText>{settingsEmbedError}</ErrorText>}
+            </div>
             {saveSettingsMutation.error && <ErrorText>{errorMessage(saveSettingsMutation.error)}</ErrorText>}
             <DialogFooter>
               <Button type="button" variant="outline" className="min-h-11" onClick={() => setSettingsOpen(false)}>

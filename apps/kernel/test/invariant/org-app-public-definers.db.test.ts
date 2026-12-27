@@ -109,29 +109,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     expires: '2027-07-31',
   },
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
-  // #13308 (Help Center Slice 3 Step 0): public embed frame-ancestors origin allowlist and website escalation inquiry submission definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
-  {
-    fn: 'ludy_crm.help_center_public_embed_origins(text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13308 (Help Center Slice 3 Step 0: public embed frame-ancestors origin allowlist definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, settings.embed_enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13308 (Help Center Slice 3 Step 0: rate-limited public Help Center escalation inquiry definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, hourly/backlog caps, PDPL consent proof in ludy_crm.help_center_inquiry, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
+  // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -269,6 +247,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.help_center_public_list(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.help_center_public_article(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.help_article_public_vote(text,text,boolean)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_embed_origins(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

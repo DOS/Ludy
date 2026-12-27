@@ -97,9 +97,11 @@ export function UnverifiedMark({ explain = false, kind = 'email', provider }: { 
       ? 'unverifiedHint'
       : provider === 'bio_inquiry'
         ? 'unverifiedBioHint'
-        : provider === 'web_chat'
-          ? 'unverifiedWebChatHint'
-          : 'unverifiedOtherHint';
+        : provider === 'web_inquiry'
+          ? 'unverifiedWebInquiryHint'
+          : provider === 'web_chat'
+            ? 'unverifiedWebChatHint'
+            : 'unverifiedOtherHint';
   return (
     <>
       <span className="shrink-0 rounded border border-border px-1 text-xs leading-4 text-muted-foreground" data-testid="unverified-sender">

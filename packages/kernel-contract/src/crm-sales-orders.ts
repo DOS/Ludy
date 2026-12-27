@@ -62,6 +62,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'bio_inquiry',
   'web_chat',
   'landing_page',
+  'web_inquiry',
   'sandbox',
 ] as const;
 export type SalesOrderSourceChannel = (typeof SALES_ORDER_SOURCE_CHANNELS)[number];

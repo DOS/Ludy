@@ -22,6 +22,41 @@ export const HELP_CENTER_ARTICLE_SUMMARY_MAX = 400;
 export const HELP_CENTER_ARTICLE_BODY_MAX = 20000;
 export const HELP_CENTER_SEARCH_QUERY_MAX = 120;
 export const HELP_CENTER_LIST_LIMIT_MAX = 100;
+export const HELP_CENTER_EMBED_ORIGINS_MAX = 20;
+export const HELP_CENTER_INQUIRY_NAME_MAX = 100;
+export const HELP_CENTER_INQUIRY_EMAIL_MAX = 254;
+export const HELP_CENTER_INQUIRY_PHONE_MAX = 30;
+export const HELP_CENTER_INQUIRY_MESSAGE_MAX = 2000;
+
+export const HELP_CENTER_EMBED_ORIGIN_RE =
+  /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?$/;
+
+export function normalizeHelpCenterEmbedOrigin(raw: string): string | null {
+  const trimmed = raw.trim().toLowerCase().replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 253) return null;
+  if (!HELP_CENTER_EMBED_ORIGIN_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '' || parsed.username !== '' || parsed.password !== '') {
+      return null;
+    }
+    if (parsed.port) {
+      const portNum = Number(parsed.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export const zHelpCenterEmbedOrigin = z
+  .string()
+  .trim()
+  .max(253)
+  .transform((v) => normalizeHelpCenterEmbedOrigin(v) ?? '')
+  .refine((v) => v.length > 0, 'Nguồn nhúng phải là HTTPS chính xác dạng https://tenmien.vn (không chứa wildcard hoặc đường dẫn)');
 
 export const HELP_CENTER_DEFAULT_TITLE = 'Trung tâm trợ giúp';
 
@@ -78,6 +113,8 @@ export const zHelpCenterSettingsUpdateInput = z.strictObject({
     .nullable()
     .optional(),
   bookingEventTypeId: zId.nullable().optional(),
+  embedEnabled: z.boolean().optional(),
+  embedAllowedOrigins: z.array(zHelpCenterEmbedOrigin).max(HELP_CENTER_EMBED_ORIGINS_MAX).optional(),
 });
 export type HelpCenterSettingsUpdateInput = z.infer<typeof zHelpCenterSettingsUpdateInput>;
 
@@ -324,3 +361,43 @@ export const zHelpCenterPublicVoteResult = z.strictObject({
   helpfulNo: z.number().int().min(0).nullable(),
 });
 export type HelpCenterPublicVoteResult = z.infer<typeof zHelpCenterPublicVoteResult>;
+
+export const zHelpCenterPublicInquiryInput = z
+  .strictObject({
+    name: zSafeText(HELP_CENTER_INQUIRY_NAME_MAX).min(1),
+    email: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .max(HELP_CENTER_INQUIRY_EMAIL_MAX)
+      .refine((v) => v === '' || (noNul(v) && HELP_CENTER_EMAIL_PATTERN.test(v)), 'Email không hợp lệ')
+      .optional(),
+    phone: z
+      .string()
+      .trim()
+      .max(HELP_CENTER_INQUIRY_PHONE_MAX)
+      .refine(
+        (v) => v === '' || (noNul(v) && v.length >= 6 && v.replace(/[^0-9]/g, '').length >= 6),
+        'Số điện thoại không hợp lệ',
+      )
+      .optional(),
+    message: zSafeText(HELP_CENTER_INQUIRY_MESSAGE_MAX).min(1),
+    consent: z.literal(true),
+    website: z.string().max(200).optional(),
+  })
+  .refine(
+    (v) => Boolean((v.email && v.email.length > 0) || (v.phone && v.phone.length > 0)),
+    { message: 'Vui lòng nhập email hoặc số điện thoại để chúng tôi liên hệ lại', path: ['email'] },
+  );
+export type HelpCenterPublicInquiryInput = z.infer<typeof zHelpCenterPublicInquiryInput>;
+
+export const zHelpCenterPublicInquiryResult = z.strictObject({
+  accepted: z.literal(true),
+});
+export type HelpCenterPublicInquiryResult = z.infer<typeof zHelpCenterPublicInquiryResult>;
+
+export const zHelpCenterInquiryLinkInput = z.strictObject({
+  inquiryId: zId,
+  conversationId: zId,
+});
+export type HelpCenterInquiryLinkInput = z.infer<typeof zHelpCenterInquiryLinkInput>;

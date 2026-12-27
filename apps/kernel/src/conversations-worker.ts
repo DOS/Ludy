@@ -36,6 +36,7 @@ import type { Db } from '@ludy/db';
 import {
   ATTRIBUTION_CLICK_ID_KINDS,
   BIO_INQUIRY_PROVIDER,
+  WEB_INQUIRY_PROVIDER,
   LANDING_PAGE_CHECKOUT_PROVIDER,
   LANDING_PAGE_PROVIDER,
   SELF_SERVICE_ORDER_WAKE_TYPE,
@@ -44,6 +45,7 @@ import {
   sanitizePublicUtmPayload,
   sanitizeReferralCode,
   zConversationBioInquiryIngest,
+  zConversationWebInquiryIngest,
   zConversationLandingPageLeadIngest,
   zConversationWebChatIngest,
   zId,
@@ -78,6 +80,7 @@ const zBioInquiryNotice = zConversationBioInquiryIngest.extend({
   orgId: zId,
   referralCode: z.string().trim().max(32).nullable().optional(),
 });
+const zWebInquiryNotice = zConversationWebInquiryIngest.extend({ orgId: zId });
 const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
@@ -415,6 +418,43 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               log(`bio inquiry referral attribution failed (${code})`);
             }
           }
+        }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === WEB_INQUIRY_PROVIDER) {
+      let parsedWebInquiry: ReturnType<typeof zWebInquiryNotice.safeParse> | null = null;
+      try {
+        parsedWebInquiry = zWebInquiryNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedWebInquiry = null;
+      }
+      if (!parsedWebInquiry?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...inquiry } = parsedWebInquiry.data;
+      try {
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>(
+          'kernel.conversation.web_inquiry_ingest',
+          inquiry,
+          { actor: SYSTEM, orgId },
+        );
+        if (done.conversationId && deps.runtime.installed('crm')) {
+          await deps.runtime.execute(
+            'crm.help_center.inquiry_link',
+            { inquiryId: inquiry.inquiryId, conversationId: done.conversationId },
+            { actor: SYSTEM, orgId },
+          );
         }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);

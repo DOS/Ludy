@@ -5,9 +5,13 @@
 // - Responsive 1440px and 375px layouts with >= 44px touch targets on mobile and keyboard/focus accessibility.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  HELP_CENTER_INQUIRY_EMAIL_MAX,
+  HELP_CENTER_INQUIRY_MESSAGE_MAX,
+  HELP_CENTER_INQUIRY_NAME_MAX,
+  HELP_CENTER_INQUIRY_PHONE_MAX,
   HELP_CENTER_SEARCH_QUERY_MAX,
   vietnamToday,
   type HelpCenterPublicArticleResponse,
@@ -16,7 +20,10 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -24,6 +31,7 @@ import {
   fetchPublicHelpArticle,
   fetchPublicHelpList,
   readStoredHelpVote,
+  submitPublicHelpInquiry,
   submitPublicHelpVote,
   writeStoredHelpVote,
 } from '../lib/help-center-public.ts';
@@ -44,17 +52,31 @@ export type PublicHelpArticleViewState =
   | { kind: 'rateLimited' }
   | { kind: 'error' };
 
-function PublicHelpHeader({ orgName, orgSlug }: { orgName?: string | undefined; orgSlug: string }) {
+function PublicHelpHeader({
+  orgName,
+  orgSlug,
+  embed = false,
+}: {
+  orgName?: string | undefined;
+  orgSlug: string;
+  embed?: boolean | undefined;
+}) {
   const t = useTranslations('publicHelp');
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+    <header
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-3 border-b border-border',
+        embed ? 'pb-3' : 'pb-4',
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         <Link
           to="/-/help/$orgSlug"
           params={{ orgSlug }}
+          search={embed ? { embed: '1' } : {}}
           className="inline-flex min-h-11 items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <Logo />
+          {!embed && <Logo />}
           {orgName && (
             <span className="truncate text-sm font-semibold text-foreground" data-testid="public-help-org-name">
               {orgName}
@@ -67,18 +89,223 @@ function PublicHelpHeader({ orgName, orgSlug }: { orgName?: string | undefined; 
   );
 }
 
+function PublicHelpInquirySection({ orgSlug, embed = false }: { orgSlug: string; embed?: boolean | undefined }) {
+  const t = useTranslations('publicHelp');
+  const [open, setOpen] = useState(embed);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [message, setMessage] = useState('');
+  const [website, setWebsite] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanPhone = phone.trim();
+    const cleanMsg = message.trim();
+    if (!cleanName || !cleanMsg) {
+      setError(t('inquiryValidationRequired'));
+      return;
+    }
+    if (!cleanEmail && !cleanPhone) {
+      setError(t('inquiryValidationContact'));
+      return;
+    }
+    if (!consent) {
+      setError(t('inquiryValidationConsent'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await submitPublicHelpInquiry(orgSlug, {
+        name: cleanName,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+        message: cleanMsg,
+        consent: true,
+        ...(website ? { website } : {}),
+      });
+      if (res.kind === 'ok') {
+        setSent(true);
+        setName('');
+        setEmail('');
+        setPhone('');
+        setMessage('');
+        setWebsite('');
+        setConsent(false);
+      } else if (res.kind === 'validation') {
+        setError(res.message || t('inquiryError'));
+      } else if (res.kind === 'rateLimited') {
+        setError(res.message || t('rateLimited'));
+      } else {
+        setError(t('inquiryError'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      className="space-y-3 rounded-xl border border-border bg-card p-4 sm:p-5"
+      aria-label={t('inquiryHeading')}
+      data-testid="public-help-inquiry-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <h2 className="text-base font-semibold text-foreground">{t('inquiryHeading')}</h2>
+          <p className="text-xs text-muted-foreground">{t('inquirySubtitle')}</p>
+        </div>
+        {!open && !sent && (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => setOpen(true)}
+            data-testid="public-help-inquiry-open"
+          >
+            {t('inquiryOpenButton')}
+          </Button>
+        )}
+      </div>
+
+      {sent ? (
+        <div
+          role="status"
+          className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm text-foreground"
+          data-testid="public-help-inquiry-sent"
+        >
+          <p className="font-medium">{t('inquirySentTitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('inquirySentBody')}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11"
+            onClick={() => {
+              setSent(false);
+              setOpen(true);
+            }}
+          >
+            {t('inquirySendAnother')}
+          </Button>
+        </div>
+      ) : open ? (
+        <form className="space-y-3" onSubmit={(e) => void handleSubmit(e)} data-testid="public-help-inquiry-form">
+          <div className="sr-only" aria-hidden="true">
+            <label htmlFor={`hc-website-${orgSlug}`}>Website</label>
+            <input
+              id={`hc-website-${orgSlug}`}
+              name="website"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`hc-inq-name-${orgSlug}`}>{t('inquiryNameLabel')}</Label>
+            <Input
+              id={`hc-inq-name-${orgSlug}`}
+              required
+              maxLength={HELP_CENTER_INQUIRY_NAME_MAX}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t('inquiryNamePlaceholder')}
+              className="min-h-11"
+              data-testid="public-help-inquiry-name"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor={`hc-inq-email-${orgSlug}`}>{t('inquiryEmailLabel')}</Label>
+              <Input
+                id={`hc-inq-email-${orgSlug}`}
+                type="email"
+                maxLength={HELP_CENTER_INQUIRY_EMAIL_MAX}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder={t('inquiryEmailPlaceholder')}
+                className="min-h-11"
+                data-testid="public-help-inquiry-email"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`hc-inq-phone-${orgSlug}`}>{t('inquiryPhoneLabel')}</Label>
+              <Input
+                id={`hc-inq-phone-${orgSlug}`}
+                type="tel"
+                maxLength={HELP_CENTER_INQUIRY_PHONE_MAX}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder={t('inquiryPhonePlaceholder')}
+                className="min-h-11"
+                data-testid="public-help-inquiry-phone"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`hc-inq-msg-${orgSlug}`}>{t('inquiryMessageLabel')}</Label>
+            <Textarea
+              id={`hc-inq-msg-${orgSlug}`}
+              required
+              rows={3}
+              maxLength={HELP_CENTER_INQUIRY_MESSAGE_MAX}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={t('inquiryMessagePlaceholder')}
+              data-testid="public-help-inquiry-message"
+            />
+          </div>
+          <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-xs text-muted-foreground">
+            <Checkbox
+              checked={consent}
+              onCheckedChange={(checked) => setConsent(checked === true)}
+              className="mt-0.5"
+              data-testid="public-help-inquiry-consent"
+            />
+            <span className="leading-5">{t('inquiryConsentLabel')}</span>
+          </label>
+          {error && <ErrorText>{error}</ErrorText>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="submit"
+              className="min-h-11"
+              loading={busy}
+              disabled={busy}
+              data-testid="public-help-inquiry-submit"
+            >
+              {t('inquirySubmitButton')}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </section>
+  );
+}
+
 function PublicHelpFooter({
   orgSlug,
   supportEmail,
   bookingEventTypeSlug,
+  embed = false,
 }: {
   orgSlug: string;
   supportEmail?: string | null | undefined;
   bookingEventTypeSlug?: string | null | undefined;
+  embed?: boolean | undefined;
 }) {
   const t = useTranslations('publicHelp');
   return (
-    <footer className="space-y-4 border-t border-border pt-6 text-xs text-muted-foreground">
+    <footer className={cn('space-y-4 border-t border-border text-xs text-muted-foreground', embed ? 'pt-4' : 'pt-6')}>
       {(supportEmail || bookingEventTypeSlug) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-4 py-3">
           <span className="text-sm font-medium text-foreground">{t('contactHeading')}</span>
@@ -120,6 +347,7 @@ export function PublicHelpCenterView({
   onClearSearch,
   onSelectCollection,
   onRetry,
+  embed = false,
 }: {
   orgSlug: string;
   state: PublicHelpListViewState;
@@ -130,6 +358,7 @@ export function PublicHelpCenterView({
   onClearSearch: () => void;
   onSelectCollection: (slug: string | null) => void;
   onRetry?: (() => void) | undefined;
+  embed?: boolean | undefined;
 }) {
   const t = useTranslations('publicHelp');
   const data = state.kind === 'ok' ? state.data : null;
@@ -143,9 +372,16 @@ export function PublicHelpCenterView({
   const pageTitle = data ? `${data.portal.title} · ${data.portal.orgName}` : t('pageTitle');
 
   return (
-    <main className="mx-auto max-w-4xl space-y-6 px-4 py-8" data-testid="public-help-center-page">
+    <main
+      className={cn(
+        'mx-auto',
+        embed ? 'max-w-2xl space-y-4 px-3 py-4' : 'max-w-4xl space-y-6 px-4 py-8',
+      )}
+      data-embed={embed ? '1' : undefined}
+      data-testid="public-help-center-page"
+    >
       <ScreenTitle name={pageTitle} />
-      <PublicHelpHeader orgSlug={orgSlug} orgName={data?.portal.orgName} />
+      <PublicHelpHeader orgSlug={orgSlug} orgName={data?.portal.orgName} embed={embed} />
 
       {state.kind === 'loading' && <PageSkeleton />}
 
@@ -272,12 +508,13 @@ export function PublicHelpCenterView({
               <p className="text-xs font-medium text-muted-foreground">
                 {t('articleCount', { count: String(filteredArticles.length) })}
               </p>
-              <ul className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="public-help-article-list">
+              <ul className={cn('grid grid-cols-1 gap-3', !embed && 'md:grid-cols-2')} data-testid="public-help-article-list">
                 {filteredArticles.map((article) => (
                   <li key={article.slug}>
                     <Link
                       to="/-/help/$orgSlug/$articleSlug"
                       params={{ orgSlug: data.portal.orgSlug, articleSlug: article.slug }}
+                      search={embed ? { embed: '1' } : {}}
                       className="flex h-full flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       data-testid={`public-help-article-card-${article.slug}`}
                     >
@@ -304,10 +541,13 @@ export function PublicHelpCenterView({
             </section>
           )}
 
+          <PublicHelpInquirySection orgSlug={data.portal.orgSlug} embed={embed} />
+
           <PublicHelpFooter
             orgSlug={data.portal.orgSlug}
             supportEmail={data.portal.supportEmail}
             bookingEventTypeSlug={data.portal.bookingEventTypeSlug}
+            embed={embed}
           />
         </>
       )}
@@ -324,6 +564,7 @@ export function PublicHelpArticleView({
   helpfulYesOverride,
   onVote,
   onRetry,
+  embed = false,
 }: {
   orgSlug: string;
   state: PublicHelpArticleViewState;
@@ -333,6 +574,7 @@ export function PublicHelpArticleView({
   helpfulYesOverride: number | null;
   onVote: (helpful: boolean) => void;
   onRetry?: (() => void) | undefined;
+  embed?: boolean | undefined;
 }) {
   const t = useTranslations('publicHelp');
   const f = useFormat();
@@ -341,14 +583,22 @@ export function PublicHelpArticleView({
   const displayedHelpfulYes = helpfulYesOverride ?? data?.article.helpfulYes ?? 0;
 
   return (
-    <main className="mx-auto max-w-3xl space-y-6 px-4 py-8" data-testid="public-help-article-page">
+    <main
+      className={cn(
+        'mx-auto',
+        embed ? 'max-w-2xl space-y-4 px-3 py-4' : 'max-w-3xl space-y-6 px-4 py-8',
+      )}
+      data-embed={embed ? '1' : undefined}
+      data-testid="public-help-article-page"
+    >
       <ScreenTitle name={pageTitle} />
-      <PublicHelpHeader orgSlug={orgSlug} orgName={data?.portal.orgName} />
+      <PublicHelpHeader orgSlug={orgSlug} orgName={data?.portal.orgName} embed={embed} />
 
       <div>
         <Link
           to="/-/help/$orgSlug"
           params={{ orgSlug }}
+          search={embed ? { embed: '1' } : {}}
           className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="public-help-back-link"
         >
@@ -471,6 +721,7 @@ export function PublicHelpArticleView({
                       <Link
                         to="/-/help/$orgSlug/$articleSlug"
                         params={{ orgSlug: data.portal.orgSlug, articleSlug: rel.slug }}
+                        search={embed ? { embed: '1' } : {}}
                         className="block min-h-11 rounded-lg border border-border/70 px-3.5 py-2.5 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <p className="text-sm font-medium text-foreground">{rel.title}</p>
@@ -483,10 +734,13 @@ export function PublicHelpArticleView({
             </Card>
           )}
 
+          <PublicHelpInquirySection orgSlug={data.portal.orgSlug} embed={false} />
+
           <PublicHelpFooter
             orgSlug={data.portal.orgSlug}
             supportEmail={data.portal.supportEmail}
             bookingEventTypeSlug={data.portal.bookingEventTypeSlug}
+            embed={embed}
           />
         </>
       )}
@@ -494,7 +748,7 @@ export function PublicHelpArticleView({
   );
 }
 
-export function PublicHelpCenterPage({ orgSlug }: { orgSlug: string }) {
+export function PublicHelpCenterPage({ orgSlug, embed = false }: { orgSlug: string; embed?: boolean | undefined }) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
@@ -541,11 +795,20 @@ export function PublicHelpCenterPage({ orgSlug }: { orgSlug: string }) {
       }}
       onSelectCollection={setSelectedCollection}
       onRetry={() => void query.refetch()}
+      embed={embed}
     />
   );
 }
 
-export function PublicHelpArticlePage({ orgSlug, articleSlug }: { orgSlug: string; articleSlug: string }) {
+export function PublicHelpArticlePage({
+  orgSlug,
+  articleSlug,
+  embed = false,
+}: {
+  orgSlug: string;
+  articleSlug: string;
+  embed?: boolean | undefined;
+}) {
   const t = useTranslations('publicHelp');
   const articleKey = `${orgSlug}/${articleSlug}`;
   const activeKeyRef = useRef(articleKey);
@@ -612,6 +875,7 @@ export function PublicHelpArticlePage({ orgSlug, articleSlug }: { orgSlug: strin
       helpfulYesOverride={helpfulYesOverride}
       onVote={(helpful) => void handleVote(helpful)}
       onRetry={() => void query.refetch()}
+      embed={embed}
     />
   );
 }

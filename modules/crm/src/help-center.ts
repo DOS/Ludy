@@ -17,6 +17,7 @@ import {
   zHelpArticleGetInput,
   zHelpArticleListInput,
   zHelpArticleUpdateInput,
+  zHelpCenterInquiryLinkInput,
   zHelpCenterSettingsUpdateInput,
   zHelpCenterStarterSeedInput,
   zHelpCollectionArchiveInput,
@@ -724,9 +725,14 @@ export const helpCenterSettingsUpdate = defineCommand({
           ? null
           : input.supportEmail;
 
+    const normalizedEmbedOrigins =
+      input.embedAllowedOrigins === undefined
+        ? undefined
+        : Array.from(new Set(input.embedAllowedOrigins));
+
     let existing = await ctx.trx
       .selectFrom('ludy_crm.help_center_settings')
-      .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id'])
+      .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id', 'embed_enabled', 'embed_allowed_origins'])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
       .executeTakeFirst();
@@ -735,6 +741,8 @@ export const helpCenterSettingsUpdate = defineCommand({
     let finalEnabled: boolean;
     let finalSupportEmail: string | null;
     let finalBookingEventTypeId: string | null;
+    let finalEmbedEnabled: boolean;
+    let finalEmbedOriginCount: number;
 
     if (!existing) {
       const inserted = await ctx.trx
@@ -746,11 +754,13 @@ export const helpCenterSettingsUpdate = defineCommand({
           subtitle: input.subtitle ?? '',
           support_email: normalizedSupportEmail ?? null,
           booking_event_type_id: input.bookingEventTypeId ?? null,
+          embed_enabled: input.embedEnabled ?? false,
+          embed_allowed_origins: normalizedEmbedOrigins ?? [],
           created_at: ctx.now,
           updated_at: ctx.now,
         })
         .onConflict((oc) => oc.column('org_id').doNothing())
-        .returning(['id', 'enabled', 'support_email', 'booking_event_type_id'])
+        .returning(['id', 'enabled', 'support_email', 'booking_event_type_id', 'embed_enabled', 'embed_allowed_origins'])
         .executeTakeFirst();
 
       if (inserted) {
@@ -758,10 +768,12 @@ export const helpCenterSettingsUpdate = defineCommand({
         finalEnabled = inserted.enabled;
         finalSupportEmail = inserted.support_email;
         finalBookingEventTypeId = inserted.booking_event_type_id;
+        finalEmbedEnabled = inserted.embed_enabled;
+        finalEmbedOriginCount = inserted.embed_allowed_origins.length;
       } else {
         existing = await ctx.trx
           .selectFrom('ludy_crm.help_center_settings')
-          .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id'])
+          .select(['id', 'enabled', 'title', 'subtitle', 'support_email', 'booking_event_type_id', 'embed_enabled', 'embed_allowed_origins'])
           .where('org_id', '=', ctx.orgId)
           .forUpdate()
           .executeTakeFirstOrThrow();
@@ -771,6 +783,8 @@ export const helpCenterSettingsUpdate = defineCommand({
           subtitle?: string;
           support_email?: string | null;
           booking_event_type_id?: string | null;
+          embed_enabled?: boolean;
+          embed_allowed_origins?: string[];
           updated_at: Date;
         } = { updated_at: ctx.now };
         if (input.enabled !== undefined) patch.enabled = input.enabled;
@@ -778,6 +792,8 @@ export const helpCenterSettingsUpdate = defineCommand({
         if (input.subtitle !== undefined) patch.subtitle = input.subtitle;
         if (normalizedSupportEmail !== undefined) patch.support_email = normalizedSupportEmail;
         if (input.bookingEventTypeId !== undefined) patch.booking_event_type_id = input.bookingEventTypeId;
+        if (input.embedEnabled !== undefined) patch.embed_enabled = input.embedEnabled;
+        if (normalizedEmbedOrigins !== undefined) patch.embed_allowed_origins = normalizedEmbedOrigins;
         await ctx.trx
           .updateTable('ludy_crm.help_center_settings')
           .set(patch)
@@ -789,6 +805,8 @@ export const helpCenterSettingsUpdate = defineCommand({
         finalSupportEmail = patch.support_email !== undefined ? patch.support_email : existing.support_email;
         finalBookingEventTypeId =
           patch.booking_event_type_id !== undefined ? patch.booking_event_type_id : existing.booking_event_type_id;
+        finalEmbedEnabled = patch.embed_enabled ?? existing.embed_enabled;
+        finalEmbedOriginCount = (patch.embed_allowed_origins ?? existing.embed_allowed_origins).length;
       }
     } else {
       const patch: {
@@ -797,6 +815,8 @@ export const helpCenterSettingsUpdate = defineCommand({
         subtitle?: string;
         support_email?: string | null;
         booking_event_type_id?: string | null;
+        embed_enabled?: boolean;
+        embed_allowed_origins?: string[];
         updated_at: Date;
       } = { updated_at: ctx.now };
       if (input.enabled !== undefined) patch.enabled = input.enabled;
@@ -804,6 +824,8 @@ export const helpCenterSettingsUpdate = defineCommand({
       if (input.subtitle !== undefined) patch.subtitle = input.subtitle;
       if (normalizedSupportEmail !== undefined) patch.support_email = normalizedSupportEmail;
       if (input.bookingEventTypeId !== undefined) patch.booking_event_type_id = input.bookingEventTypeId;
+      if (input.embedEnabled !== undefined) patch.embed_enabled = input.embedEnabled;
+      if (normalizedEmbedOrigins !== undefined) patch.embed_allowed_origins = normalizedEmbedOrigins;
       await ctx.trx
         .updateTable('ludy_crm.help_center_settings')
         .set(patch)
@@ -815,11 +837,15 @@ export const helpCenterSettingsUpdate = defineCommand({
       finalSupportEmail = patch.support_email !== undefined ? patch.support_email : existing.support_email;
       finalBookingEventTypeId =
         patch.booking_event_type_id !== undefined ? patch.booking_event_type_id : existing.booking_event_type_id;
+      finalEmbedEnabled = patch.embed_enabled ?? existing.embed_enabled;
+      finalEmbedOriginCount = (patch.embed_allowed_origins ?? existing.embed_allowed_origins).length;
     }
 
     ctx.audit({
       settingsId,
       enabled: finalEnabled,
+      embedEnabled: finalEmbedEnabled,
+      embedOriginCount: finalEmbedOriginCount,
       hasSupportEmail: finalSupportEmail !== null,
       hasBookingLink: finalBookingEventTypeId !== null,
     });
@@ -1220,6 +1246,30 @@ export const helpCenterArticleDelete = defineCommand({
   },
 });
 
+export const helpCenterInquiryLink = defineCommand({
+  name: 'crm.help_center.inquiry_link',
+  input: zHelpCenterInquiryLinkInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'crm.help_center_inquiry', id: input.inquiryId }),
+  handler: async (ctx, input): Promise<{ linked: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được liên kết yêu cầu trợ giúp');
+    }
+    const updated = await ctx.trx
+      .updateTable('ludy_crm.help_center_inquiry')
+      .set({ conversation_id: input.conversationId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.inquiryId)
+      .where('conversation_id', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    ctx.audit({ inquiryId: input.inquiryId, conversationId: input.conversationId, linked: Boolean(updated) });
+    return { linked: Boolean(updated) };
+  },
+});
+
 export const helpCenterCommands = [
   helpCenterSettingsUpdate,
   helpCenterStarterSeed,
@@ -1229,6 +1279,7 @@ export const helpCenterCommands = [
   helpCenterArticleCreate,
   helpCenterArticleUpdate,
   helpCenterArticleDelete,
+  helpCenterInquiryLink,
 ] as const;
 
 export const helpCenterQueries = [
