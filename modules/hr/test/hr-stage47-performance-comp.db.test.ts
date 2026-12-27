@@ -22,6 +22,7 @@ import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertId
 import type {
   HrAppraisalCycleView,
   HrAppraisalListResult,
+  HrJobPayChangeApplyDueResult,
   HrJobPayChangeView,
   HrPerformanceCompCycleWorkbenchResult,
   HrPerformanceCompProposeResult,
@@ -381,20 +382,33 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
       }),
     ).rejects.toMatchObject({ code: 'HR_PERF_COMP_DUPLICATE_BONUS', status: 409 });
 
-    // 2 content-free Vy watches emit while pending approval & unsigned addendum.
-    const todayBefore = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
-    const pendingWatch = todayBefore.find((i) => i.id === WATCH_PENDING);
-    const unsignedWatch = todayBefore.find((i) => i.id === WATCH_UNSIGNED);
+    // Pending approval emits the pending-proposal watch; unsigned-addendum watch waits until the change is scheduled
+    // so its count matches its destination queue (`filter=scheduled_changes`).
+    const todayPending = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const pendingWatch = todayPending.find((i) => i.id === WATCH_PENDING);
     expect(pendingWatch).toMatchObject({ count: 1, title: { key: 'hr.perfCompPendingProposal', params: { count: 1 } } });
-    expect(unsignedWatch).toMatchObject({ count: 1, title: { key: 'hr.perfCompUnsignedAddendum', params: { count: 1 } } });
-    expect(JSON.stringify([pendingWatch, unsignedWatch])).not.toContain('Nguyen Thi Perf S47');
-    expect(JSON.stringify([pendingWatch, unsignedWatch])).not.toContain('22000000');
+    expect(todayPending.find((i) => i.id === WATCH_UNSIGNED)).toBeUndefined();
+    expect(JSON.stringify(pendingWatch)).not.toContain('Nguyen Thi Perf S47');
+    expect(JSON.stringify(pendingWatch)).not.toContain('22000000');
 
-    // Approve on effective date applies employment + history-preserving recurring_allowance atomically!
-    const approved = await withVietnamDate('2026-08-01', () =>
+    // Approve before the effective date -> transitions to `scheduled`, emitting the unsigned-addendum watch.
+    const approved = await withVietnamDate('2026-07-15', () =>
       o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId }, asMfa(o.admin)),
     );
-    expect(approved.status).toBe('applied');
+    expect(approved.status).toBe('scheduled');
+
+    const todayScheduled = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    expect(todayScheduled.find((i) => i.id === WATCH_PENDING)).toBeUndefined();
+    const unsignedWatch = todayScheduled.find((i) => i.id === WATCH_UNSIGNED);
+    expect(unsignedWatch).toMatchObject({ count: 1, title: { key: 'hr.perfCompUnsignedAddendum', params: { count: 1 } } });
+    expect(JSON.stringify(unsignedWatch)).not.toContain('Nguyen Thi Perf S47');
+    expect(JSON.stringify(unsignedWatch)).not.toContain('22000000');
+
+    // Apply on effective date -> applies employment + history-preserving recurring_allowance atomically!
+    const applied = await withVietnamDate('2026-08-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', { changeId }),
+    );
+    expect(applied.appliedCount).toBe(1);
 
     // History check: July 2026 unpaid run STILL pays the old 300,000 phone allowance (not lost!).
     const julyRun = await o.exec<{ runId: string }>(o.owner, 'hr.payroll.run.open', {
