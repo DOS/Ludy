@@ -92,22 +92,26 @@ describe('meeting-minutes-workbench hardening (#11342)', () => {
   });
 
   it('keeps a zero-width joiner inside an emoji sequence only', () => {
-    const text = formatConciseChatRecapPlainText({
+    // Test workbench stripUnsafeChars directly via formal minutes and chat-recap summary fallback
+    // (chatRecapLines decisions/items now pass through contract hermesLine per #11687, which strips all ZWJs).
+    const text = formatFormalMinutesPlainText({
+      company: 'Ánh Dương',
       title: 'Họp',
-      published: true,
-      decisions: ['Đội 👨‍👩‍👧 a‍b'],
-      items: [],
+      model: model({ conclusions: ['Đội 👨‍👩‍👧 a‍b'] }),
     });
     expect(text).toContain('👨‍👩‍👧');
+    expect(text).toContain('ab');
+    expect(text).not.toContain('a\u200db');
+
     const tails = formatConciseChatRecapPlainText({
       title: 'Họp',
       published: true,
-      decisions: ['\u{1F469}\u{1F3FD}‍\u{1F4BB} và \u{1F469}‍❤️‍\u{1F468}'],
+      summary: '\u{1F469}\u{1F3FD}‍\u{1F4BB} và \u{1F469}‍❤️‍\u{1F468}',
+      decisions: [],
       items: [],
     });
     expect(tails).toContain('\u{1F469}\u{1F3FD}‍\u{1F4BB}');
     expect(tails).toContain('\u{1F469}‍❤️‍\u{1F468}');
-    expect(text).toContain('ab');
   });
 
   it('cuts and counts Vietnamese NFD text as NFC and tolerates non-strings', () => {
