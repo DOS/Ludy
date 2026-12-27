@@ -36,6 +36,7 @@ export * from './accounts.ts';
 export * from './attribution.ts';
 export * from './autoboost-rule.ts';
 export * from './autopilot-rules.ts';
+export * from './autopilot-safety.ts';
 export * from './autopilot.ts';
 export * from './boost-plan.ts';
 export * from './boost.ts';

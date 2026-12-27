@@ -10,6 +10,8 @@ import {
   type AutopilotLaunchMetric,
   type AutopilotPolicyConfig,
 } from '../src/autopilot-rules.ts';
+import { computeLivePreservedLoserSavings } from '../src/autopilot-safety.ts';
+import type { ChangeRecord } from '../src/manage-state.ts';
 
 const ACC_ID = '00000000-0000-4000-8000-000000000101';
 const POL_ID = '00000000-0000-4000-8000-000000000201';
@@ -396,5 +398,127 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     expect(decisions).toHaveLength(2);
     expect(decisions.every((d) => d.actionKind === 'auto_pause' && d.reasonCode === 'budget_cap_reached')).toBe(true);
     expect(decisions.every((d) => new Decimal(d.spendDelta).lte(0))).toBe(true);
+  });
+
+  describe('computeLivePreservedLoserSavings (#13261)', () => {
+    const makeChange = (over: Partial<ChangeRecord> & Pick<ChangeRecord, 'seq' | 'kind' | 'state'>): ChangeRecord => ({
+      id: `00000000-0000-4000-8000-0000000000${String(over.seq).padStart(2, '0')}`,
+      slot: 'ad_set',
+      level: 'ad_set',
+      fromBudget: null,
+      toBudget: null,
+      fromEndOn: null,
+      toEndOn: null,
+      code: null,
+      createdAt: new Date('2027-06-15T00:00:00Z'),
+      settledAt: new Date('2027-06-15T00:05:00Z'),
+      ...over,
+    });
+
+    it('preserves full confirmed savings when loser budget is unchanged and remaining days match', () => {
+      const result = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-25',
+        today: '2027-06-15',
+      });
+      expect(result.confirmedLowered.toFixed()).toBe('40000');
+      expect(result.livePreservedDailySavings.toFixed()).toBe('40000');
+      expect(result.maxAllowedWinnerRaise.toFixed()).toBe('40000');
+    });
+
+    it('returns zero preserved savings when loser budget was restored (applied, queued, or unclear)', () => {
+      for (const state of ['applied', 'queued', 'unclear'] as const) {
+        const result = computeLivePreservedLoserSavings({
+          loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+          loserChanges: [
+            makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+            makeChange({ seq: 2, kind: 'budget_raise', state, fromBudget: '160000', toBudget: '200000' }),
+          ],
+          loserChangeSeq: 1,
+          loserFromBudget: '200000',
+          loserToBudget: '160000',
+          winnerEndOn: '2027-06-25',
+          today: '2027-06-15',
+        });
+        expect(result.livePreservedDailySavings.toFixed(), state).toBe('0');
+        expect(result.maxAllowedWinnerRaise.toFixed(), state).toBe('0');
+      }
+    });
+
+    it('caps preserved savings strictly to remaining reduction on partial restoration and prevents double-counting after restore + re-lower', () => {
+      const partial = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'budget_raise', state: 'applied', fromBudget: '160000', toBudget: '185000' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-25',
+        today: '2027-06-15',
+      });
+      expect(partial.livePreservedDailySavings.toFixed()).toBe('15000');
+      expect(partial.maxAllowedWinnerRaise.toFixed()).toBe('15000');
+
+      // If loser was restored at seq 2 and lowered again by a newer action at seq 3, seq 1 cannot steal seq 3's savings.
+      const doubleCount = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'budget_raise', state: 'applied', fromBudget: '160000', toBudget: '200000' }),
+          makeChange({ seq: 3, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-25',
+        today: '2027-06-15',
+      });
+      expect(doubleCount.livePreservedDailySavings.toFixed()).toBe('0');
+      expect(doubleCount.maxAllowedWinnerRaise.toFixed()).toBe('0');
+    });
+
+    it('conserves remaining-days commitment using confirmed loser end date clamped by queued shorten', () => {
+      // Loser has 2 remaining days (queued shorten to 2027-06-16); winner has 8 remaining days (2027-06-22).
+      // 40000 * 2 / 8 = 10000 max daily raise on winner.
+      const shortened = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-25' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'schedule_shorten', state: 'queued', fromEndOn: '2027-06-25', toEndOn: '2027-06-16' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-22',
+        today: '2027-06-15',
+      });
+      expect(shortened.loserDays).toBe(2);
+      expect(shortened.winnerDays).toBe(8);
+      expect(shortened.maxAllowedWinnerRaise.toFixed()).toBe('10000');
+
+      // Unconfirmed queued schedule_extend on loser must NOT inflate loserDays.
+      const unconfirmedExtend = computeLivePreservedLoserSavings({
+        loserLedger: { dailyBudget: '200000', endOn: '2027-06-16' },
+        loserChanges: [
+          makeChange({ seq: 1, kind: 'budget_lower', state: 'applied', fromBudget: '200000', toBudget: '160000' }),
+          makeChange({ seq: 2, kind: 'schedule_extend', state: 'queued', fromEndOn: '2027-06-16', toEndOn: '2027-06-30' }),
+        ],
+        loserChangeSeq: 1,
+        loserFromBudget: '200000',
+        loserToBudget: '160000',
+        winnerEndOn: '2027-06-22',
+        today: '2027-06-15',
+      });
+      expect(unconfirmedExtend.loserDays).toBe(2);
+      expect(unconfirmedExtend.maxAllowedWinnerRaise.toFixed()).toBe('10000');
+    });
   });
 });
