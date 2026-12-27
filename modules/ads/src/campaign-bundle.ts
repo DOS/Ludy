@@ -19,7 +19,7 @@ import {
   type AdsCampaignPlanDraft,
   type AdWritablePlatformId,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { accountOf, saveCampaignDraft } from './campaign-draft.ts';
 import { currencyDecimals } from './domain.ts';
 
@@ -43,6 +43,31 @@ export function resolveBundleMediaFileId(
   if (mediaFileId) return mediaFileId;
   if (creativeAssetId) return creativeAssetId;
   return mediaFileId !== undefined ? mediaFileId : creativeAssetId;
+}
+
+// Resolve either a Wave K2 `ludy_ads.ad_creative_asset.id` (active, org-owned) or a social library `ludy_kernel.file.id`
+// to the underlying `mediaFileId`, refusing conflicting pairs with `ADS_CREATIVE_CONFLICT`.
+export async function resolveCreativeAssetToMediaFileId(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  mediaFileId: string | null | undefined,
+  creativeAssetId: string | null | undefined,
+): Promise<string | null | undefined> {
+  if (creativeAssetId) {
+    const asset = await ctx.trx
+      .selectFrom('ludy_ads.ad_creative_asset')
+      .select(['id', 'file_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', creativeAssetId)
+      .where('status', '<>', 'archived')
+      .executeTakeFirst();
+    if (asset) {
+      if (mediaFileId && mediaFileId.toLowerCase() !== asset.file_id.toLowerCase()) {
+        throw new DomainError('ADS_CREATIVE_CONFLICT', 422, 'creativeAssetId và mediaFileId không khớp nhau');
+      }
+      return asset.file_id;
+    }
+  }
+  return resolveBundleMediaFileId(mediaFileId, creativeAssetId);
 }
 
 export interface AdaptedBundlePlan {
@@ -102,7 +127,19 @@ export function adaptPlanForProvider(
         primaryText = trimToChars(primaryText, rules.primaryTextHardMax);
         adaptations.add('primary_text_trimmed');
       }
-      return { headline, primaryText, callToAction };
+      if (!rules.supportsMedia) {
+        if (variant.creativeAssetId || variant.mediaFileId) {
+          adaptations.add('media_cleared');
+        }
+        return { headline, primaryText, callToAction };
+      }
+      return {
+        headline,
+        primaryText,
+        callToAction,
+        ...(variant.creativeAssetId !== undefined ? { creativeAssetId: variant.creativeAssetId } : {}),
+        ...(variant.mediaFileId !== undefined ? { mediaFileId: variant.mediaFileId } : {}),
+      };
     });
   }
 
@@ -152,8 +189,15 @@ export const adsCampaignBundleSave = defineCommand({
     const adaptations: AdsCampaignBundleAdaptation[] = [];
     const totals = new Map<string, Decimal>();
 
+    const resolvedMediaFileId = await resolveCreativeAssetToMediaFileId(ctx, input.plan.mediaFileId, input.plan.creativeAssetId);
+    const normalizedPlan: AdsCampaignBundlePlan = {
+      ...input.plan,
+      creativeAssetId: undefined,
+      ...(resolvedMediaFileId !== undefined ? { mediaFileId: resolvedMediaFileId } : {}),
+    };
+
     for (const account of accounts) {
-      const adapted = adaptPlanForProvider(input.plan, account.provider);
+      const adapted = adaptPlanForProvider(normalizedPlan, account.provider);
       const saved = await saveCampaignDraft(
         ctx,
         { adAccountId: account.id, bundleId, plan: adapted.plan },

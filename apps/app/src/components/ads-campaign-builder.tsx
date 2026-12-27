@@ -73,6 +73,7 @@ import { toast } from '../lib/toast.ts';
 import { ManageSection } from './ads-manage.tsx';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CreativeFilePreview } from './ads-creative-studio.tsx';
 import { DateInput } from './date-input.tsx';
 import { StepUpDialog } from './two-factor.tsx';
 import { CardSkeleton, ErrorText, Field, focusFirstInvalid } from './ui.tsx';
@@ -174,6 +175,8 @@ export function buildCampaignBundlePlan(
       headline: v.headline.trim(),
       primaryText: v.primaryText.trim(),
       callToAction: v.callToAction,
+      ...(v.creativeAssetId ? { creativeAssetId: v.creativeAssetId } : {}),
+      ...(v.mediaFileId !== undefined ? { mediaFileId: v.mediaFileId } : {}),
     }));
   return {
     ...base,
@@ -646,11 +649,48 @@ export function CampaignBuilder({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-medium text-foreground">{t('campaigns.variant', { number: String(index + 1) })}</p>
                     {form.variants.length > 1 && (
-                      <Button type="button" variant="ghost" className={TOUCH_BUTTON} onClick={() => set({ variants: form.variants.filter((_, i) => i !== index) })}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className={TOUCH_BUTTON}
+                        onClick={() => {
+                          const nextVariants = form.variants.filter((_, i) => i !== index);
+                          const removedMedia = variant.mediaFileId;
+                          const keepCampaignMedia =
+                            !removedMedia ||
+                            removedMedia !== form.mediaFileId ||
+                            nextVariants.some((v) => v.mediaFileId === form.mediaFileId || v.mediaFileId === undefined);
+                          set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
+                        }}
+                      >
                         {t('campaigns.removeVariant')}
                       </Button>
                     )}
                   </div>
+                  {(variant.mediaFileId || variant.creativeAssetId) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2" data-testid={`variant-${index}-creative`}>
+                      <div className="flex items-center gap-2.5">
+                        {variant.mediaFileId && <CreativeFilePreview fileId={variant.mediaFileId} alt={variant.headline || t('creative.variantAttachedBadge')} compact />}
+                        <Badge variant="secondary">{t('creative.variantAttachedBadge')}</Badge>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={TOUCH_BUTTON}
+                        onClick={() => {
+                          const nextVariants = form.variants.map((v, i) => (i === index ? { ...v, creativeAssetId: undefined, mediaFileId: null } : v));
+                          const keepCampaignMedia =
+                            !variant.mediaFileId ||
+                            variant.mediaFileId !== form.mediaFileId ||
+                            nextVariants.some((v) => v.mediaFileId === form.mediaFileId || v.mediaFileId === undefined);
+                          set({ variants: nextVariants, ...(keepCampaignMedia ? {} : { mediaFileId: '' }) });
+                        }}
+                      >
+                        {t('creative.variantDetachButton')}
+                      </Button>
+                    </div>
+                  )}
                   <Field
                     label={t('campaigns.headline')}
                     hint={

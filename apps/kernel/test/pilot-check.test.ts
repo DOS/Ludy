@@ -456,6 +456,17 @@ describe('pilot-check settings', () => {
       expect(failing({ ...READY, AI_API_KEY: '' })).toEqual([]);
     });
 
+    it('fails an AI_IMAGE_MODEL with AI_PRICE_IMAGE at 0, so image generation never counts against the AI budget', () => {
+      const img = { ...READY, AI_IMAGE_MODEL: 'gpt-image-1' };
+      const expected = [expect.stringMatching(/^AI image price: AI_IMAGE_MODEL is set while AI_PRICE_IMAGE is 0/)];
+      expect(failing(img)).toEqual(expected);
+      expect(failing({ ...img, AI_PRICE_IMAGE: '0' })).toEqual(expected);
+      expect(failing({ ...img, AI_PRICE_IMAGE: '0.00' })).toEqual(expected);
+      for (const none of ['abc', '-0.04', '0.000']) expect(failing({ ...img, AI_PRICE_IMAGE: none }), none).toEqual(expected);
+      expect(failing({ ...img, AI_PRICE_IMAGE: '0.04' })).toEqual([]);
+      expect(failing({ ...READY, AI_IMAGE_MODEL: undefined, AI_PRICE_IMAGE: '0' })).toEqual([]);
+    });
+
     it('names the setting, never its value', () => {
       const secret = fake('never-print-this', 40);
       const env = { ...READY, COMPOSE_FILE: secret, LUDY_MODULES: secret, AI_API_KEY: secret, LUDY_ROLES: secret, BACKUP_ENCRYPTION_KEY: undefined };

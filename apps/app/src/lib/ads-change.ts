@@ -129,6 +129,7 @@ export interface AdsAdPreview {
   headline: ClampedText;
   primaryText: ClampedText;
   button: string;
+  mediaFileId?: string;
 }
 
 // The whole plan an approver signs, in the reader's words, read from the stored plan alone: nothing here is computed by a model, and every text is data (the card
@@ -218,6 +219,15 @@ export function adsChangePlan(change: AdsChange, t: Translate, fmt: AdsPlanForma
     // A Messenger plan names the Page the chat opens with when the server read its name (#3344), with the characters that reorder text made visible like every other
     // plan text; a change without one (an older server, a Page no longer connected) keeps the general words.
     destination: plan.linkUrl === null ? { shown: pageName ? t('ads.change.plan.messengerPage', { name: visibleBidi(pageName) }) : t('ads.change.plan.messenger'), full: null } : clampText(plan.linkUrl),
-    ads: plan.variants.map((v) => ({ headline: clampText(v.headline), primaryText: clampText(v.primaryText), button: buttonText(v.callToAction, t) })),
+    ads: plan.variants.map((v) => {
+      const resolvedMedia = v.mediaFileId === undefined ? plan.mediaFileId : v.mediaFileId;
+      const mediaFileId = resolvedMedia ?? undefined;
+      return {
+        headline: clampText(v.headline),
+        primaryText: clampText(v.primaryText),
+        button: buttonText(v.callToAction, t),
+        ...(mediaFileId ? { mediaFileId } : {}),
+      };
+    }),
   };
 }
