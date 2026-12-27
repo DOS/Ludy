@@ -574,8 +574,12 @@ export function launchReasonText(reason: string | null, t: Translate): string {
       return t('ads.campaigns.launchReason.page_required');
     case 'link_url_required':
       return t('ads.campaigns.launchReason.link_url_required');
+    case 'link_url_invalid':
+      return t('ads.campaigns.launchReason.link_url_invalid');
     case 'objective_unsupported':
       return t('ads.campaigns.launchReason.objective_unsupported');
+    case 'call_to_action_unsupported':
+      return t('ads.campaigns.launchReason.call_to_action_unsupported');
     case 'currency_unsupported':
       return t('ads.campaigns.launchReason.currency_unsupported');
     case 'media_unsupported':
