@@ -59,12 +59,14 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.upload_entity_id IS DISTINCT FROM OLD.upload_entity_id THEN
-      IF OLD.upload_entity_id IS NULL
-         AND NEW.upload_entity_id IS NOT NULL
-         AND OLD.source IN ('social', 'expense_receipt')
-         AND OLD.promoted_at IS NULL
-         AND NEW.promoted_at IS NOT NULL
-         AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1' THEN
+      IF (
+        OLD.upload_entity_id IS NULL
+        AND NEW.upload_entity_id IS NOT NULL
+        AND OLD.source IN ('social', 'expense_receipt')
+        AND OLD.promoted_at IS NULL
+        AND NEW.promoted_at IS NOT NULL
+        AND COALESCE(pg_catalog.current_setting('ludy.file_promotion_entity_set', true), '') = '1'
+      ) IS TRUE THEN
         IF NOT EXISTS (
           SELECT 1
           FROM ludy_kernel.legal_entity e
@@ -79,12 +81,12 @@ BEGIN
       END IF;
     END IF;
     IF NEW.promoted_at IS DISTINCT FROM OLD.promoted_at THEN
-      IF NOT (
+      IF (
         OLD.promoted_at IS NULL
         AND NEW.promoted_at IS NOT NULL
         AND OLD.source IN ('social', 'expense_receipt')
-        AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1'
-      ) THEN
+        AND COALESCE(pg_catalog.current_setting('ludy.file_promotion_entity_set', true), '') = '1'
+      ) IS NOT TRUE THEN
         RAISE EXCEPTION 'FILE_PROMOTION_IMMUTABLE' USING ERRCODE = '42501',
           DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
       END IF;
