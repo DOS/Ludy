@@ -2,7 +2,7 @@
 // Unit tests for root org URLs (/<slug>/...), legacy /o/<slug>/* redirects, and non-shadowing of static routes (#8760).
 import { MODULE_IDS } from '@ludy/kernel-contract';
 import { createMemoryHistory, createRouter } from '@tanstack/react-router';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseOrgPathname } from '../src/lib/org-path.ts';
 
 const session = vi.hoisted(() => ({ modules: ['kernel'] as string[], token: 'token' as string | null }));
@@ -18,6 +18,8 @@ type ApiMod = typeof import('../src/lib/api.ts');
 let appRouter: Router;
 let appOrpc: ApiMod['orpc'];
 let appQueryClient: ApiMod['queryClient'];
+let appSetCurrentOrg: ApiMod['setCurrentOrg'];
+let originalQueryDefaults: ReturnType<ApiMod['queryClient']['getDefaultOptions']> | undefined;
 
 beforeAll(async () => {
   session.modules = [...MODULE_IDS];
@@ -36,9 +38,52 @@ beforeAll(async () => {
   });
   vi.stubGlobal('localStorage', storage);
   vi.stubGlobal('sessionStorage', storage);
+  // Keep offline router tests isolated from real localhost sockets (#13341).
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    }),
+  );
   ({ router: appRouter } = await import('../src/router.tsx'));
-  ({ orpc: appOrpc, queryClient: appQueryClient } = await import('../src/lib/api.ts'));
+  ({ orpc: appOrpc, queryClient: appQueryClient, setCurrentOrg: appSetCurrentOrg } = await import('../src/lib/api.ts'));
+  // Disable background retry timers on the shared queryClient so fire-and-forget orgRoute prefetches settle
+  // immediately instead of firing 1000ms later and invalidating seeded me.get cache entries mid-test (#13341).
+  originalQueryDefaults = appQueryClient.getDefaultOptions();
+  appQueryClient.setDefaultOptions({
+    ...originalQueryDefaults,
+    queries: {
+      ...originalQueryDefaults.queries,
+      retry: false,
+    },
+  });
 }, 30_000);
+
+afterEach(async () => {
+  if (appQueryClient) {
+    await appQueryClient.cancelQueries();
+    appQueryClient.clear();
+  }
+  appSetCurrentOrg?.(null);
+});
+
+afterAll(async () => {
+  if (appQueryClient) {
+    await appQueryClient.cancelQueries();
+    appQueryClient.clear();
+    if (originalQueryDefaults) {
+      appQueryClient.setDefaultOptions(originalQueryDefaults);
+    }
+  }
+  appSetCurrentOrg?.(null);
+  vi.unstubAllGlobals();
+});
+
+async function seedMe(data: unknown) {
+  const meKey = appOrpc.me.get.queryOptions().queryKey;
+  await appQueryClient.cancelQueries({ queryKey: meKey, exact: true });
+  appQueryClient.setQueryData(meKey, data);
+}
 
 async function navigateTo(initialUrl: string) {
   const testRouter = createRouter({
@@ -157,21 +202,17 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
   });
 
   it('redirects already-signed-in users away from /login straight into their workspace (#13150)', async () => {
-    const meKey = appOrpc.me.get.queryOptions().queryKey;
-    try {
-      appQueryClient.setQueryData(meKey, {
-        userId: '00000000-0000-4000-8000-000000000010',
-        email: 'owner@example.com',
-        displayName: null,
-        orgs: [{ orgId: '00000000-0000-4000-8000-000000000001', slug: 'acme', name: 'Acme', role: 'owner' as const }],
-        activeOrgId: '00000000-0000-4000-8000-000000000001',
-      });
-      for (const entry of ['/login', '/login?auto=1', '/login?mode=signup']) {
-        const result = await navigateTo(entry);
-        expect(result.state.location.pathname, entry).toBe('/acme/vy');
-      }
-    } finally {
-      appQueryClient.clear();
+    const acmeMe = {
+      userId: '00000000-0000-4000-8000-000000000010',
+      email: 'owner@example.com',
+      displayName: null,
+      orgs: [{ orgId: '00000000-0000-4000-8000-000000000001', slug: 'acme', name: 'Acme', role: 'owner' as const }],
+      activeOrgId: '00000000-0000-4000-8000-000000000001',
+    };
+    for (const entry of ['/login', '/login?auto=1', '/login?mode=signup']) {
+      await seedMe(acmeMe);
+      const result = await navigateTo(entry);
+      expect(result.state.location.pathname, entry).toBe('/acme/vy');
     }
   });
 
@@ -185,21 +226,16 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
       { orgId: '00000000-0000-4000-8000-000000000001', slug: 'acme', name: 'Acme', role: 'owner' as const },
       { orgId: '00000000-0000-4000-8000-000000000002', slug: 'beta', name: 'Beta', role: 'owner' as const },
     ];
-    const meKey = appOrpc.me.get.queryOptions().queryKey;
-    try {
-      appQueryClient.setQueryData(meKey, { ...baseMe, orgs, activeOrgId: null });
-      const firstOrg = await navigateTo('/clients');
-      expect(firstOrg.state.location.pathname).toBe('/acme/vy');
+    await seedMe({ ...baseMe, orgs, activeOrgId: null });
+    const firstOrg = await navigateTo('/clients');
+    expect(firstOrg.state.location.pathname).toBe('/acme/vy');
 
-      appQueryClient.setQueryData(meKey, { ...baseMe, orgs, activeOrgId: '00000000-0000-4000-8000-000000000002' });
-      const activeOrg = await navigateTo('/clients');
-      expect(activeOrg.state.location.pathname).toBe('/beta/vy');
+    await seedMe({ ...baseMe, orgs, activeOrgId: '00000000-0000-4000-8000-000000000002' });
+    const activeOrg = await navigateTo('/clients');
+    expect(activeOrg.state.location.pathname).toBe('/beta/vy');
 
-      appQueryClient.setQueryData(meKey, { ...baseMe, orgs: [], activeOrgId: null });
-      const empty = await navigateTo('/clients');
-      expect(empty.state.location.pathname).toBe('/onboarding');
-    } finally {
-      appQueryClient.clear();
-    }
+    await seedMe({ ...baseMe, orgs: [], activeOrgId: null });
+    const empty = await navigateTo('/clients');
+    expect(empty.state.location.pathname).toBe('/onboarding');
   });
 });
