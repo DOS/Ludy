@@ -44,6 +44,9 @@ export interface VyTasksRailProps {
   isPending?: boolean | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
+  className?: string | undefined;
+  onClose?: (() => void) | undefined;
+  closeLabel?: string | undefined;
 }
 
 const SECTION_DOT_CLASS: Record<VyRailSection, string> = {
@@ -61,6 +64,9 @@ export function VyTasksRail({
   isPending = false,
   onSelectItem,
   onSelectTask,
+  className,
+  onClose,
+  closeLabel,
 }: VyTasksRailProps) {
   const t = useTranslations('vyWorkspace.tasksRail');
   const tc = useTranslations('common');
@@ -123,17 +129,39 @@ export function VyTasksRail({
     <aside
       aria-label={t('title')}
       data-testid="vy-tasks-rail"
-      className="flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l"
+      className={cn(
+        'flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l',
+        className,
+      )}
     >
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-        {!isPending && railItems.length > 0 ? (
-          <span data-testid="vy-rail-count" className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums">
-            {railItems.length}
-          </span>
-        ) : (
-          <span aria-hidden="true" className="inline-block h-4 min-w-6" />
-        )}
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
+          {!isPending && railItems.length > 0 ? (
+            <span
+              data-testid="vy-rail-count"
+              className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums"
+            >
+              {railItems.length}
+            </span>
+          ) : (
+            <span aria-hidden="true" className="inline-block h-4 min-w-6" />
+          )}
+        </div>
+        {onClose ? (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={closeLabel ?? tc('close')}
+            data-testid="vy-right-panel-collapse"
+            className={cn(
+              'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
+              PHONE_TARGET,
+            )}
+          >
+            <NavIcon name="close" className="size-4" />
+          </button>
+        ) : null}
       </div>
 
       {/* Segmented filter tabs (Claude Duet style) */}
