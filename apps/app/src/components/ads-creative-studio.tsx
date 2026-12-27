@@ -92,8 +92,11 @@ function creativeRefusalText(code: string | null, t: ReturnType<typeof useTransl
     case 'IMAGE_EMPTY':
     case 'IMAGE_TOO_LARGE':
     case 'IMAGE_INVALID_TYPE':
+    case 'IMAGE_INVALID_RESPONSE':
     case 'IMAGE_BAD_DIMENSIONS':
       return t('creative.refusals.ai_invalid');
+    case 'STORAGE_ERROR':
+      return t('creative.refusals.fallback', { code: 'STORAGE_ERROR' });
     case 'RATE_LIMITED':
       return t('creative.refusals.rate_limited');
     case 'EXPIRED':

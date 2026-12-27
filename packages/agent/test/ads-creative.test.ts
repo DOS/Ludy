@@ -13,6 +13,7 @@ import {
   UNMETERED,
   aiCost,
   generateDeterministicCreative,
+  imageRequestOptionsFor,
   renderTemplateBannerPng,
   validateCreativeCopyVariants,
   validateCreativeImageBytes,
@@ -222,9 +223,90 @@ describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {
     }
     expect(fetchRequests).toHaveLength(1);
     expect(fetchRequests[0]?.url).toBe('https://ai.example.test/v1/images/generations');
-    expect(fetchRequests[0]?.body).toMatchObject({ model: 'gpt-image-test', size: '1024x1536', response_format: 'b64_json' });
+    expect(fetchRequests[0]?.body).toMatchObject({ model: 'gpt-image-test', size: '1024x1536' });
+    expect(fetchRequests[0]?.body).not.toHaveProperty('response_format');
     expect(calls.map((c) => c.feature)).toEqual(['ads.creative_copy', 'ads.creative_image']);
     expect(calls[1]?.usage).toEqual({ inputTokens: 0, outputTokens: 0, imageCount: 1 });
+  });
+
+  it('selects provider-compatible image request sizes and response_format per model family and enforces expected aspect ratio', () => {
+    expect(imageRequestOptionsFor('gpt-image-1', '4:5')).toEqual({ size: '1024x1536', includeResponseFormat: false });
+    expect(imageRequestOptionsFor('gpt-image-1', '1.91:1')).toEqual({ size: '1536x1024', includeResponseFormat: false });
+    expect(imageRequestOptionsFor('dall-e-3', '1.91:1')).toEqual({ size: '1792x1024', includeResponseFormat: true });
+    expect(imageRequestOptionsFor('dall-e-3', '4:5')).toEqual({ size: '1024x1792', includeResponseFormat: true });
+    expect(imageRequestOptionsFor('flux-schnell', '4:5')).toEqual({ size: '1024x1280', includeResponseFormat: true });
+
+    const landscapePng = renderTemplateBannerPng('1.91:1', 'traffic', 'ratio-mismatch');
+    expect(validateCreativeImageBytes(landscapePng, CREATIVE_LIMITS.maxImageBytes, '1.91:1')).toMatchObject({ ok: true });
+    expect(validateCreativeImageBytes(landscapePng, CREATIVE_LIMITS.maxImageBytes, '9:16')).toEqual({
+      ok: false,
+      code: 'IMAGE_BAD_DIMENSIONS',
+    });
+  });
+
+  it('records one billed image in AiMeter on HTTP 200 even when payload is oversized, url-only, or malformed JSON', async () => {
+    const cases: Array<{ label: string; response: () => Response; expectedCode: string }> = [
+      {
+        label: 'url-only payload without b64_json',
+        response: () =>
+          new Response(JSON.stringify({ id: 'img_url', data: [{ url: 'https://cdn.example.test/out.png' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: 'IMAGE_EMPTY',
+      },
+      {
+        label: 'oversized declared Content-Length',
+        response: () =>
+          new Response('x', {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'content-length': String(12 * 1024 * 1024) },
+          }),
+        expectedCode: 'IMAGE_TOO_LARGE',
+      },
+      {
+        label: 'malformed JSON body',
+        response: () =>
+          new Response('not-json{{{', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: 'IMAGE_INVALID_RESPONSE',
+      },
+    ];
+
+    for (const tc of cases) {
+      const recorded: Array<{ feature: string; usage: AiUsage }> = [];
+      const meter: AiMeter = {
+        admit: async () => undefined,
+        record: async (call, usage) => {
+          recorded.push({ feature: call.feature, usage });
+        },
+        release: async () => undefined,
+      };
+      const writer = new AdsCreativeWriter({
+        baseURL: 'https://ai.example.test/v1',
+        apiKey: 'test-key',
+        model: 'gpt-test',
+        imageModel: 'gpt-image-1',
+        copyGenerator: async () => ({
+          output: {
+            promptSummary: 'Tóm tắt cà phê Mộc',
+            visualPrompt: 'Coffee cup on table',
+            variants: [{ headline: 'Cà phê Mộc', primaryText: 'Cà phê rang mộc Đà Lạt cho khách văn phòng.', callToAction: 'learn_more' }],
+          },
+          usage: { inputTokens: 80, outputTokens: 50 },
+        }),
+        fetchImpl: async () => tc.response(),
+      });
+
+      const res = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.generate({ objective: 'traffic', aspectRatio: '1:1', brief: BRIEF }),
+      );
+      expect(res, tc.label).toEqual({ kind: 'none', code: tc.expectedCode });
+      const imgRecord = recorded.find((r) => r.feature === 'ads.creative_image');
+      expect(imgRecord?.usage, tc.label).toEqual({ inputTokens: 0, outputTokens: 0, imageCount: 1 });
+    }
   });
 
   it('rejects tainted SVG bytes returned by an image provider', async () => {

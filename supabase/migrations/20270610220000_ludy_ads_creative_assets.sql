@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_creative_asset (
   CONSTRAINT ad_creative_asset_file_fk FOREIGN KEY (org_id, file_id)
     REFERENCES ludy_kernel.file (org_id, id),
   CONSTRAINT ad_creative_asset_style_fk FOREIGN KEY (org_id, style_profile_id)
-    REFERENCES ludy_ads.ad_style_profile (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_ads.ad_style_profile (org_id, id) ON DELETE SET NULL (style_profile_id)
 );
 
 CREATE INDEX IF NOT EXISTS ad_creative_asset_org_created_idx
@@ -87,6 +87,12 @@ BEGIN
   IF NEW IS NOT DISTINCT FROM OLD THEN
     RETURN NEW;
   END IF;
+  -- Allow FK cascade (ON DELETE SET NULL (style_profile_id)) even on archived assets when no other column changes.
+  IF OLD.style_profile_id IS NOT NULL AND NEW.style_profile_id IS NULL
+     AND (NEW.headline, NEW.primary_text, NEW.cta, NEW.copy_variants, NEW.prompt_summary, NEW.status, NEW.updated_by, NEW.updated_at)
+         IS NOT DISTINCT FROM (OLD.headline, OLD.primary_text, OLD.cta, OLD.copy_variants, OLD.prompt_summary, OLD.status, OLD.updated_by, OLD.updated_at) THEN
+    RETURN NEW;
+  END IF;
   IF OLD.status = 'archived' THEN
     RAISE EXCEPTION 'ADS_CREATIVE_ARCHIVED' USING ERRCODE = '42501', DETAIL = 'an archived creative asset cannot be modified';
   END IF;
@@ -124,7 +130,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_creative_request (
   settled_at timestamptz,
   PRIMARY KEY (org_id, id),
   CONSTRAINT ad_creative_request_style_fk FOREIGN KEY (org_id, style_profile_id)
-    REFERENCES ludy_ads.ad_style_profile (org_id, id) ON DELETE SET NULL,
+    REFERENCES ludy_ads.ad_style_profile (org_id, id) ON DELETE SET NULL (style_profile_id),
   CONSTRAINT ad_creative_request_asset_fk FOREIGN KEY (org_id, asset_id)
     REFERENCES ludy_ads.ad_creative_asset (org_id, id),
   CONSTRAINT ad_creative_request_settled_ck CHECK ((state = 'requested') = (settled_at IS NULL)),
@@ -172,6 +178,12 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Allow FK cascade (ON DELETE SET NULL (style_profile_id)) on waiting or settled requests when no other column changes.
+  IF OLD.style_profile_id IS NOT NULL AND NEW.style_profile_id IS NULL
+     AND (NEW.org_id, NEW.id, NEW.objective, NEW.aspect_ratio, NEW.mode, NEW.brief, NEW.source_post_id, NEW.state, NEW.code, NEW.asset_id, NEW.requested_by, NEW.requested_at, NEW.settled_at)
+         IS NOT DISTINCT FROM (OLD.org_id, OLD.id, OLD.objective, OLD.aspect_ratio, OLD.mode, OLD.brief, OLD.source_post_id, OLD.state, OLD.code, OLD.asset_id, OLD.requested_by, OLD.requested_at, OLD.settled_at) THEN
+    RETURN NEW;
+  END IF;
   IF (NEW.org_id, NEW.id, NEW.objective, NEW.aspect_ratio, NEW.mode, NEW.brief, NEW.source_post_id, NEW.style_profile_id, NEW.requested_by, NEW.requested_at)
      IS DISTINCT FROM (OLD.org_id, OLD.id, OLD.objective, OLD.aspect_ratio, OLD.mode, OLD.brief, OLD.source_post_id, OLD.style_profile_id, OLD.requested_by, OLD.requested_at) THEN
     RAISE EXCEPTION 'ADS_CREATIVE_REQUEST_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a creative request keeps its brief, ratio, mode, and author';

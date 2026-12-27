@@ -219,6 +219,14 @@ function transcribeProviderProblems(env: Env): (string | null)[] {
   return problems;
 }
 
+// AI image generation is priced per generated image: on with a zero price, the hard-stop budget never refuses an image (#13207).
+function imagePriceProblem(env: Env): string | null {
+  if (value(env, 'AI_IMAGE_MODEL') === undefined) return null;
+  return isPositivePrice(value(env, 'AI_PRICE_IMAGE') ?? '0')
+    ? null
+    : 'AI_IMAGE_MODEL is set while AI_PRICE_IMAGE is 0: image generation then costs nothing to the AI budget and its hard stop never refuses one; set the price of one generated image';
+}
+
 // The per-org AI cost limit counts tokens at AI_PRICE_*; with both at 0 every call costs nothing to the cap.
 function aiCostProblem(env: Env): string | null {
   if (value(env, 'AI_API_KEY') === undefined) return null;
@@ -521,6 +529,11 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
         : 'transcription is off',
     );
     add('AI cost cap', [aiCostProblem(env)], value(env, 'AI_API_KEY') === undefined ? 'no AI key is set: no AI call is made' : 'AI_PRICE_* is set, so ORG_LIMIT_AI_COST_PER_DAY counts the AI cost');
+    add(
+      'AI image price',
+      [imagePriceProblem(env)],
+      value(env, 'AI_IMAGE_MODEL') === undefined ? 'no AI image model is set: template banners are used' : 'AI_PRICE_IMAGE is set, so the AI budget counts image generation',
+    );
   }
 
   // Secrets: none left at a value this public repository ships.

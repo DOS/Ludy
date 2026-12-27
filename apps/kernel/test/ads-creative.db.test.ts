@@ -30,7 +30,7 @@ import type {
   AdsCreativeGenerateAsked,
   AdsCreativeRequestView,
 } from '@ludy/kernel-contract';
-import { LocalDiskStore, Runtime } from '@ludy/kernel-runtime';
+import { LocalDiskStore, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { runAdsCreative, sweepAdsCreativeRequests } from '../src/ads-creative-worker.ts';
 import { systemMeter } from '../src/ai-meter.ts';
@@ -243,6 +243,47 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     expect(badOutcome).toBe('none');
     const reqs = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
     expect(reqs.find((r) => r.id === badAsked.requestId)).toMatchObject({ state: 'none', code: 'IMAGE_INVALID_TYPE', assetId: null });
+
+    // Persistence failure after AI generation must settle cleanly as STORAGE_ERROR without throwing (prevents pg-boss double-billing).
+    const storageAsked = await rt.execute<AdsCreativeGenerateAsked>(
+      'ads.creative.generate_request',
+      { objective: 'traffic', aspectRatio: '1:1', mode: 'ai', brief: BRIEF },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    let generateCalls = 0;
+    const oneShotWriter = {
+      generate: async (): Promise<AdsCreativeResult> => {
+        generateCalls += 1;
+        return {
+          kind: 'creative',
+          creative: {
+            imageBytes: renderTemplateBannerPng('1:1', 'traffic', 'storage-fail'),
+            contentType: 'image/png',
+            width: 1024,
+            height: 1024,
+            filename: 'ads-ai-1x1.png',
+            variants: [{ headline: 'Cà phê Mộc', primaryText: 'Cà phê rang mộc Đà Lạt cho văn phòng.', callToAction: 'learn_more' }],
+            promptSummary: 'Cà phê rang mộc Đà Lạt',
+            origin: 'ai',
+          },
+        };
+      },
+    };
+    const failingStore: BlobStore = {
+      put: async () => {
+        throw new Error('disk full');
+      },
+      get: store.get.bind(store),
+      delete: store.delete.bind(store),
+    };
+    const storageOutcome = await runAdsCreative(
+      { runtime: worker, store: failingStore, writer: oneShotWriter, meter: systemMeter(worker, { price: { inputPerMTok: '1000', outputPerMTok: '3000', imagePerUnit: '1000' } }) },
+      { orgId: o.orgId, requestId: storageAsked.requestId },
+    );
+    expect(storageOutcome).toBe('error');
+    expect(generateCalls).toBe(1);
+    const reqsAfterStorage = await rt.query<AdsCreativeRequestView[]>('ads.creative.requests', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(reqsAfterStorage.find((r) => r.id === storageAsked.requestId)).toMatchObject({ state: 'none', code: 'STORAGE_ERROR', assetId: null });
   });
 
   it('binds media library social images only, enforces RLS across orgs, validates draft variants, sweeps stale requests, and purges on org_purge', async () => {
@@ -308,9 +349,20 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
     );
     expect(draft.plan.variants?.[0]).toMatchObject({ creativeAssetId: saved.id, mediaFileId: socialFile });
 
-    // Archiving locks the asset and prevents attaching to new drafts.
+    // Archiving locks the asset and prevents attaching to new drafts, while keeping edits to existing drafts working.
     const archived = await rt.execute<{ assetId: string; status: 'archived' }>('ads.creative.archive', { assetId: saved.id }, { actor: asUser(o1.member), orgId: o1.orgId });
     expect(archived).toEqual({ assetId: saved.id, status: 'archived' });
+    const updatedExisting = await rt.execute<AdsCampaignDraftView>(
+      'ads.campaign.draft_save',
+      {
+        draftId: draft.id,
+        adAccountId: o1.accountId,
+        plan: { dailyBudget: '250000' },
+      },
+      { actor: asUser(o1.member), orgId: o1.orgId },
+    );
+    expect(updatedExisting.plan.dailyBudget).toBe('250000');
+    expect(updatedExisting.plan.variants?.[0]).toMatchObject({ creativeAssetId: saved.id, mediaFileId: socialFile });
     await expect(
       rt.execute(
         'ads.campaign.draft_save',
@@ -325,6 +377,31 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
         { actor: asUser(o1.member), orgId: o1.orgId },
       ),
     ).rejects.toMatchObject({ code: 'ADS_DRAFT_REFERENCE' });
+
+    // Deleting a referenced ad_style_profile succeeds via ON DELETE SET NULL (style_profile_id) even for settled requests and archived assets.
+    const styleProfileId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_ads.ad_style_profile (org_id, id, tone, headline_length, cta_style)
+         VALUES ($1, $2, 'friendly', 'short', 'auto')`,
+        [o1.orgId, styleProfileId],
+      );
+    });
+    const styledReq = await rt.execute<AdsCreativeGenerateAsked>(
+      'ads.creative.generate_request',
+      { objective: 'traffic', aspectRatio: '1:1', mode: 'template', brief: BRIEF, styleProfileId },
+      { actor: asUser(o1.member), orgId: o1.orgId },
+    );
+    expect(await runAdsCreative({ runtime: worker, store, writer: null }, { orgId: o1.orgId, requestId: styledReq.requestId })).toBe('written');
+    const styledReqRow = (await rows<{ asset_id: string }>('SELECT asset_id FROM ludy_ads.ad_creative_request WHERE org_id = $1 AND id = $2', [o1.orgId, styledReq.requestId]))[0]!;
+    await rt.execute('ads.creative.archive', { assetId: styledReqRow.asset_id }, { actor: asUser(o1.member), orgId: o1.orgId });
+    await admin(async (c) => {
+      await c.query('DELETE FROM ludy_ads.ad_style_profile WHERE org_id = $1 AND id = $2', [o1.orgId, styleProfileId]);
+    });
+    const afterStyleDeleteReq = await rows<{ style_profile_id: string | null }>('SELECT style_profile_id FROM ludy_ads.ad_creative_request WHERE org_id = $1 AND id = $2', [o1.orgId, styledReq.requestId]);
+    const afterStyleDeleteAsset = await rows<{ style_profile_id: string | null }>('SELECT style_profile_id FROM ludy_ads.ad_creative_asset WHERE org_id = $1 AND id = $2', [o1.orgId, styledReqRow.asset_id]);
+    expect(afterStyleDeleteReq[0]?.style_profile_id).toBeNull();
+    expect(afterStyleDeleteAsset[0]?.style_profile_id).toBeNull();
 
     // Stale request sweep closes requests older than 15 minutes.
     const stale = await rt.execute<AdsCreativeGenerateAsked>(

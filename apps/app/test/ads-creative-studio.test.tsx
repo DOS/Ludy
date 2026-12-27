@@ -39,6 +39,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { AdsCreativeStudio } = await import('../src/components/ads-creative-studio.tsx');
+const { AdsPlanPreview } = await import('../src/components/ads-plan-preview.tsx');
 const { formFromCreative, formToPlan, planToForm } = await import('../src/lib/ads-campaigns.ts');
 const { orpc } = await import('../src/lib/api.ts');
 
@@ -161,5 +162,33 @@ describe('AdsCreativeStudio', () => {
     expect(googleForm.mediaFileId).toBe('');
     expect(googleForm.variants[0]?.mediaFileId).toBeUndefined();
     expect(googleForm.variants[0]?.creativeAssetId).toBeUndefined();
+  });
+
+  it('renders attached ad creative media inside the campaign launch approval preview card', () => {
+    const html = render(
+      <AdsPlanPreview
+        plan={{
+          amount: '700.000 ₫',
+          spend: '7 ngày, mỗi ngày 100.000 ₫.',
+          objective: 'Lượt truy cập',
+          schedule: 'Từ 2027-01-02 đến 2027-01-08',
+          audience: { locations: 'Việt Nam', age: 'Từ 20 đến 45', gender: 'Tất cả', interests: 'cà phê' },
+          placements: 'Tự động',
+          destination: { shown: 'https://moc.example.com', full: null },
+          ads: [
+            {
+              headline: { shown: 'Cà phê rang mộc Đà Lạt', full: null },
+              primaryText: { shown: 'Hương vị rang mộc dành cho văn phòng.', full: null },
+              button: 'Tìm hiểu thêm',
+              mediaFileId: FILE_ID,
+            },
+          ],
+        }}
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="creative-preview-frame"');
+    expect(html).toContain(`data-file-id="${FILE_ID}"`);
+    expect(html).toContain('Cà phê rang mộc Đà Lạt');
   });
 });

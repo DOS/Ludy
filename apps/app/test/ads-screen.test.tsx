@@ -1023,6 +1023,20 @@ describe('the whole launch plan on the approval card (#3296)', () => {
       { headline: { shown: 'Chi nhánh mới', full: null }, primaryText: { shown: 'Ghé quán nhé.', full: null }, button: 'Shop now' },
       { headline: { shown: 'Giảm giá', full: null }, primaryText: { shown: 'Hôm nay.', full: null }, button: 'No button' },
     ]);
+
+    const withMedia = adsChangePlan(
+      launch({
+        mediaFileId: '00000000-0000-4000-8000-000000000001',
+        variants: [
+          { headline: 'Ad 1', primaryText: 'Body 1', callToAction: 'shop_now', mediaFileId: '00000000-0000-4000-8000-000000000002' },
+          { headline: 'Ad 2', primaryText: 'Body 2', callToAction: 'learn_more' },
+        ],
+      }),
+      translatorFor('en'),
+      fmt,
+    )!;
+    expect(withMedia.ads[0]?.mediaFileId).toBe('00000000-0000-4000-8000-000000000002');
+    expect(withMedia.ads[1]?.mediaFileId).toBe('00000000-0000-4000-8000-000000000001');
   });
 
   it('reads the same plan in Vietnamese', () => {

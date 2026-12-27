@@ -47,10 +47,36 @@ export const CREATIVE_LIMITS = {
 
 export const CREATIVE_DIMENSIONS: Readonly<Record<AdsCreativeAspectRatio, { width: number; height: number; openAiSize: string }>> = {
   '1:1': { width: 1024, height: 1024, openAiSize: '1024x1024' },
-  '4:5': { width: 1024, height: 1280, openAiSize: '1024x1536' },
+  '4:5': { width: 1024, height: 1280, openAiSize: '1024x1280' },
   '9:16': { width: 1024, height: 1792, openAiSize: '1024x1792' },
   '1.91:1': { width: 1792, height: 1024, openAiSize: '1792x1024' },
 };
+
+const ASPECT_RATIO_BOUNDS: Readonly<Record<AdsCreativeAspectRatio, { min: number; max: number }>> = {
+  '1:1': { min: 0.85, max: 1.18 },
+  '4:5': { min: 0.5, max: 0.92 },
+  '9:16': { min: 0.45, max: 0.78 },
+  '1.91:1': { min: 1.35, max: 2.2 },
+};
+
+export function imageRequestOptionsFor(
+  model: string,
+  aspectRatio: AdsCreativeAspectRatio,
+): { size: string; includeResponseFormat: boolean } {
+  const lower = model.trim().toLowerCase();
+  if (/(^|\/)gpt-image/.test(lower)) {
+    const size = aspectRatio === '1:1' ? '1024x1024' : aspectRatio === '1.91:1' ? '1536x1024' : '1024x1536';
+    return { size, includeResponseFormat: false };
+  }
+  if (/(^|\/)dall-e-3/.test(lower)) {
+    const size = aspectRatio === '1:1' ? '1024x1024' : aspectRatio === '1.91:1' ? '1792x1024' : '1024x1792';
+    return { size, includeResponseFormat: true };
+  }
+  if (/(^|\/)dall-e-2/.test(lower)) {
+    return { size: '1024x1024', includeResponseFormat: true };
+  }
+  return { size: CREATIVE_DIMENSIONS[aspectRatio].openAiSize, includeResponseFormat: true };
+}
 
 export interface AdsCreativeCopyVariant {
   headline: string;
@@ -226,7 +252,11 @@ function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number
  * Strictly validates untrusted image bytes from an AI image endpoint before any blob persistence:
  * checks non-empty size, max byte cap (5 MiB), exact PNG/JPEG/WebP magic bytes, and safe dimensions (256..4096).
  */
-export function validateCreativeImageBytes(bytes: Uint8Array, maxBytes: number = CREATIVE_LIMITS.maxImageBytes): ValidatedCreativeImage {
+export function validateCreativeImageBytes(
+  bytes: Uint8Array,
+  maxBytes: number = CREATIVE_LIMITS.maxImageBytes,
+  expectedRatio?: AdsCreativeAspectRatio,
+): ValidatedCreativeImage {
   if (bytes.byteLength === 0) return { ok: false, code: 'IMAGE_EMPTY' };
   if (bytes.byteLength > maxBytes) return { ok: false, code: 'IMAGE_TOO_LARGE' };
 
@@ -255,6 +285,14 @@ export function validateCreativeImageBytes(bytes: Uint8Array, maxBytes: number =
     width * height > CREATIVE_LIMITS.maxImageDim * CREATIVE_LIMITS.maxImageDim
   ) {
     return { ok: false, code: 'IMAGE_BAD_DIMENSIONS' };
+  }
+
+  if (expectedRatio) {
+    const bounds = ASPECT_RATIO_BOUNDS[expectedRatio];
+    const ratio = width / height;
+    if (ratio < bounds.min || ratio > bounds.max) {
+      return { ok: false, code: 'IMAGE_BAD_DIMENSIONS' };
+    }
   }
 
   return { ok: true, contentType, width, height, sizeBytes: bytes.byteLength };
@@ -560,11 +598,19 @@ export function generateDeterministicCreative(request: AdsCreativeRequest): AdsC
   };
 }
 
-interface ImageGenerationCallResult {
-  bytes: Uint8Array;
-  usage: AiUsage;
-  response: { id?: string; modelId?: string };
-}
+type ImageGenerationCallResult =
+  | {
+      ok: true;
+      bytes: Uint8Array;
+      usage: AiUsage;
+      response: { id?: string; modelId?: string };
+    }
+  | {
+      ok: false;
+      code: 'IMAGE_TOO_LARGE' | 'IMAGE_EMPTY' | 'IMAGE_INVALID_RESPONSE';
+      usage: AiUsage;
+      response: { id?: string; modelId?: string };
+    };
 
 async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
   const headerLen = res.headers.get('content-length');
@@ -614,47 +660,63 @@ async function generateImage(
   sent: AiSent,
 ): Promise<ImageGenerationCallResult> {
   const url = `${config.baseURL.replace(/\/+$/, '')}/images/generations`;
-  const dims = CREATIVE_DIMENSIONS[aspectRatio];
+  const reqOpts = imageRequestOptionsFor(config.imageModel, aspectRatio);
   const fetchFn = config.fetchImpl ?? fetch;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
   sent();
+  const payload: Record<string, unknown> = {
+    model: config.imageModel,
+    prompt,
+    n: 1,
+    size: reqOpts.size,
+  };
+  if (reqOpts.includeResponseFormat) {
+    payload.response_format = 'b64_json';
+  }
   const res = await fetchFn(url, {
     method: 'POST',
     headers,
     signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
-    body: JSON.stringify({
-      model: config.imageModel,
-      prompt,
-      n: 1,
-      size: dims.openAiSize,
-      response_format: 'b64_json',
-    }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(`IMAGE_PROVIDER_HTTP_${res.status}`);
   }
-  const rawText = await readBoundedText(res, MAX_IMAGE_RESPONSE_BYTES);
-  const json = JSON.parse(rawText) as {
-    id?: unknown;
-    data?: Array<{ b64_json?: unknown }>;
+  // Once HTTP 2xx returns, the provider has already billed one generated image; return usage.imageCount = 1 even if
+  // parsing or size caps reject the payload so AiMeter records spend and enforces the hard stop.
+  const billedUsage: AiUsage = { inputTokens: 0, outputTokens: 0, imageCount: 1 };
+  let rawText: string;
+  try {
+    rawText = await readBoundedText(res, MAX_IMAGE_RESPONSE_BYTES);
+  } catch (error) {
+    const code = error instanceof Error && error.message === 'IMAGE_TOO_LARGE' ? 'IMAGE_TOO_LARGE' : 'IMAGE_INVALID_RESPONSE';
+    return { ok: false, code, usage: billedUsage, response: { modelId: config.imageModel } };
+  }
+  let json: { id?: unknown; data?: Array<{ b64_json?: unknown }> };
+  try {
+    json = JSON.parse(rawText) as { id?: unknown; data?: Array<{ b64_json?: unknown }> };
+  } catch {
+    return { ok: false, code: 'IMAGE_INVALID_RESPONSE', usage: billedUsage, response: { modelId: config.imageModel } };
+  }
+  const response = {
+    ...(typeof json.id === 'string' ? { id: json.id } : {}),
+    modelId: config.imageModel,
   };
   const b64 = json.data?.[0]?.b64_json;
   if (typeof b64 !== 'string' || b64.length === 0) {
-    throw new Error('IMAGE_EMPTY_PAYLOAD');
+    return { ok: false, code: 'IMAGE_EMPTY', usage: billedUsage, response };
   }
   // Reject oversized base64 payloads before decoding (~1.34x raw cap).
   if (b64.length > Math.ceil((CREATIVE_LIMITS.maxImageBytes * 4) / 3) + 64) {
-    throw new Error('IMAGE_TOO_LARGE');
+    return { ok: false, code: 'IMAGE_TOO_LARGE', usage: billedUsage, response };
   }
   const bytes = new Uint8Array(Buffer.from(b64, 'base64'));
   return {
+    ok: true,
     bytes,
-    usage: { inputTokens: 0, outputTokens: 0, imageCount: 1 },
-    response: {
-      ...(typeof json.id === 'string' ? { id: json.id } : {}),
-      modelId: config.imageModel,
-    },
+    usage: billedUsage,
+    response,
   };
 }
 
@@ -815,28 +877,20 @@ export class AdsCreativeWriter {
       fetchImpl: this.config.fetchImpl,
     };
 
-    let imageBytes: Uint8Array;
-    try {
-      const imgRes = await metered(
-        'ads.creative_image',
-        (sent) => generateImage(imgConfig, imagePrompt, request.aspectRatio, sent),
-        undefined,
-        { inputTokens: 0, outputTokens: 0, imageCount: 1 },
-        { inputTokens: 0, outputTokens: 0, imageCount: 1 },
-        { promptHash: imagePromptHash, toolsetHash: EMPTY_TOOLSET_HASH },
-      );
-      imageBytes = imgRes.bytes;
-    } catch (error) {
-      if (error instanceof Error && error.message === 'IMAGE_TOO_LARGE') {
-        return { kind: 'none', code: 'IMAGE_TOO_LARGE' };
-      }
-      if (error instanceof Error && error.message === 'IMAGE_EMPTY_PAYLOAD') {
-        return { kind: 'none', code: 'IMAGE_EMPTY' };
-      }
-      throw error;
+    const imgRes = await metered(
+      'ads.creative_image',
+      (sent) => generateImage(imgConfig, imagePrompt, request.aspectRatio, sent),
+      undefined,
+      { inputTokens: 0, outputTokens: 0, imageCount: 1 },
+      { inputTokens: 0, outputTokens: 0, imageCount: 1 },
+      { promptHash: imagePromptHash, toolsetHash: EMPTY_TOOLSET_HASH },
+    );
+    if (!imgRes.ok) {
+      return { kind: 'none', code: imgRes.code };
     }
+    const imageBytes = imgRes.bytes;
 
-    const validated = validateCreativeImageBytes(imageBytes);
+    const validated = validateCreativeImageBytes(imageBytes, CREATIVE_LIMITS.maxImageBytes, request.aspectRatio);
     if (!validated.ok) {
       return { kind: 'none', code: validated.code };
     }

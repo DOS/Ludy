@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import {
   AiBudgetExhaustedError,
+  CREATIVE_LIMITS,
   generateDeterministicCreative,
   validateCreativeImageBytes,
   withAiScope,
@@ -101,7 +102,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
   }
 
   // Defense-in-depth validation of tainted bytes before BlobStore persistence.
-  const checked = validateCreativeImageBytes(creative.imageBytes);
+  const checked = validateCreativeImageBytes(creative.imageBytes, CREATIVE_LIMITS.maxImageBytes, source.aspectRatio);
   if (!checked.ok) {
     await none(checked.code);
     return 'none';
@@ -117,32 +118,51 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
     return 'none';
   }
 
+  // Persist generated assets with one inline retry and settle cleanly on failure so pg-boss never retries
+  // the entire job and repeats already-billed AI copy/image provider calls.
   const baseName = creative.filename.replace(/\.[a-z0-9]+$/i, '') || 'ads-creative';
-  const stored = await storePhoto(deps.store, job.orgId, Buffer.from(creative.imageBytes), sniffed, baseName);
-  const ingested = await deps.runtime.execute<{ fileId: string }>(
-    'kernel.file.ingest',
-    { ...stored, source: 'social' },
-    options,
-  );
+  const persistOnce = async (): Promise<string> => {
+    const stored = await storePhoto(deps.store, job.orgId, Buffer.from(creative.imageBytes), sniffed, baseName);
+    const ingested = await deps.runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { ...stored, source: 'social' },
+      options,
+    );
+    const recorded = await deps.runtime.execute<{ recorded: boolean }>(
+      'ads.creative.request_record',
+      {
+        requestId: job.requestId,
+        outcome: 'written',
+        fileId: ingested.fileId,
+        aspectRatio: source.aspectRatio,
+        headline: firstVariant.headline,
+        primaryText: firstVariant.primaryText,
+        cta: firstVariant.callToAction,
+        copyVariants: creative.variants,
+        promptSummary: creative.promptSummary,
+        origin: creative.origin,
+        styleProfileId: source.styleProfileId,
+      },
+      options,
+    );
+    return recorded.recorded ? 'written' : 'gone';
+  };
 
-  const recorded = await deps.runtime.execute<{ recorded: boolean }>(
-    'ads.creative.request_record',
-    {
-      requestId: job.requestId,
-      outcome: 'written',
-      fileId: ingested.fileId,
-      aspectRatio: source.aspectRatio,
-      headline: firstVariant.headline,
-      primaryText: firstVariant.primaryText,
-      cta: firstVariant.callToAction,
-      copyVariants: creative.variants,
-      promptSummary: creative.promptSummary,
-      origin: creative.origin,
-      styleProfileId: source.styleProfileId,
-    },
-    options,
-  );
-  return recorded.recorded ? 'written' : 'gone';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await persistOnce();
+    } catch {
+      if (attempt === 1) {
+        try {
+          await none('STORAGE_ERROR');
+        } catch {
+          // Best-effort settlement; stale sweep will expire the request if DB is unavailable.
+        }
+        return 'error';
+      }
+    }
+  }
+  return 'error';
 }
 
 const SWEEP_MS = 10_000;
