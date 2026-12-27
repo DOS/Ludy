@@ -518,7 +518,7 @@ describe('speaker-guess.ts hardening (#11643)', () => {
     expect(ok.hasForShare()).toBe(false);
     expect(ok.getMaxInFlight()).toBe(1);
     expect(ok.events.filter((e) => e.startsWith('lock:'))).toEqual([
-      `lock:meetings.live:${ORG_UPPER}:${MEETING_LOWER}`,
+      `lock:meetings.live:${ORG_LOWER}:${MEETING_LOWER}`,
       `lock:${SPEAKER_GUESS_START_LOCK_PREFIX}:${ORG_LOWER}:${MEETING_LOWER}`,
     ]);
 
@@ -731,7 +731,7 @@ describe('adherence.ts hardening (#11643)', () => {
     expect(ok.hasForShare()).toBe(false);
     expect(ok.getMaxInFlight()).toBe(1);
     expect(ok.events.filter((e) => e.startsWith('lock:'))).toEqual([
-      `lock:meetings.live:${ORG_UPPER}:${MEETING_LOWER}`,
+      `lock:meetings.live:${ORG_LOWER}:${MEETING_LOWER}`,
       `lock:${ADHERENCE_START_LOCK_PREFIX}:${ORG_LOWER}:${MEETING_LOWER}`,
     ]);
     expect(ok.audits).toEqual([{ meetingId: MEETING_UPPER, runId: RUN_ID }]);
