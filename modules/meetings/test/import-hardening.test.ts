@@ -688,6 +688,53 @@ describe('Req 4: sorted lock order in meetingImportDiscardEmpty and finite times
     expect(h.forUpdateMeetingIds).toEqual([MEETING_A, MEETING_B, MEETING_C]);
     expect(h.deletedMeetingIds).toEqual([]);
   });
+
+  it('pre-filters discard_empty candidates before LIMIT and checks all 16 child tables in both discard_empty and isEmptyOwnMeeting (#10422)', async () => {
+    const ts = new Date('2026-12-21T05:00:00.000Z');
+    const h = createHarness({
+      discardRows: [{ id: '00000000-0000-7000-8000-000000000901', meeting_id: MEETING_A }],
+      emptyMeetings: {
+        [MEETING_A]: { recorder_user_id: RECORDER_ID, created_at: ts, updated_at: ts, isEmpty: true },
+      },
+    });
+
+    const result = await meetingImportDiscardEmpty.handler(h.ctx, { connectionId: CONNECTION_ID });
+    expect(result).toEqual({ removed: 1 });
+
+    const listQuery = h.queries.find((q) => q.sql.toLowerCase().includes('select "r"."id", "r"."meeting_id"'));
+    const emptyQuery = h.queries.find((q) => q.sql.toLowerCase().includes('select exists') && q.sql.toLowerCase().includes('as empty'));
+    expect(listQuery).toBeDefined();
+    expect(emptyQuery).toBeDefined();
+
+    const listSql = listQuery!.sql.toLowerCase();
+    const emptySql = emptyQuery!.sql.toLowerCase();
+    expect(listSql).toContain('"m"."recorder_user_id" =');
+    expect(listSql).toContain('"m"."updated_at" = "m"."created_at"');
+    expect(listSql).toContain('order by "r"."meeting_id"');
+    expect(listSql).toContain('limit');
+
+    for (const childTable of [
+      'ludy_meetings.audio_segment',
+      'ludy_meetings.meeting_video',
+      'ludy_meetings.transcript_segment',
+      'ludy_meetings.meeting_result',
+      'ludy_meetings.action_item',
+      'ludy_meetings.meeting_note',
+      'ludy_meetings.meeting_link',
+      'ludy_meetings.calendar_agenda',
+      'ludy_meetings.live_line',
+      'ludy_meetings.live_chunk',
+      'ludy_meetings.meeting_label',
+      'ludy_meetings.meeting_highlight',
+      'ludy_meetings.meeting_chapter',
+      'ludy_meetings.capture_session',
+      'ludy_meetings.chat_post',
+      'ludy_meetings.next_meeting_block',
+    ]) {
+      expect(listSql, `discard_empty batch query checks ${childTable}`).toContain(childTable);
+      expect(emptySql, `isEmptyOwnMeeting checks ${childTable}`).toContain(childTable);
+    }
+  });
 });
 
 describe('Req 5: single user-scoped pick check and finite started_at validation in meetingImportStart (#10978)', () => {
