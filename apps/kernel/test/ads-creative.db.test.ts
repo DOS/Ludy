@@ -466,6 +466,11 @@ suite('Creative Asset Studio on PostgreSQL (Wave K2, #13207)', () => {
       expect(purged.rows[0]?.outcome).toBe('ok');
       expect(purged.rows[0]?.counts.deleted['ludy_ads.ad_creative_asset']).toBeGreaterThanOrEqual(1);
       expect(purged.rows[0]?.counts.deleted['ludy_ads.ad_creative_request']).toBeGreaterThanOrEqual(1);
+      await wc.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, pg_catalog.now(), 'system', NULL, 'kernel.org.purge', $2::uuid, 'ok', $3, '{}'::jsonb)`,
+        [o1.orgId, randomUUID(), '0'.repeat(64)],
+      );
       await wc.query('COMMIT');
     } finally {
       await wc.end();

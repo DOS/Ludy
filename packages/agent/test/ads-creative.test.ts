@@ -193,6 +193,23 @@ describe('generateDeterministicCreative (AI-off fallback)', () => {
       expect(hasLoneSurrogate(variant.primaryText)).toBe(false);
     }
   });
+
+  it('uses send_message across all deterministic copy variants for messenger objective regardless of style ctaStyle', () => {
+    const creative = generateDeterministicCreative({
+      objective: 'messenger',
+      aspectRatio: '1:1',
+      brief: BRIEF,
+      style: {
+        tone: 'professional',
+        headlineLength: 'short',
+        ctaStyle: 'shop_now',
+        brandTagline: 'Mộc Đà Lạt',
+        styleHints: [],
+      },
+    });
+    expect(creative.variants).toHaveLength(3);
+    expect(creative.variants.every((v) => v.callToAction === 'send_message')).toBe(true);
+  });
 });
 
 describe('AdsCreativeWriter and AiMeter image pricing (decimal.js)', () => {

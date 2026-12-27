@@ -380,12 +380,29 @@ export function formFromCreative(
       : [{ headline: asset.headline, primaryText: asset.primaryText, callToAction: asset.cta }];
   const chosenIdx = variantIndex >= 0 && variantIndex < rawList.length ? variantIndex : 0;
   const ordered = [rawList[chosenIdx]!, ...rawList.filter((_, i) => i !== chosenIdx)].slice(0, ADS_PLAN_LIMITS.variantsMax);
-  const variants: VariantForm[] = ordered.map((v) => ({
-    headline: cutAt(v.headline, rules.headlineHardMax ?? ADS_PLAN_LIMITS.headlineMax),
-    primaryText: cutAt(v.primaryText, rules.primaryTextHardMax ?? ADS_PLAN_LIMITS.primaryTextMax),
-    callToAction: rules.callsToAction.includes(v.callToAction) ? v.callToAction : defaultCallToAction(form.objective, provider),
-    ...(rules.supportsMedia ? { creativeAssetId: asset.id, mediaFileId: asset.fileId } : {}),
-  }));
+  const variants: VariantForm[] = ordered.map((v) => {
+    let headline = cutAt(v.headline, rules.headlineHardMax ?? ADS_PLAN_LIMITS.headlineMax);
+    let primaryText = cutAt(v.primaryText, rules.primaryTextHardMax ?? ADS_PLAN_LIMITS.primaryTextMax);
+    if (rules.combinedTweetMax !== null && xTweetLength(headline, primaryText) > rules.combinedTweetMax) {
+      const budget = Math.max(2, rules.combinedTweetMax - xTweetLength('', ''));
+      const headlineCap = Math.max(1, Math.min(ADS_PLAN_LIMITS.headlineMax, budget - 1));
+      headline = cutAt(headline, headlineCap);
+      const primaryCap = Math.max(1, budget - [...headline.trim()].length);
+      primaryText = cutAt(primaryText, primaryCap);
+    }
+    const callToAction: AdsCallToAction =
+      rules.requiresFacebookPage && form.objective === 'messenger'
+        ? 'send_message'
+        : rules.callsToAction.includes(v.callToAction)
+          ? v.callToAction
+          : defaultCallToAction(form.objective, provider);
+    return {
+      headline,
+      primaryText,
+      callToAction,
+      ...(rules.supportsMedia ? { creativeAssetId: asset.id, mediaFileId: asset.fileId } : {}),
+    };
+  });
   return {
     ...form,
     name: cutAt(ordered[0]?.headline || asset.headline, 60),

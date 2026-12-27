@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { AdAccountView, AdsCreativeAssetView } from '@ludy/kernel-contract';
+import { X_TWEET_MAX_LENGTH, xTweetLength, type AdAccountView, type AdsCreativeAssetView } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -176,6 +176,29 @@ describe('AdsCreativeStudio', () => {
     expect(googleForm.mediaFileId).toBe('');
     expect(googleForm.variants[0]?.mediaFileId).toBeUndefined();
     expect(googleForm.variants[0]?.creativeAssetId).toBeUndefined();
+
+    // X Ads enforces combined tweet length (headline + primaryText + link reserve <= 280) without unsupported media IDs.
+    const longAsset: AdsCreativeAssetView = {
+      ...sampleAssets[0]!,
+      headline: 'A'.repeat(60),
+      primaryText: 'B'.repeat(240),
+      copyVariants: [
+        { headline: 'A'.repeat(60), primaryText: 'B'.repeat(240), callToAction: 'learn_more' },
+        { headline: 'C'.repeat(95), primaryText: 'D'.repeat(400), callToAction: 'shop_now' },
+      ],
+    };
+    const xForm = formFromCreative(longAsset, 0, 'traffic', 'x_ads');
+    expect(xForm.mediaFileId).toBe('');
+    expect(xForm.variants[0]?.mediaFileId).toBeUndefined();
+    for (const v of xForm.variants) {
+      expect(v.headline.length).toBeGreaterThan(0);
+      expect(v.primaryText.length).toBeGreaterThan(0);
+      expect(xTweetLength(v.headline, v.primaryText)).toBeLessThanOrEqual(X_TWEET_MAX_LENGTH);
+    }
+
+    // Meta Messenger enforces send_message across all variants even when the asset copy used another CTA.
+    const metaMessengerForm = formFromCreative(sampleAssets[0]!, 0, 'messenger', 'meta_ads');
+    expect(metaMessengerForm.variants.every((v) => v.callToAction === 'send_message')).toBe(true);
   });
 
   it('renders attached ad creative media inside the campaign launch approval preview card', () => {
