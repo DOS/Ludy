@@ -3,7 +3,7 @@
 - **Date:** 2026-12-27
 - **Issue:** https://github.com/DOS/Ludy/issues/13237 (`priority:P2`, `line:frontend`, `web`)
 - **Co-owners:** Platform & Frontend PO (shell navigation, AppRail pinning, responsive Day/Week/Month UX) and Teamwork PO (calendar aggregation, internal events, Meetings/Tasks/Notes sync, Vy scheduling tools)
-- **Status:** Owner-approved on 2026-12-27 (UC-1A, UC-2A, UC-3A); pending Teamwork PO review of Section 3 before merge and Slice 1 implementation
+- **Status:** Approved by Owner (UC-1A, UC-2A, UC-3A) and Teamwork PO on 2026-12-27; ready for Slice 1 implementation
 - **Related Docs:** [calendar.md](./calendar.md), [scope.md](../product/scope.md), [ui-shell-top-bar-and-home.md](./ui-shell-top-bar-and-home.md), [AGENTS.md](../../AGENTS.md), [DESIGN.md](../../DESIGN.md)
 
 ---
@@ -82,6 +82,7 @@ Because `/$slug/calendar` is declared as a Teamwork `NavItem`, it automatically 
 
 Key desktop interaction details:
 - **Left Calendar Pane (`240px`, collapsible):**
+  - Register `/$slug/calendar` in `isFullBleedWorkspacePath` ([apps/app/src/lib/project-nav-prefs.ts](../../apps/app/src/lib/project-nav-prefs.ts)) from Slice 1 so the calendar workspace matches full-width Teamwork layout alignment ([#13238](https://github.com/DOS/Ludy/issues/13238)).
   - **Mini-month picker:** Highlights today, the active week/day window, and shows subtle dots on dates with events. Clicking a date jumps the main grid immediately.
   - **Layer checkboxes (persisted per user + org in `localStorage`):**
     - Default ON: `Lịch của tôi` (`my_calendar`), `Việc của tôi` (`my_tasks`), `Cuộc họp` (`meetings`, if module on), `Lịch hẹn khách` (`crm_bookings`, if `crm` on).
@@ -120,7 +121,7 @@ An audit of `origin/dev` shows roughly **70% of the required backend already exi
 | Layer ID | Source Domain | Existing Tables & Code | Existing Access & Privacy Rules | Deduplication & Gap to Close |
 | :--- | :--- | :--- | :--- | :--- |
 | `my_calendar` | Kernel manual events, time off, working hours | `ludy_kernel.calendar_event`, `ludy_kernel.availability_rule` ([packages/kernel/src/calendar.ts](../../packages/kernel/src/calendar.ts)) | Member reads/edits own rows only (`user_id = caller`); viewers read-only (`EDITORS` for writes). | Slice 1 reads `manual` + `time_off` + external busy fallback. Slice 2 adds `kernel.calendar.event.update`, internal attendees, and RSVP. |
-| `my_calendar` / `meetings` | Connected external calendars (Google primary; Microsoft/CalDAV passive) | `ludy_kernel.calendar_connection`, `ludy_meetings.calendar_agenda` ([apps/kernel/src/calendar-sync.ts](../../apps/kernel/src/calendar-sync.ts), [packages/channel/src/calendar-google.ts](../../packages/channel/src/calendar-google.ts)) | `calendar_connection` and `calendar_agenda` are strictly owner-only under RLS (no admin/other-member reads); OAuth tokens sealed via `CredentialBroker`, opened only in worker. | **Gap:** Sync window is currently `[-1d, +7d]` (`AGENDA_BACK_MS`/`AGENDA_AHEAD_MS`), drops all-day events, and drops `self.responseStatus` even though `EVENTS_FIELDS` already fetches it. Extend to `[-7d, +45d]`, keep `all_day` and `rsvp_status` (`accepted`/`tentative`/`needs_action`). |
+| `my_calendar` / `meetings` | Connected external calendars (Google primary; Microsoft/CalDAV passive) | `ludy_kernel.calendar_connection`, `ludy_meetings.calendar_agenda` ([apps/kernel/src/calendar-sync.ts](../../apps/kernel/src/calendar-sync.ts), [packages/channel/src/calendar-google.ts](../../packages/channel/src/calendar-google.ts)) | `calendar_connection` and `calendar_agenda` are strictly owner-only under RLS (no admin/other-member reads); OAuth tokens sealed via `CredentialBroker`, opened only in worker. | **Gap:** Sync window is currently `[-1d, +7d]` (`AGENDA_BACK_MS`/`AGENDA_AHEAD_MS`), drops all-day events, and drops `self.responseStatus` even though `EVENTS_FIELDS` already fetches it. Extend to `[-7d, +45d]`, keep `all_day` and `rsvp_status` (`accepted` / `tentative` / `needs_action` / `declined`), and exclude `declined` rows from active grid items by default. |
 | `meetings` | Ludy Meetings (scheduled/recorded) | `ludy_meetings.meeting`, `ludy_meetings.calendar_agenda` ([modules/meetings/src/agenda.ts](../../modules/meetings/src/agenda.ts)) | Member reads meetings they recorded, were added as reader to, or org-visible meetings under `ludy_meetings` RLS. | Deduplicate against `calendar_agenda` via `calendar_agenda.meeting_id` and `dedupeCachedEvents` (same `external_id + starts_at` across twin calendars). |
 | `my_tasks` | Personal to-dos & assigned team/project tasks | `ludy_notes.todo` ([modules/notes/src/todos.ts](../../modules/notes/src/todos.ts)), `ludy_kernel.task`, `ludy_kernel.calendar_event` (`kind = 'todo'`) | `ludy_notes.todo` is strictly private to `owner_user_id` under RLS (ADR-0037); `calendar_event(kind='todo')` stores `title = NULL`. `ludy_kernel.task` filtered to `assignee_user_id = caller` and non-completed status. | Deduplicate timeblocked to-dos against `calendar_event(kind='todo')` so each to-do renders once with its real title for the owner alone. Untimed due dates appear in the all-day strip. |
 | `crm_bookings` | CRM client bookings | `ludy_crm.booking`, `ludy_crm.event_type` ([modules/crm/src/bookings.ts](../../modules/crm/src/bookings.ts)) | Member sees bookings they host or co-host; `owner`/`admin` see all org bookings; `viewer` sees none. | Deduplicate against `calendar_event(kind='booking')` via `booking.calendar_event_id` so the calendar shows enriched booking details (event type, guest name, Meet link, deal link) once. |
@@ -131,7 +132,9 @@ An audit of `origin/dev` shows roughly **70% of the required backend already exi
 
 ### 3.2 Unified Read Contract (`calendar.unifiedRange`)
 
-Add a single oRPC query `calendar.unifiedRange` backed by `kernel.calendar.unified_range` so the UI loads the entire calendar grid in one round-trip with strict bounds and zero N+1 queries.
+Add a single oRPC query `calendar.unifiedRange` orchestrated at the `apps/kernel` composition root so the UI loads the entire calendar grid in one round-trip with strict bounds, zero N+1 queries, and zero cross-module imports:
+
+- **Composition root / zero cross-module imports:** Keep `packages/kernel` strictly free of imports from `modules/*`. Define a lightweight `CalendarLayerProvider` interface in `packages/kernel` (declaring `layerId`, `moduleId`, and a bounded `readRange(ctx, input)` handler) and register/compose enabled module providers in `apps/kernel`. Each mounted module contributes its own bounded layer query, guaranteeing zero cross-module imports and zero missing-table errors under `LUDY_MODULES` or per-org `apps_off`.
 
 **Input (`zCalendarUnifiedRangeInput`):**
 
@@ -213,7 +216,7 @@ Add a single oRPC query `calendar.unifiedRange` backed by `kernel.calendar.unifi
   startsAt: string; // ISO-8601 UTC
   endsAt: string;   // ISO-8601 UTC
   allDay: boolean;
-  rsvpStatus: 'accepted' | 'tentative' | 'needs_action' | 'none';
+  rsvpStatus: 'accepted' | 'tentative' | 'needs_action' | 'declined' | 'none'; // 'declined' rows excluded from active grid by default
   editable: boolean; // true only for caller's own manual/time_off/internal events
   joinUrl: string | null; // Allowlisted https:// Meet/Zoom/Teams URL only
   deepLink: { to: string; params?: Record<string, string>; search?: Record<string, string> } | null;
@@ -239,7 +242,7 @@ Add a single oRPC query `calendar.unifiedRange` backed by `kernel.calendar.unifi
 - **O(N) deduplication:**
   1. `crm_bookings` supersedes `calendar_event(kind = 'booking')` matched by `booking.calendar_event_id`.
   2. `ludy_notes.todo` supersedes `calendar_event(kind = 'todo')` matched by `todo.calendar_event_id`.
-  3. `ludy_meetings.calendar_agenda` rows supersede raw busy blocks (`calendar_event(kind IN ('google','microsoft','caldav'))`) overlapping the same `connection_id` window when `read_events = true`, and merge with `ludy_meetings.meeting` via `calendar_agenda.meeting_id`.
+  3. `ludy_meetings.calendar_agenda` rows supersede raw busy blocks (`calendar_event(kind IN ('google','microsoft','caldav'))`) only when matched by `(connection_id, external_id)` or strictly within the connection's synced `[-7d, +45d]` cache window when `read_events = true`, so browsing beyond +45 days still falls back cleanly to busy blocks; `calendar_agenda` also merges with `ludy_meetings.meeting` via `calendar_agenda.meeting_id`, and `rsvp_status = 'declined'` rows are excluded from active grid items by default.
   4. `ludy_hr.candidate` interviews supersede their linked `calendar_event` via `candidate.interview_event_id`.
 
 ### 3.3 Privacy, Tenancy & Security Invariants
@@ -247,10 +250,12 @@ Add a single oRPC query `calendar.unifiedRange` backed by `kernel.calendar.unifi
 1. **Tenant & Legal Entity Scope:** Every table enforces `org_id`, `PRIMARY KEY (org_id, id)`, and RLS via `ludy_kernel.apply_tenant_rls`. Finance tax deadlines strictly respect `le_scope` through `resolveLegalEntity`.
 2. **Owner-Only Personal Data (ADR-0037):** `ludy_notes.todo` and `ludy_meetings.calendar_agenda` remain readable exclusively by their owner. Even an org `owner` or `admin` can never view another member's personal to-dos or personal Google Calendar event titles.
 3. **Teammate Free/Busy Privacy (Slice 3):**
-   - Teammate overlay queries return **busy intervals only** (`startsAt`, `endsAt`, `'busy' | 'out_of_office'`) via a narrow `SECURITY DEFINER` function (`ludy_kernel.calendar_teammate_busy`) that verifies both caller and every requested `user_id` are active members of the same `org_id`, caps at 5 teammates and 42 days, and NEVER returns `title`, `join_url`, `external_id`, `notes`, or `attendees`.
+   - Teammate overlay queries return **busy intervals only** (`startsAt`, `endsAt`, `'busy' | 'out_of_office'`) via a narrow `SECURITY DEFINER` function (`ludy_kernel.calendar_teammate_busy`) that sets `search_path = pg_catalog, pg_temp`, derives `org_id` strictly from `ludy_kernel.current_org_id()`, verifies both caller and every requested `user_id` are active members of that org, caps at 5 teammates and 42 days, applies `REVOKE EXECUTE ... FROM PUBLIC` (granting execute strictly to the API login role), and NEVER returns `title`, `join_url`, `external_id`, `notes`, or `attendees`.
    - `ludy_hr` approved leave appears as `'out_of_office'` without leaking leave category, reason, or medical/BHXH details.
-4. **OAuth Credential Boundary:** Google/Microsoft tokens stay sealed via `CredentialBroker` (`calendarBinding(orgId, provider, externalAccount)`) and are decrypted exclusively in the background worker (`apps/kernel/src/calendar-sync.ts`). The web app and API query handlers never access OAuth tokens.
-5. **Role Guard:** `viewer` accounts can view permitted read-only layers and cannot create/edit/cancel events, connect external calendars, trigger write-back, or initiate Vy scheduling actions.
+4. **Attendee Purge & Personal-Data Invariants (Slice 2):**
+   - `ludy_kernel.calendar_event_attendee` (introduced in Slice 2) must be wired into `org_purge` and `personal-data` export/erasure (Step 0 invariant coverage) so tenant deletion and PDPL/member erasure leave zero orphaned attendee rows.
+5. **OAuth Credential Boundary:** Google/Microsoft tokens stay sealed via `CredentialBroker` (`calendarBinding(orgId, provider, externalAccount)`) and are decrypted exclusively in the background worker (`apps/kernel/src/calendar-sync.ts`). The web app and API query handlers never access OAuth tokens.
+6. **Role Guard:** `viewer` accounts can view permitted read-only layers and cannot create/edit/cancel events, connect external calendars, trigger write-back, or initiate Vy scheduling actions.
 
 ### 3.4 Write-Back & Create/Edit Event Flow (Slice 2)
 
@@ -274,25 +279,25 @@ Each slice ships as its own PR targeting `dev` (migration + kernel/module + cont
 
 ### Slice 1: Read-Only Unified Calendar Grid + 1-Click AppRail Pin
 - **Backend:**
-  - Small forward migration extending `ludy_meetings.calendar_agenda` with `all_day boolean NOT NULL DEFAULT false` and `rsvp_status text NOT NULL DEFAULT 'accepted'` (CHECK constraint for `'accepted' | 'tentative' | 'needs_action'`).
-  - Update `packages/channel/src/calendar-google.ts` (`agendaEventOf`) and `apps/kernel/src/calendar-sync.ts` to populate `all_day`, `rsvp_status`, and expand the agenda cache window from `[-1d, +7d]` to `[-7d, +45d]` (capped at 500 events per connection).
-  - Add `kernel.calendar.unified_range` query and `calendar.unifiedRange` oRPC procedure aggregating all 8 layers + holidays with O(N) deduplication and strict 42-day / 500-item caps.
+  - Small forward migration extending `ludy_meetings.calendar_agenda` with `all_day boolean NOT NULL DEFAULT false` and `rsvp_status text NOT NULL DEFAULT 'accepted'` (CHECK constraint for `'accepted' | 'tentative' | 'needs_action' | 'declined'`).
+  - Update `packages/channel/src/calendar-google.ts` (`agendaEventOf`) and `apps/kernel/src/calendar-sync.ts` to populate `all_day`, `rsvp_status` (preserving `'declined'` rather than treating it as accepted), and expand the agenda cache window from `[-1d, +7d]` to `[-7d, +45d]` (capped at 500 events per connection).
+  - Define `CalendarLayerProvider` in `packages/kernel` (zero `modules/*` imports) and compose enabled module providers in `apps/kernel` behind the `calendar.unifiedRange` oRPC procedure aggregating all 8 layers + holidays with O(N) deduplication (matching busy-block suppression strictly by `(connection_id, external_id)` or within `[-7d, +45d]`, excluding `declined` rows by default) and strict 42-day / 500-item caps.
 - **Frontend:**
-  - Register `/$slug/calendar` in `KERNEL_SCREENS` (`app: 'teamwork'`, `group: 'work'`), `ITEM_ORDER.teamwork`, and `NAV_KEYWORDS`.
+  - Register `/$slug/calendar` in `KERNEL_SCREENS` (`app: 'teamwork'`, `group: 'work'`), `ITEM_ORDER.teamwork`, `NAV_KEYWORDS`, and `isFullBleedWorkspacePath` (`apps/app/src/lib/project-nav-prefs.ts`, matching `#13238` full-width Teamwork layout alignment).
   - Build `apps/app/src/routes/calendar.tsx` + reusable grid components: mini-month picker, persisted layer checkboxes, Day / Week (default) / Month views, all-day strip, working-hours shading, red current-time line, dashed borders for tentative/unaccepted invites, event detail popover with module deep links, Google Calendar connection CTA, mobile `375px` Day/Agenda layout (`>= 44px` tap targets), and 1-click "Ghim lên thanh trái" button wired to `app-rail-pins.ts`.
-- **Verification:** DB/RLS tests (cross-org isolation, private todo/agenda isolation, HR peer privacy, deduplication, 42-day bound), UI tests, and live browser QA at `1440px` and `375px` with AI off.
+- **Verification:** DB/RLS tests (cross-org isolation, private todo/agenda isolation, HR peer privacy, deduplication including >45d busy fallback and declined exclusion, 42-day bound), UI tests, and live browser QA at `1440px` and `375px` with AI off.
 
 ### Slice 2: Create/Edit Internal Events + Click-Drag Creation + Opt-In 2-Way Google Write-Back
 - **Backend:**
-  - Small forward migration adding internal event attendee/RSVP support (`ludy_kernel.calendar_event_attendee` with `(org_id, event_id, user_id)` PK + tenant RLS) and `all_day` / `join_url` / `sync_external` columns on `ludy_kernel.calendar_event`.
+  - Small forward migration adding internal event attendee/RSVP support (`ludy_kernel.calendar_event_attendee` with `(org_id, event_id, user_id)` PK + tenant RLS + `org_purge` and `personal-data` / Step 0 invariant coverage) and `all_day` / `join_url` / `sync_external` columns on `ludy_kernel.calendar_event`.
   - Add `kernel.calendar.event.update` and `kernel.calendar.event.rsvp` commands via `Runtime.execute()`; extend `kernel.calendar.writeback_plan` to include opted-in `manual` events alongside `booking` and `todo` events.
 - **Frontend:**
   - `+ Tạo sự kiện` modal, click-drag 15-minute slot creation on Day/Week grid, edit/reschedule/cancel controls for editable events, inline RSVP actions (`Chấp nhận` / `Có thể` / `Từ chối`) for internal invites, and explicit human confirmation before Google Calendar write-back or external invite dispatch.
-- **Verification:** Write-path audit tests, viewer 403 tests, Google write-back idempotency tests, and browser E2E for drag-create -> edit -> cancel.
+- **Verification:** Write-path audit tests, `org_purge` + `personal-data` invariant tests, viewer 403 tests, Google write-back idempotency tests, and browser E2E for drag-create -> edit -> cancel.
 
 ### Slice 3: Teammate Free/Busy Overlay + Vy Scheduling Proposals
 - **Backend:**
-  - `ludy_kernel.calendar_teammate_busy` (`SECURITY DEFINER`, max 5 teammates, max 42 days, strictly free/busy blocks with zero private titles or HR leave reasons) integrated into `calendar.unifiedRange`.
+  - `ludy_kernel.calendar_teammate_busy` (`SECURITY DEFINER`, `search_path = pg_catalog, pg_temp`, derives `org_id` from `ludy_kernel.current_org_id()`, verifies caller + all target users are active org members, `REVOKE EXECUTE ... FROM PUBLIC`, max 5 teammates, max 42 days, strictly free/busy blocks with zero private titles or HR leave reasons) integrated into `calendar.unifiedRange`.
   - Deterministic multi-member open-slot finder (`kernel.calendar.find_open_slots`) reusing `freeSlots()` + working hours + Vietnam holidays (works 100% with AI off).
   - Metered Vy scheduling tools (`AI_FEATURES` key `vy.calendar_schedule`): propose optimal meeting slots, draft reschedule proposals for detected conflicts, and surface pre-meeting context briefs (reusing `meetings.agenda.prep` and `crm.booking.meeting_brief_source`). All external invites/reschedules emit `R2` approval proposals.
 - **Frontend:**
