@@ -193,6 +193,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0b #13288): ludy_hr.managed_interview_event_ids(uuid[]) graduated to EXEMPT below.
+  [
+    'ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)',
+    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)",
+    { reason: '#13333 (Unified Calendar Slice 3 Step 0: pre-register privacy-preserving teammate free/busy overlay definer; Step 1 PR graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
