@@ -408,18 +408,19 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
     expect(futureYear.alerts).toHaveLength(0);
   });
 
-  it('resolves accounting regime from effectiveTo on mid-month asOf-clamped rollups (#13200)', async () => {
+  it('resolves accounting regime from effectiveTo on asOf-clamped active-quarter rollups (#13200)', async () => {
     const o = await makeOrg();
     await postExpense(o, '2026-04-10', '6421', '5000000');
 
-    // Insert a mid-month regime switch after asOf (bypassing fiscal-year-start trigger solely for test setup).
+    // Insert a month-start regime switch inside Q2 (May is not a fiscal-year start, so bypass the trigger solely for test setup).
+    // The mid-month effective_from case is covered by the pure unit test in modules/finance/test/expense-budgets.test.ts.
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
         await c.query('ALTER TABLE ludy_finance.legal_entity_books DISABLE TRIGGER legal_entity_books_guard');
         await c.query(
           `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
-           VALUES ($1, $2, 'tt99', '2026.1', '2026-04-20')`,
+           VALUES ($1, $2, 'tt99', '2026.1', '2026-05-01')`,
           [o.orgId, o.entity],
         );
         await c.query('ALTER TABLE ludy_finance.legal_entity_books ENABLE TRIGGER legal_entity_books_guard');
@@ -430,14 +431,15 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
       }
     });
 
-    const beforeSwitch = await getRollup(o, '2026-04', { asOf: '2026-04-15' });
+    const beforeSwitch = await getRollup(o, '2026-Q2', { asOf: '2026-04-15' });
     expect(beforeSwitch.regime).toBe('tt133');
     expect(beforeSwitch.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('5000000');
     expect(beforeSwitch.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('0');
 
-    const afterSwitch = await getRollup(o, '2026-04', { asOf: '2026-04-25' });
+    // On 2026-05-10 the active quarter header reflects TT99, while April's 6421 posting stays in ads (April is TT133).
+    const afterSwitch = await getRollup(o, '2026-Q2', { asOf: '2026-05-10' });
     expect(afterSwitch.regime).toBe('tt99');
-    expect(afterSwitch.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('5000000');
-    expect(afterSwitch.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('0');
+    expect(afterSwitch.opexCategories.find((c) => c.category === 'ads')!.actual).toBe('5000000');
+    expect(afterSwitch.opexCategories.find((c) => c.category === 'payroll_bhxh')!.actual).toBe('0');
   });
 });
