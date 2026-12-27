@@ -1197,6 +1197,8 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'kiosk_offline_punch', ['review_note', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
+    // PDPL erasure tombstone for orphaned hr_evidence files (#13285).
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'file', ['erased_at']),
   ],
   handler: async (ctx, input): Promise<HrEmployeeErased> => {
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
@@ -1652,6 +1654,27 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const certFilesBeforeErase = await ctx.trx
+      .selectFrom('ludy_hr.employee_certificate')
+      .select('file_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('file_id', 'is not', null)
+      .execute();
+    const docFilesBeforeErase = await ctx.trx
+      .selectFrom('ludy_hr.employee_document')
+      .select('file_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('file_id', 'is not', null)
+      .execute();
+    const candidateEvidenceFileIds = [
+      ...new Set(
+        [...certFilesBeforeErase, ...docFilesBeforeErase]
+          .map((r) => r.file_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ];
     const erasedCertificates = await ctx.trx
       .updateTable('ludy_hr.employee_certificate')
       .set({
@@ -1704,6 +1727,30 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    if (candidateEvidenceFileIds.length > 0) {
+      await sql`SELECT pg_catalog.set_config('ludy.hr_evidence_erase', '1', true)`.execute(ctx.trx);
+      await sql`
+        UPDATE ludy_kernel.file f
+           SET erased_at = pg_catalog.now()
+         WHERE f.org_id = ${ctx.orgId}::uuid
+           AND f.id = ANY (${candidateEvidenceFileIds}::uuid[])
+           AND f.source = 'hr_evidence'
+           AND f.erased_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1
+               FROM ludy_hr.employee_certificate c
+              WHERE c.org_id = f.org_id
+                AND c.file_id = f.id
+           )
+           AND NOT EXISTS (
+             SELECT 1
+               FROM ludy_hr.employee_document d
+              WHERE d.org_id = f.org_id
+                AND d.file_id = f.id
+           )
+      `.execute(ctx.trx);
+      await sql`SELECT pg_catalog.set_config('ludy.hr_evidence_erase', '', true)`.execute(ctx.trx);
+    }
     const erasedRecognitionDiscipline = await ctx.trx
       .updateTable('ludy_hr.employee_recognition_discipline')
       .set({

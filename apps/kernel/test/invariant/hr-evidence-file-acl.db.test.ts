@@ -6,8 +6,11 @@
 // - hr.certificates.create refuses 'agreement' source (409 FILE_SOURCE_CONFLICT)
 // - whole-org owner/admin preview & attach deduplicated unattached hr_evidence; member/viewer/foreign org 404
 // - attached hr_evidence enforces employee_certificate RLS (owner, admin, linked self = 200; other member, viewer,
-//   foreign org, narrowed le_scope including uploading admin = 404)
-// - PDPL erasure revokes linked self employee read access immediately (404)
+//   foreign org, agent, narrowed le_scope including uploading admin = 404)
+// - PDPL erasure sets a one-way erased_at tombstone on orphaned hr_evidence rows so owner, admin, linked member,
+//   and system all receive 404 while shared files stay readable until the last linked employee is erased
+// - entity-scoped HR admin may preview/attach their own unattached upload pinned inside their allowed le_scope;
+//   another entity-scoped admin or same-entity non-uploader gets 404; cross-entity attachment is refused
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -364,7 +367,8 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
     }
 
-    // 6. After PDPL erasure clears employee_certificate.file_id, linked staffA loses read access immediately (404).
+    // 6. After PDPL erasure clears employee_certificate.file_id, orphaned hr_evidence rows receive a permanent
+    //    erased_at tombstone so owner, admin, linked staffA, and system all receive 404.
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empAId, endedOn: today });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
@@ -376,9 +380,394 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       { employeeId: empAId },
       asMfa(o.owner),
     );
-    await expect(o.query(o.staffA, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+    const { rows: [tombstoned] } = await adminPool.query<{ erased_at: Date | null }>(
+      `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+      [o.orgId, hrStored.fileId],
+    );
+    expect(tombstoned?.erased_at).toBeInstanceOf(Date);
+    for (const deniedAfterErase of [o.owner, o.admin, o.staffA, o.staffB, o.viewer]) {
+      await expect(o.query(deniedAfterErase, 'kernel.file.get', { id: hrStored.fileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+    await expect(
+      workerRt.query('kernel.file.get', { id: hrStored.fileId }, { actor: SYSTEM, orgId: o.orgId }),
+    ).rejects.toMatchObject({
       code: 'NOT_FOUND',
       status: 404,
     });
+    // Re-attaching the tombstoned file via command fails closed with 404 HR_CERTIFICATE_FILE_NOT_FOUND.
+    const empB = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Bob Active',
+        jobTitle: 'Analyst',
+        employment: {
+          effectiveFrom: '2025-01-10',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '14000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empBId = empB.employeeId as string;
+    await expect(
+      o.exec(o.owner, 'hr.certificates.create', {
+        employeeId: empBId,
+        category: 'ehs_safety',
+        title: 'Cannot reattach erased evidence',
+        issuedOn: today,
+        fileId: hrStored.fileId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_CERTIFICATE_FILE_NOT_FOUND', status: 404 });
+    // Direct SQL re-attach of erased hr_evidence file is refused by hr_certificate_file_entity_guard.
+    const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+      [o.orgId],
+    );
+    await expect(
+      adminPool.query(
+        `INSERT INTO ludy_hr.employee_certificate (org_id, legal_entity_id, employee_id, category, title, issued_on, file_id)
+         VALUES ($1, $2, $3, 'ehs_safety', 'SQL erased reattach', $4, $5)`,
+        [o.orgId, defaultLe!.id, empBId, today, hrStored.fileId],
+      ),
+    ).rejects.toThrow(/HR_CERTIFICATE_FILE_ERASED/);
+    // Clearing erased_at back to NULL is refused even for DB owner.
+    await expect(
+      adminPool.query(
+        `UPDATE ludy_kernel.file SET erased_at = NULL WHERE org_id = $1 AND id = $2`,
+        [o.orgId, hrStored.fileId],
+      ),
+    ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
+  });
+
+  it('supports entity-scoped HR admin unattached preview/attach, blocks cross-entity leakage and agent reads, and guards tombstones (#13285)', async () => {
+    const o = await setupOrg();
+    const db = createDb(appPool);
+    const tag = randomUUID().slice(0, 8);
+    const extraPerson = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr-ev-inv',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hrevinv.test`,
+        name,
+      });
+    const adminB = await extraPerson('adminb', 'Branch B Admin');
+    const adminB2 = await extraPerson('adminb2', 'Branch B Peer Admin');
+    const adminC = await extraPerson('adminc', 'Branch C Admin');
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin')`,
+      [o.orgId, adminB, adminB2, adminC],
+    );
+
+    const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+      [o.orgId],
+    );
+    const { rows: [branchB] } = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+       VALUES ($1, 'Branch B Scoped', 'branch', $2)
+       RETURNING id`,
+      [o.orgId, o.owner],
+    );
+    const { rows: [branchC] } = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+       VALUES ($1, 'Branch C Scoped', 'branch', $2)
+       RETURNING id`,
+      [o.orgId, o.owner],
+    );
+
+    const adminDb = createDb(adminPool);
+    const tenantRole = ids.roleName('ludy_tenant');
+    const today = localDateInTimeZone(new Date(), 'UTC');
+    const shaOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+    const asScopedRead = (userId: string, role: string, leScope: string[], fileId: string) =>
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${userId}::uuid,
+          'role', ${role}, 'le_scope', ${JSON.stringify(leScope)}::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, fileId);
+      });
+
+    const asAgentRead = (fileId: string, leScope: string[] = ['*']) =>
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'agent', 'agent', ${randomUUID()}::uuid,
+          'le_scope', ${JSON.stringify(leScope)}::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, fileId);
+      });
+
+    // 1. adminB uploads an hr_evidence file pinned to branchB.
+    const branchBBytes = new TextEncoder().encode(`%PDF-1.4 branch-b-${randomUUID()}`);
+    const branchBSha = shaOf(branchBBytes);
+    const branchBFile = await rt.execute<{ fileId: string; duplicate: boolean }>(
+      'kernel.file.ingest',
+      {
+        filename: 'branch-b-cert.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: branchBBytes.byteLength,
+        sha256: branchBSha,
+        storageKey: `org/${o.orgId}/${branchBSha}`,
+        generation: `content:${branchBSha}`,
+        source: 'hr_evidence',
+        legalEntityId: branchB!.id,
+      },
+      { actor: asUser(adminB), orgId: o.orgId },
+    );
+
+    // Unattached: uploader adminB with le_scope=[branchB] can preview; adminC, same-entity non-uploader adminB2, and agent get 404.
+    await expect(asScopedRead(adminB, 'admin', [branchB!.id], branchBFile.fileId)).resolves.toMatchObject({
+      id: branchBFile.fileId,
+      source: 'hr_evidence',
+      upload_entity_id: branchB!.id,
+    });
+    await expect(asScopedRead(adminC, 'admin', [branchC!.id], branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(asScopedRead(adminB2, 'admin', [branchB!.id], branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(asAgentRead(branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+
+    // 2. Cross-entity attachment of branchB-pinned hr_evidence file to defaultLe employee is refused.
+    const empDefault = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Default Entity Staff',
+        jobTitle: 'Operator',
+        employment: {
+          effectiveFrom: '2025-01-10',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '12000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empDefaultId = empDefault.employeeId as string;
+    await expect(
+      o.exec(o.owner, 'hr.certificates.create', {
+        employeeId: empDefaultId,
+        category: 'ehs_safety',
+        title: 'Cross-entity blocked',
+        issuedOn: today,
+        fileId: branchBFile.fileId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_CERTIFICATE_FILE_ENTITY_MISMATCH', status: 409 });
+    await expect(
+      adminPool.query(
+        `INSERT INTO ludy_hr.employee_certificate (org_id, legal_entity_id, employee_id, category, title, issued_on, file_id)
+         VALUES ($1, $2, $3, 'ehs_safety', 'SQL cross-entity blocked', $4, $5)`,
+        [o.orgId, defaultLe!.id, empDefaultId, today, branchBFile.fileId],
+      ),
+    ).rejects.toThrow(/HR_CERTIFICATE_FILE_ENTITY_MISMATCH/);
+
+    // Same guard protects ludy_hr.employee_document against cross-entity hr_evidence attachment.
+    await expect(
+      adminPool.query(
+        `INSERT INTO ludy_hr.employee_document (org_id, legal_entity_id, employee_id, document_kind, title, status, file_id)
+         VALUES ($1, $2, $3, 'other', 'SQL doc cross-entity blocked', 'valid', $4)`,
+        [o.orgId, defaultLe!.id, empDefaultId, branchBFile.fileId],
+      ),
+    ).rejects.toThrow(/HR_CERTIFICATE_FILE_ENTITY_MISMATCH/);
+
+    // 3. Attaching to an employee in branchB succeeds; adminB reads, adminC & agent & narrowed adminB get 404.
+    const empBranchB = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        legalEntityId: branchB!.id,
+        displayName: 'Branch B Staff',
+        jobTitle: 'Technician',
+        employment: {
+          effectiveFrom: '2025-01-10',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '13000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empBranchBId = empBranchB.employeeId as string;
+    await expect(
+      o.exec<HrCertificateWriteResult>(adminB, 'hr.certificates.create', {
+        employeeId: empBranchBId,
+        category: 'ehs_safety',
+        recordKind: 'certificate',
+        isMandatory: true,
+        fileId: branchBFile.fileId,
+        title: 'Branch B Valid Evidence',
+        issuedOn: today,
+      }),
+    ).resolves.toMatchObject({ certificateId: expect.any(String) });
+
+    await expect(asScopedRead(adminB, 'admin', [branchB!.id], branchBFile.fileId)).resolves.toMatchObject({
+      id: branchBFile.fileId,
+    });
+    await expect(asScopedRead(adminB2, 'admin', [branchB!.id], branchBFile.fileId)).resolves.toMatchObject({
+      id: branchBFile.fileId,
+    });
+    await expect(asScopedRead(adminC, 'admin', [branchC!.id], branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(asScopedRead(adminB, 'admin', [branchC!.id], branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(asAgentRead(branchBFile.fileId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+
+    // 4. Shared deduplicated hr_evidence file: erasing one of two employees keeps it readable until both are erased.
+    const sharedBytes = new TextEncoder().encode(`%PDF-1.4 shared-hr-${randomUUID()}`);
+    const sharedSha = shaOf(sharedBytes);
+    const sharedFile = await rt.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'shared-safety.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: sharedBytes.byteLength,
+        sha256: sharedSha,
+        storageKey: `org/${o.orgId}/${sharedSha}`,
+        generation: `content:${sharedSha}`,
+        source: 'hr_evidence',
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const emp1 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Shared One',
+        jobTitle: 'Worker',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '11000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp2 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Shared Two',
+        jobTitle: 'Worker',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '11000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp1Id = emp1.employeeId as string;
+    const emp2Id = emp2.employeeId as string;
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp1Id, userId: o.staffA }, asMfa(o.owner));
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp2Id, userId: o.staffB }, asMfa(o.owner));
+    for (const eid of [emp1Id, emp2Id]) {
+      await o.exec(o.owner, 'hr.certificates.create', {
+        employeeId: eid,
+        category: 'ehs_safety',
+        title: 'Shared Safety Course',
+        issuedOn: today,
+        fileId: sharedFile.fileId,
+      });
+    }
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp1Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp1Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp1Id }, asMfa(o.owner));
+    await expect(o.query(o.staffA, 'kernel.file.get', { id: sharedFile.fileId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(o.query(o.staffB, 'kernel.file.get', { id: sharedFile.fileId })).resolves.toMatchObject({
+      id: sharedFile.fileId,
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp2Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp2Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
+    for (const u of [o.owner, o.admin, o.staffB]) {
+      await expect(o.query(u, 'kernel.file.get', { id: sharedFile.fileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+
+    // 5. Direct file_erased_guard trigger checks.
+    const uploadBytes = new TextEncoder().encode(`%PDF-1.4 regular-upload-${randomUUID()}`);
+    const uploadSha = shaOf(uploadBytes);
+    const uploadFile = await rt.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'regular.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: uploadBytes.byteLength,
+        sha256: uploadSha,
+        storageKey: `org/${o.orgId}/${uploadSha}`,
+        generation: `content:${uploadSha}`,
+        source: 'upload',
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const preErasedSha = shaOf(new TextEncoder().encode(`%PDF-1.4 pre-erased-${randomUUID()}`));
+    await expect(
+      adminPool.query(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, erased_at)
+         VALUES ($1, $2, $3, $4, 'bad.pdf', 'application/pdf', 10, 'hr_evidence', pg_catalog.now())`,
+        [o.orgId, preErasedSha, `org/${o.orgId}/${preErasedSha}`, `content:${preErasedSha}`],
+      ),
+    ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
+    // Owner without GUC refused.
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = ${o.orgId}::uuid AND id = ${branchBFile.fileId}::uuid`.execute(trx);
+      }),
+    ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
+    // Admin even WITH GUC refused.
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+          'role', 'admin', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`SELECT pg_catalog.set_config('ludy.hr_evidence_erase', '1', true)`.execute(trx);
+        await sql`UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = ${o.orgId}::uuid AND id = ${branchBFile.fileId}::uuid`.execute(trx);
+      }),
+    ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
+    // Owner WITH GUC on non-hr_evidence file refused.
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`SELECT pg_catalog.set_config('ludy.hr_evidence_erase', '1', true)`.execute(trx);
+        await sql`UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = ${o.orgId}::uuid AND id = ${uploadFile.fileId}::uuid`.execute(trx);
+      }),
+    ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
   });
 });

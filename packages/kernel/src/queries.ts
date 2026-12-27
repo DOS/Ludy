@@ -1142,7 +1142,7 @@ export function isHrEvidenceFileSource(source: string): boolean {
 
 async function canReadHrEvidenceFile(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  file: Pick<AccessibleOrgFile, 'id'>,
+  file: Pick<AccessibleOrgFile, 'id' | 'created_by' | 'upload_entity_id'>,
 ): Promise<boolean> {
   const { rows: ctxRows } = await sql<{
     actor_type: string | null;
@@ -1180,11 +1180,22 @@ async function canReadHrEvidenceFile(
   `.execute(ctx.trx);
   if (attached.rows.length > 0) return true;
 
-  // Unattached upload/detached evidence: any owner/admin with whole-org scope ('*') may preview and attach
-  // so deduplicated re-uploads by another HR manager never brick the file (#13235). Requiring '*' guarantees
-  // zero rows from employee_certificate truly means unattached (never hidden by le_scope RLS).
-  if ((member.role === 'owner' || member.role === 'admin') && leScope.includes('*')) {
-    return true;
+  // Unattached upload/detached evidence:
+  // - Whole-org owner/admin ('*' in le_scope) may preview and attach any unattached hr_evidence file so
+  //   deduplicated re-uploads by another HR manager never brick the file (#13235).
+  // - Entity-scoped owner/admin may preview and attach an unattached hr_evidence file they uploaded
+  //   themselves when upload_entity_id is pinned inside their allowed le_scope (#13285). Database trigger
+  //   hr_certificate_file_entity_guard forbids attaching an entity-pinned hr_evidence file to any other
+  //   legal entity, so zero visible rows guarantees it is not hidden in another entity by le_scope RLS.
+  if (member.role === 'owner' || member.role === 'admin') {
+    if (leScope.includes('*')) return true;
+    if (
+      file.created_by === userId &&
+      file.upload_entity_id !== null &&
+      leScope.includes(file.upload_entity_id)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -1219,6 +1230,7 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
       'created_by',
       'upload_entity_id',
       'original_deleted_at',
+      'erased_at',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', fileId)
@@ -1230,14 +1242,17 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
     const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
     if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
-  // HR evidence files (#13235) are readable only by HR managers within legal-entity scope, the linked employee
-  // via ludy_hr.employee_certificate RLS, or a whole-org owner/admin when unattached (404 non-existence parity).
+  // HR evidence files (#13235, #13285) return 404 permanently once PDPL-erased (even for owner/admin/system),
+  // and are otherwise readable only by HR managers within legal-entity scope, the linked employee via
+  // ludy_hr.employee_certificate RLS, a whole-org owner/admin when unattached, or the uploading entity-scoped
+  // owner/admin when pinned to an allowed legal entity.
   if (isHrEvidenceFileSource(file.source)) {
+    if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     if (!(await canReadHrEvidenceFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
-  const { original_deleted_at: _deleted, ...rest } = file;
+  const { original_deleted_at: _deleted, erased_at: _erased, ...rest } = file;
   return rest;
 }
 
