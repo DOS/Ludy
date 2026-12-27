@@ -186,6 +186,18 @@ const EDGE: ReadonlyArray<readonly [string, string]> = [
   ['Họp lúc 11 giờ 30 phút sáng.', 'Họp lúc hai mươi ba giờ.'],
   ['Giá 5 trăm nghìn.', 'Giá một trăm nghìn.'],
   ['Giá 2 trăm rưỡi.', 'Có một trăm năm mươi người.'],
+  // Decimal figures in digits never emit 10x/100x stripped-separator readings; bare and malformed "phẩy" decimals fail closed; colon-space labels, date slash tails, and phẩy+period tails never spoof figures.
+  ['Giá 1,5 triệu.', 'Giá mười lăm triệu.'],
+  ['Giá 1,25 tỷ.', 'Giá một trăm hai mươi lăm tỷ.'],
+  ['Lãi suất 2,5%.', 'Lãi suất hai mươi lăm phần trăm.'],
+  ['Giá 1,5 tỷ 50 triệu.', 'Giá mười lăm tỷ năm mươi triệu.'],
+  ['Giá mười triệu.', 'Mức chiết khấu bảy phẩy năm.'],
+  ['Giá mười triệu.', 'Tỷ lệ không phẩy năm.'],
+  ['Giá mười triệu.', 'Mức bảy phẩy năm phẩy ba.'],
+  ['Giá mười triệu.', 'Mức hai phẩy.'],
+  ['Nhóm 11: 30 người tham dự.', 'Họp lúc hai mươi ba giờ.'],
+  ['Giá 10 triệu 15/10 giao.', 'Giá mười triệu một trăm năm mươi nghìn.'],
+  ['Giá 7,6 triệu.', 'Giá bảy phẩy năm triệu một tháng.'],
 ];
 
 describe('the edge rows: a figure that looks held but is not is dropped, as a decision and as a chapter title (#12272)', () => {

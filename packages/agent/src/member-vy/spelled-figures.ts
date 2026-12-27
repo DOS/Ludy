@@ -14,7 +14,7 @@
 // That keeps the ordinary words out: "một số khách", "hai bên", "năm nay", "hàng triệu người" (a scale alone is no figure unless followed by "rưỡi"), "thứ ba" (a weekday), a lone "một" (the article: "một tháng" is "a month", except "một phần trăm" and "một <unit> rưỡi"),
 // a lone "tư" ("đầu tư năm trăm triệu"), a year-context "năm" ("cuối năm hợp đồng"), and a capitalized digit word right after "anh", "chị", "ông", "bà", "cô", "chú" and the like, which is a Southern nickname ("chị Ba hợp đồng", "anh Năm khách quen"; "cho em hai tuần" and "anh em năm người" are counts).
 // Residue, by design (disclosed in the PR of #12272): a figure whose value some other line of the transcript holds, a paraphrase that changes the unit, slang ("củ", "chục", "lít"), a number spelled without accents, an English number word
-// ("seven billion", left to the phrase check of the typed notes), digits in another script on the transcript side, a figure whose value is above 9e15, and a decimal comma that moves a figure by ten ("1,5 triệu" holds 15 and 1.5).
+// ("seven billion", left to the phrase check of the typed notes), digits in another script on the transcript side, and a figure whose value is above 9e15.
 // Imports only the invisible-character strip and the normalizer, so any feature may use it.
 import { stripInvisibleFormat } from '../injection-guards.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
@@ -297,7 +297,7 @@ export function spelledFigures(text: string, shift = true): SpelledFigure[] {
       run = run.slice(0, -1);
     }
     const hasBig =
-      run.some((word) => word === 'mươi' || word === 'mười' || word === 'trăm' || SCALE_WORDS.has(word)) ||
+      run.some((word) => word === 'mươi' || word === 'mười' || word === 'trăm' || word === 'phẩy' || SCALE_WORDS.has(word)) ||
       (run.length >= 2 && DIGIT_WORDS.has(run[0] as string) && (run[1] === 'mốt' || run[1] === 'lăm' || run[1] === 'tư'));
     const hasHalf = tail === null && (next === 'rưỡi' || (UNIT_WORDS.has(next) && words[end + 1] === 'rưỡi'));
     const alone = run.length === 1 && (SCALE_WORDS.has(run[0] as string) || run[0] === 'trăm') && !hasHalf;
@@ -328,7 +328,7 @@ export function spelledFigures(text: string, shift = true): SpelledFigure[] {
         const readings: number[] = [];
         if (Number.isFinite(value)) readings.push(value);
         if (read.colloquial !== null && Number.isFinite(read.colloquial + half)) readings.push(read.colloquial + half);
-        if (tail !== null && lastBig > 0) {
+        if (tail !== null && lastBig > 0 && !hasHalf && !run.includes('phẩy')) {
           const tailColloquial = value + ((DIGIT_WORDS.get(tail) as number) * lastBig) / 10;
           if (Number.isFinite(tailColloquial)) readings.push(tailColloquial);
         }
@@ -405,9 +405,9 @@ export function spelledFigureValues(text: string): string[] {
 // Spaced trailing digits ("1 triệu 5", "1 triệu 350.") are peeked without consuming so the following number ("10 triệu 15 ngày", "1 tỷ 50 triệu") is always still parsed on its own.
 const DIGIT_FIGURE_RE =
   /(?<!\p{Nd})(\p{Nd}+(?:[.,]\p{Nd}+)*)(?:\s*(trăm)(?![\p{L}]))?(?:\s*(nghìn|ngàn|triệu|tỷ|tỉ|tr|k|củ)(?![\p{L}])(?:(?<=tr|k)(\p{Nd}{1,3})(?!\p{Nd}))?)?(\s*(?:(?:giờ|tiếng|năm|tháng|ngày|tuần|phút|h)\s*)?rưỡi(?![\p{L}]))?/gu;
-const SPACED_TAIL_RE = /^\s+(\p{Nd}{1,3})(?!\p{Nd}|[.,]\p{Nd})(?:\s*([\p{L}%]+))?/u;
-// A clock time: "14:30" (colon requires 2-digit minutes so "nhóm 11: họp" is not a time), "2h30", "2h", "9 giờ 30", "14 giờ"; never matches after a decimal separator ("1,5 giờ").
-const TIME_RE = /(?<![\p{Nd}.,])(\p{Nd}{1,2})\s*(?::\s*(\p{Nd}{2})(?!\p{Nd})|(?:h(?![\p{L}])|giờ(?![\p{L}]))(?:\s*(\p{Nd}{1,2})(?!\p{Nd}))?)(?:\s*(?:phút|rưỡi)(?![\p{L}]))?(?:\s*(sáng|am)(?![\p{L}]))?/gu;
+const SPACED_TAIL_RE = /^\s+(\p{Nd}{1,3})(?!\p{Nd}|[.,/:]\p{Nd})(?:\s*([\p{L}%]+))?/u;
+// A clock time: "14:30" (colon requires immediate 2-digit minutes with no space so "nhóm 11: 30 người" is not a time), "2h30", "2h", "9 giờ 30", "14 giờ"; never matches after a decimal separator ("1,5 giờ").
+const TIME_RE = /(?<![\p{Nd}.,])(\p{Nd}{1,2})(?::(\p{Nd}{2})(?!\p{Nd})|\s*(?:h(?![\p{L}])|giờ(?![\p{L}]))(?:\s*(\p{Nd}{1,2})(?!\p{Nd}))?)(?:\s*(?:phút|rưỡi)(?![\p{L}]))?(?:\s*(sáng|am)(?![\p{L}]))?/gu;
 // Round-half-hour minute durations ("90 phút" = 1.5 hours, "30 phút" = 0.5 hours) so "Mất một tiếng rưỡi" stays grounded against "Mất 90 phút".
 const MINUTES_RE = /(?<!\p{Nd})(\p{Nd}{1,3})(?!\p{Nd})\s*phút(?![\p{L}])/gu;
 
@@ -430,7 +430,7 @@ export function digitFigureValues(text: string): string[] {
     const scale = match[3] === undefined ? undefined : SHORT_SCALES.get(match[3]);
     const glued = match[4];
     const half = match[5] !== undefined;
-    const readings = new Set<number>([Number(raw.replace(/[.,]/gu, '')), Number(raw.replace(/\.(?=\p{Nd}{3}(?:\D|$))/gu, '').replace(',', '.')), Number(raw.replace(/,(?=\p{Nd}{3}(?:\D|$))/gu, ''))]);
+    const readings = new Set<number>([Number(raw.replace(/\.(?=\p{Nd}{3}(?:\D|$))/gu, '').replace(',', '.')), Number(raw.replace(/,(?=\p{Nd}{3}(?:\D|$))/gu, ''))]);
     let primaryScaled: number | null = null;
     for (const n of readings) {
       if (!Number.isFinite(n)) continue;

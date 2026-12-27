@@ -462,6 +462,11 @@ describe('the edge rows that are honest, or held by a reading, stay in the entry
       ['Có 18 người.', 'Có dưới hai mươi người.'],
       ['Giá 500k.', 'Giá 5 trăm nghìn.'],
       ['Giá 2 trăm rưỡi.', 'Giá hai trăm năm mươi.'],
+      ['Giá 1,5 tỷ 50 triệu.', 'Giá một tỷ năm trăm năm mươi triệu.'],
+      ['Giá 1,2 triệu 50 nghìn.', 'Giá một triệu hai trăm năm mươi nghìn.'],
+      ['Chiết khấu 7,5.', 'Mức chiết khấu bảy phẩy năm.'],
+      ['Dấu phẩy cần sửa.', 'Sửa dấu phẩy trong văn bản.'],
+      ['Giá 7,5 triệu một tháng.', 'Giá bảy phẩy năm triệu một tháng.'],
     ];
     for (const [says, entry] of keeps) {
       expect(spelledFigureGuard(says)(entry), `${says} | ${entry}`).toBe(false);
