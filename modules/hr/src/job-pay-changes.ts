@@ -774,6 +774,14 @@ export async function validateAllowanceChangesForOrg(
           'Không tìm thấy khoản phụ cấp định kỳ cần cập nhật',
         );
       }
+      const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
+      if (!existing.active || (existingTo !== null && existingTo < effFrom)) {
+        throw new DomainError(
+          'HR_ALLOWANCE_SUPERSEDED',
+          409,
+          'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
+        );
+      }
       existingById = existing;
     }
 
@@ -936,6 +944,7 @@ export async function applyAllowanceChangesLocked(
   }
 
   let applied = 0;
+  const deactivatedIds = new Set<string>();
 
   try {
     // 1. Deactivations first (preserving prior-month eligibility via effective_to; never extending ended history rows).
@@ -979,6 +988,7 @@ export async function applyAllowanceChangesLocked(
             .where('id', '=', existing.id)
             .execute();
         }
+        deactivatedIds.add(existing.id);
         applied += 1;
       }
     }
@@ -1039,18 +1049,27 @@ export async function applyAllowanceChangesLocked(
           .where('id', '=', item.allowanceId)
           .forUpdate()
           .executeTakeFirst();
-        if (byId && byId.active) {
+        if (byId) {
           const rf = byId.effective_from !== null ? iso(byId.effective_from) : null;
           const rt = byId.effective_to !== null ? iso(byId.effective_to) : null;
-          if (rf !== null && rf > effFrom) {
+          if (!deactivatedIds.has(byId.id) && (!byId.active || (rt !== null && rt < effFrom))) {
             throw new DomainError(
-              'HR_ALLOWANCE_DATE_OVERLAP',
+              'HR_ALLOWANCE_SUPERSEDED',
               409,
-              'Không thể ghi đè khoản phụ cấp có ngày hiệu lực sau ngày áp dụng đề xuất',
+              'Khoản phụ cấp định kỳ được tham chiếu đã ngưng hiệu lực hoặc đã được thay thế; hãy tải lại và chọn bản ghi hiện hành',
             );
           }
-          if (dateRangesOverlap(rf, rt, effFrom, effTo)) {
-            covering = byId;
+          if (byId.active) {
+            if (rf !== null && rf > effFrom) {
+              throw new DomainError(
+                'HR_ALLOWANCE_DATE_OVERLAP',
+                409,
+                'Không thể ghi đè khoản phụ cấp có ngày hiệu lực sau ngày áp dụng đề xuất',
+              );
+            }
+            if (dateRangesOverlap(rf, rt, effFrom, effTo)) {
+              covering = byId;
+            }
           }
         }
       }
