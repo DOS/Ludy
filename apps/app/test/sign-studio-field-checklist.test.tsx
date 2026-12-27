@@ -523,10 +523,13 @@ describe('StudioFieldChecklist SSR & mounted DOM behavior (#12700)', () => {
     // Click 1-click + Sign for s2 (currently s1 is active)
     await clickNode(byTestId(container, 'studio-recipient-add-sig-s2'));
 
-    // Switched activeSignerId to s2, then placed signature for s2
+    // Switched activeSignerId to s2, placed signature for s2, and restored focus to s2 recipient pill
     expect(addedCalls).toEqual([{ signerId: 's2', fieldType: 'signature' }]);
     expect(byTestId(container, 'studio-recipient-pill-s2')?.getAttribute('data-missing-signature')).toBe('false');
     expect(byTestId(container, 'studio-recipient-add-sig-s2')).toBeNull();
     expect(byTestId(container, 'studio-live-region')?.textContent).toContain('Tran Lan');
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(
+      byTestId(container, 'studio-recipient-pill-s2'),
+    );
   });
 });

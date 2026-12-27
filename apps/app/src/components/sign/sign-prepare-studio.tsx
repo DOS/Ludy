@@ -1118,6 +1118,8 @@ export function SignPrepareStudio({
   const pendingFocusFieldChangeRef = useRef(false);
   const pendingJumpFieldIdRef = useRef<string | null>(null);
   const pendingQuickAddSignatureSignerIdRef = useRef<string | null>(null);
+  const pendingFocusRecipientPillIdRef = useRef<string | null>(null);
+  const [pendingFocusRecipientNonce, setPendingFocusRecipientNonce] = useState(0);
   const [pendingJumpNonce, setPendingJumpNonce] = useState(0);
 
   const selectedField = useMemo(
@@ -1552,6 +1554,20 @@ export function SignPrepareStudio({
     [onSelectDocument],
   );
 
+  // Restore focus to the recipient pill after clicking '+ Sign' unmounts that button.
+  useEffect(() => {
+    const targetId = pendingFocusRecipientPillIdRef.current;
+    if (!targetId || !dialogRef.current) return;
+    pendingFocusRecipientPillIdRef.current = null;
+    const candidates = dialogRef.current.querySelectorAll('[data-testid]');
+    for (const node of Array.from(candidates)) {
+      if (node.getAttribute('data-testid') === `studio-recipient-pill-${targetId}`) {
+        (node as HTMLElement).focus?.();
+        break;
+      }
+    }
+  }, [pendingFocusRecipientNonce, fields]);
+
   // Flush deferred 1-click '+ Sign' from a left-rail Recipient card once activeSignerId switches.
   useEffect(() => {
     if (!open) {
@@ -1568,6 +1584,8 @@ export function SignPrepareStudio({
     setAnnouncement(
       tStudio('fieldChecklist.announceAddedSignature', { name: targetName }),
     );
+    pendingFocusRecipientPillIdRef.current = targetSignerId;
+    setPendingFocusRecipientNonce((prev) => prev + 1);
   }, [open, activeSignerId, onAddField, signerNameById, signers, tStudio]);
 
   const handleQuickAddSignatureForSigner = useCallback(
@@ -1582,6 +1600,8 @@ export function SignPrepareStudio({
         setAnnouncement(
           tStudio('fieldChecklist.announceAddedSignature', { name: targetName }),
         );
+        pendingFocusRecipientPillIdRef.current = targetSignerId;
+        setPendingFocusRecipientNonce((prev) => prev + 1);
         return;
       }
       pendingQuickAddSignatureSignerIdRef.current = targetSignerId;
@@ -1886,8 +1906,8 @@ export function SignPrepareStudio({
                       id={sendReasonId}
                       data-testid="studio-send-disabled-reason"
                       className={cn(
-                        'absolute top-full right-0 z-50 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-warning/50 bg-card p-2.5 text-xs text-foreground shadow-lg [overflow-wrap:anywhere]',
-                        sendHintOpen ? 'block' : 'sr-only',
+                        'absolute top-full right-0 z-50 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-warning/50 bg-card p-2.5 text-xs text-foreground shadow-sm [overflow-wrap:anywhere]',
+                        sendHintOpen ? 'block' : 'hidden',
                       )}
                     >
                       {resolvedSendDisabledReason}
@@ -2254,6 +2274,13 @@ export function SignPrepareStudio({
             controlsPlacement="floating-bottom"
             snappingEnabled={snappingEnabled}
             onToggleSnapping={handleStudioToggleSnapping}
+            floatingLabels={{
+              toolbarLabel: tStudio('floatingToolbarLabel'),
+              snappingToggle: tStudio('snappingToggle'),
+              compactReaderShortLabel: tStudio('compactReaderShortLabel'),
+              compactReaderExitShortLabel: tStudio('compactReaderExitShortLabel'),
+              zoomGroupLabel: tStudio('zoomGroupLabel'),
+            }}
             renderOverlay={(page) => (
               <FieldOverlayLayer
                 pageNumber={page}
@@ -2281,7 +2308,13 @@ export function SignPrepareStudio({
           aria-label={tStudio('rightRailLabel')}
           className={cn(
             'min-h-0 flex-col border-l border-border bg-card',
-            mobilePane === 'right' ? 'flex' : rightRailCollapsed ? 'hidden' : 'hidden lg:flex',
+            mobilePane === 'right'
+              ? rightRailCollapsed
+                ? 'flex lg:hidden'
+                : 'flex'
+              : rightRailCollapsed
+                ? 'hidden'
+                : 'hidden lg:flex',
           )}
           data-testid="studio-right-rail"
         >

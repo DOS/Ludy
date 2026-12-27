@@ -48,6 +48,14 @@ export interface PdfCanvasViewerProps {
   controlsPlacement?: 'top' | 'floating-bottom' | undefined;
   snappingEnabled?: boolean | undefined;
   onToggleSnapping?: (() => void) | undefined;
+  /** Optional localized labels supplied by Studio so public signing chunks do not pull in sign.prepareStudio. */
+  floatingLabels?: {
+    readonly toolbarLabel: string;
+    readonly snappingToggle: string;
+    readonly compactReaderShortLabel: string;
+    readonly compactReaderExitShortLabel: string;
+    readonly zoomGroupLabel: string;
+  } | undefined;
 }
 
 type PdfViewMode = 'single' | 'continuous';
@@ -114,10 +122,10 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
   controlsPlacement = 'top',
   snappingEnabled,
   onToggleSnapping,
+  floatingLabels,
 }: PdfCanvasViewerProps) {
   const t = useTranslations('sign.fields');
   const tReader = useTranslations('sign.compactReader');
-  const tStudio = useTranslations('sign.prepareStudio');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -765,9 +773,9 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
       <div
         role="toolbar"
         aria-orientation="horizontal"
-        aria-label={tStudio('floatingToolbarLabel')}
+        aria-label={floatingLabels?.toolbarLabel ?? t('paletteTitle')}
         data-testid="pdf-floating-toolbar"
-        className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-border bg-card/95 px-2 py-1 shadow-md backdrop-blur-md snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:transition-shadow"
+        className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-border bg-card/95 px-2 py-1 shadow-sm backdrop-blur-md snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:transition-shadow"
       >
         <div role="group" aria-label={t('pageNav', { current: String(safePage), total: String(effectiveTotal) })} className="flex shrink-0 items-center gap-0.5">
           <Button
@@ -874,7 +882,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
               data-testid="studio-snapping-toggle"
               onClick={onToggleSnapping}
             >
-              {tStudio('snappingToggle')}
+              {floatingLabels?.snappingToggle ?? 'Snap'}
             </Button>
           ) : null}
 
@@ -893,13 +901,15 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
               setReaderMode((prev) => !prev);
             }}
           >
-            {readerMode ? tStudio('compactReaderExitShortLabel') : tStudio('compactReaderShortLabel')}
+            {readerMode
+              ? (floatingLabels?.compactReaderExitShortLabel ?? tReader('exitToggle'))
+              : (floatingLabels?.compactReaderShortLabel ?? tReader('toggle'))}
           </Button>
         </div>
 
         <span role="separator" aria-orientation="vertical" className="h-5 shrink-0 border-l border-border" />
 
-        <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex shrink-0 items-center gap-0.5">
+        <div role="group" aria-label={floatingLabels?.zoomGroupLabel ?? t('zoomIn')} className="flex shrink-0 items-center gap-0.5">
           <Button
             type="button"
             variant="ghost"
