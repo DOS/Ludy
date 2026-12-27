@@ -126,6 +126,8 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
     .select(['a.id', 'a.external_id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
     .where('a.org_id', '=', orgId)
     .where('a.user_id', '=', userId)
+    .where('a.all_day', '=', false)
+    .where('a.rsvp_status', '<>', 'declined')
     .where('c.status', '=', 'active')
     .where('c.read_events', '=', true);
 }
@@ -614,7 +616,23 @@ export const agendaLink = defineCommand({
       }
     }
     // Lock only the calendar_agenda row (never calendar_connection, which has its own lock order and RLS) so concurrent links to the same event serialize before checking meeting_id.
-    const row = await agendaOf(ctx.trx, ctx.orgId, userId).where('a.id', '=', input.agendaId).forUpdate('a').executeTakeFirst();
+    // Unlinking (meetingId === null) also unlocks events that became declined or all-day after linking (#13243).
+    const row =
+      input.meetingId === null
+        ? await ctx.trx
+            .selectFrom('ludy_meetings.calendar_agenda as a')
+            .innerJoin('ludy_kernel.calendar_connection as c', (join) =>
+              join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'),
+            )
+            .select(['a.id', 'a.meeting_id', 'a.series_id'])
+            .where('a.org_id', '=', ctx.orgId)
+            .where('a.user_id', '=', userId)
+            .where('c.status', '=', 'active')
+            .where('c.read_events', '=', true)
+            .where('a.id', '=', input.agendaId)
+            .forUpdate('a')
+            .executeTakeFirst()
+        : await agendaOf(ctx.trx, ctx.orgId, userId).where('a.id', '=', input.agendaId).forUpdate('a').executeTakeFirst();
     if (!row) throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
     // An event linked to another meeting is not taken over silently (a stale address or a second tab): the member removes the old link first.
     if (input.meetingId !== null && row.meeting_id !== null && row.meeting_id !== input.meetingId) throw new DomainError('AGENDA_EVENT_LINKED', 409, 'This calendar event is already linked to another meeting');

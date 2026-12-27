@@ -151,6 +151,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'glossary',
       'roles',
       'workingHours',
+      'calendarScreen',
       'tasks',
       'guide',
       'clients',

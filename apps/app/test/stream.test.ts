@@ -830,4 +830,29 @@ describe('createHintBatcher', () => {
     expect(qc.getQueryState(partyKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(otherPartyKey)?.isInvalidated).toBe(false);
   });
+
+  it('invalidates calendar.unifiedRange on todo, social_post, and org_apps hints (#13243)', async () => {
+    for (const hint of [
+      { type: 'todo' as const, id: P1 },
+      { type: 'social_post' as const, id: SOCIAL },
+      { type: 'org_apps' as const, id: P2 },
+    ]) {
+      const qc = new QueryClient();
+      const calKey = orpc.calendar.unifiedRange.queryKey({
+        input: {
+          from: '2026-06-08T00:00:00.000Z',
+          to: '2026-06-15T00:00:00.000Z',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          layers: ['my_calendar', 'my_tasks', 'social_posts'],
+        },
+      });
+      const meKey = orpc.me.get.queryKey();
+      qc.setQueryData(calKey, {} as never);
+      qc.setQueryData(meKey, {} as never);
+
+      await invalidateHint(qc, hint);
+      expect(qc.getQueryState(calKey)?.isInvalidated, `${hint.type} calendar.unifiedRange`).toBe(true);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${hint.type} me`).toBe(false);
+    }
+  });
 });

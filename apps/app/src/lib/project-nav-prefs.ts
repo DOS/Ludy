@@ -172,7 +172,8 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/orders$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/companies(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/bookings$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/bookings$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/calendar$/.test(clean)
   );
 }
 

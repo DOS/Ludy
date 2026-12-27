@@ -38,6 +38,7 @@ import {
   resolvePinnedNavItems,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
+import { AppRailPinProvider } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -1106,7 +1107,13 @@ export function OrgLayout() {
               </div>
             )}
             <OrgLeftNotice />
-            {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
+            {me.isSuccess && !org ? (
+              <p className="text-sm text-destructive">{t('notMember')}</p>
+            ) : (
+              <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
+                <Outlet key={slug} />
+              </AppRailPinProvider>
+            )}
           </main>
           <VyFloatingDock
             hidden={!showVyDock}

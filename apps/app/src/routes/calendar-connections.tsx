@@ -19,7 +19,7 @@ import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { ErrorText, Field } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { adminConsentLink, oauthProviderOf, offersWriteBack, rememberAdminLink } from '../lib/calendar-oauth.ts';
+import { adminConsentLink, keepOf, oauthProviderOf, offersWriteBack, rememberAdminLink } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 
 // The longer words of an option, tucked into InfoPopover (#3650, Wave 1C-finish): one short line shows, permissions and details stay one click away.
@@ -193,12 +193,6 @@ function ConnectionRow({
       )}
     </li>
   );
-}
-
-// Connecting again grants exactly what is asked, so the plain button asks for the capabilities the member's Google connection already has (it must not drop write-back or the read of meetings).
-function keepOf(rows: readonly CalendarConnectionView[], provider: 'google' | 'microsoft'): { writeBack?: boolean; readEvents?: boolean } {
-  const own = rows.find((c) => c.provider === provider);
-  return { ...(own?.canWriteBack ? { writeBack: true } : {}), ...(own?.canReadEvents ? { readEvents: true } : {}) };
 }
 
 // Connecting a CalDAV calendar (C6d, #2126): no OAuth dialog, so the member types the address of the calendar (or of the server), the account's user name and an app password. The password

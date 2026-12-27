@@ -400,9 +400,13 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
   return { outcome: 'synced', added: done.added, removed: done.removed };
 }
 
-// How far back and ahead the member's meetings and inbound to-do sync window reach: from 1 day ago to 7 days ahead.
-const AGENDA_BACK_MS = DAY_MS;
-const AGENDA_AHEAD_MS = 7 * DAY_MS;
+// How far back and ahead the member's meetings agenda cache reaches (#13243): from 7 days ago to 45 days ahead.
+const AGENDA_BACK_MS = 7 * DAY_MS;
+const AGENDA_AHEAD_MS = 45 * DAY_MS;
+// Inbound 2-way to-do reconciliation stays bounded to the original [-1d, +7d] horizon (#7086, #13243) so far-out
+// timeblocks beyond +7d are never untimeblocked when external providers truncate or omit them.
+const TODO_INBOUND_BACK_MS = 1 * DAY_MS;
+const TODO_INBOUND_AHEAD_MS = 7 * DAY_MS;
 const MINUTE_MS = 60_000;
 const TODO_DURATION_MIN = 15;
 const TODO_DURATION_MAX = 480;
@@ -450,16 +454,37 @@ async function readAgendaAndInboundTodos(
       return;
     }
     if (meetingsOn) {
+      const agendaEvents =
+        state.provider === 'microsoft'
+          ? answer.events.map((ev) => (ev.externalId ? { ...ev, id: ev.externalId } : ev))
+          : answer.events;
       try {
-        await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: answer.events }, options);
+        await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: agendaEvents }, options);
       } catch (error: unknown) {
         console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not store events: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
       }
     }
     if (todoInboundOn) {
+      const todoFrom = new Date(at.getTime() - TODO_INBOUND_BACK_MS);
+      const todoTo = new Date(at.getTime() + TODO_INBOUND_AHEAD_MS);
+      // Events are sorted ascending by startTime: if truncation happened past todoTo (e.g. at +30d in the 52-day
+      // agenda read), the [-1d, +7d] to-do window was still read completely so deletion inference remains intact.
+      const lastEvent = answer.events.length > 0 ? answer.events[answer.events.length - 1] : undefined;
+      const lastStartMs = lastEvent ? Date.parse(lastEvent.startsAt) : Number.NaN;
+      // All-day events are encoded at UTC midnight (YYYY-MM-DDT00:00:00.000Z), which can be up to 14 hours ahead of
+      // their actual local start in positive-offset timezones (e.g. UTC+7 Vietnam, UTC+14 Kiritimati). Subtract 14h
+      // before comparing against todoTo so a capped response ending on an all-day event never falsely clears truncation.
+      const conservativeLastStartMs =
+        lastEvent && Number.isFinite(lastStartMs)
+          ? lastEvent.allDay === true
+            ? lastStartMs - 14 * 3_600_000
+            : lastStartMs
+          : Number.NaN;
+      const todoWindowTruncated =
+        answer.truncated === true && (!Number.isFinite(conservativeLastStartMs) || conservativeLastStartMs < todoTo.getTime());
       try {
         await withConnectionLock(deps, job.connectionId, () =>
-          reconcileInboundTodoEvents(deps, job, state.provider, from, to, answer.events, answer.truncated === true, outboundWriteBackOk, options),
+          reconcileInboundTodoEvents(deps, job, state.provider, todoFrom, todoTo, answer.events, todoWindowTruncated, outboundWriteBackOk, options),
         );
       } catch (error: unknown) {
         console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} inbound todo sync failed: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
@@ -487,6 +512,9 @@ async function reconcileInboundTodoEvents(
   if (links.length === 0) return;
   const byExternalId = new Map<string, CalendarAgendaEvent>();
   for (const ev of events) {
+    // Declined or all-day events cannot back a timed Ludy to-do block; excluding them here lets any previously
+    // linked to-do fall through to the deletion/untimeblock path just as before adapters retained declined/all-day rows.
+    if (ev.allDay === true || ev.rsvpStatus === 'declined') continue;
     // Microsoft Graph assigns its own event id; Ludy's externalId travels solely in singleValueExtendedProperties.
     const key = provider === 'microsoft' ? ev.externalId : ev.id;
     if (key !== undefined && !byExternalId.has(key)) byExternalId.set(key, ev);
@@ -580,8 +608,8 @@ async function reconcileCaldavInboundTodos(
     const candidateLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
     if (candidateLinks.length === 0) return;
 
-    const fromMs = at.getTime() - AGENDA_BACK_MS;
-    const toMs = at.getTime() + AGENDA_AHEAD_MS;
+    const fromMs = at.getTime() - TODO_INBOUND_BACK_MS;
+    const toMs = at.getTime() + TODO_INBOUND_AHEAD_MS;
     const windowLinks = candidateLinks
       .filter((link) => {
         const startMs = Date.parse(link.startsAt);

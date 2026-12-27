@@ -224,7 +224,7 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
 
   it('keeps only what the table allows: no plaintext address, description or attachment column, a join address that is https, a bounded title', async () => {
     const columns = (await sqlAdmin<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'ludy_meetings' AND table_name = 'calendar_agenda' ORDER BY column_name")).rows.map((r) => r.column_name);
-    expect(columns).toEqual(['attendee_email_hashes', 'connection_id', 'ends_at', 'external_id', 'id', 'invitee_count', 'join_url', 'meeting_id', 'org_id', 'series_id', 'starts_at', 'time_zone', 'title', 'updated_at', 'user_id']);
+    expect(columns).toEqual(['all_day', 'attendee_email_hashes', 'connection_id', 'ends_at', 'external_id', 'id', 'invitee_count', 'join_url', 'meeting_id', 'org_id', 'rsvp_status', 'series_id', 'starts_at', 'time_zone', 'title', 'updated_at', 'user_id']);
     const c = await connection('nam');
     await on('nam', c);
     await sweep(c, [
@@ -244,7 +244,7 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
     // The title is the member's own text as the calendar wrote it: no address is read from anywhere else.
     expect(rows.find((r) => r.external_id === 'mail')?.title).toBe('khach@congty.example gọi 0912345678');
     await expect(sweep(c, [{ ...event('bad', 10), startsAt: 'not a time' }])).rejects.toBeTruthy();
-    expect(await refuses(sweep(c, Array.from({ length: 301 }, (_, i) => event(`n${i}`, 30))))).toBe('VALIDATION');
+    expect(await refuses(sweep(c, Array.from({ length: 501 }, (_, i) => event(`n${i}`, 30))))).toBe('VALIDATION');
   });
 
   it('is read by its member alone: another member, an owner, an admin and the system context see none, and a non-member is refused', async () => {

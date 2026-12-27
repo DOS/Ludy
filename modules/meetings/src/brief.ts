@@ -556,6 +556,8 @@ export const briefDailyFacts = defineQuery({
       .select(['id', 'external_id', 'starts_at', 'meeting_id', 'series_id'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', ctx.memberVy.memberUserId)
+      .where('all_day', '=', false)
+      .where('rsvp_status', '<>', 'declined')
       .where('starts_at', '>=', fromDate)
       .where('starts_at', '<', toDate);
     if (connectionIds !== undefined) {
