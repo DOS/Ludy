@@ -79,7 +79,9 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 
-async function seedMe(data: unknown) {
+type MeData = Awaited<ReturnType<ApiMod['client']['me']['get']>>;
+
+async function seedMe(data: MeData) {
   const meKey = appOrpc.me.get.queryOptions().queryKey;
   await appQueryClient.cancelQueries({ queryKey: meKey, exact: true });
   appQueryClient.setQueryData(meKey, data);
