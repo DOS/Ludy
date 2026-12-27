@@ -3,6 +3,7 @@
 // a workspace AuthClient before publicSignApi.view(token) determines in-person status.
 import { queryClient } from './api.ts';
 import { AUTH_STORAGE_KEY, accessToken, auth, getConfig, settleCallback } from './auth.ts';
+import { clearAppRailPins } from './app-rail-pins.ts';
 import { clearRecentItems } from './palette-recents.ts';
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
@@ -38,21 +39,46 @@ function notifyCeremonySignedOut(): void {
   }
 }
 
-function defaultSignedOutCleanup(): void {
-  notifyCeremonySignedOut();
-  // Signed out here, in another tab or by expiry: a share waiting in this tab is not the next person's.
+let sessionSwitchReloading = false;
+
+/**
+ * Clears all per-user local browser storage and active local recordings without touching server sessions,
+ * shared by both explicit sign-out and silent cross-tab account switch teardown (#13315).
+ */
+export function clearLocalUserSessionState(): void {
   forgetShare();
   clearCustomerPortalLinks();
   clearRecentItems();
+  clearAppRailPins();
   clearAllMeetingHubSavedViews();
   clearAllMeetingPlaybooks();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
   clearAllSignerContactBooks();
+  // The session is gone or switched: stop any active local recording so uploads cannot go out under the wrong account (#3197).
+  void stopAndSave({ quiet: true });
+}
+
+/**
+ * Handles a silent cross-tab account switch (e.g. Account B signed in on another tab without SIGNED_OUT):
+ * clears all per-user local browser storage and reloads the tab once so mounted React component state
+ * (such as CoworkerChatDrawer local state and active SSE streams) is torn down completely (#13315).
+ */
+export function handleCrossTabSessionSwitch(): void {
+  clearLocalUserSessionState();
+  if (sessionSwitchReloading) return;
+  sessionSwitchReloading = true;
+  if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+    window.location.reload();
+  }
+}
+
+function defaultSignedOutCleanup(): void {
+  notifyCeremonySignedOut();
+  // Signed out here, in another tab or by expiry: a share waiting in this tab is not the next person's.
+  clearLocalUserSessionState();
   // Nor are this browser's push notices (#1238); the session is gone, so only the browser's subscription ends.
   void forgetPushDevice();
-  // The session is gone: a recording still running here ends and keeps its copy on the device (the upload cannot go out), so the microphone stops (#3197).
-  void stopAndSave({ quiet: true });
   void wipeQueryCache({ reason: 'logout', queryClient });
 }
 
@@ -112,9 +138,9 @@ export function ensureSignedOutListener(
       return;
     }
     // Cross-tab account switch (e.g. SIGNED_IN / TOKEN_REFRESHED for Account B without SIGNED_OUT):
-    // immediately cancel and clear Account A's in-memory queries and shell chrome (#13315).
+    // immediately cancel and clear Account A's in-memory queries, local user stores, and mounted UI state (#13315).
     if (!isIsolated() && reconcileQueryCacheSession({ queryClient })) {
-      clearShellChromeCache();
+      handleCrossTabSessionSwitch();
     }
   });
   signedOutListenerAttached = true;

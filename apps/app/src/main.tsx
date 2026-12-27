@@ -14,7 +14,7 @@ import { startThemeSync } from './lib/theme-runtime.ts';
 import { getCurrentOrg, queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
-import { bootWorkspaceAuthSession } from './lib/ceremony-boot.ts';
+import { bootWorkspaceAuthSession, clearLocalUserSessionState, handleCrossTabSessionSwitch } from './lib/ceremony-boot.ts';
 import { handlePostLogoutPageShow, isPostLogoutRedirectPending } from './lib/oauth-login.ts';
 import {
   attachQueryCachePersister,
@@ -24,7 +24,6 @@ import {
   verifyBootHydratedSession,
   wipeQueryCache,
 } from './lib/query-cache-idb.ts';
-import { clearShellChromeCache } from './lib/shell-cache.ts';
 import './styles.css';
 
 // The hosted login's one-time code leaves the address bar before anything can fail or read it (lib/auth.ts).
@@ -53,9 +52,7 @@ async function start() {
     attachQueryCachePersister({
       queryClient,
       getActiveOrgSlug: getCurrentOrg,
-      onSessionSwitch: () => {
-        clearShellChromeCache();
-      },
+      onSessionSwitch: handleCrossTabSessionSwitch,
     });
     startQueryCacheSync({
       queryClient,
@@ -66,12 +63,10 @@ async function start() {
           message.reason === 'session_expired' ||
           message.reason === 'user_switch'
         ) {
-          clearShellChromeCache();
+          clearLocalUserSessionState();
         }
       },
-      onSessionSwitch: () => {
-        clearShellChromeCache();
-      },
+      onSessionSwitch: handleCrossTabSessionSwitch,
     });
     // One-shot idle sweep of expired IndexedDB records across all org scopes (#13280).
     const runExpiredSweep = () => {

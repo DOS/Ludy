@@ -31,6 +31,7 @@ import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft
 import {
   applyPersistedQueryDefaults,
   cancelPendingHydration,
+  resolveKnownOrgId,
   revokeOrgAccessConfirmation,
   wipeQueryCache,
 } from './query-cache-idb.ts';
@@ -76,7 +77,11 @@ const onError = createSessionErrorHandler({
     leavingOrg = true;
     const me = queryClient.getQueryData<{ orgs: Array<{ orgId?: string; slug: string; name: string }> }>(orpc.me.get.queryKey());
     const revokedOrg = me?.orgs.find((o) => o.slug === slug);
+    const revokedOrgId = revokedOrg?.orgId ?? resolveKnownOrgId(queryClient, slug) ?? undefined;
     revokeOrgAccessConfirmation(queryClient, slug);
+    if (revokedOrgId) {
+      revokeOrgAccessConfirmation(queryClient, revokedOrgId);
+    }
     cancelPendingHydration();
     rememberOrgLeft(sessionStore(), { name: revokedOrg?.name ?? slug });
     clearCustomerPortalLinks();
@@ -95,7 +100,7 @@ const onError = createSessionErrorHandler({
     const fallbackTimer = setTimeout(goHome, 150);
     void wipeQueryCache({
       reason: 'org_revoked',
-      ...(revokedOrg?.orgId ? { orgId: revokedOrg.orgId } : {}),
+      ...(revokedOrgId ? { orgId: revokedOrgId } : {}),
     }).finally(() => {
       clearTimeout(fallbackTimer);
       goHome();
