@@ -417,4 +417,90 @@ describe('SignTemplateStudioAdapter SSR (#8933)', () => {
     }
     aiState.status = 'ready';
   });
+
+  it('passes inspection-based sendDisabledReason for draft templates until inspection passes (#13314)', () => {
+    const roles = [makeRole({ id: 'role-1', roleKey: 'r1', roleLabel: 'Khách hàng' })];
+    const docs = [makeDoc({ docIndex: 1 })];
+    const baseProps = {
+      open: true,
+      onClose: () => {},
+      orgKey: 'demo',
+      templateId: 'tpl-1',
+      templateTitle: 'Hợp đồng dịch vụ',
+      routingMode: 'sequential' as const,
+      pdfBytes: null,
+      pageNumber: 1,
+      pageCount: 2,
+      scale: 1,
+      onPageChange: () => {},
+      onScaleChange: () => {},
+      documents: docs,
+      activeDocIndex: 1,
+      onSelectDocument: () => {},
+      roles,
+      activeRoleId: 'role-1',
+      onSelectRole: () => {},
+      savingRoles: false,
+      onSaveQuickRoles: () => {},
+      fields: [],
+      fieldsOnDoc: [],
+      selectedFieldId: null,
+      onSelectField: () => {},
+      onAddField: () => {},
+      onUpdateFieldBox: () => {},
+      onCommitFieldBox: () => {},
+      onDeleteField: () => {},
+      onPatchSelectedField: () => {},
+      onAddAttachmentPack: () => {},
+      initialAllPosition: 'bottom-right' as const,
+      onChangeInitialAllPosition: () => {},
+      initialAllScope: 'preceding' as const,
+      onChangeInitialAllScope: () => {},
+      onInitialAllPrecedingPages: () => {},
+      onInitialAllSigners: () => {},
+      onClearPlacedInitials: () => {},
+      canUndo: false,
+      canRedo: false,
+      onUndo: () => {},
+      onRedo: () => {},
+      snappingEnabled: true,
+      onToggleSnapping: () => {},
+      onOpenPreview: () => {},
+      canPreview: true,
+      fieldsDirty: false,
+      savingFields: false,
+      onSaveFields: () => {},
+      onPrimaryAction: () => {},
+      canPrimaryAction: true,
+      primaryActionLoading: false,
+    };
+
+    const pendingHtml = renderWithIntl(
+      'vi',
+      <SignTemplateStudioAdapter {...baseProps} templateStatus="draft" inspectStatus="pending" />,
+    );
+    expect(pendingHtml).toContain('data-testid="studio-send-disabled-hint-btn"');
+    expect(pendingHtml).toContain(viCatalog.sign.sendConfirm.readyHints.NOT_INSPECTED);
+    expect(pendingHtml).not.toContain(viCatalog.sign.prepareStudio.sendDisabledDefault);
+
+    const failedHtml = renderWithIntl(
+      'en',
+      <SignTemplateStudioAdapter {...baseProps} templateStatus="draft" inspectStatus="failed" />,
+    );
+    expect(failedHtml).toContain('data-testid="studio-send-disabled-hint-btn"');
+    expect(failedHtml).toContain(en.sign.sendConfirm.readyHints.INSPECT_FAILED);
+    expect(failedHtml).not.toContain(en.sign.prepareStudio.sendDisabledDefault);
+
+    const passedHtml = renderWithIntl(
+      'vi',
+      <SignTemplateStudioAdapter {...baseProps} templateStatus="draft" inspectStatus="passed" />,
+    );
+    expect(passedHtml).not.toContain('data-testid="studio-send-disabled-hint-btn"');
+
+    const activeHtml = renderWithIntl(
+      'vi',
+      <SignTemplateStudioAdapter {...baseProps} templateStatus="active" inspectStatus="pending" />,
+    );
+    expect(activeHtml).not.toContain('data-testid="studio-send-disabled-hint-btn"');
+  });
 });

@@ -738,6 +738,12 @@ export function SignTemplateStudioAdapter({
     templateStatus === 'draft'
       ? tTplStudio('activateTemplateButton')
       : tTplStudio('instantiateTemplateButton');
+  const sendDisabledReason =
+    templateStatus === 'draft' && inspectStatus !== 'passed'
+      ? inspectStatus === 'failed'
+        ? tSign('sendConfirm.readyHints.INSPECT_FAILED')
+        : tSign('sendConfirm.readyHints.NOT_INSPECTED')
+      : null;
 
   return (
     <SignPrepareStudio
@@ -816,6 +822,7 @@ export function SignTemplateStudioAdapter({
       saveButtonLabel={tTplStudio('saveFieldsButton')}
       saveButtonTestId="studio-template-save-fields-btn"
       canSend={canPrimaryAction && (templateStatus !== 'draft' || inspectStatus === 'passed')}
+      sendDisabledReason={sendDisabledReason}
       onOpenSend={onPrimaryAction}
       primaryActionLabel={primaryActionLabel}
       primaryActionTestId="studio-template-primary-btn"

@@ -769,20 +769,20 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
   ) : null;
 
   const floatingBottomPillNode = isFloatingBottom ? (
-    <div className="pointer-events-none sticky bottom-3 z-30 mt-auto pt-3 flex justify-center px-2">
+    <div className="pointer-events-none sticky bottom-3 z-30 mt-auto flex justify-center px-1 pt-3">
       <div
         role="toolbar"
         aria-orientation="horizontal"
         aria-label={floatingLabels?.toolbarLabel ?? t('paletteTitle')}
         data-testid="pdf-floating-toolbar"
-        className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-border bg-card/95 px-2 py-1 shadow-sm backdrop-blur-md snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:transition-shadow"
+        className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-full border border-border bg-card/95 px-1.5 py-1 shadow-sm backdrop-blur-md snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:transition-shadow lg:gap-1"
       >
         <div role="group" aria-label={t('pageNav', { current: String(safePage), total: String(effectiveTotal) })} className="flex shrink-0 items-center gap-0.5">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-8 lg:px-1.5"
             disabled={safePage <= 1}
             onClick={() => handleJumpToPage(safePage - 1)}
             aria-label={t('prevPage')}
@@ -791,14 +791,14 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
               <path d="m15 18-6-6 6-6" />
             </svg>
           </Button>
-          <span className="shrink-0 whitespace-nowrap px-1.5 text-xs font-medium tabular-nums text-foreground" data-testid="pdf-page-indicator">
+          <span className="shrink-0 whitespace-nowrap px-1 text-xs font-medium tabular-nums text-foreground" data-testid="pdf-page-indicator">
             {t('pageNav', { current: String(safePage), total: String(effectiveTotal) })}
           </span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-8 lg:px-1.5"
             disabled={safePage >= effectiveTotal}
             onClick={() => handleJumpToPage(safePage + 1)}
             aria-label={t('nextPage')}
@@ -810,7 +810,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
           {isMultiPage ? (
             <NativeSelect
               size="sm"
-              className="flex w-auto shrink-0 items-center [&>select]:min-h-11 [&>select]:rounded-full [&>select]:text-xs lg:[&>select]:min-h-9"
+              className="flex w-auto shrink-0 items-center [&>select]:min-h-11 [&>select]:rounded-full [&>select]:pr-7 [&>select]:pl-2.5 [&>select]:text-xs [&>select[data-size=sm]]:rounded-full lg:[&>select]:min-h-9 [&>[data-slot=native-select-icon]]:right-1.5"
               aria-label={t('jumpToPage')}
               data-testid="pdf-page-jump"
               value={String(safePage)}
@@ -832,14 +832,14 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
 
         <span role="separator" aria-orientation="vertical" className="h-5 shrink-0 border-l border-border" />
 
-        <div role="group" aria-label={t('viewModeGroup')} className="flex shrink-0 items-center gap-1">
+        <div role="group" aria-label={t('viewModeGroup')} className="flex shrink-0 items-center gap-0.5 lg:gap-1">
           {isMultiPage ? (
             <>
               <Button
                 type="button"
                 variant={effectiveViewMode === 'single' ? 'secondary' : 'ghost'}
                 size="sm"
-                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9 lg:px-2"
                 aria-pressed={effectiveViewMode === 'single'}
                 data-testid="pdf-view-mode-single"
                 onClick={() => setViewMode('single')}
@@ -850,7 +850,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
                 type="button"
                 variant={effectiveViewMode === 'continuous' ? 'secondary' : 'ghost'}
                 size="sm"
-                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+                className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9 lg:px-2"
                 aria-pressed={effectiveViewMode === 'continuous'}
                 data-testid="pdf-view-mode-continuous"
                 onClick={() => setViewMode('continuous')}
@@ -864,7 +864,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             type="button"
             variant={fitWidth ? 'secondary' : 'ghost'}
             size="sm"
-            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9 lg:px-2"
             aria-pressed={fitWidth}
             data-testid="pdf-fit-width-toggle"
             onClick={() => setFitWidth((prev) => !prev)}
@@ -877,7 +877,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
               type="button"
               variant={snappingEnabled ? 'secondary' : 'ghost'}
               size="sm"
-              className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9 lg:px-2"
               aria-pressed={Boolean(snappingEnabled)}
               data-testid="studio-snapping-toggle"
               onClick={onToggleSnapping}
@@ -890,7 +890,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             type="button"
             variant={readerMode ? 'secondary' : 'ghost'}
             size="sm"
-            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9"
+            className="min-h-11 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs lg:min-h-9 lg:px-2"
             aria-pressed={readerMode}
             data-testid="pdf-compact-reader-toggle"
             aria-label={readerMode ? tReader('exitToggle') : tReader('toggle')}
@@ -914,7 +914,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             type="button"
             variant="ghost"
             size="sm"
-            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-8 lg:px-1.5"
             disabled={scale <= MIN_SCALE}
             onClick={() => {
               setFitWidth(false);
@@ -926,7 +926,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             -
           </Button>
           <span
-            className="min-w-11 shrink-0 text-center text-xs font-medium tabular-nums text-foreground"
+            className="min-w-10 shrink-0 text-center text-xs font-medium tabular-nums text-foreground"
             data-testid="studio-zoom-value"
           >
             {Math.round(scale * 100)}%
@@ -935,7 +935,7 @@ export const PdfCanvasViewer = memo(function PdfCanvasViewer({
             type="button"
             variant="ghost"
             size="sm"
-            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-9"
+            className="min-h-11 min-w-11 shrink-0 rounded-full px-2 text-xs lg:min-h-9 lg:min-w-8 lg:px-1.5"
             disabled={scale >= MAX_SCALE}
             onClick={() => {
               setFitWidth(false);
