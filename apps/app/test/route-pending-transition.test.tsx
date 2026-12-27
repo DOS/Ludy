@@ -29,9 +29,13 @@ vi.mock('@ludy/ui/components/tooltip', () => ({
   TooltipContent: ({ children }: { children: ReactNode }) => <div data-testid="tooltip-content">{children}</div>,
 }));
 
-vi.mock('../src/lib/app-rail-prefs.ts', () => ({
-  useAppRailCollapsed: () => [false, vi.fn()],
-}));
+vi.mock('../src/lib/app-rail-prefs.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/app-rail-prefs.ts')>();
+  return {
+    ...actual,
+    useAppRailCollapsed: () => [false, vi.fn()] as const,
+  };
+});
 
 const domHarness = createScopedDomHarness();
 

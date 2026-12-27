@@ -154,15 +154,17 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
   return [enabled, update] as const;
 }
 
-// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566, #10657, #10658, #10659, #10720):
-// Project detail pages, My Work, Notes, Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the `max-w-6xl` cap.
+// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566, #10657, #10658, #10659, #10720, #13238):
+// Teamwork list/workspace routes (Team tasks list, My Work, Projects list + detail, Notes, Meetings list), Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   if (isVyWorkspacePath(pathname)) return true;
   const clean = pathname.replace(/\/+$/, '');
   return (
-    /^(?:\/o)?\/[^/]+\/projects\/[^/]+$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/tasks$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/projects(?:\/[^/]+)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/meetings$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/deals(?:\/.*)?$/.test(clean) ||

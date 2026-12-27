@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslations } from 'use-intl';
 import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import {
@@ -24,7 +32,7 @@ import {
   type NavItem,
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
-import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { useAppRailCollapsed, useAppRailOrder } from '../lib/app-rail-prefs.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
@@ -59,6 +67,8 @@ const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   row: 'h-10 w-full gap-3 px-2.5',
 };
 
+const APP_RAIL_DRAG_MIME = 'application/x-ludy-app-rail-id';
+
 function railItemClass(layout: RailLayout, isSelected: boolean): string {
   return cn(
     'group relative flex shrink-0 items-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
@@ -66,7 +76,7 @@ function railItemClass(layout: RailLayout, isSelected: boolean): string {
     layout === 'stacked'
       ? isSelected
         ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
-        : 'text-muted-foreground hover:text-foreground'
+        : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
       : isSelected
         ? 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground'
         : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
@@ -95,35 +105,41 @@ function railBadgeClass(layout: RailLayout, isDotOnly = false): string {
   );
 }
 
-/** The inside of one rail item. A stacked item wraps its icon in a 32x32 tile and anchors badges on that tile so they never cover the label. */
+/** The inside of one rail item. A stacked item centers its icon inside a 32x32 slot to anchor badges cleanly above the label without nested boxes (#13236). */
 function RailItemBody({
   layout,
   icon,
   label,
   badge,
   isSelected = false,
+  labelRef,
 }: {
   layout: RailLayout;
   icon: ReactNode;
   label: string;
   badge?: ReactNode;
   isSelected?: boolean;
+  labelRef?: ((el: HTMLSpanElement | null) => void) | undefined;
 }) {
   if (layout === 'stacked') {
     return (
       <>
         <span
           className={cn(
-            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none [@media(max-height:900px)]:size-7',
-            isSelected
-              ? 'bg-primary/12 text-primary dark:bg-primary/25 dark:text-primary'
-              : 'text-muted-foreground group-hover:bg-foreground/[0.06] group-hover:text-foreground',
+            'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none [@media(max-height:900px)]:size-7',
+            isSelected ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
           )}
         >
           {icon}
           {badge}
         </span>
-        <span className="w-full truncate text-center text-xs leading-[14px] font-medium tracking-[-0.01em]">
+        <span
+          ref={labelRef}
+          className={cn(
+            'w-full truncate text-center text-xs leading-[14px] tracking-[-0.01em]',
+            isSelected ? 'font-semibold text-foreground' : 'font-medium',
+          )}
+        >
           {label}
         </span>
       </>
@@ -144,7 +160,6 @@ function PinnedRailItem({
   encodedSlug,
   layout,
   isDrawer,
-  isCollapsed,
   isSelected,
   badge,
   index,
@@ -158,7 +173,6 @@ function PinnedRailItem({
   encodedSlug: string;
   layout: RailLayout;
   isDrawer: boolean;
-  isCollapsed: boolean;
   isSelected: boolean;
   badge: number | string | null | undefined;
   index: number;
@@ -170,7 +184,17 @@ function PinnedRailItem({
   const t = useTranslations('nav');
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isLabelTruncated, setIsLabelTruncated] = useState(false);
+  const labelSpanRef = useRef<HTMLSpanElement | null>(null);
   const preloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const checkTruncated = () => {
+    if (layout !== 'stacked') {
+      if (isLabelTruncated) setIsLabelTruncated(false);
+      return;
+    }
+    const el = labelSpanRef.current;
+    setIsLabelTruncated(Boolean(el && el.scrollWidth > el.clientWidth));
+  };
   const cancelPreload = () => {
     if (preloadTimerRef.current !== null) {
       clearTimeout(preloadTimerRef.current);
@@ -195,66 +219,79 @@ function PinnedRailItem({
   const canMoveDown = Boolean(onReorderPin) && index < total - 1;
   const href = item.to.replace('$slug', encodedSlug || slug);
 
+  const anchor = (
+    // Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
+    // never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox).
+    <a
+      href={href}
+      aria-current={isSelected ? 'page' : undefined}
+      aria-label={fullAriaLabel}
+      onMouseEnter={() => {
+        checkTruncated();
+        schedulePreload();
+      }}
+      onMouseLeave={cancelPreload}
+      onFocus={() => {
+        checkTruncated();
+        schedulePreload();
+      }}
+      onBlur={cancelPreload}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        event.preventDefault();
+        cancelPreload();
+        onSelect(item.to);
+      }}
+      onContextMenu={
+        hasActions
+          ? (event) => {
+              event.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      className={railItemClass(layout, isSelected)}
+    >
+      <RailItemBody
+        layout={layout}
+        label={label}
+        isSelected={isSelected}
+        labelRef={(el) => {
+          labelSpanRef.current = el;
+        }}
+        icon={
+          <NavIcon
+            name={menuIcon(item.label)}
+            strokeWidth={isSelected ? 2 : 1.85}
+            className={railIconClass(layout, isSelected)}
+          />
+        }
+        badge={
+          hasBadge && (
+            <span className={railBadgeClass(layout)} aria-hidden="true">
+              {badge}
+            </span>
+          )
+        }
+      />
+    </a>
+  );
+
   return (
     <div
       data-testid={`rail-pinned-item-${item.label}`}
       className={cn('group/pin relative shrink-0', isDrawer ? 'flex justify-center' : 'w-full')}
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            // Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
-            // never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox).
-            <a
-              href={href}
-              aria-current={isSelected ? 'page' : undefined}
-              aria-label={fullAriaLabel}
-              onMouseEnter={schedulePreload}
-              onMouseLeave={cancelPreload}
-              onFocus={schedulePreload}
-              onBlur={cancelPreload}
-              onClick={(event) => {
-                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-                  return;
-                }
-                event.preventDefault();
-                cancelPreload();
-                onSelect(item.to);
-              }}
-              onContextMenu={
-                hasActions
-                  ? (event) => {
-                      event.preventDefault();
-                      setMenuOpen(true);
-                    }
-                  : undefined
-              }
-              className={railItemClass(layout, isSelected)}
-            >
-              <RailItemBody
-                layout={layout}
-                label={label}
-                isSelected={isSelected}
-                icon={
-                  <NavIcon
-                    name={menuIcon(item.label)}
-                    strokeWidth={isSelected ? 2 : 1.85}
-                    className={railIconClass(layout, isSelected)}
-                  />
-                }
-                badge={
-                  hasBadge && (
-                    <span className={railBadgeClass(layout)} aria-hidden="true">
-                      {badge}
-                    </span>
-                  )
-                }
-              />
-            </a>
-          }
-        />
-        {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
-      </Tooltip>
+      {layout === 'stacked' ? (
+        <Tooltip>
+          <TooltipTrigger render={anchor} />
+          {isLabelTruncated && <TooltipContent side="right">{label}</TooltipContent>}
+        </Tooltip>
+      ) : (
+        anchor
+      )}
       {hasActions && (
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger
@@ -307,6 +344,201 @@ function PinnedRailItem({
   );
 }
 
+function AppRailItem({
+  app,
+  encodedSlug,
+  layout,
+  isDrawer,
+  isSelected,
+  showDot,
+  badgeCount,
+  index,
+  total,
+  hasCustomOrder,
+  isDragging,
+  dropPosition,
+  setAnchorRef,
+  onNavigateApp,
+  onShouldSuppressClick,
+  onMove,
+  onResetOrder,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+}: {
+  app: InstalledApp;
+  encodedSlug: string;
+  layout: RailLayout;
+  isDrawer: boolean;
+  isSelected: boolean;
+  showDot: boolean;
+  badgeCount: number | string | null;
+  index: number;
+  total: number;
+  hasCustomOrder: boolean;
+  isDragging: boolean;
+  dropPosition: 'before' | 'after' | null;
+  setAnchorRef: (el: HTMLAnchorElement | null) => void;
+  onNavigateApp: (to: NavItem['to']) => void;
+  onShouldSuppressClick: () => boolean;
+  onMove: (id: AppId, direction: 'up' | 'down', restoreFocus: boolean) => void;
+  onResetOrder: (focusId: AppId) => void;
+  onDragStart: (id: AppId, event: DragEvent<HTMLAnchorElement>) => void;
+  onDragOver: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
+  onDrop: (id: AppId, event: DragEvent<HTMLDivElement>) => void;
+  onDragEnd: () => void;
+}) {
+  const t = useTranslations('nav');
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const label = t(`apps.${app.id}`);
+  const fullAriaLabel = badgeCount
+    ? `${label} (${badgeCount})`
+    : showDot
+      ? `${label} (${t('unreadBadge')})`
+      : label;
+  const href = app.home.replace('$slug', encodedSlug);
+  const canReorder = !isDrawer && total > 1;
+  const canShowMenu = !isDrawer && (total > 1 || hasCustomOrder);
+  const canMoveUp = index > 0;
+  const canMoveDown = index < total - 1;
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (onShouldSuppressClick()) {
+      event.preventDefault();
+      return;
+    }
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    onNavigateApp(app.home);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLAnchorElement>) => {
+    if (!canReorder || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onMove(app.id, event.key === 'ArrowUp' ? 'up' : 'down', true);
+  };
+
+  const anchor = (
+    // Plain anchor with router navigate so TanStack Router never overwrites aria-current="page"
+    // onto a parent app icon when its home sub-app is pinned and active (#12161).
+    <a
+      ref={setAnchorRef}
+      href={href}
+      data-testid={`rail-app-link-${app.id}`}
+      draggable={isDrawer ? undefined : canReorder}
+      aria-current={isSelected ? 'page' : undefined}
+      aria-label={fullAriaLabel}
+      onClick={handleClick}
+      onKeyDown={isDrawer ? undefined : handleKeyDown}
+      onContextMenu={
+        canShowMenu
+          ? (event) => {
+              event.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      onDragStart={isDrawer ? undefined : (event) => onDragStart(app.id, event)}
+      onDragEnd={isDrawer ? undefined : onDragEnd}
+      className={cn(railItemClass(layout, isSelected), isDragging && 'opacity-50')}
+    >
+      <RailItemBody
+        layout={layout}
+        label={label}
+        isSelected={isSelected}
+        icon={
+          <NavIcon
+            name={APP_ICON[app.id]}
+            strokeWidth={isSelected ? 2 : 1.85}
+            className={railIconClass(layout, isSelected)}
+          />
+        }
+        badge={
+          (showDot || badgeCount) && (
+            <span className={railBadgeClass(layout, !badgeCount)} aria-hidden="true">
+              {badgeCount || ''}
+            </span>
+          )
+        }
+      />
+    </a>
+  );
+
+  if (isDrawer) return anchor;
+
+  return (
+    <div
+      data-testid={`rail-app-item-${app.id}`}
+      data-app-id={app.id}
+      data-dragging={isDragging ? 'true' : undefined}
+      data-drop-position={dropPosition ?? undefined}
+      onDragOver={(event) => onDragOver(app.id, event)}
+      onDrop={(event) => onDrop(app.id, event)}
+      className="group/app relative w-full shrink-0"
+    >
+      {dropPosition === 'before' && (
+        <span
+          aria-hidden="true"
+          data-testid={`rail-drop-indicator-before-${app.id}`}
+          className="pointer-events-none absolute inset-x-1 -top-[3px] z-20 h-0.5 rounded-full bg-primary"
+        />
+      )}
+      {anchor}
+      {dropPosition === 'after' && (
+        <span
+          aria-hidden="true"
+          data-testid={`rail-drop-indicator-after-${app.id}`}
+          className="pointer-events-none absolute inset-x-1 -bottom-[3px] z-20 h-0.5 rounded-full bg-primary"
+        />
+      )}
+      {canShowMenu && (
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger
+            type="button"
+            tabIndex={-1}
+            aria-hidden="true"
+            data-rail-item-action="true"
+            className="pointer-events-none absolute inset-0 opacity-0"
+          />
+          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-52 min-w-52">
+            <DropdownMenuItem
+              disabled={!canMoveUp}
+              data-testid={`rail-app-move-up-${app.id}`}
+              onClick={() => onMove(app.id, 'up', true)}
+            >
+              <ProjectIcon name="arrowUp" className="size-3.5" />
+              {t('appOrderMenu.moveUp')}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!canMoveDown}
+              data-testid={`rail-app-move-down-${app.id}`}
+              onClick={() => onMove(app.id, 'down', true)}
+            >
+              <ProjectIcon name="arrowDown" className="size-3.5" />
+              {t('appOrderMenu.moveDown')}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={!hasCustomOrder}
+              data-testid={`rail-app-reset-order-${app.id}`}
+              onClick={() => onResetOrder(app.id)}
+            >
+              <ProjectIcon name="repeat" className="size-3.5" />
+              {t('appOrderMenu.resetDefault')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
 export function AppRail({
   variant = 'desktop',
   slug,
@@ -328,6 +560,198 @@ export function AppRail({
   const [collapsed, setCollapsed] = useAppRailCollapsed();
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
+  const {
+    orderedApps,
+    hasCustomOrder,
+    reorder: reorderAppOrder,
+    move: moveAppOrder,
+    reset: resetAppOrder,
+  } = useAppRailOrder(slug, apps);
+  const [draggingAppId, setDraggingAppId] = useState<AppId | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{ targetId: AppId; position: 'before' | 'after' } | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const suppressNextClickRef = useRef(false);
+  const clearSuppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const appAnchorRefs = useRef<Partial<Record<AppId, HTMLAnchorElement | null>>>({});
+
+  useEffect(
+    () => () => {
+      if (clearSuppressTimerRef.current !== null) {
+        clearTimeout(clearSuppressTimerRef.current);
+        clearSuppressTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const scheduleClearSuppressClick = () => {
+    if (clearSuppressTimerRef.current !== null) clearTimeout(clearSuppressTimerRef.current);
+    clearSuppressTimerRef.current = setTimeout(() => {
+      suppressNextClickRef.current = false;
+      clearSuppressTimerRef.current = null;
+    }, 0);
+  };
+
+  const scheduleAppFocus = (appId: AppId) => {
+    const focusAnchor = () => {
+      appAnchorRefs.current[appId]?.focus({ preventScroll: true });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focusAnchor);
+    } else {
+      queueMicrotask(focusAnchor);
+    }
+  };
+
+  const announceAppMoved = (appId: AppId, position: number, total: number) => {
+    setAnnouncement(
+      t('appOrderMenu.movedAnnouncement', {
+        name: t(`apps.${appId}`),
+        position: String(position),
+        total: String(total),
+      }),
+    );
+  };
+
+  const computeDropPosition = (
+    sourceId: AppId | null,
+    targetId: AppId,
+    event: DragEvent<HTMLDivElement>,
+  ): 'before' | 'after' => {
+    const rect =
+      typeof event.currentTarget.getBoundingClientRect === 'function'
+        ? event.currentTarget.getBoundingClientRect()
+        : null;
+    if (rect && rect.height > 0 && typeof event.clientY === 'number') {
+      return event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before';
+    }
+    if (sourceId) {
+      const fromIndex = orderedApps.findIndex((a) => a.id === sourceId);
+      const toIndex = orderedApps.findIndex((a) => a.id === targetId);
+      if (fromIndex >= 0 && toIndex > fromIndex) return 'after';
+    }
+    return 'before';
+  };
+
+  const handleMoveApp = (appId: AppId, direction: 'up' | 'down', restoreFocus: boolean) => {
+    const prevIndex = orderedApps.findIndex((a) => a.id === appId);
+    const nextIds = moveAppOrder(appId, direction);
+    const nextIndex = nextIds.indexOf(appId);
+    if (nextIndex !== -1 && nextIndex !== prevIndex) {
+      announceAppMoved(appId, nextIndex + 1, nextIds.length);
+      if (restoreFocus) scheduleAppFocus(appId);
+    }
+  };
+
+  const handleResetAppOrder = (focusId: AppId) => {
+    resetAppOrder();
+    setAnnouncement(t('appOrderMenu.resetAnnouncement'));
+    scheduleAppFocus(focusId);
+  };
+
+  const handleAppDragStart = (appId: AppId, event: DragEvent<HTMLAnchorElement>) => {
+    if (isDrawer || orderedApps.length <= 1) {
+      event.preventDefault();
+      return;
+    }
+    setDraggingAppId(appId);
+    setDropIndicator(null);
+    suppressNextClickRef.current = true;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(APP_RAIL_DRAG_MIME, appId);
+      event.dataTransfer.setData('text/plain', appId);
+    }
+  };
+
+  const handleAppDragOver = (targetId: AppId, event: DragEvent<HTMLDivElement>) => {
+    const hasRailMime =
+      typeof event.dataTransfer?.types !== 'undefined' &&
+      Array.from(event.dataTransfer.types).includes(APP_RAIL_DRAG_MIME);
+    if (draggingAppId === null && !hasRailMime) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (draggingAppId === targetId) {
+      if (dropIndicator !== null) setDropIndicator(null);
+      return;
+    }
+    const position = computeDropPosition(draggingAppId, targetId, event);
+    if (dropIndicator?.targetId !== targetId || dropIndicator.position !== position) {
+      setDropIndicator({ targetId, position });
+    }
+  };
+
+  const commitAppDrop = (
+    targetId: AppId,
+    position: 'before' | 'after',
+    event: DragEvent<HTMLDivElement>,
+  ) => {
+    const rawSource =
+      draggingAppId ??
+      ((event.dataTransfer?.getData(APP_RAIL_DRAG_MIME) || event.dataTransfer?.getData('text/plain')) as AppId | '');
+    const sourceId = rawSource && orderedApps.some((a) => a.id === rawSource) ? rawSource : null;
+    if (!sourceId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDraggingAppId(null);
+    setDropIndicator(null);
+    scheduleClearSuppressClick();
+    if (sourceId === targetId) return;
+    const prevIndex = orderedApps.findIndex((a) => a.id === sourceId);
+    const nextIds = reorderAppOrder(sourceId, targetId, position);
+    const nextIndex = nextIds.indexOf(sourceId);
+    if (nextIndex !== -1 && nextIndex !== prevIndex) {
+      announceAppMoved(sourceId, nextIndex + 1, nextIds.length);
+    }
+  };
+
+  const handleAppDrop = (targetId: AppId, event: DragEvent<HTMLDivElement>) => {
+    const rawSource =
+      draggingAppId ??
+      ((event.dataTransfer?.getData(APP_RAIL_DRAG_MIME) || event.dataTransfer?.getData('text/plain')) as AppId | '');
+    const sourceId = rawSource && orderedApps.some((a) => a.id === rawSource) ? rawSource : null;
+    if (!sourceId) return;
+    const position =
+      dropIndicator?.targetId === targetId
+        ? dropIndicator.position
+        : computeDropPosition(sourceId, targetId, event);
+    commitAppDrop(targetId, position, event);
+  };
+
+  const handleAppsContainerDragOver = (event: DragEvent<HTMLDivElement>) => {
+    const hasRailMime =
+      typeof event.dataTransfer?.types !== 'undefined' &&
+      Array.from(event.dataTransfer.types).includes(APP_RAIL_DRAG_MIME);
+    if (draggingAppId === null && !hasRailMime) return;
+    // Allow dropping smoothly when pointer rests in the vertical gap between two app items.
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  };
+
+  const handleAppsContainerDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget as Node | null;
+    if (related && event.currentTarget.contains(related)) return;
+    setDropIndicator(null);
+  };
+
+  const handleAppsContainerDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!dropIndicator) return;
+    commitAppDrop(dropIndicator.targetId, dropIndicator.position, event);
+  };
+
+  const handleAppDragEnd = () => {
+    setDraggingAppId(null);
+    setDropIndicator(null);
+    scheduleClearSuppressClick();
+  };
+
+  const consumeSuppressClick = (): boolean => {
+    if (!suppressNextClickRef.current) return false;
+    suppressNextClickRef.current = false;
+    return true;
+  };
+
   const encodedSlug = encodeURIComponent(slug);
   const currentTo = currentMenuItem(pathname);
   const activePinnedTo = pinnedItems.some((item) => item.to === currentTo) ? currentTo : null;
@@ -358,6 +782,7 @@ export function AppRail({
             ),
       )}
       onKeyDown={(e) => {
+        if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
         const target = e.target as HTMLElement | null;
         if (target?.closest('[role="menu"], [data-slot="dropdown-menu-content"]')) return;
         const items = Array.from(
@@ -384,6 +809,11 @@ export function AppRail({
         }
       }}
     >
+      {!isDrawer && (
+        <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="rail-order-announcement">
+          {announcement}
+        </div>
+      )}
       <div
         className={cn(
           'flex flex-1 flex-col',
@@ -395,68 +825,56 @@ export function AppRail({
               : 'gap-1 p-2',
         )}
       >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link
-                to="/$slug/vy"
-                params={{ slug }}
-                data-testid="rail-vy-link"
-                aria-current={isVyCurrent ? 'page' : undefined}
-                aria-label={gmName}
-                onClick={onNavigate}
-                className={railItemClass(layout, isVyCurrent)}
-              >
-                <RailItemBody
-                  layout={layout}
-                  label={gmName}
-                  isSelected={isVyCurrent}
-                  icon={
-                    <NavIcon
-                      name="appAi"
-                      strokeWidth={isVyCurrent ? 2 : 1.85}
-                      className={railIconClass(layout, isVyCurrent, false)}
-                    />
-                  }
-                />
-              </Link>
+        <Link
+          to="/$slug/vy"
+          params={{ slug }}
+          data-testid="rail-vy-link"
+          draggable={false}
+          aria-current={isVyCurrent ? 'page' : undefined}
+          aria-label={gmName}
+          onClick={onNavigate}
+          className={railItemClass(layout, isVyCurrent)}
+        >
+          <RailItemBody
+            layout={layout}
+            label={gmName}
+            isSelected={isVyCurrent}
+            icon={
+              <NavIcon
+                name="appAi"
+                strokeWidth={isVyCurrent ? 2 : 1.85}
+                className={railIconClass(layout, isVyCurrent, false)}
+              />
             }
           />
-          {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
-        </Tooltip>
+        </Link>
 
         {topItems.map((item) => {
           const resolvedPath = item.to.replace('/$slug', `/${slug}`);
           const isSelected = activePinnedTo === null && currentAppId === null && pathname === resolvedPath;
           const label = t(item.label);
           return (
-            <Tooltip key={item.to}>
-              <TooltipTrigger
-                render={
-                  <Link
-                    to={item.to}
-                    params={{ slug }}
-                    aria-current={isSelected ? 'page' : undefined}
-                    aria-label={label}
-                    className={railItemClass(layout, isSelected)}
-                  >
-                    <RailItemBody
-                      layout={layout}
-                      label={label}
-                      isSelected={isSelected}
-                      icon={
-                        <NavIcon
-                          name={menuIcon(item.label)}
-                          strokeWidth={isSelected ? 2 : 1.85}
-                          className={railIconClass(layout, isSelected)}
-                        />
-                      }
-                    />
-                  </Link>
+            <Link
+              key={item.to}
+              to={item.to}
+              params={{ slug }}
+              aria-current={isSelected ? 'page' : undefined}
+              aria-label={label}
+              className={railItemClass(layout, isSelected)}
+            >
+              <RailItemBody
+                layout={layout}
+                label={label}
+                isSelected={isSelected}
+                icon={
+                  <NavIcon
+                    name={menuIcon(item.label)}
+                    strokeWidth={isSelected ? 2 : 1.85}
+                    className={railIconClass(layout, isSelected)}
+                  />
                 }
               />
-              {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
-            </Tooltip>
+            </Link>
           );
         })}
 
@@ -487,7 +905,6 @@ export function AppRail({
                 encodedSlug={encodedSlug}
                 layout={layout}
                 isDrawer={isDrawer}
-                isCollapsed={isCollapsed}
                 isSelected={activePinnedTo === item.to}
                 badge={badges[item.label]}
                 index={index}
@@ -503,75 +920,66 @@ export function AppRail({
           </div>
         )}
 
-        {apps.map((a) => {
-          const selected = activePinnedTo === null && a.id === currentAppId;
-          const showDot = appDots?.[a.id] === true;
-          const badgeValues = a.groups
-            .flatMap((g) => g.items)
-            .map((item) => badges[item.label as keyof typeof badges])
-            .filter((b) => b != null && b !== 0 && b !== '');
-          const badgeCount =
-            badgeValues.length > 0
-              ? badgeValues.every((b) => typeof b === 'number')
-                ? badgeValues.reduce((sum, b) => (sum as number) + (b as number), 0)
-                : badgeValues[0]
-              : null;
+        <div
+          data-testid="rail-apps-list"
+          onDragOver={isDrawer ? undefined : handleAppsContainerDragOver}
+          onDragLeave={isDrawer ? undefined : handleAppsContainerDragLeave}
+          onDrop={isDrawer ? undefined : handleAppsContainerDrop}
+          className={cn(
+            'flex shrink-0 flex-col',
+            isDrawer
+              ? 'w-full items-center gap-1'
+              : isCollapsed
+                ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5'
+                : 'gap-1',
+          )}
+        >
+          {orderedApps.map((a, index) => {
+            const selected = activePinnedTo === null && a.id === currentAppId;
+            const showDot = appDots?.[a.id] === true;
+            const badgeValues = a.groups
+              .flatMap((g) => g.items)
+              .map((item) => badges[item.label as keyof typeof badges])
+              .filter((b): b is number | string => b != null && b !== 0 && b !== '');
+            const badgeCount: number | string | null =
+              badgeValues.length > 0
+                ? badgeValues.every((b) => typeof b === 'number')
+                  ? badgeValues.reduce<number>((sum, b) => sum + (b as number), 0)
+                  : (badgeValues[0] ?? null)
+                : null;
 
-          const label = t(`apps.${a.id}`);
-          const fullAriaLabel = badgeCount
-            ? `${label} (${badgeCount})`
-            : showDot
-              ? `${label} (${t('unreadBadge')})`
-              : label;
-
-          return (
-            <Tooltip key={a.id}>
-              <TooltipTrigger
-                render={
-                  // Plain anchor with router navigate so TanStack Router never overwrites aria-current="page"
-                  // onto a parent app icon when its home sub-app is pinned and active (#12161).
-                  <a
-                    href={a.home.replace('$slug', encodedSlug)}
-                    aria-current={selected ? 'page' : undefined}
-                    aria-label={fullAriaLabel}
-                    onClick={(event) => {
-                      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-                        return;
-                      }
-                      event.preventDefault();
-                      void navigate({ to: a.home, params: { slug } });
-                    }}
-                    className={railItemClass(layout, selected)}
-                  >
-                    <RailItemBody
-                      layout={layout}
-                      label={label}
-                      isSelected={selected}
-                      icon={
-                        <NavIcon
-                          name={APP_ICON[a.id]}
-                          strokeWidth={selected ? 2 : 1.85}
-                          className={railIconClass(layout, selected)}
-                        />
-                      }
-                      badge={
-                        (showDot || badgeCount) && (
-                          <span
-                            className={railBadgeClass(layout, !badgeCount)}
-                            aria-hidden="true"
-                          >
-                            {badgeCount || ''}
-                          </span>
-                        )
-                      }
-                    />
-                  </a>
-                }
+            return (
+              <AppRailItem
+                key={a.id}
+                app={a}
+                encodedSlug={encodedSlug}
+                layout={layout}
+                isDrawer={isDrawer}
+                isSelected={selected}
+                showDot={showDot}
+                badgeCount={badgeCount}
+                index={index}
+                total={orderedApps.length}
+                hasCustomOrder={hasCustomOrder}
+                isDragging={draggingAppId === a.id}
+                dropPosition={dropIndicator?.targetId === a.id ? dropIndicator.position : null}
+                setAnchorRef={(el) => {
+                  appAnchorRefs.current[a.id] = el;
+                }}
+                onNavigateApp={(to) => {
+                  void navigate({ to, params: { slug } });
+                }}
+                onShouldSuppressClick={consumeSuppressClick}
+                onMove={handleMoveApp}
+                onResetOrder={handleResetAppOrder}
+                onDragStart={handleAppDragStart}
+                onDragOver={handleAppDragOver}
+                onDrop={handleAppDrop}
+                onDragEnd={handleAppDragEnd}
               />
-              {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
-            </Tooltip>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
       {!isDrawer && (
@@ -587,72 +995,60 @@ export function AppRail({
               const resolvedPath = item.to.replace('/$slug', `/${encodedSlug}`);
               const isItemCurrent = pathname === resolvedPath;
               return (
-                <Tooltip key={item.to}>
-                  <TooltipTrigger
-                    render={
-                      <Link
-                        to={item.to}
-                        params={{ slug }}
-                        aria-current={isItemCurrent ? 'page' : undefined}
-                        aria-label={label}
-                        className={railItemClass(layout, isItemCurrent)}
-                      >
-                        <RailItemBody
-                          layout={layout}
-                          label={label}
-                          isSelected={isItemCurrent}
-                          icon={
-                            <NavIcon
-                              name={menuIcon(item.label)}
-                              strokeWidth={isItemCurrent ? 2 : 1.85}
-                              className={railIconClass(layout, isItemCurrent)}
-                            />
-                          }
-                        />
-                      </Link>
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  params={{ slug }}
+                  aria-current={isItemCurrent ? 'page' : undefined}
+                  aria-label={label}
+                  className={railItemClass(layout, isItemCurrent)}
+                >
+                  <RailItemBody
+                    layout={layout}
+                    label={label}
+                    isSelected={isItemCurrent}
+                    icon={
+                      <NavIcon
+                        name={menuIcon(item.label)}
+                        strokeWidth={isItemCurrent ? 2 : 1.85}
+                        className={railIconClass(layout, isItemCurrent)}
+                      />
                     }
                   />
-                  {isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
-                </Tooltip>
+                </Link>
               );
             }
             // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
             // to "page" on /<slug>/settings while Settings sub-pages hold aria-current="page" (#4499, #10087).
             return (
-              <Tooltip key={item.to}>
-                <TooltipTrigger
-                  render={
-                    <a
-                      href={`/${encodedSlug}/settings`}
-                      data-testid="rail-settings-link"
-                      aria-current={settingsSelected ? 'true' : undefined}
-                      aria-label={label}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-                          return;
-                        }
-                        event.preventDefault();
-                        void navigate({ to: item.to, params: { slug } });
-                      }}
-                      className={railItemClass(layout, settingsSelected)}
-                    >
-                      <RailItemBody
-                        layout={layout}
-                        label={label}
-                        isSelected={settingsSelected}
-                        icon={
-                          <NavIcon
-                            name={menuIcon(item.label)}
-                            strokeWidth={settingsSelected ? 2 : 1.85}
-                            className={railIconClass(layout, settingsSelected)}
-                          />
-                        }
-                      />
-                    </a>
+              <a
+                key={item.to}
+                href={`/${encodedSlug}/settings`}
+                data-testid="rail-settings-link"
+                aria-current={settingsSelected ? 'true' : undefined}
+                aria-label={label}
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                    return;
+                  }
+                  event.preventDefault();
+                  void navigate({ to: item.to, params: { slug } });
+                }}
+                className={railItemClass(layout, settingsSelected)}
+              >
+                <RailItemBody
+                  layout={layout}
+                  label={label}
+                  isSelected={settingsSelected}
+                  icon={
+                    <NavIcon
+                      name={menuIcon(item.label)}
+                      strokeWidth={settingsSelected ? 2 : 1.85}
+                      className={railIconClass(layout, settingsSelected)}
+                    />
                   }
                 />
-                {isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
-              </Tooltip>
+              </a>
             );
           })}
           <Tooltip>
