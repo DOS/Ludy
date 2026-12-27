@@ -1437,6 +1437,12 @@ function TaskBoardCard({
       : dropEdge === 'after'
         ? 'border-b-2 border-b-primary ring-1 ring-primary/25'
         : '';
+  const showUtilityLeft = Boolean(
+    (canEdit && onToggleSelect) ||
+      (displayPrefs.properties.id && githubEnabled && task.taskKey) ||
+      cardBranchName,
+  );
+  const showUtilityStrip = canEdit || showUtilityLeft;
 
   return (
     <li
@@ -1471,187 +1477,199 @@ function TaskBoardCard({
         kbdActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
       } ${dropRing}`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          {canEdit && onToggleSelect && (
-            <button
-              type="button"
-              role="checkbox"
-              disabled={pendingCreate}
-              aria-checked={selected}
-              aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
-              data-testid="task-bulk-select"
-              data-task-id={task.id}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (pendingCreate) return;
-                onToggleSelect(e.shiftKey);
-              }}
-              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-6 ${
-                selected || menuOpen
+      {showUtilityStrip && (
+        <div
+          data-testid="task-card-utility-row"
+          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+        >
+          {showUtilityLeft && (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {canEdit && onToggleSelect && (
+                <button
+                  type="button"
+                  role="checkbox"
+                  disabled={pendingCreate}
+                  aria-checked={selected}
+                  aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
+                  data-testid="task-bulk-select"
+                  data-task-id={task.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (pendingCreate) return;
+                    onToggleSelect(e.shiftKey);
+                  }}
+                  className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-6 ${
+                    selected || menuOpen
+                      ? 'opacity-100'
+                      : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
+                      selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'
+                    }`}
+                  >
+                    {selected && <span className="text-xs leading-none font-bold">✓</span>}
+                  </span>
+                </button>
+              )}
+              {displayPrefs.properties.id && githubEnabled && task.taskKey && (
+                <Badge
+                  variant="outline"
+                  className="h-5 shrink-0 px-1.5 font-mono text-xs"
+                  data-testid="task-github-key"
+                >
+                  {task.taskKey}
+                </Badge>
+              )}
+              {cardBranchName && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!navigator.clipboard?.writeText) return;
+                          void navigator.clipboard
+                            .writeText(cardBranchName)
+                            .then(() => {
+                              setCopiedCardBranch(true);
+                              setTimeout(() => setCopiedCardBranch(false), 2000);
+                            })
+                            .catch(() => {});
+                        }}
+                        aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
+                        data-testid="card-copy-branch-btn"
+                        className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+                      />
+                    }
+                  >
+                    <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipContent>{copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+          )}
+          {canEdit && (
+            <div
+              className={`ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-0.5 transition-opacity ${
+                menuOpen
                   ? 'opacity-100'
-                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
+                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-within:opacity-100'
               }`}
             >
-              <span
-                aria-hidden="true"
-                className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
-                  selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'
-                }`}
-              >
-                {selected && <span className="text-xs leading-none font-bold">✓</span>}
-              </span>
-            </button>
-          )}
-          {displayPrefs.properties.id && githubEnabled && task.taskKey && (
-            <Badge
-              variant="outline"
-              className="h-5 shrink-0 px-1.5 font-mono text-xs"
-              data-testid="task-github-key"
-            >
-              {task.taskKey}
-            </Badge>
-          )}
-          {cardBranchName && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!navigator.clipboard?.writeText) return;
-                      void navigator.clipboard
-                        .writeText(cardBranchName)
-                        .then(() => {
-                          setCopiedCardBranch(true);
-                          setTimeout(() => setCopiedCardBranch(false), 2000);
-                        })
-                        .catch(() => {});
-                    }}
-                    aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
-                    data-testid="card-copy-branch-btn"
-                    className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
-                  />
-                }
-              >
-                <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}</TooltipContent>
-            </Tooltip>
-          )}
-          {pendingCreate ? (
-            <span className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground/80">
-              {taskTitleText(task)}
-            </span>
-          ) : (
-            <Link
-              to="/$slug/tasks/$id"
-              params={{ slug, id: task.id }}
-              draggable={false}
-              className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {taskTitleText(task)}
-            </Link>
-          )}
-        </div>
-        {canEdit && (
-          <div
-            className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
-              menuOpen
-                ? 'opacity-100'
-                : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-within:opacity-100'
-            }`}
-          >
-            {showReorder && (
-              <>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        disabled={!canMoveUp || pendingCreate}
-                        onClick={(e) => {
-                          if (pendingCreate) return;
-                          if (isSecondInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
-                          onMoveUp();
-                        }}
-                        aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
-                        data-testid="move-task-up"
-                        className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
-                      />
-                    }
-                  >
-                    <ProjectIcon name="arrowUp" className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        disabled={!canMoveDown || pendingCreate}
-                        onClick={(e) => {
-                          if (pendingCreate) return;
-                          if (isSecondToLastInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
-                          onMoveDown();
-                        }}
-                        aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
-                        data-testid="move-task-down"
-                        className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
-                      />
-                    }
-                  >
-                    <ProjectIcon name="arrowDown" className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
-                </Tooltip>
-              </>
-            )}
-            {onQuickVy && (
+              {showReorder && (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          disabled={!canMoveUp || pendingCreate}
+                          onClick={(e) => {
+                            if (pendingCreate) return;
+                            if (isSecondInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
+                            onMoveUp();
+                          }}
+                          aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
+                          data-testid="move-task-up"
+                          className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                        />
+                      }
+                    >
+                      <ProjectIcon name="arrowUp" className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          disabled={!canMoveDown || pendingCreate}
+                          onClick={(e) => {
+                            if (pendingCreate) return;
+                            if (isSecondToLastInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                            onMoveDown();
+                          }}
+                          aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
+                          data-testid="move-task-down"
+                          className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                        />
+                      }
+                    >
+                      <ProjectIcon name="arrowDown" className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
+                  </Tooltip>
+                </>
+              )}
+              {onQuickVy && (
+                <button
+                  type="button"
+                  disabled={pendingCreate}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!pendingCreate) onQuickVy(task);
+                  }}
+                  aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+                  data-testid="task-quick-vy-button"
+                  className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                >
+                  <ProjectIcon name="sparkles" className="size-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 disabled={pendingCreate}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!pendingCreate) onQuickVy(task);
+                onClick={() => {
+                  if (!pendingCreate) onEdit(task);
                 }}
-                aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
-                data-testid="task-quick-vy-button"
-                className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
+                className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
               >
-                <ProjectIcon name="sparkles" className="size-3.5" />
+                <ProjectIcon name="edit" className="size-3.5" />
               </button>
-            )}
-            <button
-              type="button"
-              disabled={pendingCreate}
-              onClick={() => {
-                if (!pendingCreate) onEdit(task);
-              }}
-              aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
-              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
-            >
-              <ProjectIcon name="edit" className="size-3.5" />
-            </button>
-            <TaskCardOverflowMenu
-              task={task}
-              customColumns={customColumns}
-              resolvedColumnId={resolvedColumnId}
-              triggerTestId="task-card-menu-trigger"
-              contentTestId="task-card-menu-content"
-              pendingCreate={pendingCreate}
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-              onMoveStatus={onMoveStatus}
-              onMoveColumn={onMoveColumn}
-              onEdit={onEdit}
-              onRemove={onRemove}
-            />
-          </div>
-        )}
-      </div>
+              <TaskCardOverflowMenu
+                task={task}
+                customColumns={customColumns}
+                resolvedColumnId={resolvedColumnId}
+                triggerTestId="task-card-menu-trigger"
+                contentTestId="task-card-menu-content"
+                pendingCreate={pendingCreate}
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                onMoveStatus={onMoveStatus}
+                onMoveColumn={onMoveColumn}
+                onEdit={onEdit}
+                onRemove={onRemove}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {pendingCreate ? (
+        <span
+          data-testid="task-card-title"
+          className={`${showUtilityStrip ? (isCompact ? 'mt-1 ' : 'mt-1.5 ') : ''}block w-full break-words rounded text-sm leading-snug font-medium text-foreground/80`}
+        >
+          {taskTitleText(task)}
+        </span>
+      ) : (
+        <Link
+          to="/$slug/tasks/$id"
+          params={{ slug, id: task.id }}
+          draggable={false}
+          data-testid="task-card-title"
+          className={`${showUtilityStrip ? (isCompact ? 'mt-1 ' : 'mt-1.5 ') : ''}block w-full break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none`}
+        >
+          {taskTitleText(task)}
+        </Link>
+      )}
 
       <div className={isCompact ? 'mt-2.5 md:mt-1.5' : 'mt-2.5'}>
         <TaskMetaBadges
