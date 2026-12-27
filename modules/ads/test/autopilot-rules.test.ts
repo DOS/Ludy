@@ -43,7 +43,8 @@ const baseLaunch = (over: Partial<AutopilotLaunchMetric> = {}): AutopilotLaunchM
   clicks: 40,
   reach: 1500,
   campaignStatus: 'active',
-  hasOpenChange: false,
+  hasOpenPauseChange: false,
+  hasOpenBudgetChange: false,
   ...over,
 });
 
@@ -308,7 +309,7 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
     }
   });
 
-  it('skips paused campaigns and launches with an open manage change', () => {
+  it('skips paused campaigns and respects separate pause vs budget open-change flags', () => {
     const decisions = evaluateAutopilotAccount({
       policy: basePolicy(),
       windowDay: '2027-06-15',
@@ -320,10 +321,35 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
           launchId: '00000000-0000-4000-8000-000000000302',
           spend: '500000',
           results: '0',
-          hasOpenChange: true,
+          hasOpenPauseChange: true,
+        }),
+        // An open/unclear budget change blocks budget actions but NEVER blocks an emergency stop-loss pause.
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000303',
+          campaignObjectId: 'camp_3',
+          adSetObjectId: 'adset_3',
+          spend: '500000',
+          results: '0',
+          hasOpenPauseChange: false,
+          hasOpenBudgetChange: true,
+        }),
+        // Moderate CPA breach with open budget change is skipped for budget lower/rebalance.
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000304',
+          campaignObjectId: 'camp_4',
+          adSetObjectId: 'adset_4',
+          spend: '260000',
+          results: '2',
+          hasOpenPauseChange: false,
+          hasOpenBudgetChange: true,
         }),
       ],
     });
-    expect(decisions).toEqual([]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      actionKind: 'auto_pause',
+      reasonCode: 'zero_result_bleeder',
+      launchId: '00000000-0000-4000-8000-000000000303',
+    });
   });
 });

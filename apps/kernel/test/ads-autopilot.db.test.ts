@@ -115,15 +115,25 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
 
   async function seedLiveLaunch(
     o: Org,
-    params: { dailyBudget: string; campaignExtId: string; adSetExtId: string; campaignName: string },
+    params: {
+      dailyBudget: string;
+      campaignExtId: string;
+      adSetExtId: string;
+      campaignName: string;
+      startOnOffsetDays?: number;
+      endOnOffsetDays?: number;
+    },
   ): Promise<{ launchId: string; campaignExtId: string; adSetExtId: string }> {
     const draftId = randomUUID();
     const proposalId = randomUUID();
     const launchId = randomUUID();
     const today = todayIn('Asia/Ho_Chi_Minh', new Date());
-    const startOn = addDays(today, -2);
-    const endOn = addDays(today, 10);
-    const totalAmount = String(Number(params.dailyBudget) * 13);
+    const startOffset = params.startOnOffsetDays ?? -2;
+    const endOffset = params.endOnOffsetDays ?? 10;
+    const startOn = addDays(today, startOffset);
+    const endOn = addDays(today, endOffset);
+    const totalDays = Math.max(1, endOffset - startOffset + 1);
+    const totalAmount = String(Number(params.dailyBudget) * totalDays);
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
@@ -146,7 +156,8 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
           `INSERT INTO ludy_ads.ad_object
              (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
            VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'paused'),
-                  ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'paused')`,
+                  ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'paused'),
+                  ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'paused')`,
           [
             o.orgId,
             randomUUID(),
@@ -158,6 +169,9 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
             randomUUID(),
             params.adSetExtId,
             `${params.campaignName} AdSet`,
+            randomUUID(),
+            `${params.adSetExtId}_ad1`,
+            `${params.campaignName} Ad 1`,
           ],
         );
         await c.query('ALTER TABLE ludy_ads.ad_object ENABLE ALWAYS TRIGGER object_guard');
@@ -566,5 +580,178 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     await rt.execute('ads.autopilot.policy_revoke', { adAccountId: orgA.accountId }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     const stateAfterRevoke = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     expect(stateAfterRevoke.policies[0]?.status).toBe('revoked');
+  });
+
+  it('pages past >50 ended live launches, ignores paused-ad-set losers, handles superseded unclear changes, retries failed pauses, and formats expiresAt cleanly', async () => {
+    const o = await createTestOrg();
+    const expiry = '2029-07-01T00:00:00Z';
+    const policyId = await activatePolicy(o, {
+      targetCpa: '100000',
+      autoPauseEnabled: true,
+      autoRebalanceEnabled: true,
+      maxZeroResultSpend: '300000',
+      maxShiftPct: '20',
+      expiresAt: expiry,
+    });
+
+    // State query returns UTC second-precision expiresAt (no .000Z) so editing a policy with expiry round-trips cleanly.
+    const stateWithExpiry = await rt.query<AdsAutopilotStateView>('ads.autopilot.state', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(stateWithExpiry.policies[0]?.expiresAt).toBe(expiry);
+    const rePropose = await rt.execute<{ payload: { expiresAt: string | null } }>(
+      'ads.autopilot.policy_propose',
+      {
+        adAccountId: o.accountId,
+        weeklyCap: '5000000',
+        monthlyCap: '15000000',
+        targetCpa: '100000',
+        targetRoas: null,
+        maxZeroResultSpend: '300000',
+        autoPauseEnabled: true,
+        autoRebalanceEnabled: true,
+        maxShiftPct: '25',
+        expiresAt: stateWithExpiry.policies[0]!.expiresAt,
+      },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    expect(rePropose.payload.expiresAt).toBe(expiry);
+
+    // 1. Seed 55 ended `live` launches (end_on = today - 1) plus 1 active bleeder with a superseded unclear budget_raise.
+    for (let i = 0; i < 55; i++) {
+      await seedLiveLaunch(o, {
+        dailyBudget: '100000',
+        campaignExtId: `camp_ended_${i}`,
+        adSetExtId: `adset_ended_${i}`,
+        campaignName: `Ended Launch ${i}`,
+        startOnOffsetDays: -10,
+        endOnOffsetDays: -1,
+      });
+    }
+    const bleeder = await seedLiveLaunch(o, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_active_bleeder_56',
+      adSetExtId: 'adset_active_bleeder_56',
+      campaignName: 'Active Bleeder 56',
+    });
+    await seedSpendDay(o, { externalObjectId: 'camp_ended_0', objectName: 'Ended Launch 0', spend: '500000', purchases: null });
+    await seedSpendDay(o, { externalObjectId: 'camp_active_bleeder_56', objectName: 'Active Bleeder 56', spend: '400000', purchases: null });
+
+    const policyRow = (
+      await rows<{ policy_hash: string; proposal_id: string }>('SELECT policy_hash, proposal_id FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1 AND id = $2', [
+        o.orgId,
+        policyId,
+      ])
+    )[0]!;
+
+    // Seed an old `unclear` budget_raise superseded by a newer `applied` budget_raise on the bleeder.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, proposal_id, state, settled_at, requested_by)
+         VALUES
+           ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 200000, 220000, $8, 'unclear', pg_catalog.now(), $7),
+           ($1, $9, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, 200000, 210000, $8, 'applied', pg_catalog.now(), $7)`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, bleeder.launchId, bleeder.adSetExtId, o.owner, policyRow.proposal_id, randomUUID()],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+
+    // 2. Seed a loser whose ad_set is paused (`applied`) + an active winner -> must NOT rebalance.
+    const pausedLoser = await seedLiveLaunch(o, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_paused_adset_loser',
+      adSetExtId: 'adset_paused_adset_loser',
+      campaignName: 'Paused AdSet Loser',
+    });
+    const activeWinner = await seedLiveLaunch(o, {
+      dailyBudget: '150000',
+      campaignExtId: 'camp_active_winner_solo',
+      adSetExtId: 'adset_active_winner_solo',
+      campaignName: 'Active Winner Solo',
+    });
+    await seedSpendDay(o, { externalObjectId: 'camp_paused_adset_loser', objectName: 'Paused AdSet Loser', spend: '280000', purchases: '2' });
+    await seedSpendDay(o, { externalObjectId: 'camp_active_winner_solo', objectName: 'Active Winner Solo', spend: '200000', purchases: '4' });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, settled_at, requested_by)
+         VALUES ($1, $2, $3, $4, $5, 'pause', 'ad_set', 'ad_set', $6, 'applied', pg_catalog.now(), $7)`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, pausedLoser.launchId, pausedLoser.adSetExtId, o.owner],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+
+    // Sweep finds the 56th active bleeder (ignoring all 55 ended launches and the paused-ad-set loser).
+    const sweep1 = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(sweep1.actionsCreated).toBe(1);
+    const actions1 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(actions1).toHaveLength(1);
+    expect(actions1[0]).toMatchObject({
+      actionKind: 'auto_pause',
+      reasonCode: 'zero_result_bleeder',
+      targetObjectIds: ['camp_active_bleeder_56'],
+      state: 'queued',
+    });
+
+    // 3. Failed auto_pause retries same day with bounded key (:r1); human-cancelled pause (`code = 'cancelled'`) does NOT retry.
+    const firstChangeId = actions1[0]!.manageChangeIds[0]!;
+    await withTenantContext(o, { type: 'system', component: 'ads.manage' }, (c) =>
+      c.query("UPDATE ludy_ads.ad_manage_change SET state = 'failed', code = 'token_expired' WHERE org_id = $1 AND id = $2", [o.orgId, firstChangeId]),
+    );
+    const sweepRetry = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(sweepRetry.actionsReconciled).toBe(1);
+    expect(sweepRetry.actionsCreated).toBe(1);
+    const actions2 = await rt.query<AdsAutopilotActionView[]>('ads.autopilot.actions', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(actions2).toHaveLength(2);
+    const retryAction = actions2.find((a) => a.state === 'queued')!;
+    const retryRow = (
+      await rows<{ idempotency_key: string }>('SELECT idempotency_key FROM ludy_ads.ad_autopilot_action WHERE org_id = $1 AND id = $2', [
+        o.orgId,
+        retryAction.id,
+      ])
+    )[0]!;
+    expect(retryRow.idempotency_key).toMatch(/:r1$/);
+
+    // Human cancels the retry change -> next sweep settles `cancelled` and does NOT retry again.
+    await rt.execute('ads.manage.cancel', { changeId: retryAction.manageChangeIds[0]! }, { actor: asUser(o.owner), orgId: o.orgId });
+    const sweepAfterHumanCancel = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(sweepAfterHumanCancel.actionsReconciled).toBe(1);
+    expect(sweepAfterHumanCancel.actionsCreated).toBe(0);
+
+    // 4. DB manage_change_guard refuses an autopilot winner raise paired with a loser whose ad_set was already paused when budget_lower was queued.
+    const badActionId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_autopilot_action DISABLE TRIGGER autopilot_action_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_autopilot_action
+           (org_id, id, policy_id, ad_account_id, legal_entity_id, idempotency_key, action_kind, target_object_ids, spend_delta, reason_code, policy_hash, policy_proposal_id, state)
+         VALUES ($1, $2, $3, $4, $5, $6, 'auto_rebalance', ARRAY[$7, $8], -40000, 'loser_to_winner_rebalance', $9, $10, 'pending_lower')`,
+        [o.orgId, badActionId, policyId, o.accountId, o.entityId, `paused-loser-test-${badActionId}`, pausedLoser.adSetExtId, activeWinner.adSetExtId, policyRow.policy_hash, policyRow.proposal_id],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, settled_at, requested_by, autopilot_action_id)
+         VALUES ($1, $2, $3, $4, $5, 'budget_lower', 'ad_set', 'ad_set', $6, 200000, 160000, 'applied', pg_catalog.now(), $7, $8)`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, pausedLoser.launchId, pausedLoser.adSetExtId, o.owner, badActionId],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_autopilot_action ENABLE ALWAYS TRIGGER autopilot_action_guard');
+      await c.query('COMMIT');
+    });
+    await expect(
+      withTenantContext(o, { type: 'system', component: 'ads.autopilot' }, (c) =>
+        c.query(
+          `SELECT ludy_ads.autopilot_queue_manage_change($1, $2, $3, $4, 'budget_raise', 'ad_set', 'ad_set', $5, 150000, 190000)`,
+          [badActionId, activeWinner.launchId, o.accountId, o.entityId, activeWinner.adSetExtId],
+        ),
+      ),
+    ).rejects.toThrow(/ADS_MANAGE_FORBIDDEN/);
   });
 });

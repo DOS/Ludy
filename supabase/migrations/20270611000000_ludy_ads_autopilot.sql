@@ -587,7 +587,7 @@ BEGIN
         ) THEN
           RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
         END IF;
-        SELECT c.launch_id, c.from_budget, c.to_budget INTO v_loser
+        SELECT c.launch_id, c.from_budget, c.to_budget, c.seq INTO v_loser
         FROM ludy_ads.ad_manage_change c
         WHERE c.org_id = NEW.org_id
           AND c.autopilot_action_id = NEW.autopilot_action_id
@@ -597,6 +597,75 @@ BEGIN
         ORDER BY c.seq DESC
         LIMIT 1;
         IF NOT FOUND OR (NEW.to_budget - NEW.from_budget) <= 0 OR (NEW.to_budget - NEW.from_budget) > (v_loser.from_budget - v_loser.to_budget) THEN
+          RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
+        END IF;
+        -- Refuse winner raise if loser's campaign or ad_set was already paused/archived (or no ad was active) when loser budget_lower was queued,
+        -- or if winner's campaign/ad_set is currently paused/archived (or has no active ad).
+        IF EXISTS (
+          SELECT 1 FROM ludy_ads.ad_manage_change x
+          WHERE x.org_id = NEW.org_id AND x.launch_id = v_loser.launch_id
+            AND x.seq < v_loser.seq AND x.slot IN ('campaign', 'ad_set')
+            AND x.kind = 'archive' AND x.state = 'applied'
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES ('campaign'), ('ad_set')) AS sl(slot)
+          WHERE COALESCE((
+            SELECT x.kind FROM ludy_ads.ad_manage_change x
+            WHERE x.org_id = NEW.org_id AND x.launch_id = v_loser.launch_id
+              AND x.seq < v_loser.seq AND x.slot = sl.slot
+              AND x.kind IN ('pause', 'resume', 'archive')
+              AND (x.state = 'applied' OR (x.state = 'unclear' AND x.kind = 'resume'))
+            ORDER BY x.seq DESC LIMIT 1
+          ), 'resume') <> 'resume'
+        ) OR NOT EXISTS (
+          SELECT 1 FROM ludy_ads.ad_object ao
+          WHERE ao.org_id = NEW.org_id AND ao.launch_id = v_loser.launch_id AND ao.level = 'ad'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_ads.ad_manage_change x
+              WHERE x.org_id = NEW.org_id AND x.launch_id = v_loser.launch_id
+                AND x.seq < v_loser.seq AND x.slot = ao.slot
+                AND x.kind = 'archive' AND x.state = 'applied'
+            )
+            AND COALESCE((
+              SELECT x.kind FROM ludy_ads.ad_manage_change x
+              WHERE x.org_id = NEW.org_id AND x.launch_id = v_loser.launch_id
+                AND x.seq < v_loser.seq AND x.slot = ao.slot
+                AND x.kind IN ('pause', 'resume', 'archive')
+                AND (x.state = 'applied' OR (x.state = 'unclear' AND x.kind = 'resume'))
+              ORDER BY x.seq DESC LIMIT 1
+            ), 'resume') = 'resume'
+        ) OR EXISTS (
+          SELECT 1 FROM ludy_ads.ad_manage_change x
+          WHERE x.org_id = NEW.org_id AND x.launch_id = NEW.launch_id
+            AND x.slot IN ('campaign', 'ad_set')
+            AND x.kind = 'archive' AND x.state = 'applied'
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES ('campaign'), ('ad_set')) AS sl(slot)
+          WHERE COALESCE((
+            SELECT x.kind FROM ludy_ads.ad_manage_change x
+            WHERE x.org_id = NEW.org_id AND x.launch_id = NEW.launch_id
+              AND x.slot = sl.slot
+              AND x.kind IN ('pause', 'resume', 'archive')
+              AND (x.state = 'applied' OR (x.state = 'unclear' AND x.kind = 'resume'))
+            ORDER BY x.seq DESC LIMIT 1
+          ), 'resume') <> 'resume'
+        ) OR NOT EXISTS (
+          SELECT 1 FROM ludy_ads.ad_object ao
+          WHERE ao.org_id = NEW.org_id AND ao.launch_id = NEW.launch_id AND ao.level = 'ad'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_ads.ad_manage_change x
+              WHERE x.org_id = NEW.org_id AND x.launch_id = NEW.launch_id
+                AND x.slot = ao.slot
+                AND x.kind = 'archive' AND x.state = 'applied'
+            )
+            AND COALESCE((
+              SELECT x.kind FROM ludy_ads.ad_manage_change x
+              WHERE x.org_id = NEW.org_id AND x.launch_id = NEW.launch_id
+                AND x.slot = ao.slot
+                AND x.kind IN ('pause', 'resume', 'archive')
+                AND (x.state = 'applied' OR (x.state = 'unclear' AND x.kind = 'resume'))
+              ORDER BY x.seq DESC LIMIT 1
+            ), 'resume') = 'resume'
+        ) THEN
           RAISE EXCEPTION 'ADS_MANAGE_FORBIDDEN' USING ERRCODE = '42501';
         END IF;
         -- Remaining-days commitment conservation: total remaining commitment added to winner must never exceed
@@ -823,7 +892,7 @@ DECLARE
     'ludy_kernel.zalo_broadcast', 'ludy_kernel.zalo_broadcast_opt_out', 'ludy_kernel.zalo_broadcast_config',
     'ludy_crm.dy_action_bundle', 'ludy_crm.pre_meeting_brief',
     'ludy_kernel.saved_reply', 'ludy_kernel.web_chat_session', 'ludy_kernel.web_chat_widget', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_comment_log', 'ludy_kernel.conversation_comment_opt_out', 'ludy_kernel.conversation_comment_suggestion', 'ludy_kernel.conversation_faq_hit', 'ludy_kernel.conversation_faq_suggestion', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_comment_rule', 'ludy_kernel.conversation_faq_rule', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
-    'ludy_finance.ad_invoice_posting', 'ludy_ads.conversion_destination_secret', 'ludy_ads.conversion_event_log', 'ludy_ads.conversion_destination', 'ludy_ads.party_conversion_consent', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
+    'ludy_finance.ad_invoice_posting', 'ludy_ads.conversion_destination_secret', 'ludy_ads.conversion_event_log', 'ludy_ads.conversion_destination', 'ludy_ads.party_conversion_consent', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_manage_change', 'ludy_ads.ad_autopilot_action', 'ludy_ads.ad_autopilot_policy', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_attachment', 'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_rfi_submittal_entry', 'ludy_projects.project_rfi_submittal',
@@ -1235,16 +1304,6 @@ BEGIN
   DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
-
-  DELETE FROM ludy_ads.ad_manage_change WHERE org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_manage_change', v_n);
-  DELETE FROM ludy_ads.ad_autopilot_action WHERE org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_autopilot_action', v_n);
-  DELETE FROM ludy_ads.ad_autopilot_policy WHERE org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_ads.ad_autopilot_policy', v_n);
 
   DELETE FROM ludy_kernel.proposal r WHERE r.org_id = v_org AND r.id <> ALL (v_keep_proposal);
   GET DIAGNOSTICS v_n = ROW_COUNT;

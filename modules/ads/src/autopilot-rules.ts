@@ -83,7 +83,8 @@ export interface AutopilotLaunchMetric {
   clicks: number;
   reach: number;
   campaignStatus: 'active' | 'paused' | 'archived';
-  hasOpenChange: boolean;
+  hasOpenPauseChange: boolean;
+  hasOpenBudgetChange: boolean;
 }
 
 export interface AutopilotEvaluateInput {
@@ -161,7 +162,8 @@ const FATIGUE_MIN_IMPRESSIONS = 1000;
 const FATIGUE_LOW_CTR_THRESHOLD = new Decimal('0.006');
 
 function makeIdempotencyKey(policyId: string, windowDay: string, actionKind: string, parts: readonly string[]): string {
-  return `${policyId}:${windowDay}:${actionKind}:${parts.join(',')}`.slice(0, 200);
+  // Keep <= 190 chars so bounded retry suffixes (:r1..:r3) stay well within the 200-char DB check.
+  return `${policyId}:${windowDay}:${actionKind}:${parts.join(',')}`.slice(0, 190);
 }
 
 function roundFloorUnit(amount: Decimal, decimals: number): Decimal {
@@ -218,7 +220,7 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
   // 1. Zero-conversion bleeders & severe CPA/ROAS stop-loss pauses.
   if (policy.autoPauseEnabled) {
     for (const item of scored) {
-      if (item.metric.hasOpenChange) continue;
+      if (item.metric.hasOpenPauseChange) continue;
 
       if (item.results.eq(0) && item.spend.gte(maxZeroSpend)) {
         mutatedLaunchIds.add(item.metric.launchId);
@@ -291,7 +293,7 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
 
   // 2. Paired loser-to-winner rebalance with strict netDelta <= 0 and floor at platformMinDaily.
   if (policy.autoRebalanceEnabled) {
-    const eligible = scored.filter((item) => !mutatedLaunchIds.has(item.metric.launchId) && !item.metric.hasOpenChange);
+    const eligible = scored.filter((item) => !mutatedLaunchIds.has(item.metric.launchId) && !item.metric.hasOpenBudgetChange);
 
     const isExplicitLoser = (item: ScoredLaunch): boolean => {
       if (item.spend.lte(0)) return false;
@@ -402,7 +404,7 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
   // 3. Moderate CPA/ROAS budget lower when not already paused or rebalanced.
   if (policy.autoPauseEnabled) {
     for (const item of scored) {
-      if (mutatedLaunchIds.has(item.metric.launchId) || item.metric.hasOpenChange) continue;
+      if (mutatedLaunchIds.has(item.metric.launchId) || item.metric.hasOpenBudgetChange) continue;
 
       let reason: 'cpa_stop_loss' | 'roas_stop_loss' | null = null;
       if (targetCpa !== null && item.cpa !== null && item.cpa.gte(targetCpa.mul(CPA_LOWER_MULTIPLIER))) {
