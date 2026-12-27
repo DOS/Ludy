@@ -146,11 +146,18 @@ export function OrgLayout() {
   });
   const screenApp = appOfPath(pathname);
   const [menuOpen, setMenuOpen] = useState(false);
-  // The active top header sticks to the top: a control the keyboard focuses stops below it, never under it (#1575, #4926).
+  // The active top header sticks to the top on mobile (< md): a control the keyboard focuses stops below it, never under it (#1575, #4926).
   const topChrome = useRef<HTMLDivElement>(null);
+  const mainScrollRef = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLElement>(null);
   const screenName = useRouteFocus(main);
   useScrollRoom(topChrome, 'top');
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location?.hash) return;
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [resolvedPathname]);
   const navigate = useNavigate();
   // A change of the apps runs the router's guards and renders the screen again (router.invalidate): a screen of an app that was just switched off goes to the overview, as one opened
   // by address does (ADR-0053 section 3), and every other screen is rendered again with the new list, keeping what its user has typed. Not on the first render.
@@ -1010,7 +1017,7 @@ export function OrgLayout() {
   return (
     <OrgCurrencyProvider currency={bookCurrency}>
     <TooltipProvider>
-    <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
+    <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background md:h-dvh md:min-h-0 md:overflow-hidden md:bg-sidebar print:h-auto print:overflow-visible print:bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
       <a
         href="#main-content"
@@ -1026,7 +1033,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-10 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:static md:min-h-10 md:shrink-0 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -1093,148 +1100,157 @@ export function OrgLayout() {
           email={me.data?.email}
           identityPending={me.isPending && !me.data}
         />
-        {hasSecondary && (
-          <aside
-            ref={desktopSidebarRef}
-            data-testid="desktop-sidebar"
-            data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-            inert={sidebarCollapsed ? true : undefined}
-            className={cn(
-              'app-shell-sidebar sticky top-10 hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
-              sidebarCollapsed
-                ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
-            )}
-          >
-            <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
-              {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
-            </div>
-          </aside>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
-          <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
-            <div className="flex min-h-0 flex-1">
-              <AppRail
-                variant="drawer"
-                slug={slug}
-                prefOrgKey={verifiedRailOrgKey}
-                apps={apps}
-                pinnedItems={pinnedNavItems}
-                pinnedPaths={pinnedPathSet}
-                currentAppId={screenApp ?? null}
-                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
-                appDots={{ marketing: unread !== null }}
-                onNavigate={() => setMenuOpen(false)}
-                onTogglePin={pinScope ? handleTogglePin : undefined}
-                canUseVy={canUseVy}
-                canManageOrgApps={canManageOrgApps}
-                gmName={gmName}
-              />
-              {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
-            </div>
-          </NavDrawer>
-          {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
-          <main
-            ref={main}
-            id="main-content"
-            tabIndex={-1}
-            data-full-bleed={fullBleed ? 'true' : undefined}
-            data-width-mode={shellWidthMode}
-            data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
-            className={cn(
-              'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
-              shellWidthMode === 'full-bleed'
-                ? 'max-w-none px-0 py-0'
-                : shellWidthMode === 'readable'
-                  ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
-                  : 'max-w-none px-4 py-4 md:px-6 md:py-4',
-              showVyDock && !fullBleed && 'md:pb-20',
-              vyDockCompactGutter && 'md:pb-16 xl:pb-0',
-            )}
-          >
-            {isRoutePending && (
-              <div
-                aria-hidden="true"
-                data-testid="route-pending-bar"
-                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/15 print:hidden"
-              >
-                <div className="h-full w-1/3 animate-pulse bg-primary motion-reduce:w-full motion-reduce:animate-none" />
+        <div
+          data-testid="desktop-workspace-sheet"
+          className="app-shell-workspace-sheet flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background print:overflow-visible print:rounded-none print:border-0"
+        >
+          {hasSecondary && (
+            <aside
+              ref={desktopSidebarRef}
+              data-testid="desktop-sidebar"
+              data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+              inert={sidebarCollapsed ? true : undefined}
+              className={cn(
+                'app-shell-sidebar hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-background motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+                sidebarCollapsed
+                  ? 'pointer-events-none w-0 border-r-0 opacity-0'
+                  : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-border/60 opacity-100`,
+              )}
+            >
+              <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
+                {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
               </div>
-            )}
-            <OrgLeftNotice />
-            {me.isSuccess &&
-            !org &&
-            !(
-              me.isFetching &&
-              me.dataUpdatedAt > 0 &&
-              me.dataUpdatedAt === getHydratedQueryUpdatedAt(activeQueryClient, orpc.me.get.queryOptions().queryKey)
-            ) ? (
-              <p className="text-sm text-destructive">{t('notMember')}</p>
-            ) : (
-              <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
-                <RouteTabStrip
-                  slug={slug}
-                  pathname={pathname}
-                  modules={installedModules()}
-                  visibility={{ manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg }}
-                  badges={{ documents: menuBadges.inbox, socialNotifications: socialOn ? (notifications.data?.unread ?? null) : null }}
-                  fullBleed={fullBleed}
-                />
-                <Outlet key={slug} />
-              </AppRailPinProvider>
-            )}
-          </main>
-          <VyFloatingDock
-            key={org?.orgId ?? slug}
-            hidden={!showVyDock}
-            compact={vyDockCompact}
+            </aside>
+          )}
+          <div
+            ref={mainScrollRef}
+            data-app-shell-scroller=""
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip md:overflow-y-auto print:overflow-visible"
+          >
+            {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
+            <main
+              ref={main}
+              id="main-content"
+              tabIndex={-1}
+              data-full-bleed={fullBleed ? 'true' : undefined}
+              data-width-mode={shellWidthMode}
+              data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
+              className={cn(
+                'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+                shellWidthMode === 'full-bleed'
+                  ? 'max-w-none px-0 py-0'
+                  : shellWidthMode === 'readable'
+                    ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
+                    : 'max-w-none px-4 py-4 md:px-6 md:py-4',
+                showVyDock && !fullBleed && 'md:pb-20',
+                vyDockCompactGutter && 'md:pb-16 xl:pb-0',
+              )}
+            >
+              {isRoutePending && (
+                <div
+                  aria-hidden="true"
+                  data-testid="route-pending-bar"
+                  className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/15 print:hidden"
+                >
+                  <div className="h-full w-1/3 animate-pulse bg-primary motion-reduce:w-full motion-reduce:animate-none" />
+                </div>
+              )}
+              <OrgLeftNotice />
+              {me.isSuccess &&
+              !org &&
+              !(
+                me.isFetching &&
+                me.dataUpdatedAt > 0 &&
+                me.dataUpdatedAt === getHydratedQueryUpdatedAt(activeQueryClient, orpc.me.get.queryOptions().queryKey)
+              ) ? (
+                <p className="text-sm text-destructive">{t('notMember')}</p>
+              ) : (
+                <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
+                  <RouteTabStrip
+                    slug={slug}
+                    pathname={pathname}
+                    modules={installedModules()}
+                    visibility={{ manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg }}
+                    badges={{ documents: menuBadges.inbox, socialNotifications: socialOn ? (notifications.data?.unread ?? null) : null }}
+                    fullBleed={fullBleed}
+                  />
+                  <Outlet key={slug} />
+                </AppRailPinProvider>
+              )}
+            </main>
+            <VyFloatingDock
+              key={org?.orgId ?? slug}
+              hidden={!showVyDock}
+              compact={vyDockCompact}
+              gmName={gmName}
+              suggestions={vyDockSuggestions}
+              running={vyBgStatus.running}
+              runningLabel={vyBgStatus.label}
+              onSubmitPrompt={(text) => {
+                setVyPrompt(text);
+                setVyDrawerOpen(true);
+              }}
+              onOpenVy={() => {
+                setVyPrompt(null);
+                setVyDrawerOpen(true);
+              }}
+            />
+          </div>
+          <VyDrawer
+            key={org?.orgId}
+            orgId={org?.orgId}
+            slug={slug}
+            open={vyDrawerOpen && !isVyWorkspace}
+            onOpenChange={(open) => {
+              if (isVyWorkspace) return;
+              setVyDrawerOpen(open);
+              if (!open) setVyPrompt(null);
+            }}
             gmName={gmName}
-            suggestions={vyDockSuggestions}
-            running={vyBgStatus.running}
-            runningLabel={vyBgStatus.label}
-            onSubmitPrompt={(text) => {
-              setVyPrompt(text);
-              setVyDrawerOpen(true);
-            }}
-            onOpenVy={() => {
-              setVyPrompt(null);
-              setVyDrawerOpen(true);
-            }}
+            canUseVy={canUseVy}
+            permissionsLoaded={orgDetail.isSuccess}
+            aiMeter={aiMeter.data}
+            todayItems={vyToday.data?.items ?? []}
+            role={roleHere}
+            modules={installedModules()}
+            prompt={vyPrompt}
+            canApproveFinance={
+              roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
+            }
+            onBackgroundStatusChange={setVyBgStatus}
           />
-          <CommandPalette
-            entries={paletteEntries}
-            found={foundEntries}
-            search={searchState}
-            onQueryChange={setPaletteQuery}
-            open={paletteOpen}
-            onOpenChange={setPaletteOpen}
-          />
-          {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
         </div>
-        <VyDrawer
-          key={org?.orgId}
-          orgId={org?.orgId}
-          slug={slug}
-          open={vyDrawerOpen && !isVyWorkspace}
-          onOpenChange={(open) => {
-            if (isVyWorkspace) return;
-            setVyDrawerOpen(open);
-            if (!open) setVyPrompt(null);
-          }}
-          gmName={gmName}
-          canUseVy={canUseVy}
-          permissionsLoaded={orgDetail.isSuccess}
-          aiMeter={aiMeter.data}
-          todayItems={vyToday.data?.items ?? []}
-          role={roleHere}
-          modules={installedModules()}
-          prompt={vyPrompt}
-          canApproveFinance={
-            roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
-          }
-          onBackgroundStatusChange={setVyBgStatus}
-        />
       </div>
+      <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
+        <div className="flex min-h-0 flex-1">
+          <AppRail
+            variant="drawer"
+            slug={slug}
+            prefOrgKey={verifiedRailOrgKey}
+            apps={apps}
+            pinnedItems={pinnedNavItems}
+            pinnedPaths={pinnedPathSet}
+            currentAppId={screenApp ?? null}
+            badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+            appDots={{ marketing: unread !== null }}
+            onNavigate={() => setMenuOpen(false)}
+            onTogglePin={pinScope ? handleTogglePin : undefined}
+            canUseVy={canUseVy}
+            canManageOrgApps={canManageOrgApps}
+            gmName={gmName}
+          />
+          {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+        </div>
+      </NavDrawer>
+      <CommandPalette
+        entries={paletteEntries}
+        found={foundEntries}
+        search={searchState}
+        onQueryChange={setPaletteQuery}
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+      />
+      {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
     </div>
     </TooltipProvider>
     </OrgCurrencyProvider>

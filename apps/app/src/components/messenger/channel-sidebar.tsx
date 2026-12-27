@@ -52,12 +52,12 @@ export function MessengerChannelSidebar({
           onClick={() => onSelectChannel(channel.id)}
           aria-current={active ? 'true' : undefined}
           className={cn(
-            'flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
+            'flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
             active
-              ? 'bg-primary/10 font-semibold text-foreground'
+              ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
               : hasUnread
-                ? 'font-medium text-foreground hover:bg-muted/60'
-                : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+                ? 'font-medium text-foreground hover:bg-foreground/[0.05]'
+                : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
           )}
           data-testid={`messenger-channel-item-${channel.id}`}
         >
@@ -85,7 +85,7 @@ export function MessengerChannelSidebar({
   return (
     <aside
       aria-label={t('channelsHeading')}
-      className="flex h-full min-h-0 flex-col border-r border-border/70 bg-card/40"
+      className="flex h-full min-h-0 flex-col border-r border-border/60 bg-background"
       data-testid="messenger-channel-sidebar"
     >
       <div className="border-b border-border/60 p-3">
@@ -127,7 +127,7 @@ export function MessengerChannelSidebar({
             <div aria-busy="true" data-testid="messenger-channels-skeleton" className="space-y-1.5 px-1 py-1">
               <span className="sr-only">{tc('loading')}</span>
               {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-9 w-full rounded-lg" />
+                <Skeleton key={i} className="h-9 w-full rounded-xl" />
               ))}
             </div>
           ) : teamChannels.length === 0 ? (

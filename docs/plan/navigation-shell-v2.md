@@ -70,8 +70,8 @@ All 12 height/offset call sites migrate in Slice 1 so zero vertical clipping or 
 | [apps/app/src/routes/messenger.tsx](../../apps/app/src/routes/messenger.tsx) | `md:h-[calc(100dvh-3rem)]` | `md:h-[calc(100dvh-var(--shell-topbar-h))]` |
 | [apps/app/src/routes/social-inbox.tsx](../../apps/app/src/routes/social-inbox.tsx) | `xl:h-[max(34rem,calc(100dvh-3.5rem))]` / `calc(100dvh-3rem)` | `xl:h-[max(34rem,calc(100dvh-var(--shell-topbar-h)))]` |
 | [apps/app/src/routes/deals.tsx](../../apps/app/src/routes/deals.tsx) | `md:h-[calc(100dvh-3.5rem)]` | `md:h-[calc(100dvh-var(--shell-topbar-h))]` |
-| [apps/app/src/routes/projects.tsx](../../apps/app/src/routes/projects.tsx) | `md:sticky md:top-12` | `md:sticky md:top-10` |
-| [apps/app/src/routes/my-work.tsx](../../apps/app/src/routes/my-work.tsx) | `md:sticky md:top-12` | `md:sticky md:top-10` |
+| [apps/app/src/routes/projects.tsx](../../apps/app/src/routes/projects.tsx) | `md:sticky md:top-12` | `md:sticky md:top-0` (inside desktop inner scroller, `#13348`) |
+| [apps/app/src/routes/my-work.tsx](../../apps/app/src/routes/my-work.tsx) | `md:sticky md:top-12` | `md:sticky md:top-0` (inside desktop inner scroller, `#13348`) |
 
 ### 2.2 Desktop `GlobalTopBar` (`40px` / `h-10`) Slot Specification
 
@@ -131,6 +131,19 @@ Implementation details for the bottom utility cluster:
 4. **Mobile (`< md`, `375px`) untouched:**
    - [PhoneHeader](../../apps/app/src/components/phone-header.tsx) (`60px` / `min-h-15`) keeps its existing menu button, `LogoMark`, org name, Vy button, `+` Quick Create, and search button (`>= 44px` touch targets).
    - Mobile `NavDrawer` ([ShellNav](../../apps/app/src/components/app-nav.tsx) `mode="drawer"`) already places Bell, Settings, and `AccountPopover` at the bottom of the drawer; no regression on mobile.
+
+### 2.4 Seamless Outer L-Frame & Rounded Top-Left Inset Workspace Sheet (Owner Decision 2026-12-28, #13348)
+
+Following visual review of the shipped Navigation & Shell v2 chrome against DingTalk on 2026-12-28, the owner approved refining the desktop frame and secondary sidebar geometry while preserving `AppRail` labels:
+
+1. **Keep `AppRail` labels intact:** Collapsed `AppRail` (`76px` stacked icon + label) and expanded `AppRail` (`200px` row icon + label) remain unchanged so every app destination stays immediately scannable without tooltips.
+2. **Seamless outer L-frame (`bg-sidebar`):** Desktop [GlobalTopBar](../../apps/app/src/components/global-top-bar.tsx) removes its `border-b`, and desktop [AppRail](../../apps/app/src/components/app-rail.tsx) uses `bg-sidebar` without `border-r`, merging top bar and left rail into one continuous outer L-frame with zero intersecting cross border lines. Mobile drawer `AppRail` keeps its drawer styling untouched.
+3. **Smooth rounded top-left inset workspace sheet (`desktop-workspace-sheet`):** In [OrgLayout](../../apps/app/src/routes/org-layout.tsx), the desktop shell pins to the viewport (`md:h-dvh md:overflow-hidden md:bg-sidebar`) and wraps the inner workspace (secondary sidebar + scrollable `<main>` column + docked `VyDrawer`) inside `<div data-testid="desktop-workspace-sheet" className="app-shell-workspace-sheet ... md:overflow-hidden md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background">`.
+   - Desktop page scrolling moves onto the inner `<main>` column (`md:overflow-y-auto`, resetting `scrollTop` on pathname change) so the `rounded-tl-2xl` top-left corner and top hairline stay permanently pinned during scrolling without double scrollbars.
+   - Inside `.app-shell-workspace-sheet` at `min-width: 768px`, `--shell-topbar-h` cascades to `calc(2.5rem + 1px)` to account for the sheet's `1px` top border, ensuring full-bleed `calc(100dvh - var(--shell-topbar-h))` routes (`Vy`, `Chat`, `Calendar`, `CRM Inbox`, `Deals`) fit with exact `0px` vertical overflow.
+   - Sticky desktop sub-headers inside `<main>` anchor cleanly against the inner scroll container (`md:top-0` on Projects and My Work; `md:top-4` / `lg:top-4` / `md:top-3` on Inbox split queues and Meeting detail/mini-player).
+   - Mobile (`< md`) keeps window scrolling and flat edge-to-edge layout untouched.
+4. **Harmonized secondary sidebars (`rounded-xl`, seamless `bg-background`):** Desktop secondary sidebars (`ShellNav`, `MessengerChannelSidebar`, `CalendarSidebar`, `VyLeftSidebar`) sit on `bg-background` with a soft internal `border-r border-border/60` divider that never pierces `GlobalTopBar`, no square tinted box bleeding past the `rounded-tl-2xl` corner, and unified `rounded-xl` semantic hover/active pills across all secondary sidebars and `InboxFacetRail`.
 
 ---
 

@@ -141,7 +141,7 @@ export function CalendarSidebar({
         key={layerId}
         data-testid={`calendar-layer-row-${layerId}`}
         className={cn(
-          'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/60 max-md:min-h-11',
+          'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] motion-reduce:transition-none max-md:min-h-11',
           unavailable && 'opacity-65',
         )}
       >
@@ -320,7 +320,7 @@ export function CalendarSidebar({
                     key={member.userId}
                     data-testid={`calendar-teammate-row-${member.userId}`}
                     className={cn(
-                      'flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/60 max-md:min-h-11',
+                      'flex min-h-9 cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] motion-reduce:transition-none max-md:min-h-11',
                       disabled && 'cursor-not-allowed opacity-55',
                     )}
                   >
@@ -438,7 +438,7 @@ export function CalendarSidebar({
           params={{ slug }}
           hash="booking-settings"
           data-testid="calendar-settings-link"
-          className="flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-8"
+          className="flex min-h-11 items-center gap-2 rounded-xl px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring motion-reduce:transition-none md:min-h-8"
         >
           <NavIcon name="settings" className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{t('calendarSettings')}</span>

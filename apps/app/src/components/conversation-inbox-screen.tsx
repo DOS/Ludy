@@ -600,11 +600,11 @@ function InboxFacetRail({
 
   const rowClass = (active: boolean) =>
     cn(
-      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+      'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:transition-none',
       TOUCH_BUTTON,
       active
-        ? 'bg-primary/10 font-medium text-foreground'
-        : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+        ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
     );
 
   const countPill = (value: number | undefined, testId?: string) =>

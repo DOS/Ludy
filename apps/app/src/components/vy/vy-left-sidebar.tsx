@@ -156,7 +156,7 @@ function VyLeftSidebarContent({
     const index = threadIndexMap.get(thread.id) ?? 1;
     const label = thread.title?.trim() || tcChat('untitledThread', { index: String(index) });
     return (
-      <li key={thread.id} className="group flex items-center gap-0.5 rounded-lg">
+      <li key={thread.id} className="group flex items-center gap-0.5 rounded-xl">
         <button
           type="button"
           data-vy-thread-item="true"
@@ -168,11 +168,11 @@ function VyLeftSidebarContent({
           }}
           onKeyDown={handleThreadListKeyDown}
           className={cn(
-            'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            'flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
             PHONE_TARGET,
             selected
-              ? 'bg-accent font-medium text-accent-foreground'
-              : 'text-foreground/90 hover:bg-muted/70 hover:text-foreground',
+              ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+              : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
           )}
         >
           <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -197,7 +197,7 @@ function VyLeftSidebarContent({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Top sidebar header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5">
         <span className="truncate text-sm font-semibold text-foreground">
           {t('title')}
         </span>
@@ -259,7 +259,7 @@ function VyLeftSidebarContent({
             onClick={() => onCloseMobile?.()}
             data-testid="vy-sidebar-shortcut-inbox"
             className={cn(
-              'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm text-foreground/90 transition-colors motion-reduce:transition-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              'flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm text-foreground/90 transition-colors motion-reduce:transition-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
               PHONE_TARGET,
             )}
           >
@@ -283,7 +283,7 @@ function VyLeftSidebarContent({
             onClick={() => onCloseMobile?.()}
             data-testid="vy-sidebar-shortcut-agents"
             className={cn(
-              'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-foreground/90 transition-colors motion-reduce:transition-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              'flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm text-foreground/90 transition-colors motion-reduce:transition-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
               PHONE_TARGET,
             )}
           >
@@ -340,9 +340,9 @@ function VyLeftSidebarContent({
           {threadsLoading ? (
             <div aria-busy="true" data-testid="vy-sidebar-threads-loading" className="space-y-2 px-2">
               <span className="sr-only">{t('threadsLoading')}</span>
-              <Skeleton className="h-7 w-full rounded-lg" />
-              <Skeleton className="h-7 w-4/5 rounded-lg" />
-              <Skeleton className="h-7 w-3/4 rounded-lg" />
+              <Skeleton className="h-7 w-full rounded-xl" />
+              <Skeleton className="h-7 w-4/5 rounded-xl" />
+              <Skeleton className="h-7 w-3/4 rounded-xl" />
             </div>
           ) : (
             <>
@@ -409,7 +409,7 @@ export function VyLeftSidebar({
           aria-label={t('landmarkLabel', { name: gmName })}
           data-testid="vy-left-sidebar"
           data-collapsed="false"
-          className="hidden lg:flex lg:h-full lg:w-[232px] lg:shrink-0 lg:flex-col lg:border-r lg:border-border lg:bg-muted/20 xl:w-[244px]"
+          className="hidden lg:flex lg:h-full lg:w-[232px] lg:shrink-0 lg:flex-col lg:border-r lg:border-border/60 lg:bg-background xl:w-[244px]"
         >
           <VyLeftSidebarContent
             slug={slug}
