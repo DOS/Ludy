@@ -718,4 +718,3 @@ export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
 }
 
 export const calendarCommands = [calendarHoursSave, calendarEventAdd, calendarEventCancel, ...calendarConnectionCommands];
-export const calendarQueries = buildCalendarQueries();

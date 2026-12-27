@@ -63930,6 +63930,7 @@ export const en = {
         },
         refresh: 'Renew access to an outside calendar',
         reseal: "Re-encrypt an outside calendar's credential",
+        unified_range: 'Read unified calendar range across layers',
         write_back: {
           set: 'Turn writing appointments to an outside calendar on or off',
         },

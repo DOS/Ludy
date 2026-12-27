@@ -145,7 +145,7 @@ export function CalendarEventPopover({ slug, item, timeZone, onClose }: Calendar
               )}
               {internalLink && (
                 <Link
-                  to={internalLink as '/$slug/calendar'}
+                  to={internalLink}
                   onClick={onClose}
                   data-testid="calendar-event-deep-link"
                   className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}

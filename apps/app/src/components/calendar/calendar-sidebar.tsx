@@ -20,7 +20,6 @@ import {
   CALENDAR_LAYER_VISUALS,
   PERSONAL_CALENDAR_LAYERS,
   TEAM_CALENDAR_LAYERS,
-  formatYmd,
   monthGridDays,
   parseYmd,
 } from './calendar-layout.ts';
@@ -118,7 +117,7 @@ export function CalendarSidebar({
         <span className={cn('h-3.5 w-1 shrink-0 rounded-full', visual.dotBg)} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-foreground">{t(`layers.${layerId}`)}</span>
         {unavailable ? (
-          <span className="shrink-0 text-[11px] text-muted-foreground">{t('layerUnavailable')}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{t('layerUnavailable')}</span>
         ) : meta && meta.count > 0 ? (
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{meta.count}</span>
         ) : null}
@@ -155,7 +154,7 @@ export function CalendarSidebar({
             </Button>
           </div>
         </div>
-        <div className="grid grid-cols-7 gap-y-0.5 text-center text-[11px] font-medium text-muted-foreground">
+        <div className="grid grid-cols-7 gap-y-0.5 text-center text-xs font-medium text-muted-foreground">
           {WEEKDAY_KEYS.map((wk) => (
             <div key={wk} className="py-1">
               {t(`weekdayShort.${wk}`)}
@@ -208,22 +207,22 @@ export function CalendarSidebar({
 
       {/* Layer toggles */}
       <section aria-label={t('layersHeading')} className="space-y-3 border-t border-border pt-4">
-        <h2 className="px-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h2 className="px-2 text-xs font-semibold text-muted-foreground">
           {t('layersHeading')}
         </h2>
         <div className="space-y-0.5">
-          <p className="px-2 text-[11px] font-medium text-muted-foreground">{t('layerGroupPersonal')}</p>
+          <p className="px-2 text-xs font-medium text-muted-foreground">{t('layerGroupPersonal')}</p>
           {PERSONAL_CALENDAR_LAYERS.map(renderLayerRow)}
         </div>
         <div className="space-y-0.5">
-          <p className="px-2 text-[11px] font-medium text-muted-foreground">{t('layerGroupTeam')}</p>
+          <p className="px-2 text-xs font-medium text-muted-foreground">{t('layerGroupTeam')}</p>
           {TEAM_CALENDAR_LAYERS.map(renderLayerRow)}
         </div>
       </section>
 
       {/* External Calendar Sync (UC-3A: Google Calendar sole 1-click CTA; Microsoft/CalDAV passive only) */}
       <section aria-label={t('externalSyncHeading')} className="space-y-2.5 border-t border-border pt-4">
-        <h2 className="px-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h2 className="px-2 text-xs font-semibold text-muted-foreground">
           {t('externalSyncHeading')}
         </h2>
 
@@ -234,7 +233,7 @@ export function CalendarSidebar({
           >
             <div className="flex items-center justify-between gap-1.5">
               <span className="font-medium text-foreground">{t('googleConnected')}</span>
-              <Badge variant="secondary" className="text-[10px]">
+              <Badge variant="secondary" className="text-xs">
                 Google
               </Badge>
             </div>
@@ -242,12 +241,12 @@ export function CalendarSidebar({
               <p className="truncate text-muted-foreground">{activeGoogle.displayName}</p>
             )}
             {activeGoogle.lastSyncedAt && (
-              <p className="text-[11px] text-muted-foreground tabular-nums">
+              <p className="text-xs text-muted-foreground tabular-nums">
                 {t('googleLastSynced', { time: f.dateTime(activeGoogle.lastSyncedAt) })}
               </p>
             )}
             {!activeGoogle.readEvents && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">{t('googleReadEventsHint')}</p>
+              <p className="text-xs text-warning">{t('googleReadEventsHint')}</p>
             )}
           </div>
         ) : expiredGoogle ? (
@@ -314,6 +313,3 @@ export function CalendarSidebar({
     </div>
   );
 }
-
-// Re-export formatYmd for sidebar consumers if needed.
-export { formatYmd };

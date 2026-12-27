@@ -63963,6 +63963,7 @@ export const vi = {
         },
         refresh: 'Gia hạn quyền truy cập lịch ngoài',
         reseal: 'Mã hóa lại thông tin đăng nhập của lịch ngoài',
+        unified_range: 'Xem lịch tổng hợp theo khoảng thời gian',
         write_back: {
           set: 'Bật hoặc tắt ghi lịch hẹn vào lịch ngoài',
         },

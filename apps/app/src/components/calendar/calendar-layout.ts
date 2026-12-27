@@ -41,40 +41,40 @@ export const CALENDAR_LAYER_VISUALS: Readonly<Record<CalendarLayerId, CalendarLa
     badgeBg: 'bg-primary/12 text-foreground',
   },
   my_tasks: {
-    accentBorder: 'border-l-amber-600 dark:border-l-amber-400',
-    cardBg: 'bg-amber-500/12 hover:bg-amber-500/18 text-foreground border-amber-600/30 dark:border-amber-400/35',
-    dotBg: 'bg-amber-600 dark:bg-amber-400',
-    badgeBg: 'bg-amber-500/15 text-foreground',
+    accentBorder: 'border-l-warning',
+    cardBg: 'bg-warning/12 hover:bg-warning/18 text-foreground border-warning/30',
+    dotBg: 'bg-warning',
+    badgeBg: 'bg-warning/15 text-foreground',
   },
   meetings: {
-    accentBorder: 'border-l-violet-600 dark:border-l-violet-400',
-    cardBg: 'bg-violet-500/12 hover:bg-violet-500/18 text-foreground border-violet-600/30 dark:border-violet-400/35',
-    dotBg: 'bg-violet-600 dark:bg-violet-400',
-    badgeBg: 'bg-violet-500/15 text-foreground',
+    accentBorder: 'border-l-label-purple',
+    cardBg: 'bg-label-purple/12 hover:bg-label-purple/18 text-foreground border-label-purple/30',
+    dotBg: 'bg-label-purple',
+    badgeBg: 'bg-label-purple/15 text-foreground',
   },
   crm_bookings: {
-    accentBorder: 'border-l-emerald-600 dark:border-l-emerald-400',
-    cardBg: 'bg-emerald-500/12 hover:bg-emerald-500/18 text-foreground border-emerald-600/30 dark:border-emerald-400/35',
-    dotBg: 'bg-emerald-600 dark:bg-emerald-400',
-    badgeBg: 'bg-emerald-500/15 text-foreground',
+    accentBorder: 'border-l-label-green',
+    cardBg: 'bg-label-green/12 hover:bg-label-green/18 text-foreground border-label-green/30',
+    dotBg: 'bg-label-green',
+    badgeBg: 'bg-label-green/15 text-foreground',
   },
   hr_events: {
-    accentBorder: 'border-l-sky-600 dark:border-l-sky-400',
-    cardBg: 'bg-sky-500/12 hover:bg-sky-500/18 text-foreground border-sky-600/30 dark:border-sky-400/35',
-    dotBg: 'bg-sky-600 dark:bg-sky-400',
-    badgeBg: 'bg-sky-500/15 text-foreground',
+    accentBorder: 'border-l-label-blue',
+    cardBg: 'bg-label-blue/12 hover:bg-label-blue/18 text-foreground border-label-blue/30',
+    dotBg: 'bg-label-blue',
+    badgeBg: 'bg-label-blue/15 text-foreground',
   },
   finance_tax: {
-    accentBorder: 'border-l-rose-600 dark:border-l-rose-400',
-    cardBg: 'bg-rose-500/12 hover:bg-rose-500/18 text-foreground border-rose-600/30 dark:border-rose-400/35',
-    dotBg: 'bg-rose-600 dark:bg-rose-400',
-    badgeBg: 'bg-rose-500/15 text-foreground',
+    accentBorder: 'border-l-label-red',
+    cardBg: 'bg-label-red/12 hover:bg-label-red/18 text-foreground border-label-red/30',
+    dotBg: 'bg-label-red',
+    badgeBg: 'bg-label-red/15 text-foreground',
   },
   social_posts: {
-    accentBorder: 'border-l-fuchsia-600 dark:border-l-fuchsia-400',
-    cardBg: 'bg-fuchsia-500/12 hover:bg-fuchsia-500/18 text-foreground border-fuchsia-600/30 dark:border-fuchsia-400/35',
-    dotBg: 'bg-fuchsia-600 dark:bg-fuchsia-400',
-    badgeBg: 'bg-fuchsia-500/15 text-foreground',
+    accentBorder: 'border-l-label-pink',
+    cardBg: 'bg-label-pink/12 hover:bg-label-pink/18 text-foreground border-label-pink/30',
+    dotBg: 'bg-label-pink',
+    badgeBg: 'bg-label-pink/15 text-foreground',
   },
 };
 
@@ -327,19 +327,6 @@ export function dayBoundsUtcMs(dayYmd: string, timeZone: string): DayUtcBounds {
     startMs: localMidnightUtcMs(dayYmd, timeZone),
     endMs: localMidnightUtcMs(addDaysYmd(dayYmd, 1), timeZone),
   };
-}
-
-export function itemOverlapsBounds(item: CalendarGridItem, startMs: number, endMs: number): boolean {
-  const itemStart = Date.parse(item.startsAt);
-  const itemEnd = Date.parse(item.endsAt);
-  if (Number.isNaN(itemStart) || Number.isNaN(itemEnd)) return false;
-  const effectiveEnd = itemEnd > itemStart ? itemEnd : itemStart + 60_000;
-  return itemStart < endMs && effectiveEnd > startMs;
-}
-
-export function itemOverlapsDay(item: CalendarGridItem, dayYmd: string, timeZone: string): boolean {
-  const { startMs, endMs } = dayBoundsUtcMs(dayYmd, timeZone);
-  return itemOverlapsBounds(item, startMs, endMs);
 }
 
 /**

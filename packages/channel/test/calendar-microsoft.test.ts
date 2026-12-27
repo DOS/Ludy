@@ -243,6 +243,7 @@ describe('MicrosoftCalendarAdapter, events', () => {
       [VIEW]: [
         { body: { value: [graphEvent({ id: 'p1' })], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=1' } },
         { body: { value: [graphEvent({ id: 'p2' })], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=2' } },
+        { body: { value: [graphEvent({ id: 'p3' })], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=3' } },
       ],
     });
     const truncatedAnswer = await new MicrosoftCalendarAdapter(APP, paged.fetchImpl).events(SECRET, new Date('2026-11-13T03:00:00Z'), new Date('2026-11-21T03:00:00Z'));

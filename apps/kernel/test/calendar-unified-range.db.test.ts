@@ -494,7 +494,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'sick', '1.0', 'approved', 'Confidential Medical Diagnosis', $8)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'sickness_bhxh', '1.0', 'approved', 'Confidential Medical Diagnosis', $8)`,
       [orgA, randomUUID(), orgALegalEntityId, lanEmpId, deptId, month, ymd, users.lan],
     );
 

@@ -184,7 +184,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
   async readRange(ctx: QueryContext, input: CalendarLayerReadInput): Promise<CalendarLayerReadResult> {
     const todayYmd = zonedDate(DEFAULT_TIME_ZONE, input.now.getTime());
 
-    const [agendaRows, writeBackLinks, meetingRows] = await Promise.all([
+    const [agendaRows, meetingRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_meetings.calendar_agenda as a')
         .innerJoin('ludy_kernel.calendar_connection as c', (join) =>
@@ -215,15 +215,6 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         .orderBy('a.id', 'asc')
         .limit(input.limit)
         .execute(),
-      // Identify Ludy's own write-back copies (bookings/todos pushed to external calendars) so we don't render
-      // duplicate `ag:` rows alongside `bk:` / `td:` items while still suppressing raw external busy blocks.
-      ctx.trx
-        .selectFrom('ludy_kernel.calendar_event_link')
-        .select(['connection_id', 'external_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', input.userId)
-        .where('state', 'in', ['written', 'error'])
-        .execute(),
       ctx.trx
         .selectFrom('ludy_meetings.meeting as m')
         .select(['m.id', 'm.title', 'm.started_at', 'm.ended_at', 'm.length_seconds', 'm.status'])
@@ -244,6 +235,29 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         .limit(input.limit)
         .execute(),
     ]);
+
+    // Identify Ludy's own write-back copies (bookings/todos pushed to external calendars) scoped strictly to the
+    // fetched agendaRows so this lookup stays bounded regardless of historical link table growth.
+    const writeBackLinks =
+      agendaRows.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.calendar_event_link')
+            .select(['connection_id', 'external_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('user_id', '=', input.userId)
+            .where('state', 'in', ['written', 'error'])
+            .where(
+              'connection_id',
+              'in',
+              [...new Set(agendaRows.map((r) => r.connection_id))],
+            )
+            .where(
+              'external_id',
+              'in',
+              [...new Set(agendaRows.map((r) => r.external_id))],
+            )
+            .execute()
+        : [];
 
     let truncated = agendaRows.length >= input.limit || meetingRows.length >= input.limit;
     const writeBackExternalKeys = new Set<string>(
@@ -372,6 +386,9 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
       });
     }
 
+    items.sort(
+      (a, b) => a.startsAt.localeCompare(b.startsAt) || a.endsAt.localeCompare(b.endsAt) || a.id.localeCompare(b.id),
+    );
     if (items.length > CALENDAR_UNIFIED_MAX_PER_LAYER) {
       truncated = true;
       items.length = CALENDAR_UNIFIED_MAX_PER_LAYER;

@@ -411,6 +411,10 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
             }
             seen.add(event.id);
             events.push(event);
+            if (events.length >= EVENTS_MAX) {
+              hitCap = true;
+              return false;
+            }
           }
           return true;
         },

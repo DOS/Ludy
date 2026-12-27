@@ -39,9 +39,9 @@ import { ScreenTitle } from '../components/ui.tsx';
 import { client, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { keepOf } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 import { toast } from '../lib/toast.ts';
-import { keepOf } from './calendar-connections.tsx';
 
 const CALENDAR_NAV_PATH = '/$slug/calendar' as const;
 
@@ -250,7 +250,7 @@ export function CalendarPage() {
 
       {/* Screen-reader polite announcement on range/view/data changes */}
       <div role="status" aria-live="polite" className="sr-only" data-testid="calendar-live-announcer">
-        {t('rangeAnnounce', { label: headingLabel, count: items.length })}
+        {t('rangeAnnounce', { label: headingLabel, count: String(items.length) })}
       </div>
 
       {/* Header bar */}
@@ -351,6 +351,7 @@ export function CalendarPage() {
                     type="button"
                     variant={isPinned ? 'secondary' : 'outline'}
                     size="sm"
+                    aria-label={isPinned ? t('unpinFromRail') : t('pinToRail')}
                     aria-pressed={isPinned}
                     onClick={handleTogglePin}
                     data-testid="calendar-pin-toggle"

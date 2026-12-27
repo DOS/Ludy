@@ -164,7 +164,7 @@ export function CalendarGrid({
                     : 'text-foreground hover:bg-muted',
               )}
             >
-              <span className="text-[10px] opacity-80">{t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}</span>
+              <span className="text-xs opacity-80">{t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}</span>
               <span className="mt-0.5 tabular-nums">{parts?.day ?? ''}</span>
               {hasItems && (
                 <span
@@ -231,7 +231,7 @@ export function CalendarGrid({
                       {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                     </p>
                   </div>
-                  <Badge variant="secondary" className="shrink-0 text-[10px]">
+                  <Badge variant="secondary" className="shrink-0 text-xs">
                     {t(`layers.${item.layer}`)}
                   </Badge>
                 </button>
@@ -265,7 +265,7 @@ export function CalendarGrid({
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {item.joinUrl && <ProjectIcon name="video" className="size-3.5 text-primary" />}
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="text-xs">
                       {t(`layers.${item.layer}`)}
                     </Badge>
                   </div>
@@ -286,7 +286,7 @@ export function CalendarGrid({
       <>
         {/* Compact mobile month grid so switching to Month on 375px shows the actual selected month */}
         <div className="flex flex-col md:hidden" data-testid="calendar-mobile-month-grid">
-          <div className="grid grid-cols-7 border-b border-border bg-muted/20 text-center text-[11px] font-medium text-muted-foreground">
+          <div className="grid grid-cols-7 border-b border-border bg-muted/20 text-center text-xs font-medium text-muted-foreground">
             {WEEKDAY_KEYS.map((wk) => (
               <div key={wk} className="py-1.5">
                 {t(`weekdayShort.${wk}`)}
@@ -389,9 +389,8 @@ export function CalendarGrid({
                     </button>
                     {dayHolidays[0] && (
                       <span
-                        title={dayHolidays[0].name}
                         className={cn(
-                          'truncate rounded px-1 py-0.5 text-[10px] font-medium',
+                          'truncate rounded px-1 py-0.5 text-xs font-medium',
                           dayHolidays[0].kind === 'compensatory_workday'
                             ? 'bg-primary/10 text-primary'
                             : 'bg-muted text-muted-foreground',
@@ -413,14 +412,14 @@ export function CalendarGrid({
                           data-testid={`calendar-event-chip-${item.id}`}
                           data-rsvp={item.rsvpStatus ?? 'none'}
                           className={cn(
-                            'flex w-full items-center gap-1 truncate rounded border border-l-2 px-1.5 py-0.5 text-left text-[11px] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                            'flex w-full items-center gap-1 truncate rounded border border-l-2 px-1.5 py-0.5 text-left text-xs leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
                           )}
                         >
                           {!item.allDay && (
-                            <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                               {formatShortTime(item.startsAt, locale, timeZone)}
                             </span>
                           )}
@@ -432,9 +431,9 @@ export function CalendarGrid({
                       <button
                         type="button"
                         onClick={() => onSelectDay(ymd)}
-                        className="px-1 text-left text-[11px] font-medium text-primary hover:underline"
+                        className="px-1 text-left text-xs font-medium text-primary hover:underline"
                       >
-                        {t('moreCount', { count: extraCount })}
+                        {t('moreCount', { count: String(extraCount) })}
                       </button>
                     )}
                   </div>
@@ -476,7 +475,7 @@ export function CalendarGrid({
                   key={ymd}
                   className="flex flex-col items-center justify-center gap-0.5 border-r border-border/60 px-1 py-2 last:border-r-0"
                 >
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     {t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}
                   </span>
                   <button
@@ -491,9 +490,8 @@ export function CalendarGrid({
                   </button>
                   {dayHolidays[0] && (
                     <span
-                      title={dayHolidays[0].name}
                       className={cn(
-                        'max-w-full truncate rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        'max-w-full truncate rounded px-1.5 py-0.5 text-xs font-medium',
                         dayHolidays[0].kind === 'compensatory_workday'
                           ? 'bg-primary/10 text-primary'
                           : 'bg-muted text-muted-foreground',
@@ -514,7 +512,7 @@ export function CalendarGrid({
             className="grid max-h-28 shrink-0 grid-cols-[56px_1fr] overflow-y-auto border-b border-border bg-muted/15"
             data-testid="calendar-all-day-strip"
           >
-            <div className="flex items-center justify-end border-r border-border/60 pr-2 text-[10px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-end border-r border-border/60 pr-2 text-xs font-medium text-muted-foreground">
               {t('allDayLabel')}
             </div>
             <div
@@ -547,7 +545,7 @@ export function CalendarGrid({
                         >
                           <span className="truncate">{displayTitle(item)}</span>
                           {tentative && item.rsvpStatus && (
-                            <span className="shrink-0 text-[10px] opacity-80">
+                            <span className="shrink-0 text-xs opacity-80">
                               ({t(`rsvp.${item.rsvpStatus}`)})
                             </span>
                           )}
@@ -572,7 +570,7 @@ export function CalendarGrid({
               {HOURS.map((hour) => (
                 <div
                   key={hour}
-                  className="relative pr-2 text-right text-[11px] text-muted-foreground tabular-nums"
+                  className="relative pr-2 text-right text-xs text-muted-foreground tabular-nums"
                   style={{ height: `${HOUR_HEIGHT_PX}px` }}
                 >
                   {hour > 0 && (
@@ -679,7 +677,7 @@ export function CalendarGrid({
                             )}
                           </div>
                           {heightPx >= 34 && (
-                            <span className="truncate text-[10px] text-muted-foreground tabular-nums">
+                            <span className="truncate text-xs text-muted-foreground tabular-nums">
                               {startStr}
                               {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                             </span>
