@@ -217,6 +217,7 @@ export function CalendarPage() {
     }),
     enabled: Boolean(orgId) && (finderOpen || selectedTeammateIds.length > 0 || hasLocalConflict),
     staleTime: 30_000,
+    refetchInterval: pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
   });
 
   const vyLocale: 'vi' | 'en' = locale.toLowerCase().startsWith('en') ? 'en' : 'vi';

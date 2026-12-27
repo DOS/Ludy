@@ -30,9 +30,9 @@ DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
   v_ids uuid[];
   v_valid_ids uuid[];
-  v_exclude_apps_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_apps', true)), '');
+  v_exclude_apps_raw text := NULLIF(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_apps', true)), '');
   v_exclude_apps text[] := COALESCE(pg_catalog.string_to_array(v_exclude_apps_raw, ','), ARRAY[]::text[]);
-  v_exclude_event_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_event_id', true)), '');
+  v_exclude_event_raw text := NULLIF(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_event_id', true)), '');
   v_exclude_event_id uuid := NULL;
 BEGIN
   IF v_org IS NULL
@@ -179,11 +179,16 @@ BEGIN
       pg_catalog.row_number() OVER (
         PARTITION BY kg.user_id
         ORDER BY pg_catalog.min(kg.starts_at), pg_catalog.max(kg.ends_at), kg.availability
-      ) AS rn
+      ) AS rn,
+      pg_catalog.count(*) OVER (PARTITION BY kg.user_id) AS total_cnt
     FROM kernel_grouped kg
     GROUP BY kg.user_id, kg.availability, kg.grp
   )
-  SELECT km.user_id, km.starts_at, km.ends_at, km.availability
+  SELECT
+    km.user_id,
+    km.starts_at,
+    CASE WHEN km.rn = 500 AND km.total_cnt > 500 THEN p_to ELSE km.ends_at END AS ends_at,
+    CASE WHEN km.rn = 500 AND km.total_cnt > 500 THEN 'busy'::text ELSE km.availability END AS availability
     FROM kernel_merged km
    WHERE km.rn <= 500
    ORDER BY km.user_id, km.starts_at, km.ends_at, km.availability;
@@ -198,14 +203,19 @@ BEGIN
         a.user_id,
         GREATEST(
           CASE
-            WHEN a.all_day THEN (((a.starts_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            WHEN a.all_day THEN (((a.starts_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE COALESCE(tz.name, 'Asia/Ho_Chi_Minh'))
             ELSE a.starts_at
           END,
           p_from
         ) AS starts_at,
         LEAST(
           CASE
-            WHEN a.all_day THEN (((a.ends_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            WHEN a.all_day THEN (
+              GREATEST(
+                (a.ends_at AT TIME ZONE 'UTC')::date,
+                ((a.starts_at AT TIME ZONE 'UTC')::date + 1)
+              )::timestamp AT TIME ZONE COALESCE(tz.name, 'Asia/Ho_Chi_Minh')
+            )
             ELSE a.ends_at
           END,
           p_to
@@ -215,6 +225,13 @@ BEGIN
       INNER JOIN ludy_kernel.calendar_connection c
         ON c.org_id = a.org_id
        AND c.id = a.connection_id
+      LEFT JOIN LATERAL (
+        SELECT tzn.name
+          FROM pg_catalog.pg_timezone_names tzn
+         WHERE a.all_day = true
+           AND tzn.name = a.time_zone
+         LIMIT 1
+      ) tz ON true
       WHERE a.org_id = v_org
         AND a.user_id = ANY (v_valid_ids)
         AND c.status = 'active'
@@ -262,11 +279,16 @@ BEGIN
         pg_catalog.row_number() OVER (
           PARTITION BY ag.user_id
           ORDER BY pg_catalog.min(ag.starts_at), pg_catalog.max(ag.ends_at)
-        ) AS rn
+        ) AS rn,
+        pg_catalog.count(*) OVER (PARTITION BY ag.user_id) AS total_cnt
       FROM agenda_grouped ag
       GROUP BY ag.user_id, ag.grp
     )
-    SELECT am.user_id, am.starts_at, am.ends_at, am.availability
+    SELECT
+      am.user_id,
+      am.starts_at,
+      CASE WHEN am.rn = 500 AND am.total_cnt > 500 THEN p_to ELSE am.ends_at END AS ends_at,
+      am.availability
       FROM agenda_merged am
      WHERE am.rn <= 500
      ORDER BY am.user_id, am.starts_at, am.ends_at;
@@ -333,11 +355,16 @@ BEGIN
         pg_catalog.row_number() OVER (
           PARTITION BY hg.user_id
           ORDER BY pg_catalog.min(hg.starts_at), pg_catalog.max(hg.ends_at)
-        ) AS rn
+        ) AS rn,
+        pg_catalog.count(*) OVER (PARTITION BY hg.user_id) AS total_cnt
       FROM hr_grouped hg
       GROUP BY hg.user_id, hg.grp
     )
-    SELECT hm.user_id, hm.starts_at, hm.ends_at, hm.availability
+    SELECT
+      hm.user_id,
+      hm.starts_at,
+      CASE WHEN hm.rn = 200 AND hm.total_cnt > 200 THEN p_to ELSE hm.ends_at END AS ends_at,
+      hm.availability
       FROM hr_merged hm
      WHERE hm.rn <= 200
      ORDER BY hm.user_id, hm.starts_at, hm.ends_at;

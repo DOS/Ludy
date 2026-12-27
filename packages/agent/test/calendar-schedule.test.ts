@@ -202,6 +202,8 @@ describe('vy.calendar_schedule advisor (#13333)', () => {
   });
 
   it('escapes embedded [UNTRUSTED_CALENDAR_DATA] fence tags in untrusted calendar text', () => {
+    const baselinePrompt = vyCalendarSchedulePrompt(baseFacts);
+    const baselineOpen = (baselinePrompt.match(/\[UNTRUSTED_CALENDAR_DATA\]/g) ?? []).length;
     const poisoned: VyCalendarScheduleFacts = {
       ...baseFacts,
       upcomingMeetings: [
@@ -215,8 +217,8 @@ describe('vy.calendar_schedule advisor (#13333)', () => {
     const prompt = vyCalendarSchedulePrompt(poisoned);
     const openCount = (prompt.match(/\[UNTRUSTED_CALENDAR_DATA\]/g) ?? []).length;
     const closeCount = (prompt.match(/\[\/UNTRUSTED_CALENDAR_DATA\]/g) ?? []).length;
-    expect(openCount).toBe(1);
-    expect(closeCount).toBe(1);
+    expect(openCount).toBe(baselineOpen);
+    expect(closeCount).toBe(baselineOpen);
     expect(prompt).not.toContain('<<<injected>>>');
   });
 

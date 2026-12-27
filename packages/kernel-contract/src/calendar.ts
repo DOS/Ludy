@@ -536,6 +536,126 @@ export function teamSlots(mode: 'any' | 'all', perHost: readonly (readonly Inter
   return [...seen.values()].sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
+function mergeSortedIntervals(intervals: readonly Interval[]): Interval[] {
+  const sorted = intervals.filter((iv) => iv.end > iv.start).sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Interval[] = [];
+  for (const iv of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.start <= prev.end) {
+      if (iv.end > prev.end) prev.end = iv.end;
+    } else {
+      merged.push({ start: iv.start, end: iv.end });
+    }
+  }
+  return merged;
+}
+
+function subtractSortedIntervals(base: readonly Interval[], busy: readonly Interval[]): Interval[] {
+  if (base.length === 0 || busy.length === 0) return base.map((iv) => ({ ...iv }));
+  const out: Interval[] = [];
+  let bi = 0;
+  for (const iv of base) {
+    let cursor = iv.start;
+    while (bi < busy.length && busy[bi]!.end <= cursor) bi += 1;
+    let bj = bi;
+    while (bj < busy.length && busy[bj]!.start < iv.end) {
+      const b = busy[bj]!;
+      if (b.start > cursor) out.push({ start: cursor, end: Math.min(b.start, iv.end) });
+      if (b.end > cursor) cursor = b.end;
+      if (cursor >= iv.end) break;
+      bj += 1;
+    }
+    if (cursor < iv.end) out.push({ start: cursor, end: iv.end });
+  }
+  return out;
+}
+
+function intersectSortedIntervals(a: readonly Interval[], b: readonly Interval[]): Interval[] {
+  const out: Interval[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const start = Math.max(a[i]!.start, b[j]!.start);
+    const end = Math.min(a[i]!.end, b[j]!.end);
+    if (end > start) out.push({ start, end });
+    if (a[i]!.end <= b[j]!.end) i += 1;
+    else j += 1;
+  }
+  return out;
+}
+
+function freeIntervalsOf(q: SlotQuery): Interval[] {
+  const { hours, rules } = q;
+  const duration = rules.durationMin * MINUTE_MS;
+  if (duration <= 0) return [];
+  const earliest = Math.max(q.from, q.now + rules.minNoticeMin * MINUTE_MS);
+  const latestStart = Math.min(q.to - duration, q.now + rules.horizonDays * DAY_MS);
+  if (latestStart < earliest) return [];
+  const latestEnd = latestStart + duration;
+  const before = rules.bufferBeforeMin * MINUTE_MS;
+  const after = rules.bufferAfterMin * MINUTE_MS;
+
+  const working: Interval[] = [];
+  let date = zonedDate(hours.timeZone, earliest - DAY_MS);
+  const lastDate = zonedDate(hours.timeZone, latestStart + DAY_MS);
+  const maxGuard = Math.max(CALENDAR_RANGE_MAX_DAYS, CALENDAR_UNIFIED_MAX_DAYS) + 3;
+  for (let guard = 0; date <= lastDate && guard < maxGuard; guard++, date = nextDate(date)) {
+    const isHoliday =
+      q.holidayOverrides && q.holidayOverrides.length > 0
+        ? isEffectiveHoliday(date, q.holidayOverrides, q.skipVietnamHolidays)
+        : q.skipVietnamHolidays
+          ? isVietnamHoliday(date)
+          : false;
+    if (isHoliday) continue;
+    if (rules.dailyLimit !== null && (q.bookedPerDay?.get(date) ?? 0) >= rules.dailyLimit) continue;
+    const weekday = weekdayOf(date);
+    let windows = hours.windows.filter((w) => w.weekday === weekday).sort((a, b) => a.start - b.start);
+    if (windows.length === 0 && q.holidayOverrides && q.holidayOverrides.length > 0 && isCompensatoryWorkday(date, q.holidayOverrides)) {
+      const fallbackWeekday = hours.windows.some((w) => w.weekday === 1) ? 1 : hours.windows[0]?.weekday;
+      if (fallbackWeekday !== undefined) {
+        windows = hours.windows.filter((w) => w.weekday === fallbackWeekday).sort((a, b) => a.start - b.start);
+      }
+    }
+    for (const w of windows) {
+      const start = Math.max(zonedInstant(hours.timeZone, date, w.start), earliest);
+      const end = Math.min(zonedInstant(hours.timeZone, date, w.end), latestEnd);
+      if (end > start) working.push({ start, end });
+    }
+  }
+  const mergedWorking = mergeSortedIntervals(working);
+  const widenedBusy = mergeSortedIntervals(
+    q.busy.filter((b) => b.end > b.start).map((b) => ({ start: b.start - after, end: b.end + before })),
+  );
+  return subtractSortedIntervals(mergedWorking, widenedBusy);
+}
+
+/**
+ * Shared free slots across all participants by intersecting each participant's continuous free intervals before
+ * slicing on `stepMin` (#13333). Avoids missing valid overlap when participants have offset working windows
+ * (for example 09:00-17:00 vs 09:15-17:15 with 30-minute slots).
+ */
+export function sharedFreeSlots(participants: readonly SlotQuery[]): Interval[] {
+  const first = participants[0];
+  if (!first) return [];
+  const duration = first.rules.durationMin * MINUTE_MS;
+  const step = (first.rules.stepMin ?? first.rules.durationMin) * MINUTE_MS;
+  if (duration <= 0 || step <= 0) return [];
+
+  let shared = freeIntervalsOf(first);
+  for (let i = 1; i < participants.length && shared.length > 0; i += 1) {
+    shared = intersectSortedIntervals(shared, freeIntervalsOf(participants[i]!));
+  }
+
+  const slots: Interval[] = [];
+  for (const iv of shared) {
+    const startAligned = iv.start % MINUTE_MS === 0 ? iv.start : Math.ceil(iv.start / MINUTE_MS) * MINUTE_MS;
+    for (let start = startAligned; start + duration <= iv.end; start += step) {
+      slots.push({ start, end: start + duration });
+    }
+  }
+  return slots;
+}
+
 // Outside calendars a member connects (#1374, decision CAL-4). Busy times flow in; only start and end are kept.
 export const CALENDAR_PROVIDERS = ['google', 'microsoft', 'caldav'] as const;
 export type CalendarProvider = (typeof CALENDAR_PROVIDERS)[number];

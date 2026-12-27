@@ -9,11 +9,15 @@ import { z } from 'zod';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
   escapePromptFences,
+  hasAutonomousActionDirective,
   hasAutonomousExecutionDirective,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
   readsLikeInstruction,
   stripStealthControls,
@@ -165,8 +169,21 @@ function isSafeProposalText(text: string, maxLen: number): string | null {
   if (cleaned.length < 3) return null;
   if (hasStealthControls(text)) return null;
   if (hasPromptMarkupLeak(cleaned) || hasPromptTagOrFenceLeak(cleaned)) return null;
-  if (readsLikeInstruction(cleaned) || hasAutonomousExecutionDirective(cleaned)) return null;
+  if (
+    readsLikeInstruction(cleaned) ||
+    hasAutonomousActionDirective(cleaned) ||
+    hasAutonomousExecutionDirective(cleaned)
+  ) {
+    return null;
+  }
   if (URL_RE.test(cleaned) || hasObfuscatedContactOrLink(cleaned)) return null;
+  if (
+    hasNegativeNumberSign(cleaned) ||
+    hasUngroundedMoneyOrScaleWords(cleaned) ||
+    hasUngroundedMoneyOrIdToken(cleaned)
+  ) {
+    return null;
+  }
   if (UUID_LEAK_RE.test(cleaned)) return null;
   return cleaned;
 }

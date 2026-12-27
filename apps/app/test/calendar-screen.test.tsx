@@ -1002,7 +1002,7 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     ) as FakeDomNode | null;
     expect(namCheckbox).not.toBeNull();
     await act(async () => {
-      namCheckbox!.dispatchEvent({ type: 'change', bubbles: true });
+      clickNode(namCheckbox!);
       await new Promise((r) => setTimeout(r, 30));
     });
     expect(
@@ -1023,7 +1023,7 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     ]) {
       const box = container.querySelector(`[data-testid="calendar-teammate-checkbox-${id}"]`) as FakeDomNode | null;
       await act(async () => {
-        box!.dispatchEvent({ type: 'change', bubbles: true });
+        clickNode(box!);
         await new Promise((r) => setTimeout(r, 10));
       });
     }

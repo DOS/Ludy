@@ -23,7 +23,7 @@ import {
   isVietnamPack,
   listEffectiveHolidaysForYear,
   safeCalendarJoinUrl,
-  teamSlots,
+  sharedFreeSlots,
   zCalendarEventAdd,
   zCalendarEventCancel,
   zCalendarEventRsvp,
@@ -1293,6 +1293,7 @@ async function detectCallerConflicts(
   from: Date,
   to: Date,
   managedResolvers: readonly ManagedCalendarEventsResolver[],
+  meetingsResult?: CalendarLayerReadResult,
 ): Promise<CalendarConflictPair[]> {
   const windowStart = new Date(from.getTime() - EVENT_MAX_MS);
   const [ownRows, invitedRows] = await Promise.all([
@@ -1331,6 +1332,18 @@ async function detectCallerConflicts(
       .execute(),
   ]);
 
+  const coveredAgendaKeys = new Set<string>(meetingsResult?.coveredAgendaKeys ?? []);
+  const rawCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const iv of meetingsResult?.coveredAgendaIntervals ?? []) {
+    const list = rawCoveredByConn.get(iv.connectionId) ?? [];
+    list.push({ startsAt: iv.startsAt, endsAt: iv.endsAt });
+    rawCoveredByConn.set(iv.connectionId, list);
+  }
+  const mergedCoveredByConn = new Map<string, Array<{ startsAt: number; endsAt: number }>>();
+  for (const [connId, list] of rawCoveredByConn) {
+    mergedCoveredByConn.set(connId, mergeCoveredIntervals(list));
+  }
+
   const byId = new Map<
     string,
     {
@@ -1349,6 +1362,32 @@ async function detectCallerConflicts(
     const startMs = new Date(r.starts_at).getTime();
     const endMs = new Date(r.ends_at).getTime();
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    const isExternal = r.kind === 'google' || r.kind === 'microsoft' || r.kind === 'caldav';
+    if (isExternal && r.source_id !== null) {
+      if (r.external_id !== null && coveredAgendaKeys.has(`${r.source_id}:${r.external_id}`)) {
+        continue;
+      }
+      const covered = mergedCoveredByConn.get(r.source_id);
+      if (covered && covered.length > 0) {
+        const remaining = subtractCoveredIntervals(startMs, endMs, covered);
+        if (remaining.length === 0) continue;
+        remaining.forEach((slice, idx) => {
+          const sliceId = remaining.length === 1 ? r.id : `${r.id}#${idx}`;
+          if (byId.has(sliceId)) return;
+          byId.set(sliceId, {
+            id: sliceId,
+            user_id: r.user_id,
+            startMs: slice.startsAt,
+            endMs: slice.endsAt,
+            title: (r.title?.trim() || defaultEventTitle(r.kind as CalendarEventView['kind'])).slice(0, 240),
+            kind: r.kind as CalendarEventView['kind'],
+            source_id: r.source_id,
+            external_id: r.external_id,
+          });
+        });
+        continue;
+      }
+    }
     byId.set(r.id, {
       id: r.id,
       user_id: r.user_id,
@@ -1358,6 +1397,23 @@ async function detectCallerConflicts(
       kind: r.kind as CalendarEventView['kind'],
       source_id: r.source_id,
       external_id: r.external_id,
+    });
+  }
+  for (const item of meetingsResult?.items ?? []) {
+    if (item.source !== 'calendar_agenda' || item.allDay) continue;
+    if (byId.has(item.id)) continue;
+    const startMs = Date.parse(item.startsAt);
+    const endMs = Date.parse(item.endsAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    byId.set(item.id, {
+      id: item.id,
+      user_id: userId,
+      startMs,
+      endMs,
+      title: (item.title.trim() || 'Cuộc họp').slice(0, 240),
+      kind: 'google',
+      source_id: null,
+      external_id: null,
     });
   }
   const events = [...byId.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
@@ -1495,16 +1551,37 @@ export function buildCalendarFindOpenSlotsQuery(options: CalendarUnifiedOptions 
         now,
       };
 
+      const meetingsProvider = (options.providers ?? []).find((p) => p.layer === 'meetings');
+      let meetingsActive = false;
+      if (meetingsProvider) {
+        meetingsActive =
+          meetingsProvider.module === undefined
+            ? true
+            : typeof ctx.appEnabled === 'function'
+              ? await ctx.appEnabled(meetingsProvider.module)
+              : ctx.installed(meetingsProvider.module) && !appsOff.has(meetingsProvider.module);
+      }
+
       // Note: run callerBusyExtra and teammateBusyRows sequentially if excludeEventId is set so transaction-local
       // set_config('ludy.calendar_busy_exclude_event_id') stays cleanly scoped to the caller lookup only.
-      const [workingHoursMap, callerBusyDirect, holidayOverrides, conflicts] = await Promise.all([
+      const [workingHoursMap, callerBusyDirect, holidayOverrides, meetingsAgenda] = await Promise.all([
         readWorkingHoursMap(ctx, participantUserIds),
         busyOf(ctx, userId, from, to, input.excludeEventId),
         options.holidayOverrides && hrActive
           ? options.holidayOverrides.readOverrides(ctx, readInput)
           : Promise.resolve([] as OrgHolidayOverrideEntry[]),
-        detectCallerConflicts(ctx, userId, from, to, options.managedEvents ?? []),
+        meetingsProvider && meetingsActive
+          ? meetingsProvider.readRange(ctx, readInput)
+          : Promise.resolve(undefined),
       ]);
+      const conflicts = await detectCallerConflicts(
+        ctx,
+        userId,
+        from,
+        to,
+        options.managedEvents ?? [],
+        meetingsAgenda,
+      );
       const callerBusyExtra = await queryTeammateBusyRaw(ctx, [userId], from, to, {
         excludeEventId: input.excludeEventId,
         appsOff,
@@ -1542,8 +1619,8 @@ export function buildCalendarFindOpenSlotsQuery(options: CalendarUnifiedOptions 
         Math.ceil(Math.max(0, toMs - nowMs) / DAY_MS) + 2,
       );
 
-      const perHost: Interval[][] = participantUserIds.map((pid) =>
-        freeSlots({
+      const shared = sharedFreeSlots(
+        participantUserIds.map((pid) => ({
           hours: workingHoursMap.get(pid) ?? DEFAULT_WORKING_HOURS,
           busy: busyByUser.get(pid) ?? [],
           skipVietnamHolidays,
@@ -1560,10 +1637,8 @@ export function buildCalendarFindOpenSlotsQuery(options: CalendarUnifiedOptions 
           from: fromMs,
           to: toMs,
           now: nowMs,
-        }),
+        })),
       );
-
-      const shared = teamSlots('all', perHost);
       const scored = shared
         .map((slot) => scoreOpenSlot(slot, fromMs, timeZone))
         .sort((a, b) => b.score - a.score || a.start.localeCompare(b.start));

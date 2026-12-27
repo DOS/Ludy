@@ -171,6 +171,7 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     await sqlAdmin('DELETE FROM ludy_notes.todo WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]);
+    await sqlAdmin('DELETE FROM ludy_hr.interview_booking_link WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.candidate WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_hr.job_opening WHERE org_id = $1', [orgA]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event_link WHERE org_id = $1', [orgA]);

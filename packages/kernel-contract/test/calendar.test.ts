@@ -5,6 +5,7 @@ import {
   freeSlots,
   isTimeZone,
   isVietnamHoliday,
+  sharedFreeSlots,
   teamSlots,
   vietnamHolidays,
   weekdayOf,
@@ -14,6 +15,7 @@ import {
   zonedInstant,
   zoneOffsetMs,
   type Interval,
+  type SlotQuery,
   type SlotRules,
   type WorkingHours,
 } from '../src/index.ts';
@@ -228,5 +230,43 @@ describe('team slots (#1373)', () => {
     }
     expect(teamSlots('any', [])).toEqual([]);
     expect(teamSlots('all', [])).toEqual([]);
+  });
+
+  it('sharedFreeSlots finds overlap even when participants have offset working-hour starts (#13333)', () => {
+    const day = '2026-07-06'; // Monday
+    const from = zonedInstant('Asia/Ho_Chi_Minh', day, 0);
+    const to = zonedInstant('Asia/Ho_Chi_Minh', '2026-07-07', 0);
+    const rules: SlotRules = {
+      durationMin: 30,
+      stepMin: 30,
+      bufferBeforeMin: 0,
+      bufferAfterMin: 0,
+      minNoticeMin: 0,
+      horizonDays: 30,
+      dailyLimit: null,
+    };
+    const hostA: SlotQuery = {
+      hours: { timeZone: 'Asia/Ho_Chi_Minh', windows: [{ weekday: 1, start: 9 * 60, end: 11 * 60 }] },
+      busy: [],
+      skipVietnamHolidays: true,
+      rules,
+      from,
+      to,
+      now: from,
+    };
+    const hostB: SlotQuery = {
+      hours: { timeZone: 'Asia/Ho_Chi_Minh', windows: [{ weekday: 1, start: 9 * 60 + 15, end: 11 * 60 + 15 }] },
+      busy: [{ start: zonedInstant('Asia/Ho_Chi_Minh', day, 10 * 60), end: zonedInstant('Asia/Ho_Chi_Minh', day, 10 * 60 + 30) }],
+      skipVietnamHolidays: true,
+      rules,
+      from,
+      to,
+      now: from,
+    };
+    const slots = sharedFreeSlots([hostA, hostB]);
+    expect(slots).toEqual([
+      { start: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 15), end: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 45) },
+      { start: zonedInstant('Asia/Ho_Chi_Minh', day, 10 * 60 + 30), end: zonedInstant('Asia/Ho_Chi_Minh', day, 11 * 60) },
+    ]);
   });
 });
