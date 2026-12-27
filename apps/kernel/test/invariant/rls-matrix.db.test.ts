@@ -240,6 +240,10 @@ const PENDING_TABLES = new Set<string>([
   // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
   // #13109 (Wave J2, graduated from Step 0 #13115): ludy_crm.lead_score_rule and ludy_crm.lead_score_snapshot graduated to active RLS checks.
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, definer-only ludy_crm.rep_mailbox_credential (MACHINERY), ludy_crm.rep_mailbox_message, and ludy_crm.rep_mailbox_proposal graduated to active RLS checks.
+  // #13306 (Help Center Slice 1, Step 0): public FAQ portal settings (1 row/org), collections, and Markdown articles (apply_tenant_rls). Land before their migration.
+  'ludy_crm.help_article',
+  'ludy_crm.help_center_settings',
+  'ludy_crm.help_collection',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
@@ -3680,6 +3684,69 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'status = status' },
+  },
+  // #13306 (Help Center Slice 1, Step 0): Help Center Markdown FAQ articles (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, slug), composite FK (org_id, collection_id) -> ludy_crm.help_collection, status IN ('draft', 'published', 'archived'), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.help_article': {
+    update: { set: 'title = title' },
+    make: (o) => {
+      const collectionId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.help_collection',
+            values: {
+              org_id: o.id,
+              id: collectionId,
+              slug: `rls-help-col-${tag()}`,
+              title: 'RLS help collection',
+              description: '',
+              position: 0,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          collection_id: collectionId,
+          slug: `rls-help-art-${tag()}`,
+          title: 'RLS help article',
+          summary: 'RLS summary',
+          body_md: 'RLS body content',
+          status: 'draft',
+          position: 0,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #13306 (Help Center Slice 1, Step 0): one-row-per-org Help Center portal settings (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id), enabled, title, subtitle, support_email, nullable booking_event_type_id, embed_enabled, embed_allowed_origins text[], apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.help_center_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it through crm.help_center.settings_save',
+    update: { set: 'title = title' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        enabled: 'false',
+        title: 'Trung tam tro giup',
+        subtitle: '',
+        embed_enabled: 'false',
+      },
+    }),
+  },
+  // #13306 (Help Center Slice 1, Step 0): Help Center FAQ collections (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, slug), description, position, archived_at, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.help_collection': {
+    update: { set: 'title = title' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        slug: `rls-help-col-${tag()}`,
+        title: 'RLS help collection',
+        description: '',
+        position: 0,
+      },
+    }),
   },
   // A contact import in progress (#2229): a staged batch made by a member (the file is read in the browser and never stored). Tenant roles read and
   // write it whole; the import commands are the only writers.

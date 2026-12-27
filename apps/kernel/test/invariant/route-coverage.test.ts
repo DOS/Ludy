@@ -352,6 +352,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/help-center/:orgSlug':
+    'public CRM Help Center FAQ portal list and accent-insensitive search (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404 when disabled, unentitled, or missing), invokes ludy_crm.help_center_public_list(text,text) returning only published articles in active collections with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug':
+    'public CRM Help Center single published article view (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug/vote':
+    'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 Step 0): POST only, small JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -483,6 +489,23 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(registered.length).toBe(1);
     for (const route of registered) {
       expect(route.method, `/api/channels/oauth/return-origin must be POST-only, found ${route.method}`).toBe('POST');
+    }
+  });
+
+  it('pins HTTP methods on /api/help-center/* routes once registered (#13306)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
+    const helpCenterRoutes = registered.filter(
+      (r) =>
+        r.path === '/api/help-center/:orgSlug' ||
+        r.path === '/api/help-center/:orgSlug/articles/:articleSlug' ||
+        r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote',
+    );
+    for (const route of helpCenterRoutes) {
+      if (route.path === '/api/help-center/:orgSlug' || route.path === '/api/help-center/:orgSlug/articles/:articleSlug') {
+        expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote') {
+        expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
+      }
     }
   });
 

@@ -108,6 +108,40 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
+  // #13306 (Help Center Slice 1 Step 0): public FAQ portal list/search, article view, and helpfulness vote definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
+  {
+    fn: 'ludy_crm.help_center_public_list(text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ list/search definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.help_center_public_article(text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ published article view definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.help_article_public_vote(text,text,boolean)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: rate-limited public FAQ helpful/unhelpful vote definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
