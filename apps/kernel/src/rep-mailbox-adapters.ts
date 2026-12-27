@@ -67,6 +67,7 @@ export interface RepMailboxNormalizedMessage {
   direction: 'inbound' | 'outbound';
   fromEmail: string;
   toEmails: string[];
+  recipientsTruncated?: boolean;
   subject: string;
   bodyHtml: string | null;
   bodyText: string | null;
@@ -387,20 +388,31 @@ export function extractBareEmail(headerValue: string | null | undefined): string
   return extractSingleMailbox(firstSegment);
 }
 
-export function extractEmailList(headerValue: string | null | undefined): string[] {
-  if (!headerValue) return [];
-  const bounded = headerValue.length > MAX_HEADER_PARSE_CHARS ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
+export function extractEmailListWithTruncation(
+  headerValue: string | null | undefined,
+  maxRecipients = 200,
+): { emails: string[]; truncated: boolean } {
+  if (!headerValue) return { emails: [], truncated: false };
+  let truncated = headerValue.length > MAX_HEADER_PARSE_CHARS;
+  const bounded = truncated ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
   const stripped = stripRfc5322QuotesAndComments(bounded);
   const out: string[] = [];
   const seen = new Set<string>();
   for (const segment of stripped.split(',')) {
     const email = extractSingleMailbox(segment);
     if (!email || seen.has(email)) continue;
+    if (out.length >= maxRecipients) {
+      truncated = true;
+      break;
+    }
     seen.add(email);
     out.push(email);
-    if (out.length >= 200) break;
   }
-  return out;
+  return { emails: out, truncated };
+}
+
+export function extractEmailList(headerValue: string | null | undefined): string[] {
+  return extractEmailListWithTruncation(headerValue).emails;
 }
 
 function decodeBase64UrlUtf8(raw: string | undefined): string {
@@ -849,7 +861,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         // fall back cleanly to headers + Gmail snippet via format=metadata.
         detailRes = await providerJsonRequest<GmailMessageDetail>(
           'gmail',
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject`,
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject`,
           { method: 'GET', headers: authHeader },
           this.requestFn,
           this.egressOverrides,
@@ -869,8 +881,16 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
 
       const header = (name: string): string =>
         d.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value ?? '';
-      const fromEmail = extractBareEmail(header('from'));
-      const toEmails = extractEmailList([header('to'), header('cc')].filter(Boolean).join(', '));
+      const headerValues = (name: string): string[] =>
+        (d.payload?.headers ?? [])
+          .filter((h) => h.name?.toLowerCase() === name && typeof h.value === 'string' && h.value.trim() !== '')
+          .map((h) => h.value!);
+      const rawFrom = headerValues('from').join(', ');
+      const fromEmail = extractBareEmail(rawFrom);
+      const rawRecipients = [...headerValues('to'), ...headerValues('cc'), ...headerValues('bcc')].join(', ');
+      const recipientList = extractEmailListWithTruncation(rawRecipients);
+      const toEmails = recipientList.emails;
+      const recipientsTruncated = rawFrom.length > MAX_HEADER_PARSE_CHARS || recipientList.truncated;
       if (!fromEmail || toEmails.length === 0) continue;
 
       // Classify Gmail "Send mail as" aliases as outbound via the SENT label, falling back to fromEmail === ownEmail.
@@ -886,6 +906,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
+        ...(recipientsTruncated ? { recipientsTruncated: true } : {}),
         subject: boundText(header('subject'), MAX_ADAPTER_SUBJECT_CHARS),
         bodyHtml: boundNullableText(bodies.html, MAX_ADAPTER_BODY_CHARS),
         bodyText: boundNullableText(bodies.text ?? d.snippet ?? '', MAX_ADAPTER_BODY_CHARS),
@@ -1197,6 +1218,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       from?: { emailAddress?: { address?: string } };
       toRecipients?: Array<{ emailAddress?: { address?: string } }>;
       ccRecipients?: Array<{ emailAddress?: { address?: string } }>;
+      bccRecipients?: Array<{ emailAddress?: { address?: string } }>;
       subject?: string;
       body?: { contentType?: string; content?: string };
       bodyPreview?: string;
@@ -1246,9 +1268,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     }
 
     const FULL_SELECT =
-      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
     const COMPACT_SELECT =
-      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
 
     const buildQueryUrl = (top: number, includeBody: boolean, filterIso: string | null): string => {
       const params = new URLSearchParams({
@@ -1422,14 +1444,31 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       }
       if (!m.id || m.isDraft === true) continue;
       if (m.parentFolderId && excludedFolderIds.has(m.parentFolderId)) continue;
-      const fromEmail = extractBareEmail(m.from?.emailAddress?.address);
-      const toEmails = [
-        ...new Set(
-          [...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])]
-            .map((r) => extractBareEmail(r.emailAddress?.address))
-            .filter((e): e is string => e !== null),
-        ),
-      ].slice(0, 200);
+      const rawFromAddress = m.from?.emailAddress?.address;
+      const fromEmail = extractBareEmail(rawFromAddress);
+      const rawRecipients = [
+        ...(m.toRecipients ?? []),
+        ...(m.ccRecipients ?? []),
+        ...(m.bccRecipients ?? []),
+      ];
+      let recipientsTruncated = Boolean(rawFromAddress && rawFromAddress.length > MAX_HEADER_PARSE_CHARS);
+      const toEmails: string[] = [];
+      const seenRecipients = new Set<string>();
+      for (const r of rawRecipients) {
+        const rawAddr = r.emailAddress?.address;
+        if (rawAddr && rawAddr.length > MAX_HEADER_PARSE_CHARS) {
+          recipientsTruncated = true;
+          continue;
+        }
+        const email = extractBareEmail(rawAddr);
+        if (!email || seenRecipients.has(email)) continue;
+        if (toEmails.length >= 200) {
+          recipientsTruncated = true;
+          break;
+        }
+        seenRecipients.add(email);
+        toEmails.push(email);
+      }
       if (!fromEmail || toEmails.length === 0) continue;
 
       const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';
@@ -1444,6 +1483,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
+        ...(recipientsTruncated ? { recipientsTruncated: true } : {}),
         subject: boundText(m.subject, MAX_ADAPTER_SUBJECT_CHARS),
         bodyHtml: isHtml ? boundNullableText(rawContent, MAX_ADAPTER_BODY_CHARS) : null,
         bodyText: isHtml ? null : boundNullableText(rawContent, MAX_ADAPTER_BODY_CHARS),

@@ -16,6 +16,7 @@ const CONN_1 = '11111111-1111-4111-8111-111111111111';
 const CONN_2 = '22222222-2222-4222-8222-222222222222';
 const CONTACT_ID = '33333333-3333-4333-8333-333333333333';
 const MSG_2 = '44444444-4444-4444-8444-444444444444';
+const MSG_OUT_MULTI = '66666666-6666-4666-8666-666666666666';
 
 const timelineFixture: RepMailboxTimelineResult = {
   activeConnections: [
@@ -30,7 +31,7 @@ const timelineFixture: RepMailboxTimelineResult = {
       id: CONN_2,
       provider: 'outlook',
       mailboxEmail: 'rep-secondary@example.com',
-      defaultVisibility: 'shared_with_crm',
+      defaultVisibility: 'private_to_rep',
       sandboxMode: true,
     },
   ],
@@ -55,6 +56,27 @@ const timelineFixture: RepMailboxTimelineResult = {
       deliveryStatus: 'synced',
       sendError: null,
       createdAt: '2026-12-26T09:10:00.000Z',
+    },
+    {
+      id: MSG_OUT_MULTI,
+      connectionId: CONN_1,
+      memberId: '55555555-5555-4555-8555-555555555555',
+      isOwn: true,
+      providerMessageId: 'gmail-out-multi-1',
+      threadId: 'gmail-thread-multi-1',
+      contactId: CONTACT_ID,
+      dealId: null,
+      direction: 'outbound',
+      fromEmail: 'rep-primary@example.com',
+      toEmails: ['colleague@company.example', 'thirdparty@partner.example', 'Buyer@Client.example'],
+      subject: 'Joint quote',
+      snippet: 'Sent quote with colleague and partner CC',
+      bodyText: 'Sending quote to all stakeholders.',
+      sentAt: '2026-12-26T09:15:00.000Z',
+      visibility: 'shared_with_crm',
+      deliveryStatus: 'synced',
+      sendError: null,
+      createdAt: '2026-12-26T09:15:00.000Z',
     },
   ],
   proposals: [],
@@ -118,7 +140,9 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { RepMailboxTimeline, resolveReplyConnectionId } = await import('../src/components/rep-mailbox-timeline.tsx');
+const { RepMailboxTimeline, resolveReplyConnectionId, resolveReplyRecipientEmail } = await import(
+  '../src/components/rep-mailbox-timeline.tsx'
+);
 
 function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
   if (node.getAttribute('data-testid') === testId) return node;
@@ -189,6 +213,105 @@ describe('RepMailboxTimeline multi-connection reply selection (#13111)', () => {
     const select = findByTestId(container, 'rep-mailbox-reply-connection');
     expect(select).not.toBeNull();
     expect(select!.value).toBe(CONN_2);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('resolveReplyRecipientEmail prefers contactEmail on multi-recipient outbound messages instead of toEmails[0] (#13251)', () => {
+    expect(
+      resolveReplyRecipientEmail(
+        {
+          direction: 'outbound',
+          fromEmail: 'rep@company.example',
+          toEmails: ['colleague@company.example', 'thirdparty@partner.example', 'Buyer@Client.example'],
+        },
+        'buyer@client.example',
+      ),
+    ).toBe('Buyer@Client.example');
+    expect(
+      resolveReplyRecipientEmail(
+        {
+          direction: 'outbound',
+          fromEmail: 'rep@company.example',
+          toEmails: ['colleague@company.example', 'thirdparty@partner.example'],
+        },
+        'buyer@client.example',
+      ),
+    ).toBe('buyer@client.example');
+    expect(
+      resolveReplyRecipientEmail(
+        {
+          direction: 'inbound',
+          fromEmail: 'buyer.alt@client.example',
+          toEmails: ['rep@company.example'],
+        },
+        'buyer@client.example',
+      ),
+    ).toBe('buyer.alt@client.example');
+  });
+
+  it('prefills contactEmail when replying to multi-recipient outbound email and syncs defaultVisibility when switching mailbox (#13251)', async () => {
+    setActiveLocale('vi');
+    harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    (globalThis.document.body as unknown as FakeDomNode).appendChild(container);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['crm', 'repMailbox', 'contactEmails', CONTACT_ID], timelineFixture);
+
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <I18nProvider>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <RepMailboxTimeline
+                mode="contact"
+                contactId={CONTACT_ID}
+                contactEmail="buyer@client.example"
+                canEdit
+              />
+            </IntlProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // 1. Reply to multi-recipient outbound email -> pre-fills contactEmail (case-insensitive match), NOT toEmails[0].
+    const multiReplyBtn = findByTestId(container, `rep-mailbox-reply-btn-${MSG_OUT_MULTI}`);
+    expect(multiReplyBtn).not.toBeNull();
+    await act(async () => {
+      multiReplyBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    const toInput = findByTestId(container, 'rep-mailbox-reply-to');
+    expect(toInput).not.toBeNull();
+    expect(toInput!.value).toBe('Buyer@Client.example');
+
+    // 2. Switching active mailbox in composer updates visibility to the selected mailbox's defaultVisibility.
+    const connSelect = findByTestId(container, 'rep-mailbox-reply-connection');
+    const visSelect = findByTestId(container, 'rep-mailbox-reply-visibility');
+    expect(connSelect).not.toBeNull();
+    expect(visSelect).not.toBeNull();
+    expect(connSelect!.value).toBe(CONN_1);
+    expect(visSelect!.value).toBe('shared_with_crm');
+
+    await act(async () => {
+      connSelect!.value = CONN_2;
+      connSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    expect(connSelect!.value).toBe(CONN_2);
+    expect(visSelect!.value).toBe('private_to_rep');
+
+    await act(async () => {
+      connSelect!.value = CONN_1;
+      connSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+    expect(connSelect!.value).toBe(CONN_1);
+    expect(visSelect!.value).toBe('shared_with_crm');
 
     await act(async () => {
       root.unmount();

@@ -13,6 +13,7 @@ import {
   assertAllowedMailboxUrl,
   extractBareEmail,
   extractEmailList,
+  extractEmailListWithTruncation,
   repMailboxConfigFromEnv,
   sanitizeHeaderValue,
   type RepMailboxRequestFn,
@@ -2283,5 +2284,271 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     );
     expect(disc).toEqual({ synced: false, sent: 0, ingested: 0, disconnected: true });
     expect(executed[0]?.name).toBe('crm.rep_mailbox.finish_disconnect');
+  });
+
+  it('flags recipientsTruncated on >200 recipients or >32KB headers in Gmail and Outlook adapters (#13251)', async () => {
+    // 1. Direct helper check: exact 200 unique addresses is not truncated; 201st unique or >32KB header sets truncated=true.
+    const exact200 = Array.from({ length: 200 }, (_, i) => `u${i}@client.example`).join(', ');
+    const res200 = extractEmailListWithTruncation(exact200);
+    expect(res200.emails).toHaveLength(200);
+    expect(res200.truncated).toBe(false);
+
+    const with201AndExcluded = `${exact200}, secret@blocked.example`;
+    const res201 = extractEmailListWithTruncation(with201AndExcluded);
+    expect(res201.emails).toHaveLength(200);
+    expect(res201.truncated).toBe(true);
+
+    const over32kHeader = `${'A'.repeat(33_000)} <buyer@client.example>, secret@blocked.example`;
+    const resOver32k = extractEmailListWithTruncation(over32kHeader);
+    expect(resOver32k.truncated).toBe(true);
+
+    // 2. Gmail adapter sets recipientsTruncated=true for both >200 recipients and >32KB headers.
+    const gmailTruncAdapter = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: async (url) => {
+        if (url.endsWith('/profile')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ emailAddress: 'rep@sales.example', historyId: '7001' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages?')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                messages: [
+                  { id: 'gm-201', threadId: 'th-201' },
+                  { id: 'gm-32k', threadId: 'th-32k' },
+                ],
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages/gm-201')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                id: 'gm-201',
+                threadId: 'th-201',
+                labelIds: ['INBOX'],
+                internalDate: String(Date.parse('2026-12-26T10:00:00.000Z')),
+                payload: {
+                  mimeType: 'text/plain',
+                  headers: [
+                    { name: 'From', value: 'buyer@client.example' },
+                    { name: 'To', value: exact200 },
+                    { name: 'Cc', value: 'secret@blocked.example' },
+                    { name: 'Subject', value: '201 recipients' },
+                  ],
+                  body: { data: Buffer.from('Body 201', 'utf8').toString('base64url') },
+                },
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages/gm-32k')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                id: 'gm-32k',
+                threadId: 'th-32k',
+                labelIds: ['INBOX'],
+                internalDate: String(Date.parse('2026-12-26T10:01:00.000Z')),
+                payload: {
+                  mimeType: 'text/plain',
+                  headers: [
+                    { name: 'From', value: 'buyer@client.example' },
+                    { name: 'To', value: `rep@sales.example, "${'x'.repeat(33_000)}" <pad@client.example>, secret@blocked.example` },
+                    { name: 'Subject', value: 'Over 32KB header' },
+                  ],
+                  body: { data: Buffer.from('Body 32k', 'utf8').toString('base64url') },
+                },
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
+      },
+    });
+    const gmailTruncSync = await gmailTruncAdapter.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@sales.example',
+      cursor: null,
+    });
+    expect(gmailTruncSync.messages).toHaveLength(2);
+    expect(gmailTruncSync.messages[0]?.recipientsTruncated).toBe(true);
+    expect(gmailTruncSync.messages[1]?.recipientsTruncated).toBe(true);
+
+    // 3. Outlook adapter sets recipientsTruncated=true for >200 recipients and oversized recipient strings.
+    const outlook201Recipients = Array.from({ length: 200 }, (_, i) => ({
+      emailAddress: { address: `o${i}@client.example` },
+    }));
+    const outlookTruncAdapter = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: async (url) => {
+        if (url.includes('/mailFolders/')) {
+          return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
+        }
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'ms-201',
+                  conversationId: 'ms-conv-201',
+                  isDraft: false,
+                  subject: 'Outlook 201 recipients',
+                  lastModifiedDateTime: '2026-12-26T10:00:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: outlook201Recipients,
+                  ccRecipients: [{ emailAddress: { address: 'secret@blocked.example' } }],
+                  body: { contentType: 'text', content: 'Must flag recipientsTruncated' },
+                },
+                {
+                  id: 'ms-oversized-addr',
+                  conversationId: 'ms-conv-ov',
+                  isDraft: false,
+                  subject: 'Outlook >32KB recipient',
+                  lastModifiedDateTime: '2026-12-26T10:01:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [
+                    { emailAddress: { address: 'rep@company.example' } },
+                    { emailAddress: { address: `${'z'.repeat(33_000)}@blocked.example` } },
+                  ],
+                  body: { contentType: 'text', content: 'Must flag recipientsTruncated on >32KB address' },
+                },
+              ],
+            }),
+          ),
+          truncated: false,
+        };
+      },
+    });
+    const outlookTruncSync = await outlookTruncAdapter.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@company.example',
+      cursor: null,
+    });
+    expect(outlookTruncSync.messages).toHaveLength(2);
+    expect(outlookTruncSync.messages[0]?.toEmails).toHaveLength(200);
+    expect(outlookTruncSync.messages[0]?.recipientsTruncated).toBe(true);
+    expect(outlookTruncSync.messages[1]?.recipientsTruncated).toBe(true);
+  });
+
+  it('refuses to transmit pending:sandbox:* replies through a live adapter in runRepMailboxSyncJob (#13251)', async () => {
+    let liveSendCalled = false;
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const liveRuntime = {
+      query: async () => ({
+        connection: {
+          id: '00000000-0000-4000-8000-000000000951',
+          memberId: '00000000-0000-4000-8000-000000000952',
+          provider: 'gmail' as const,
+          mailboxEmail: 'rep@sales.example',
+          displayName: 'Live Rep',
+          syncCursor: '100',
+          status: 'active' as const,
+          sandboxMode: false,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          lastSyncedAt: '2026-12-26T10:00:00.000Z',
+          connectedAt: '2026-12-26T10:05:00.000Z',
+          updatedAt: '2026-12-26T10:05:00.000Z',
+        },
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed').toString('base64') },
+        pendingReplies: [
+          {
+            id: '00000000-0000-4000-8000-000000000953',
+            providerMessageId: 'pending:sandbox:00000000-0000-4000-8000-000000000954',
+            threadId: 'ludy-thread-1',
+            replyToProviderMessageId: null,
+            fromEmail: 'rep@sales.example',
+            toEmails: ['buyer@client.example'],
+            subject: 'Stale sandbox email',
+            bodyText: 'Must never hit Gmail sendReply',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        sampleContacts: [],
+      }),
+      execute: async (name: string, input: Record<string, unknown>) => {
+        executed.push({ name, input });
+        if (name === 'crm.rep_mailbox.ingest_batch') return { ingested: 0 };
+        return { updated: true };
+      },
+    } as unknown as Runtime;
+    const liveBroker = {
+      id: 'k1',
+      open: () =>
+        JSON.stringify({
+          accessToken: 'live-access-token',
+          refreshToken: 'live-refresh-token',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+    } as unknown as CredentialBroker;
+    const liveAdapter = {
+      provider: 'gmail' as const,
+      authorizeUrl: () => '',
+      exchangeCode: async () => {
+        throw new Error('unused');
+      },
+      refreshToken: async () => {
+        throw new Error('unused');
+      },
+      revokeMailboxToken: async () => ({ revoked: true as const }),
+      syncDelta: async () => ({ messages: [], nextCursor: '100' }),
+      sendReply: async () => {
+        liveSendCalled = true;
+        return { providerMessageId: 'should-not-send', threadId: 'th' };
+      },
+    };
+
+    const res = await runRepMailboxSyncJob(
+      {
+        runtime: liveRuntime,
+        broker: liveBroker,
+        workerDb: {} as never,
+        adapters: { gmail: liveAdapter },
+      },
+      { orgId: '00000000-0000-4000-8000-000000000950', connectionId: '00000000-0000-4000-8000-000000000951' },
+    );
+    expect(liveSendCalled).toBe(false);
+    expect(res).toEqual({ synced: true, sent: 0, ingested: 0, disconnected: false });
+    expect(executed.some((c) => c.name === 'crm.rep_mailbox.reply_claim')).toBe(false);
+    expect(executed).toContainEqual({
+      name: 'crm.rep_mailbox.reply_mark',
+      input: {
+        messageId: '00000000-0000-4000-8000-000000000953',
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'pending_send',
+        sendError: 'sandbox_transition_cancelled: Sandbox-queued reply cannot be sent through a live mailbox',
+      },
+    });
   });
 });
