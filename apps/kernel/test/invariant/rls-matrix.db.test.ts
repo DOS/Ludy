@@ -203,9 +203,7 @@ const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination, ludy_ads.conversion_destination_secret (MACHINERY), ludy_ads.conversion_event_log, and ludy_ads.party_conversion_consent graduated to active RLS checks.
-  // #13209 (Wave K4 Step 0): Uy Autopilot standing guardrail policies and idempotent action logs (apply_tenant_rls, le_scope, column-level UPDATE, ENABLE ALWAYS guards, no DELETE). Land before their migration.
-  'ludy_ads.ad_autopilot_action',
-  'ludy_ads.ad_autopilot_policy',
+  // #13209 (Wave K4, graduated from Step 0 #13223): ludy_ads.ad_autopilot_action and ludy_ads.ad_autopilot_policy graduated to active RLS checks.
   // #13207 (Wave K2 Step 0): org-scoped AI Creative Asset Studio assets and async generation requests (apply_tenant_rls, no DELETE). Lands before its migration.
   'ludy_ads.ad_creative_asset',
   'ludy_ads.ad_creative_request',
