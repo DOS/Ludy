@@ -30,6 +30,9 @@ const testState = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   provider: 'facebook_page',
   finishCalls: [] as Array<Record<string, unknown>>,
+  resolveCalls: [] as Array<Record<string, unknown>>,
+  resolveResponse: { orgSlug: null as string | null },
+  resolveError: null as unknown,
   selectCalls: [] as Array<Record<string, unknown>>,
   startCalls: [] as Array<Record<string, unknown>>,
   finishResponse: null as unknown,
@@ -93,6 +96,15 @@ vi.mock('../src/lib/api.ts', async () => {
         }),
       },
       projects: { github: { connectApp: async () => ({}) } },
+    },
+    orglessClient: {
+      channels: {
+        oauthResolveAttempt: async (input: Record<string, unknown>) => {
+          testState.resolveCalls.push(input);
+          if (testState.resolveError) throw testState.resolveError;
+          return testState.resolveResponse;
+        },
+      },
     },
     queryClient: testState.qc,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -929,13 +941,52 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(loading).toContain('data-testid="oauth-callback-loading"');
     expect(loading).toContain('fill-brand');
     expect(loading).toContain('min-h-dvh');
+    expect(loading).toContain('w-full');
+    expect(loading).toContain('mx-auto');
 
-    // The state in the address is not the one this browser remembers.
+    // The state in the address is not the one this browser remembers, and server recovery finds nothing.
+    testState.resolveCalls = [];
+    testState.resolveResponse = { orgSlug: null };
+    testState.resolveError = null;
     const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=x&state=${'Q'.repeat(43)}`, 'R'.repeat(43), 'vi');
+    expect(testState.resolveCalls).toEqual([{ provider: 'facebook_page', state: 'Q'.repeat(43) }]);
     expect(testState.finishCalls).toEqual([]);
     expect(testState.navigations).toEqual([]);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(viMessages.social.oauthLost);
     expect(container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/']);
+  });
+
+  it('recovers orgSlug via authenticated orgless RPC when sessionStorage is missing (cross-tab fallback, #13286)', async () => {
+    testState.qc.clear();
+    testState.provider = 'meta_ads';
+    testState.resolveCalls = [];
+    testState.resolveResponse = { orgSlug: 'hoa-mai' };
+    testState.resolveError = null;
+    testState.finishCalls = [];
+    testState.finishError = null;
+    testState.finishResponse = {
+      status: 'connected',
+      connections: [{ connectionId: 'ad-1', displayName: 'TK Quảng cáo Hoa Mai', reconnected: false }],
+      failed: [],
+      skipped: 0,
+    };
+    const crossTabState = 'X'.repeat(43);
+    // Remember a DIFFERENT state so sessionStorage misses for crossTabState (simulating callback opened in another tab).
+    await mountCallback(
+      `https://app.ludy.so/channels/oauth/meta_ads/callback?code=cross-tab-code&state=${crossTabState}`,
+      'Y'.repeat(43),
+      'vi',
+    );
+    await act(async () => {
+      await flushAsync();
+      await flushAsync();
+    });
+    expect(testState.resolveCalls).toEqual([{ provider: 'meta_ads', state: crossTabState }]);
+    expect(testState.finishCalls).toEqual([{ provider: 'meta_ads', state: crossTabState, code: 'cross-tab-code' }]);
+    expect(testState.currentOrgs).toContain('hoa-mai');
+    expect(testState.navigations).toEqual([{ to: '/$slug/ads', params: { slug: 'hoa-mai' }, replace: true }]);
+    // Reset mock state for subsequent tests.
+    testState.resolveResponse = { orgSlug: null };
   });
 
   it('shows initials at once, loads pictures from the selection avatar route only for accounts that have one, and falls back on a failure (#12694)', async () => {

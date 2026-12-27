@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // OAuth callback parameter parsing for direct providers and external OAuth hub callbacks (#8077).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rememberOAuthAttempt } from '../src/lib/oauth.ts';
+import { isSafeOAuthBounceOrigin, maybeBounceOAuthCallbackOrigin, rememberOAuthAttempt } from '../src/lib/oauth.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
   client: {},
+  orglessClient: { channels: { oauthResolveAttempt: async () => ({ orgSlug: null }) } },
   errorMessage: (e: unknown) => String(e),
   queryClient: { invalidateQueries: async () => undefined },
   setCurrentOrg: () => undefined,
@@ -177,5 +178,82 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
       expect(readCallback(provider)).toEqual({ kind: 'finish', slug: 'acme', state, code: connId });
       expect(url.search).toBe('');
     }
+  });
+
+  it('returns recover for well-formed 43-char state when sessionStorage is missing while still stripping query params (#13286)', () => {
+    const validState = 'A'.repeat(43);
+    const { url } = stubBrowser(`https://app.ludy.so/channels/oauth/meta_ads/callback?connection_id=${connId}&state=${validState}`);
+    expect(readCallback('meta_ads')).toEqual({ kind: 'recover', state: validState, code: connId });
+    expect(url.search).toBe('');
+  });
+});
+
+describe('dual-domain OAuth callback bounce (#13286)', () => {
+  const validState = 'B'.repeat(43);
+
+  it('bounces from canonical APP_URL to allowlisted alias returnOrigin preserving pathname and query params', async () => {
+    const replaced: string[] = [];
+    const requests: Array<{ url: string; body: string }> = [];
+    const bounced = await maybeBounceOAuthCallbackOrigin('meta_ads', {
+      location: {
+        origin: 'https://app.ludy.vn',
+        protocol: 'https:',
+        pathname: '/channels/oauth/meta_ads/callback',
+        search: `?code=meta-code-1&state=${validState}`,
+      },
+      endpointUrl: 'https://api.ludy.vn/api/channels/oauth/return-origin',
+      fetchImpl: (async (input, init) => {
+        requests.push({ url: String(input), body: String(init?.body ?? '') });
+        return new Response(JSON.stringify({ returnOrigin: 'https://app.ludy.so' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+      replace: (url) => replaced.push(url),
+    });
+
+    expect(bounced).toBe(true);
+    expect(requests).toEqual([
+      {
+        url: 'https://api.ludy.vn/api/channels/oauth/return-origin',
+        body: JSON.stringify({ provider: 'meta_ads', state: validState }),
+      },
+    ]);
+    expect(replaced).toEqual([`https://app.ludy.so/channels/oauth/meta_ads/callback?code=meta-code-1&state=${validState}`]);
+  });
+
+  it('skips bounce when already on returnOrigin, when state is invalid, or when server returns null/downgrade/malformed origin', async () => {
+    const replaced: string[] = [];
+    let fetchCount = 0;
+
+    // Invalid/missing state skips network call completely.
+    expect(
+      await maybeBounceOAuthCallbackOrigin('meta_ads', {
+        location: { origin: 'https://app.ludy.vn', protocol: 'https:', pathname: '/channels/oauth/meta_ads/callback', search: '?code=x&state=short' },
+        fetchImpl: (async () => {
+          fetchCount += 1;
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+        replace: (url) => replaced.push(url),
+      }),
+    ).toBe(false);
+    expect(fetchCount).toBe(0);
+
+    // Same-origin response must NOT loop.
+    expect(
+      await maybeBounceOAuthCallbackOrigin('meta_ads', {
+        location: { origin: 'https://app.ludy.so', protocol: 'https:', pathname: '/channels/oauth/meta_ads/callback', search: `?code=x&state=${validState}` },
+        endpointUrl: 'https://api.ludy.so/api/channels/oauth/return-origin',
+        fetchImpl: (async () => new Response(JSON.stringify({ returnOrigin: 'https://app.ludy.so' }), { status: 200 })) as typeof fetch,
+        replace: (url) => replaced.push(url),
+      }),
+    ).toBe(false);
+
+    // Client-side guard blocks https -> http downgrades and non-origin strings.
+    expect(isSafeOAuthBounceOrigin('http://app.ludy.so', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(false);
+    expect(isSafeOAuthBounceOrigin('https://app.ludy.so/evil', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(false);
+    expect(isSafeOAuthBounceOrigin('javascript:alert(1)', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(false);
+    expect(isSafeOAuthBounceOrigin('https://app.ludy.so', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(true);
+    expect(replaced).toEqual([]);
   });
 });
