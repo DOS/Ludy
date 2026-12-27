@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit & SSR tests for Customer Support Help Center Slice 1 (#13306):
+// - Pure slugification, Inbox quick-insert snippet formatting, and public fetch helpers.
+// - Public Help Center SPA rendering: safe <Markdown /> escapes raw HTML/script tags, zero /$slug/* links, zero "Hỏi Dy" buttons.
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { HelpCenterPublicArticleResponse, HelpCenterPublicList } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import {
+  fetchPublicHelpArticle,
+  fetchPublicHelpList,
+  formatHelpArticleInboxSnippet,
+  publicHelpArticlePath,
+  publicHelpArticleUrl,
+  slugifyHelpTitle,
+  submitPublicHelpVote,
+} from '../src/lib/help-center-public.ts';
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ brand: 'Ludy', modules: ['kernel', 'crm'] }),
+}));
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    Link: ({
+      children,
+      to,
+      params,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      'data-testid'?: string;
+      className?: string;
+    }) => {
+      const href = params
+        ? Object.entries(params).reduce((acc, [k, v]) => acc.replace(`$${k}`, encodeURIComponent(v)), to)
+        : to;
+      return createElement('a', { href, 'data-testid': rest['data-testid'], className: rest.className }, children);
+    },
+  };
+});
+
+const { PublicHelpArticleView, PublicHelpCenterView } = await import('../src/routes/public-help-center.tsx');
+
+const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
+  <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+    {node}
+  </IntlProvider>
+);
+
+describe('Customer Support Help Center helpers (#13306)', () => {
+  it('slugifies Vietnamese titles cleanly without diacritics', () => {
+    expect(slugifyHelpTitle('Chính sách đổi trả & bảo hành')).toBe('chinh-sach-doi-tra-bao-hanh');
+    expect(slugifyHelpTitle('Hướng dẫn thanh toán ĐT 100%')).toBe('huong-dan-thanh-toan-dt-100');
+  });
+
+  it('builds public URLs and deterministic plain-text Inbox quick-insert snippets', () => {
+    expect(publicHelpArticlePath('Demo-Org', 'Chinh-Sach-Doi-Tra')).toBe('/-/help/demo-org/chinh-sach-doi-tra');
+    const url = publicHelpArticleUrl('https://app.ludy.vn/', 'demo-org', 'chinh-sach-doi-tra');
+    expect(url).toBe('https://app.ludy.vn/-/help/demo-org/chinh-sach-doi-tra');
+    expect(formatHelpArticleInboxSnippet('Chính sách\nđổi trả', url)).toBe(
+      'Chính sách đổi trả\nhttps://app.ludy.vn/-/help/demo-org/chinh-sach-doi-tra',
+    );
+  });
+
+  it('handles 404, 429, and invalid slugs without leaking errors', async () => {
+    const mockFetch = vi.fn(async () => new Response(null, { status: 404 }));
+    expect(await fetchPublicHelpList('bad slug!', undefined, mockFetch as unknown as typeof fetch)).toEqual({
+      kind: 'notFound',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    expect(await fetchPublicHelpList('demo-org', 'doi tra', mockFetch as unknown as typeof fetch)).toEqual({
+      kind: 'notFound',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    const rateLimitedFetch = vi.fn(async () => new Response(null, { status: 429 }));
+    expect(
+      await fetchPublicHelpArticle('demo-org', 'chinh-sach-doi-tra', rateLimitedFetch as unknown as typeof fetch),
+    ).toEqual({ kind: 'rateLimited' });
+    expect(
+      await submitPublicHelpVote('demo-org', 'chinh-sach-doi-tra', true, rateLimitedFetch as unknown as typeof fetch),
+    ).toEqual({ kind: 'rateLimited' });
+  });
+});
+
+describe('Public Help Center SSR & security rendering (#13306)', () => {
+  const sampleList: HelpCenterPublicList = {
+    portal: {
+      orgSlug: 'shop-abc',
+      orgName: 'Shop ABC',
+      title: 'Trung tâm trợ giúp',
+      subtitle: 'Giải đáp nhanh 24/7',
+      supportEmail: 'hotro@shopabc.vn',
+      bookingEventTypeSlug: null,
+    },
+    collections: [
+      { slug: 'chinh-sach', title: 'Chính sách & Thanh toán', description: 'Chính sách mua hàng', position: 0 },
+    ],
+    articles: [
+      {
+        slug: 'chinh-sach-doi-tra',
+        title: 'Chính sách đổi trả hàng',
+        summary: 'Đổi trả trong 7 ngày',
+        collectionSlug: 'chinh-sach',
+        collectionTitle: 'Chính sách & Thanh toán',
+        position: 0,
+        helpfulYes: 12,
+        helpfulNo: 1,
+        publishedAt: '2026-12-27T08:00:00.000Z',
+        updatedAt: '2026-12-27T08:00:00.000Z',
+      },
+    ],
+  };
+
+  const sampleArticle: HelpCenterPublicArticleResponse = {
+    portal: sampleList.portal,
+    article: {
+      slug: 'chinh-sach-doi-tra',
+      title: 'Chính sách đổi trả hàng',
+      summary: 'Đổi trả trong 7 ngày',
+      bodyMd: '## Điều kiện\n- Còn nguyên tem\n\n<script>alert("xss")</script>',
+      collectionSlug: 'chinh-sach',
+      collectionTitle: 'Chính sách & Thanh toán',
+      helpfulYes: 12,
+      helpfulNo: 1,
+      publishedAt: '2026-12-27T08:00:00.000Z',
+      updatedAt: '2026-12-27T08:00:00.000Z',
+    },
+    related: [
+      { slug: 'chinh-sach-bao-hanh', title: 'Chính sách bảo hành', summary: 'Bảo hành 12 tháng' },
+    ],
+  };
+
+  it('renders public list with collections, articles, support email, zero workspace links, and zero coworker chat buttons', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicHelpCenterView
+          orgSlug="shop-abc"
+          state={{ kind: 'ok', data: sampleList }}
+          searchInput=""
+          activeQuery=""
+          selectedCollection={null}
+          onSearchInputChange={() => undefined}
+          onClearSearch={() => undefined}
+          onSelectCollection={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain('Trung tâm trợ giúp');
+    expect(html).toContain('Chính sách đổi trả hàng');
+    expect(html).toContain('/-/help/shop-abc/chinh-sach-doi-tra');
+    expect(html).toContain('mailto:hotro@shopabc.vn');
+    expect(html).not.toContain('/shop-abc/help-center');
+    expect(html).not.toContain('Hỏi Dy');
+    expect(html).not.toContain('Ask Dy');
+  });
+
+  it('escapes raw HTML/script tags safely via <Markdown /> on public article page', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicHelpArticleView
+          orgSlug="shop-abc"
+          state={{ kind: 'ok', data: sampleArticle }}
+          votedChoice={null}
+          voteBusy={false}
+          voteError={null}
+          helpfulYesOverride={null}
+          onVote={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain('Chính sách đổi trả hàng');
+    expect(html).toContain('Còn nguyên tem');
+    expect(html).not.toContain('<script>alert("xss")</script>');
+    expect(html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
+    expect(html).toContain('Chính sách bảo hành');
+    expect(html).not.toContain('Hỏi Dy');
+  });
+});

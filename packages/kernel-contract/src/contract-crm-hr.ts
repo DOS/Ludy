@@ -758,6 +758,26 @@ import {
   zTestimonialSocialDraftOutput,
 } from './crm-feedback.ts';
 import {
+  zHelpArticleCreateInput,
+  zHelpArticleDeleted,
+  zHelpArticleDeleteInput,
+  zHelpArticleGetInput,
+  zHelpArticleItem,
+  zHelpArticleListInput,
+  zHelpArticleListResult,
+  zHelpArticleUpdateInput,
+  zHelpCenterSettings,
+  zHelpCenterSettingsUpdateInput,
+  zHelpCenterStarterSeedInput,
+  zHelpCenterStarterSeedResult,
+  zHelpCollectionArchiveInput,
+  zHelpCollectionCreateInput,
+  zHelpCollectionItem,
+  zHelpCollectionListInput,
+  zHelpCollectionListResult,
+  zHelpCollectionUpdateInput,
+} from './crm-help-center.ts';
+import {
   zOrderReturnClaimCloseInput,
   zOrderReturnClaimCreateInput,
   zOrderReturnClaimCreateReplacementInput,
@@ -2309,6 +2329,21 @@ export const crmContract = {
     testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
     draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
     draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
+  },
+  // Customer Support Help Center Slice 1 (#13306): settings, collections, Markdown articles, and 4 VN starter FAQs.
+  helpCenter: {
+    settingsGet: oc.input(z.strictObject({})).output(zHelpCenterSettings),
+    settingsUpdate: oc.input(zHelpCenterSettingsUpdateInput).output(zHelpCenterSettings),
+    starterSeed: oc.input(zHelpCenterStarterSeedInput).output(zHelpCenterStarterSeedResult),
+    collectionList: oc.input(zHelpCollectionListInput).output(zHelpCollectionListResult),
+    collectionCreate: oc.input(zHelpCollectionCreateInput).output(zHelpCollectionItem),
+    collectionUpdate: oc.input(zHelpCollectionUpdateInput).output(zHelpCollectionItem),
+    collectionArchive: oc.input(zHelpCollectionArchiveInput).output(zHelpCollectionItem),
+    articleList: oc.input(zHelpArticleListInput).output(zHelpArticleListResult),
+    articleGet: oc.input(zHelpArticleGetInput).output(zHelpArticleItem),
+    articleCreate: oc.input(zHelpArticleCreateInput).output(zHelpArticleItem),
+    articleUpdate: oc.input(zHelpArticleUpdateInput).output(zHelpArticleItem),
+    articleDelete: oc.input(zHelpArticleDeleteInput).output(zHelpArticleDeleted),
   },
   // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
   orderReturns: {

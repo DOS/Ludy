@@ -59,7 +59,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['tasks', 'calendar', 'projects', 'notes', 'meetings'],
-  crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
+  crm: ['social/inbox', 'help-center', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
@@ -302,6 +302,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   salesOrders: 'don ban don hang sales order orders',
   giftCards: 'the qua tang vi tra truoc gift card store credit voucher',
   affiliates: 'ctv koc cong tac vien tiep thi lien ket hoa hong doi soat affiliate commission statement',
+  helpCenter: 'tro giup ho tro faq cau hoi thuong gap trung tam tro giup help center knowledge base',
   // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
   employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
   hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',

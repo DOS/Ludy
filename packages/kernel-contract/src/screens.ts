@@ -200,6 +200,7 @@ const CRM_SCREENS = {
   // Bookings of the public booking page (#1320).
   routes: [
     { path: 'bookings' },
+    { path: 'help-center' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
     // Org-wide Quotes, Sales Orders, Returns & Warranty, and CSAT Feedback workspaces (#10657, #12508, #12631): found in Ctrl K.
@@ -222,9 +223,11 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), digital gift card balance page (#12629), post-order/post-booking CSAT collector (#12508), and authenticated sales rep mailbox OAuth callback (#13111).
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/gift', public: true }, { path: '/-/feedback', public: true }, { path: '/crm/mailbox/oauth/$provider/callback' }],
+  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), digital gift card balance page (#12629), post-order/post-booking CSAT collector (#12508), Customer Support Help Center public FAQ portal (#13306), and authenticated sales rep mailbox OAuth callback (#13111).
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/gift', public: true }, { path: '/-/feedback', public: true }, { path: '/-/help/$orgSlug', public: true }, { path: '/-/help/$orgSlug/$articleSlug', public: true }, { path: '/crm/mailbox/oauth/$provider/callback' }],
   nav: [
+    // Customer Support Help Center (#13306): placed directly under Hộp thư (social/inbox) in the CRM sub-sidebar.
+    { app: 'crm', group: 'inbox', path: 'help-center', label: 'helpCenter' },
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },
     // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).

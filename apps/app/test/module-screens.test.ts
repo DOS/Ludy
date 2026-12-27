@@ -97,6 +97,8 @@ describe('module screens against the router (#1652)', () => {
       '/-/extension/connect',
       '/-/feedback',
       '/-/gift',
+      '/-/help/$orgSlug',
+      '/-/help/$orgSlug/$articleSlug',
       '/-/intake',
       '/-/intake/$token',
       '/-/interview',
@@ -156,6 +158,8 @@ describe('module screens against the router (#1652)', () => {
       '/-/customer': 'crm',
       '/-/feedback': 'crm',
       '/-/gift': 'crm',
+      '/-/help/$orgSlug': 'crm',
+      '/-/help/$orgSlug/$articleSlug': 'crm',
       '/crm/mailbox/oauth/$provider/callback': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
@@ -273,11 +277,11 @@ describe('module screens against the router (#1652)', () => {
           ['more', ['stock', 'journal']],
         ],
       ],
-      // CRM (#8777): Hộp thư (social/inbox) + CRM (contacts, deals, bookings).
+      // CRM (#8777, #13306): Hộp thư (social/inbox, help-center) + CRM (contacts, deals, bookings).
       [
         'crm',
         [
-          ['inbox', ['social/inbox']],
+          ['inbox', ['social/inbox', 'help-center']],
           ['crm', ['contacts', 'deals', 'bookings']],
         ],
       ],
@@ -303,7 +307,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -385,15 +389,16 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     const crmMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'crm')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
     const marketingMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'marketing')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
     expect(crmMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['inbox', ['socialInbox']],
+      ['inbox', ['socialInbox', 'helpCenter']],
       ['crm', ['contacts', 'deals', 'bookings']],
     ]);
     expect(marketingMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
       ['marketing', ['social', 'ads']],
       ['reports', ['reports']],
     ]);
-    // Only crm: CRM group (contacts, deals, bookings) in CRM; Báo cáo in Marketing.
+    // Only crm: Hộp thư (helpCenter) and CRM group (contacts, deals, bookings) in CRM; Báo cáo in Marketing.
     expect(crmMenu(['kernel', 'crm'])).toEqual([
+      ['inbox', ['helpCenter']],
       ['crm', ['contacts', 'deals', 'bookings']],
     ]);
     expect(marketingMenu(['kernel', 'crm'])).toEqual([
