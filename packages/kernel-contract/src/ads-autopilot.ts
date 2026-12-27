@@ -32,6 +32,7 @@ export const ADS_AUTOPILOT_ACTION_KINDS = [
 export type AdsAutopilotActionKind = (typeof ADS_AUTOPILOT_ACTION_KINDS)[number];
 
 export const ADS_AUTOPILOT_REASON_CODES = [
+  'budget_cap_reached',
   'zero_result_bleeder',
   'cpa_stop_loss',
   'roas_stop_loss',

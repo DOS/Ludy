@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autopilot_action (
   action_kind text NOT NULL CHECK (action_kind IN ('auto_pause', 'auto_budget_lower', 'auto_rebalance', 'escalate_cap_raise', 'escalate_fatigue')),
   target_object_ids text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (pg_catalog.cardinality(target_object_ids) <= 20),
   spend_delta numeric(18,2) NOT NULL DEFAULT 0,
-  reason_code text NOT NULL CHECK (reason_code IN ('zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'loser_to_winner_rebalance', 'cap_constrained_winner', 'creative_fatigue', 'kill_switch_halt')),
+  reason_code text NOT NULL CHECK (reason_code IN ('budget_cap_reached', 'zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'loser_to_winner_rebalance', 'cap_constrained_winner', 'creative_fatigue', 'kill_switch_halt')),
   policy_hash text NOT NULL CHECK (policy_hash ~ '^[0-9a-f]{64}$'),
   policy_proposal_id uuid,
   metrics_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,

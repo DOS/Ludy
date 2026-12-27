@@ -702,6 +702,17 @@ export const adsAutopilotRun = defineCommand({
           continue;
         }
         const today = todayIn(foundAccount.account.time_zone, ctx.now);
+        const minFreshDay = addDays(today, -1);
+        const syncedRow = await ctx.trx
+          .selectFrom('ludy_ads.ad_account')
+          .select([sql<string | null>`synced_through::text`.as('synced_through')])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', action.ad_account_id)
+          .executeTakeFirst();
+        if (!syncedRow?.synced_through || syncedRow.synced_through < minFreshDay) {
+          await settlePartialOnly();
+          continue;
+        }
         const winnerHeld = heldValues({ dailyBudget: winnerLaunch.daily_budget, endOn: winnerLaunch.end_text }, winnerChanges);
         const loserLaunch = await launchSelect(ctx).where('id', '=', loserChange.launch_id).executeTakeFirst();
         if (!loserLaunch) {
@@ -874,6 +885,7 @@ export const adsAutopilotRun = defineCommand({
           sql<string>`ap.max_shift_pct::text`.as('max_shift_pct'),
           sql<string | null>`pg_catalog.to_char(ap.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`.as('expires_at'),
           'a.time_zone',
+          sql<string | null>`a.synced_through::text`.as('synced_through'),
         ])
         .where('ap.org_id', '=', ctx.orgId)
         .where('ap.status', '=', 'active')
@@ -884,6 +896,9 @@ export const adsAutopilotRun = defineCommand({
       for (const policy of policies) {
         policiesEvaluated++;
         const today = todayIn(policy.time_zone ?? 'Asia/Ho_Chi_Minh', ctx.now);
+        const minFreshDay = addDays(today, -1);
+        // Never make autonomous budget/stop-loss decisions on stale or unsynced account figures.
+        if (!policy.synced_through || policy.synced_through < minFreshDay) continue;
         const fromDay = addDays(today, -(input.windowDays - 1));
         const weekStart = addDays(today, -6);
         const monthStart = `${today.slice(0, 7)}-01`;

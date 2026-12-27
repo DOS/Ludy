@@ -352,4 +352,26 @@ describe('Uy Autopilot pure deterministic rules (#13209, Wave K4)', () => {
       launchId: '00000000-0000-4000-8000-000000000303',
     });
   });
+
+  it('auto-pauses active campaigns and suppresses rebalances when weekly or monthly cap is reached', () => {
+    const decisions = evaluateAutopilotAccount({
+      policy: basePolicy({ weeklyCap: '1000000', monthlyCap: '4000000', autoPauseEnabled: true, autoRebalanceEnabled: true }),
+      windowDay: '2027-06-15',
+      weeklySpend: '1000000',
+      monthlySpend: '1500000',
+      launches: [
+        baseLaunch({ launchId: '00000000-0000-4000-8000-000000000301', spend: '280000', results: '2' }),
+        baseLaunch({
+          launchId: '00000000-0000-4000-8000-000000000302',
+          campaignObjectId: 'camp_2',
+          adSetObjectId: 'adset_2',
+          spend: '200000',
+          results: '4',
+        }),
+      ],
+    });
+    expect(decisions).toHaveLength(2);
+    expect(decisions.every((d) => d.actionKind === 'auto_pause' && d.reasonCode === 'budget_cap_reached')).toBe(true);
+    expect(decisions.every((d) => new Decimal(d.spendDelta).lte(0))).toBe(true);
+  });
 });

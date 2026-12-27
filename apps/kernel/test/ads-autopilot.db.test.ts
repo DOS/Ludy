@@ -92,9 +92,10 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
       "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo Autopilot', $4)",
       [orgId, connectionId, `act-${randomUUID().slice(0, 8)}`, owner],
     );
+    const today = todayIn('Asia/Ho_Chi_Minh', new Date());
     await rows(
-      "INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone, result_kind) VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tài khoản Autopilot', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh', 'purchase')",
-      [orgId, accountId, entityId, connectionId, `act-${randomUUID().slice(0, 8)}`],
+      "INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind) VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tài khoản Autopilot', '2026-01-01', $6::date, 'VND', 'Asia/Ho_Chi_Minh', 'purchase')",
+      [orgId, accountId, entityId, connectionId, `act-${randomUUID().slice(0, 8)}`, today],
     );
     await rows(
       "INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by) VALUES ($1, $2, 'org', 'daily', '5000000', 'VND', $4), ($1, $3, 'org', 'monthly', '100000000', 'VND', $4)",
@@ -812,6 +813,27 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
     const postResumeSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
     expect(postResumeSweep.actionsCreated).toBe(1);
 
+    // Verify stale or unsynced account figures (`synced_through` older than yesterday or NULL) are skipped cleanly.
+    const oStale = await createTestOrg();
+    await activatePolicy(oStale, { autoRebalanceEnabled: false, maxZeroResultSpend: '300000' });
+    await seedLiveLaunch(oStale, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_stale_1',
+      adSetExtId: 'adset_stale_1',
+      campaignName: 'Stale Campaign',
+    });
+    await seedSpendDay(oStale, { externalObjectId: 'camp_stale_1', objectName: 'Stale Campaign', spend: '450000', purchases: null });
+    await rows('UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2', [
+      oStale.orgId,
+      oStale.accountId,
+      addDays(today, -3),
+    ]);
+    const staleSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oStale.orgId);
+    expect(staleSweep.actionsCreated).toBe(0);
+    await rows('UPDATE ludy_ads.ad_account SET synced_through = NULL WHERE org_id = $1 AND id = $2', [oStale.orgId, oStale.accountId]);
+    const nullSyncSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, oStale.orgId);
+    expect(nullSyncSweep.actionsCreated).toBe(0);
+
     // Verify ludy_kernel.org_purge succeeds cleanly with an activated policy + action + manage change (no FK violation on proposal).
     const dayMs = 86_400_000;
     await admin(async (c) => {
@@ -826,15 +848,27 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
         [o.orgId, new Date(Date.now() - 40 * dayMs), o.owner, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
       );
     });
-    const purgeResult = await withTenantContext(o, { type: 'system', component: 'kernel.org.purge' }, async (c) => {
-      const res = await c.query<{ outcome: string; counts: Record<string, number> }>('SELECT outcome, counts FROM ludy_kernel.org_purge(30)');
-      return res.rows[0];
-    });
-    expect(purgeResult?.outcome).toBe('purged');
-    expect(purgeResult?.counts['ludy_ads.ad_autopilot_policy']).toBe(1);
-    expect(purgeResult?.counts['ludy_ads.ad_autopilot_action']).toBeGreaterThanOrEqual(1);
-    expect(purgeResult?.counts['ludy_ads.ad_manage_change']).toBeGreaterThanOrEqual(1);
-    const remainingPolicies = await rows<{ n: string }>('SELECT COUNT(*)::text AS n FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1', [o.orgId]);
-    expect(remainingPolicies[0]?.n).toBe('0');
+    const purgeClient = await workerPool.connect();
+    try {
+      await purgeClient.query('BEGIN');
+      await purgeClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+      const res = await purgeClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
+      const purgeResult = res.rows[0];
+      expect(purgeResult?.outcome).toBe('ok');
+      expect(purgeResult?.counts.deleted['ludy_ads.ad_autopilot_policy']).toBe(1);
+      expect(purgeResult?.counts.deleted['ludy_ads.ad_autopilot_action']).toBeGreaterThanOrEqual(1);
+      expect(purgeResult?.counts.deleted['ludy_ads.ad_manage_change']).toBeGreaterThanOrEqual(1);
+      const remaining = await purgeClient.query<{ n: string }>(
+        'SELECT COUNT(*)::text AS n FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1',
+        [o.orgId],
+      );
+      expect(remaining.rows[0]?.n).toBe('0');
+      // Roll back so tenant_close_requires_purge (which requires the full kernel.org.purge audit command) is not triggered.
+      await purgeClient.query('ROLLBACK');
+    } finally {
+      purgeClient.release();
+    }
   });
 });

@@ -707,7 +707,7 @@ export const ENGAGE_WAKE_RULES = [
 export type EngageWakeType = (typeof ENGAGE_WAKE_RULES)[number]['type'];
 
 // Uy Autopilot wake events (#13209, Wave K4): ids, closed reason/kind words, and Vietnam calendar day only (zero PII, names, or AI notes).
-export const ADS_AUTOPILOT_WAKE_PAUSE_REASONS = ['zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'kill_switch_halt'] as const;
+export const ADS_AUTOPILOT_WAKE_PAUSE_REASONS = ['budget_cap_reached', 'zero_result_bleeder', 'cpa_stop_loss', 'roas_stop_loss', 'kill_switch_halt'] as const;
 export type AdsAutopilotWakePauseReason = (typeof ADS_AUTOPILOT_WAKE_PAUSE_REASONS)[number];
 export const ADS_AUTOPILOT_WAKE_ESCALATION_KINDS = ['escalate_cap_raise', 'escalate_fatigue'] as const;
 export type AdsAutopilotWakeEscalationKind = (typeof ADS_AUTOPILOT_WAKE_ESCALATION_KINDS)[number];

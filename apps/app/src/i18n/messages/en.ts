@@ -33857,6 +33857,7 @@ export const en = {
         escalate_fatigue: 'Creative fatigue alert',
       },
       reason: {
+        budget_cap_reached: 'Approved budget cap reached',
         zero_result_bleeder: 'Zero-result spend limit',
         cpa_stop_loss: 'CPA stop-loss breach',
         roas_stop_loss: 'ROAS stop-loss breach',

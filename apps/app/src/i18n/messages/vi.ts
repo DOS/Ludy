@@ -33884,6 +33884,7 @@ export const vi = {
         escalate_fatigue: 'Cảnh báo mỏi nội dung',
       },
       reason: {
+        budget_cap_reached: 'Chạm trần ngân sách đã duyệt',
         zero_result_bleeder: 'Chi tiêu 0 kết quả',
         cpa_stop_loss: 'Vượt ngưỡng CPA cắt lỗ',
         roas_stop_loss: 'Thấp hơn ngưỡng ROAS cắt lỗ',

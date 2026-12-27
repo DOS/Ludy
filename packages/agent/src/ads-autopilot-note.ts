@@ -38,6 +38,7 @@ export type AdsAutopilotNoteActionKind =
   | 'escalate_fatigue';
 
 export type AdsAutopilotNoteReasonCode =
+  | 'budget_cap_reached'
   | 'zero_result_bleeder'
   | 'cpa_stop_loss'
   | 'roas_stop_loss'
@@ -160,6 +161,16 @@ export function buildDeterministicAutopilotNote(input: AdsAutopilotNoteInput): s
   const frequency = readSnapshotString(input.metricsSnapshot, 'frequency');
 
   switch (input.reasonCode) {
+    case 'budget_cap_reached': {
+      const weeklySpend = readSnapshotString(input.metricsSnapshot, 'weeklySpend') ?? '0';
+      const weeklyCap = readSnapshotString(input.metricsSnapshot, 'weeklyCap') ?? '0';
+      const monthlySpend = readSnapshotString(input.metricsSnapshot, 'monthlySpend') ?? '0';
+      const monthlyCap = readSnapshotString(input.metricsSnapshot, 'monthlyCap') ?? '0';
+      return plainLine(
+        `Uy Autopilot đã tạm dừng chiến dịch vì chi tiêu đã chạm trần ngân sách đã duyệt (tuần ${weeklySpend}/${weeklyCap} ${currency}, tháng ${monthlySpend}/${monthlyCap} ${currency}).`,
+        ADS_AUTOPILOT_NOTE_MAX,
+      );
+    }
     case 'zero_result_bleeder':
       return plainLine(
         `Uy Autopilot đã tạm dừng chiến dịch vì đã chi ${spend ?? '0'} ${currency} mà chưa có kết quả (0 chuyển đổi) theo ngưỡng cắt lỗ đã duyệt.`,

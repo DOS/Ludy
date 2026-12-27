@@ -126,12 +126,13 @@ export function AdsAutopilotCard({
   });
 
   const currentAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
+  const isVndAccount = currentAccount?.currency === 'VND';
   const currentPolicy = stateQuery.data?.policies.find((p) => p.adAccountId === currentAccount?.id) ?? null;
   const currentPending = stateQuery.data?.pending.find((p) => p.adAccountId === currentAccount?.id) ?? null;
 
-  const [weeklyCap, setWeeklyCap] = useState(DEFAULT_WEEKLY_CAP_VND);
-  const [monthlyCap, setMonthlyCap] = useState(DEFAULT_MONTHLY_CAP_VND);
-  const [maxZeroResultSpend, setMaxZeroResultSpend] = useState(DEFAULT_MAX_ZERO_RESULT_VND);
+  const [weeklyCap, setWeeklyCap] = useState(() => (isVndAccount ? DEFAULT_WEEKLY_CAP_VND : ''));
+  const [monthlyCap, setMonthlyCap] = useState(() => (isVndAccount ? DEFAULT_MONTHLY_CAP_VND : ''));
+  const [maxZeroResultSpend, setMaxZeroResultSpend] = useState(() => (isVndAccount ? DEFAULT_MAX_ZERO_RESULT_VND : ''));
   const [targetCpa, setTargetCpa] = useState('');
   const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
   const [autoRebalanceEnabled, setAutoRebalanceEnabled] = useState(false);
@@ -148,16 +149,16 @@ export function AdsAutopilotCard({
       setAutoRebalanceEnabled(currentPolicy.autoRebalanceEnabled);
       setMaxShiftPct(currentPolicy.maxShiftPct);
     } else {
-      setWeeklyCap(DEFAULT_WEEKLY_CAP_VND);
-      setMonthlyCap(DEFAULT_MONTHLY_CAP_VND);
-      setMaxZeroResultSpend(DEFAULT_MAX_ZERO_RESULT_VND);
+      setWeeklyCap(isVndAccount ? DEFAULT_WEEKLY_CAP_VND : '');
+      setMonthlyCap(isVndAccount ? DEFAULT_MONTHLY_CAP_VND : '');
+      setMaxZeroResultSpend(isVndAccount ? DEFAULT_MAX_ZERO_RESULT_VND : '');
       setTargetCpa('');
       setAutoPauseEnabled(true);
       setAutoRebalanceEnabled(false);
       setMaxShiftPct(DEFAULT_MAX_SHIFT_PCT);
     }
     setFormError(null);
-  }, [currentPolicy?.id, currentPolicy?.policyHash, currentAccount?.id]);
+  }, [currentPolicy?.id, currentPolicy?.policyHash, currentAccount?.id, isVndAccount]);
 
   const proposeMutation = useMutation(
     orpc.ads.requestChange.mutationOptions({
@@ -385,39 +386,46 @@ export function AdsAutopilotCard({
         </div>
       )}
 
+      {(pauseMutation.error || revokeMutation.error) && (
+        <ErrorText>{errorMessage(pauseMutation.error ?? revokeMutation.error)}</ErrorText>
+      )}
+
       {isOwner ? (
         <form onSubmit={handlePropose} className="space-y-4" data-testid="ads-autopilot-form">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label={t('weeklyCapLabel')} hint={currentAccount?.currency ?? 'VND'}>
+            <Field label={t('weeklyCapLabel')} hint={currentAccount?.currency ?? ''}>
               {(control) => (
                 <Input
                   {...control}
                   inputMode="decimal"
+                  required
                   value={weeklyCap}
                   onChange={(e) => setWeeklyCap(e.target.value)}
-                  placeholder={DEFAULT_WEEKLY_CAP_VND}
+                  placeholder={isVndAccount ? DEFAULT_WEEKLY_CAP_VND : ''}
                 />
               )}
             </Field>
-            <Field label={t('monthlyCapLabel')} hint={currentAccount?.currency ?? 'VND'}>
+            <Field label={t('monthlyCapLabel')} hint={currentAccount?.currency ?? ''}>
               {(control) => (
                 <Input
                   {...control}
                   inputMode="decimal"
+                  required
                   value={monthlyCap}
                   onChange={(e) => setMonthlyCap(e.target.value)}
-                  placeholder={DEFAULT_MONTHLY_CAP_VND}
+                  placeholder={isVndAccount ? DEFAULT_MONTHLY_CAP_VND : ''}
                 />
               )}
             </Field>
-            <Field label={t('maxZeroResultLabel')} hint={currentAccount?.currency ?? 'VND'}>
+            <Field label={t('maxZeroResultLabel')} hint={currentAccount?.currency ?? ''}>
               {(control) => (
                 <Input
                   {...control}
                   inputMode="decimal"
+                  required
                   value={maxZeroResultSpend}
                   onChange={(e) => setMaxZeroResultSpend(e.target.value)}
-                  placeholder={DEFAULT_MAX_ZERO_RESULT_VND}
+                  placeholder={isVndAccount ? DEFAULT_MAX_ZERO_RESULT_VND : ''}
                 />
               )}
             </Field>
@@ -428,7 +436,7 @@ export function AdsAutopilotCard({
                   inputMode="decimal"
                   value={targetCpa}
                   onChange={(e) => setTargetCpa(e.target.value)}
-                  placeholder="150000"
+                  placeholder={isVndAccount ? '150000' : ''}
                 />
               )}
             </Field>
@@ -470,9 +478,9 @@ export function AdsAutopilotCard({
             </label>
           </div>
 
-          {(formError || proposeMutation.error || pauseMutation.error || revokeMutation.error) && (
+          {(formError || proposeMutation.error) && (
             <ErrorText>
-              {formError ?? errorMessage(proposeMutation.error ?? pauseMutation.error ?? revokeMutation.error)}
+              {formError ?? errorMessage(proposeMutation.error)}
             </ErrorText>
           )}
 

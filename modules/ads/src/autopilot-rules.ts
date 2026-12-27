@@ -107,7 +107,7 @@ export interface AutopilotDecisionBase {
 
 export interface AutopilotPauseDecision extends AutopilotDecisionBase {
   actionKind: 'auto_pause';
-  reasonCode: 'zero_result_bleeder' | 'cpa_stop_loss' | 'roas_stop_loss';
+  reasonCode: 'budget_cap_reached' | 'zero_result_bleeder' | 'cpa_stop_loss' | 'roas_stop_loss';
   launchId: string;
 }
 
@@ -217,10 +217,35 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
     return { metric, dailyBudget, spend, results, cpa, roas };
   });
 
-  // 1. Zero-conversion bleeders & severe CPA/ROAS stop-loss pauses.
+  const capReached = weeklySpend.gte(weeklyCap) || monthlySpend.gte(monthlyCap);
+
+  // 1. Account cap-reached stop-loss, zero-conversion bleeders & severe CPA/ROAS stop-loss pauses.
   if (policy.autoPauseEnabled) {
     for (const item of scored) {
       if (item.metric.hasOpenPauseChange) continue;
+
+      if (capReached) {
+        mutatedLaunchIds.add(item.metric.launchId);
+        decisions.push({
+          actionKind: 'auto_pause',
+          reasonCode: 'budget_cap_reached',
+          launchId: item.metric.launchId,
+          targetObjectIds: [item.metric.campaignObjectId],
+          spendDelta: formatDelta(item.dailyBudget.neg()),
+          idempotencyKey: makeIdempotencyKey(policy.id, windowDay, 'auto_pause', [item.metric.launchId, 'budget_cap_reached']),
+          metricsSnapshot: {
+            launchId: item.metric.launchId,
+            campaignName: item.metric.campaignName.slice(0, 120),
+            weeklySpend: weeklySpend.toFixed(2),
+            weeklyCap: weeklyCap.toFixed(2),
+            monthlySpend: monthlySpend.toFixed(2),
+            monthlyCap: monthlyCap.toFixed(2),
+            dailyBudget: formatBudget(item.dailyBudget, decimals),
+            currency: policy.currency,
+          },
+        });
+        continue;
+      }
 
       if (item.results.eq(0) && item.spend.gte(maxZeroSpend)) {
         mutatedLaunchIds.add(item.metric.launchId);
@@ -292,7 +317,8 @@ export function evaluateAutopilotAccount(input: AutopilotEvaluateInput): Autopil
   }
 
   // 2. Paired loser-to-winner rebalance with strict netDelta <= 0 and floor at platformMinDaily.
-  if (policy.autoRebalanceEnabled) {
+  // Never start a rebalance once the approved weekly or monthly cap is already reached.
+  if (policy.autoRebalanceEnabled && !capReached) {
     const eligible = scored.filter((item) => !mutatedLaunchIds.has(item.metric.launchId) && !item.metric.hasOpenBudgetChange);
 
     const isExplicitLoser = (item: ScoredLaunch): boolean => {
