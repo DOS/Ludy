@@ -284,19 +284,19 @@ describe('reading the member\'s meetings in the sweep (B1, #3165)', () => {
     expect(calls.some((c) => c.name === 'meetings.agenda.replace')).toBe(false);
   });
 
-  it('with the switch on, asks for 1 day back to 7 days ahead with the token that just worked and hands the answer to the meetings command', async () => {
+  it('with the switch on, asks for 7 days back to 45 days ahead with the token that just worked and hands the answer to the meetings command', async () => {
     const { runtime, calls } = fakeRuntime({ ...fresh, readEvents: true }, seal(SECRET));
     const events = vi.fn(async (_secret: string, _from: Date, _to: Date) => ({ events: [event] }));
     expect(await run(runtime, adapter({ events }))).toEqual({ outcome: 'synced', added: 2, removed: 1 });
     expect(events).toHaveBeenCalledTimes(1);
     const [secret, from, to] = events.mock.calls[0] ?? [];
     expect(secret).toBe(SECRET);
-    expect(from?.toISOString()).toBe('2026-11-02T05:30:00.000Z');
-    expect(to?.toISOString()).toBe('2026-11-10T05:30:00.000Z');
+    expect(from?.toISOString()).toBe('2026-10-27T05:30:00.000Z');
+    expect(to?.toISOString()).toBe('2026-12-18T05:30:00.000Z');
     const replace = calls.filter((c) => c.name === 'meetings.agenda.replace');
     expect(replace).toHaveLength(1);
     expect(replace[0]?.kind).toBe('execute');
-    expect(replace[0]?.input).toEqual({ connectionId: CONNECTION, from: '2026-11-02T05:30:00.000Z', events: [event] });
+    expect(replace[0]?.input).toEqual({ connectionId: CONNECTION, from: '2026-10-27T05:30:00.000Z', events: [event] });
     // It runs after the busy times were stored.
     expect(calls.findIndex((c) => c.name === 'kernel.calendar.busy_replace')).toBeLessThan(calls.findIndex((c) => c.name === 'meetings.agenda.replace'));
   });
@@ -347,7 +347,7 @@ describe('an Outlook connection in the sweep (B3, #3167)', () => {
     expect(await runOutlook(on.runtime, outlook({ events: onEvents }))).toEqual({ outcome: 'synced', added: 2, removed: 1 });
     expect(onEvents).toHaveBeenCalledTimes(1);
     const replace = on.calls.find((c) => c.name === 'meetings.agenda.replace');
-    expect(replace?.input).toEqual({ connectionId: CONNECTION, from: '2026-11-02T05:30:00.000Z', events: [event] });
+    expect(replace?.input).toEqual({ connectionId: CONNECTION, from: '2026-10-27T05:30:00.000Z', events: [event] });
   });
 
   it('is not synced by the adapter of another provider: a Google adapter alone leaves it skipped', async () => {

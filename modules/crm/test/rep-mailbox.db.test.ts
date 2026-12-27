@@ -1363,6 +1363,347 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       [orgId],
     );
 
+    // (h) #13251 P1-1: Sandbox-to-live mailbox reconnect atomically cancels queued sandbox pending_send replies
+    //     so live adapters can never transmit sandbox-queued mail; reply_claim also refuses pending:sandbox:* on live.
+    const sbToLiveEmail = consumerEmail('repa.sb2live');
+    const sbConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sbToLiveEmail,
+        displayName: 'Rep A Sandbox Gmail',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const sbReply1 = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: sbConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Sandbox draft 1',
+        bodyText: 'Must never be sent via live Gmail after reconnect',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const sbReply2 = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: sbConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Sandbox draft 2',
+        bodyText: 'Second sandbox reply cancelled on live upgrade',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(sbReply1.providerMessageId.startsWith('pending:sandbox:')).toBe(true);
+    expect(sbReply2.providerMessageId.startsWith('pending:sandbox:')).toBe(true);
+
+    const upgradedLiveConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: sbToLiveEmail,
+        displayName: 'Rep A Live Gmail Upgraded',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+        expiresAt: '2026-12-28T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-live-upgraded').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(upgradedLiveConn.id).toBe(sbConn.id);
+    expect(upgradedLiveConn.sandboxMode).toBe(false);
+
+    const sbCancelledRows = await adminPool.query<{ id: string; delivery_status: string; send_error: string | null }>(
+      'SELECT id, delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
+      [orgId, [sbReply1.id, sbReply2.id]],
+    );
+    expect(sbCancelledRows.rows).toHaveLength(2);
+    for (const row of sbCancelledRows.rows) {
+      expect(row.delivery_status).toBe('send_failed');
+      expect(row.send_error).toContain('sandbox_transition_cancelled');
+    }
+
+    const liveCtxAfterUpgrade = await worker.query<{ pendingReplies: Array<{ id: string }> } | null>(
+      'crm.rep_mailbox.worker_context',
+      { connectionId: upgradedLiveConn.id },
+      { actor: systemActor, orgId },
+    );
+    expect(liveCtxAfterUpgrade?.pendingReplies).toEqual([]);
+
+    const upgradeAudit = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'crm.rep_mailbox.connect'
+          AND detail ->> 'connectionId' = $2
+          AND detail ->> 'sandboxTransition' = 'true'
+        ORDER BY occurred_at DESC LIMIT 1`,
+      [orgId, upgradedLiveConn.id],
+    );
+    expect(upgradeAudit.rows[0]?.detail.cancelledSandboxReplies).toBe(2);
+
+    // Defense-in-depth: even if a pending:sandbox:* row were still pending_send on a live connection,
+    // reply_claim refuses to claim it and transitions it to send_failed.
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_message SET delivery_status = 'pending_send', send_error = NULL WHERE org_id = $1 AND id = $2",
+      [orgId, sbReply1.id],
+    );
+    const refusedSandboxClaim = await worker.execute<{ claimed: boolean }>(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: sbReply1.id, expectedSandboxMode: false },
+      { actor: systemActor, orgId },
+    );
+    expect(refusedSandboxClaim.claimed).toBe(false);
+    const sbRowAfterClaim = await adminPool.query<{ delivery_status: string; send_error: string | null }>(
+      'SELECT delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, sbReply1.id],
+    );
+    expect(sbRowAfterClaim.rows[0]?.delivery_status).toBe('send_failed');
+    expect(sbRowAfterClaim.rows[0]?.send_error).toContain('sandbox_transition_cancelled');
+
+    // (i) #13251 P1-2: Reverse-ordered ingest batch (inbound customer reply BEFORE unresolved private_to_rep outbound)
+    //     reconciles outbound first so the inbound reply stays private_to_rep and emits ZERO LLM ingest events.
+    const reversePrivateReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: upgradedLiveConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Reverse Order Secret Terms',
+        bodyText: 'Strictly private pricing terms for reverse sync test',
+        visibility: 'private_to_rep',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: reversePrivateReply.id, expectedSandboxMode: false },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: reversePrivateReply.id,
+        deliveryStatus: 'send_failed',
+        sendError: 'Delivery status unknown after network reset',
+      },
+      { actor: systemActor, orgId },
+    );
+    const revOutSentAt = new Date(Date.now() + 1_000).toISOString();
+    const revInSentAt = new Date(Date.now() + 2_000).toISOString();
+    const reverseIngest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: upgradedLiveConn.id,
+        nextSyncCursor: 'live-rev-1',
+        messages: [
+          // Newest-first: inbound reply arrives BEFORE the unresolved private_to_rep outbound message!
+          {
+            providerMessageId: 'msg-reverse-private-inbound',
+            threadId: 'th-reverse-private-42',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [sbToLiveEmail],
+            subject: 'Re: Reverse Order Secret Terms',
+            bodyHtml: null,
+            bodyText: 'Agreed to your strictly private pricing terms!',
+            sentAt: revInSentAt,
+          },
+          {
+            providerMessageId: 'msg-reverse-private-outbound',
+            threadId: 'th-reverse-private-42',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            subject: 'Reverse Order Secret Terms',
+            bodyHtml: null,
+            bodyText: 'Strictly private pricing terms for reverse sync test',
+            sentAt: revOutSentAt,
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(reverseIngest).toEqual({ ingested: 2, dropped: 0, queuedExtract: 0 });
+    const ownerReverseTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerReverseTimeline.messages.some((m) => m.threadId === 'th-reverse-private-42')).toBe(false);
+    const repAReverseTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const reverseInboundRow = repAReverseTimeline.messages.find(
+      (m) => m.providerMessageId === 'msg-reverse-private-inbound',
+    );
+    expect(reverseInboundRow?.visibility).toBe('private_to_rep');
+    const reverseOutboxEvents = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+        WHERE org_id = $1
+          AND type = 'crm.rep_mailbox.message_ingested'
+          AND payload ->> 'messageId' = $2`,
+      [orgId, reverseInboundRow!.id],
+    );
+    expect(reverseOutboxEvents.rows).toHaveLength(0);
+
+    // (j) #13251 P1-3: Truncated recipient headers fail closed in ingest_batch (zero storage, zero LLM event),
+    //     and Bcc addresses are enforced against excludedDomains without leaking into to_emails or contact matching.
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.update_settings',
+      {
+        connectionId: upgradedLiveConn.id,
+        excludedDomains: ['blocked.example'],
+        defaultVisibility: 'shared_with_crm',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const truncIngest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: upgradedLiveConn.id,
+        nextSyncCursor: 'live-trunc-1',
+        messages: [
+          {
+            providerMessageId: 'msg-truncated-inbound',
+            threadId: 'th-trunc-1',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [sbToLiveEmail],
+            recipientsTruncated: true,
+            subject: 'Massive blast with hidden excluded CC',
+            bodyHtml: null,
+            bodyText: 'Must be dropped because recipientsTruncated is true',
+            sentAt: '2026-12-26T11:00:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-truncated-outbound',
+            threadId: 'th-trunc-2',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            recipientsTruncated: true,
+            subject: 'Massive outbound blast',
+            bodyHtml: null,
+            bodyText: 'Must also be dropped because recipientsTruncated is true',
+            sentAt: '2026-12-26T11:01:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-bcc-excluded-outbound',
+            threadId: 'th-bcc-excl',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            bccEmails: ['secret@blocked.example'],
+            subject: 'Outbound with excluded Bcc',
+            bodyHtml: null,
+            bodyText: 'Must be dropped because Bcc matches excluded domain',
+            sentAt: '2026-12-26T11:02:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-bcc-only-contact-outbound',
+            threadId: 'th-bcc-only',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [sbToLiveEmail],
+            bccEmails: [consumerEmail('minh.keeper')],
+            subject: 'Outbound with CRM contact only in Bcc',
+            bodyHtml: null,
+            bodyText: 'Must be dropped because Bcc must never match CRM contacts',
+            sentAt: '2026-12-26T11:03:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-bcc-non-excluded-outbound',
+            threadId: 'th-bcc-ok',
+            direction: 'outbound',
+            fromEmail: sbToLiveEmail,
+            toEmails: [consumerEmail('minh.keeper')],
+            bccEmails: ['hidden.auditor@external.example'],
+            subject: 'Outbound with non-excluded Bcc',
+            bodyHtml: null,
+            bodyText: 'Must sync without persisting Bcc into to_emails',
+            sentAt: '2026-12-26T11:04:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(truncIngest).toEqual({ ingested: 1, dropped: 4, queuedExtract: 0 });
+    const truncStored = await adminPool.query<{ provider_message_id: string; to_emails: string[] }>(
+      `SELECT provider_message_id, to_emails FROM ludy_crm.rep_mailbox_message
+        WHERE org_id = $1 AND provider_message_id IN (
+          'msg-truncated-inbound',
+          'msg-truncated-outbound',
+          'msg-bcc-excluded-outbound',
+          'msg-bcc-only-contact-outbound',
+          'msg-bcc-non-excluded-outbound'
+        )`,
+      [orgId],
+    );
+    expect(truncStored.rows).toHaveLength(1);
+    expect(truncStored.rows[0]?.provider_message_id).toBe('msg-bcc-non-excluded-outbound');
+    expect(truncStored.rows[0]?.to_emails).toEqual([consumerEmail('minh.keeper')]);
+
+    // (k) #13251 P1-4: Server-side reply_send rejects third-party or other-contact toEmail with 422,
+    //     while allowing any non-erased email on the contact (party.email or contact_point email).
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.reply_send',
+        {
+          connectionId: upgradedLiveConn.id,
+          contactId: keeperContactId,
+          toEmail: 'unrelated.thirdparty@external.example',
+          subject: 'Wrong third-party recipient',
+          bodyText: 'Must be refused because address does not belong to keeperContactId',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'RECIPIENT_CONTACT_MISMATCH', status: 422 });
+
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.reply_send',
+        {
+          connectionId: upgradedLiveConn.id,
+          contactId: keeperContactId,
+          toEmail: 'trang@partner-client.example',
+          subject: 'Another CRM contact email',
+          bodyText: 'Must be refused because address belongs to another contact',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'RECIPIENT_CONTACT_MISMATCH', status: 422 });
+
+    const keeperSecondaryEmail = 'minh.secondary@external.example';
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm)
+       VALUES ($1, $2, 'email', $3)`,
+      [orgId, keeperContactId, keeperSecondaryEmail],
+    );
+    const secondaryReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: upgradedLiveConn.id,
+        contactId: keeperContactId,
+        toEmail: 'MINH.SECONDARY@External.Example',
+        subject: 'Reply to contact secondary email',
+        bodyText: 'Allowed because address exists in contact_point for keeperContactId',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(secondaryReply.deliveryStatus).toBe('pending_send');
+    expect(secondaryReply.toEmails).toEqual([keeperSecondaryEmail]);
+
+    await api.execute('crm.rep_mailbox.disconnect', { connectionId: upgradedLiveConn.id }, { actor: asUser(repA), orgId });
+    await worker.execute('crm.rep_mailbox.finish_disconnect', { connectionId: upgradedLiveConn.id }, { actor: systemActor, orgId });
+
     // 1. Stale 'sending' reply (>15 min) is listed by rep_mailbox_stale_sending_due and recovered to 'send_failed'
     //    via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit_event row (never bypassing the runtime).
     const stuckReply = await api.execute<RepMailboxMessageView>(

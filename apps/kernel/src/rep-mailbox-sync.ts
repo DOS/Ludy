@@ -59,6 +59,7 @@ interface WorkerContextResult {
   credential: { keyId: string; envelope: string } | null;
   pendingReplies: Array<{
     id: string;
+    providerMessageId?: string;
     threadId: string;
     replyToProviderMessageId: string | null;
     fromEmail: string;
@@ -332,9 +333,24 @@ export async function runRepMailboxSyncJob(
   let sentCount = 0;
   if (!options?.skipOutboundReplies) {
     for (const reply of pendingReplies) {
+      if (!connection.sandboxMode && reply.providerMessageId?.startsWith('pending:sandbox:')) {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.reply_mark',
+          {
+            messageId: reply.id,
+            deliveryStatus: 'send_failed',
+            expectedDeliveryStatus: 'pending_send',
+            sendError: 'sandbox_transition_cancelled: Sandbox-queued reply cannot be sent through a live mailbox',
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        continue;
+      }
+
       const claim = await deps.runtime.execute<{
         claimed: boolean;
         message: {
+          providerMessageId?: string;
           fromEmail: string;
           toEmails: string[];
           subject: string;
@@ -345,11 +361,25 @@ export async function runRepMailboxSyncJob(
         } | null;
       }>(
         'crm.rep_mailbox.reply_claim',
-        { messageId: reply.id },
+        { messageId: reply.id, expectedSandboxMode: connection.sandboxMode },
         { actor: SYSTEM, orgId: job.orgId },
       );
       if (!claim.claimed || !claim.message) continue;
       const claimedMsg = claim.message;
+
+      if (!connection.sandboxMode && claimedMsg.providerMessageId?.startsWith('pending:sandbox:')) {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.reply_mark',
+          {
+            messageId: reply.id,
+            deliveryStatus: 'send_failed',
+            expectedDeliveryStatus: 'sending',
+            sendError: 'sandbox_transition_cancelled: Sandbox-queued reply cannot be sent through a live mailbox',
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        continue;
+      }
 
       // Never fire stale queued replies days later after an outage or long pause; fail cleanly so rep can confirm & retry.
       const queuedAtMs = Date.parse(claimedMsg.createdAt);
