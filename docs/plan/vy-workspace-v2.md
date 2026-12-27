@@ -190,7 +190,7 @@ To ship fast while keeping every table strict on tenancy, RLS, and `org_purge` /
 2. **Minimal Forward Schema Additions (Slice 2 Step 0: Persistent Task-Thread Binding & Execution Trace):**
    - **Extend `ludy_kernel.member_coworker_thread`** (forward migration in `supabase/migrations/<14-digit UTC>_ludy_kernel_vy_workspace_v2.sql`):
      - Add `pinned_at timestamptz NULL`, `task_id uuid NULL`, and `proposal_id uuid NULL`.
-     - Add composite FKs `(org_id, task_id) REFERENCES ludy_kernel.task (org_id, id) ON DELETE SET NULL` and `(org_id, proposal_id) REFERENCES ludy_kernel.proposal (org_id, id) ON DELETE SET NULL`, plus `CHECK (NOT (task_id IS NOT NULL AND proposal_id IS NOT NULL))` so a thread binds cleanly to at most one primary subject (a task that itself references a proposal links via `task_id`).
+     - Add composite FKs `(org_id, task_id) REFERENCES ludy_kernel.task (org_id, id) ON DELETE SET NULL (task_id)` and `(org_id, proposal_id) REFERENCES ludy_kernel.proposal (org_id, id) ON DELETE SET NULL (proposal_id)` (PostgreSQL 15+ column-targeted `SET NULL` so `org_id` is never nulled), plus `CHECK (NOT (task_id IS NOT NULL AND proposal_id IS NOT NULL))` so a thread binds cleanly to at most one primary subject (a task that itself references a proposal links via `task_id`).
      - Update column-level `GRANT UPDATE (title, archived_at, pinned_at, task_id, proposal_id, updated_at)` on `ludy_kernel.member_coworker_thread` to `ludy_tenant` (existing restrictive policy `own_member_coworker_thread` automatically keeps every thread strictly private to `member_user_id = ctx_user_id()`).
      - Add partial lookup indexes:
        - `member_coworker_thread_task_idx ON ludy_kernel.member_coworker_thread (org_id, member_user_id, task_id) WHERE task_id IS NOT NULL AND archived_at IS NULL`
@@ -200,7 +200,7 @@ To ship fast while keeping every table strict on tenancy, RLS, and `org_purge` /
    - **Add `ludy_kernel.vy_activity_step`** (optional persistent milestone projection for multi-step coworker/tool runs that span beyond coarse `task_comment` entries):
      - Columns: `org_id uuid NOT NULL`, `id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7()`, `subject_type text NOT NULL CHECK (subject_type IN ('task', 'proposal', 'external_mcp_action'))`, `subject_id uuid NOT NULL`, `step_order int NOT NULL CHECK (step_order >= 0)`, `kind text NOT NULL CHECK (kind IN ('started', 'tool_run', 'coworker_handoff', 'checkpoint', 'proposal_created', 'human_decision', 'completed', 'failed'))`, `status text NOT NULL CHECK (status IN ('done', 'active', 'needs_attention', 'upcoming', 'failed'))`, `coworker_key text NULL CHECK (coworker_key IS NULL OR coworker_key IN ('gm', 'finance', 'sales', 'marketing', 'analytics', 'system'))`, `actor_type text NOT NULL CHECK (actor_type IN ('user', 'system', 'agent'))`, `actor_id uuid NULL`, `summary text NOT NULL CHECK (length(summary) BETWEEN 1 AND 300)`, `detail jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail) = 'object')`, `occurred_at timestamptz NOT NULL DEFAULT pg_catalog.now()`.
      - Keys & indexes: `PRIMARY KEY (org_id, id)`, `INDEX vy_activity_step_subject_idx ON ludy_kernel.vy_activity_step (org_id, subject_type, subject_id, step_order ASC, occurred_at ASC)`.
-     - Tenancy & RLS: `SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.vy_activity_step')`, plus a restrictive read policy ensuring callers only read rows whose parent `task` / `proposal` / `external_mcp_action` is visible to them in the same transaction (preserving `le_scope` and `private_project_scope`).
+     - Tenancy, RLS & Locking: `SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.vy_activity_step')`, plus a restrictive read policy ensuring callers only read rows whose parent `task` / `proposal` / `external_mcp_action` is visible to them in the same transaction (preserving `le_scope` and `private_project_scope`). To prevent deadlocks on concurrent step inserts/updates and keep `step_order` monotonic, every write transaction must lock the parent row (`task`, `proposal`, or `external_mcp_action_proposal`) first via `FOR UPDATE` before mutating `vy_activity_step`.
      - Lifecycle hygiene: Add `ludy_kernel.vy_activity_step` to `ludy_kernel.org_purge` (`v_kernel_first`) and verify `personal-data` / Step 0 invariant tests (`detail` stores IDs/codes/counts only, never raw PII or message text).
 
 3. **Minimal Forward Schema Additions (Slice 4 Step 0: Topic Channels / Workstreams):**
@@ -208,7 +208,7 @@ To ship fast while keeping every table strict on tenancy, RLS, and `org_purge` /
      - Columns: `org_id uuid NOT NULL`, `id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7()`, `member_user_id uuid NOT NULL`, `name text NOT NULL CHECK (length(name) BETWEEN 1 AND 80)`, `scope_project_id uuid NULL`, `scope_app text NULL`, `archived_at timestamptz NULL`, `created_at timestamptz NOT NULL DEFAULT pg_catalog.now()`, `updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()`.
      - `PRIMARY KEY (org_id, id)`, FK `(org_id, member_user_id) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE CASCADE`, restrictive RLS `own_member_vy_channel` (mirroring `own_member_coworker_thread`), wired into `ludy_kernel.org_purge` and `personal-data`.
    - **Add `channel_id uuid NULL` on `ludy_kernel.member_coworker_thread`:**
-     - Composite FK `(org_id, channel_id) REFERENCES ludy_kernel.member_vy_channel (org_id, id) ON DELETE SET NULL`, partial index `(org_id, member_user_id, channel_id, updated_at DESC) WHERE channel_id IS NOT NULL`.
+     - Composite FK `(org_id, channel_id) REFERENCES ludy_kernel.member_vy_channel (org_id, id) ON DELETE SET NULL (channel_id)` (column-targeted so `org_id` stays intact), partial index `(org_id, member_user_id, channel_id, updated_at DESC) WHERE channel_id IS NOT NULL`.
 
 ### 3.4 Unified Read Contracts (Slice 2)
 
@@ -319,20 +319,20 @@ Each slice ships as its own PR targeting `dev` (or Step 0 migration PR + feature
        - Approving runs `kernel.proposal.approve` (opening `StepUpDialog` automatically when `isStepUpRequired`), refreshes both the timeline and the rail counts, and appends a `human_decision` milestone.
      - **(d) Inline `+ Nhắn thêm cho việc này` (`Reply to task`) Composer:**
        - Sticky compact composer at the bottom of Mode B bound to the item's `task_id` / `proposal_id` thread (`member_coworker_thread`).
-       - Sending a message resolves or creates the member's task-scoped thread, sends the turn to Vy with grounded task/proposal context (or records a `kernel.task.comment` fallback when AI is off), and updates the timeline without polluting the user's main general thread.
+       - Sending a message resolves or creates the member's task-scoped thread, sends the turn to Vy with grounded task/proposal context, and updates the timeline without polluting the user's main general thread. When AI is off (or `canUseVy === false`), task items fall back deterministically to `kernel.task.comment`; standalone proposals with no linked task first create/link a review task via `kernel.task.create` (`source: 'proposal'`, `source_ref: { type: 'kernel.proposal', id }`) before appending `kernel.task.comment` (never passing a proposal ID to `kernel.task.comment`), alongside direct deterministic `Sửa` and `Từ chối` (with reason note) actions.
   3. **DB-Backed Pinned Threads:** Upgrade Slice 1's Left Sidebar thread pinning to persist via `kernel.coworker.thread.update({ pinned: boolean })` on `member_coworker_thread.pinned_at`.
 - **Files Touched:**
   - Step 0 migration: `supabase/migrations/<timestamp>_ludy_kernel_vy_workspace_v2.sql`
   - Backend: `packages/kernel/src/coworker-chat.ts`, `packages/kernel/src/vy-activity.ts` (new), `packages/kernel/src/index.ts`, `packages/kernel-contract/src/vy-activity.ts` (new), `apps/kernel/src/coworker-chat.ts`, `apps/kernel/src/orpc.ts`
   - Frontend: `apps/app/src/routes/vy-workspace.tsx`, `apps/app/src/components/vy/vy-tasks-rail.tsx`, `apps/app/src/components/vy/vy-activity-drawer.tsx` (new), `apps/app/src/components/vy/vy-progress-timeline.tsx` (new), `apps/app/src/components/vy/vy-embedded-proposal-card.tsx` (new), removal/deprecation of `apps/app/src/components/vy/vy-task-detail-dialog.tsx`
-  - Tests: `apps/kernel/test/vy-activity.db.test.ts` (RLS, cross-org, `private_project_scope`, `le_scope`, `own_member_coworker_thread`, `org_purge` / `personal-data`), `apps/app/test/vy-workspace.test.tsx`, `apps/app/test/vy-activity-drawer.test.tsx`
+  - Tests: security/RLS/isolation invariants in `apps/kernel/test/invariant/vy-activity-rls.db.test.ts` (cross-org, `private_project_scope`, `le_scope`, `own_member_coworker_thread`, `org_purge` / `personal-data`), product-flow DB tests in `apps/kernel/test/vy-activity.db.test.ts`, and UI tests in `apps/app/test/vy-workspace.test.tsx` and `apps/app/test/vy-activity-drawer.test.tsx`
 - **Acceptance Criteria:**
   - `+ Giao việc cho Vy` creates a real `ludy_kernel.task` and renders it immediately in `Cần bạn / Đang làm`.
   - Clicking `Bắt đầu` on a `Gợi ý` item initiates the job cleanly with visible state transition.
   - Clicking any task/proposal opens the Right-Side Lifecycle Drawer without blocking the center chat; `Escape` closes it and restores focus to the clicked item.
   - Progress Timeline displays full start-to-finish history with working `> N bước trước đó` collapse/expand.
   - Embedded Proposal Preview supports inline Approve (with four-eyes and `StepUpDialog` for R3) and Reject without leaving `/$slug/vy`.
-  - `+ Nhắn thêm cho việc này` routes strictly to the task-scoped thread (or falls back to `kernel.task.comment` with AI off) and never leaks across members or orgs.
+  - `+ Nhắn thêm cho việc này` routes strictly to the task-scoped thread (with AI off: appends `kernel.task.comment` on tasks, or creates a linked review task via `kernel.task.create` before commenting on standalone proposals) and never leaks across members or orgs.
 - **Visual QA Checkpoints:** `1440px` (Mode A list -> Mode B drawer transition, timeline spacing, embedded proposal dashed framing, dark/light contrast), `375px` (sheet list -> sheet detail -> Back button, sticky reply input above mobile keyboard, `>= 44px` buttons).
 
 ### Slice 3 (Priority 2): Inline Interactive Chat Cards & Tool Trace
@@ -381,7 +381,7 @@ Each slice ships as its own PR targeting `dev` (or Step 0 migration PR + feature
   - Step 0 migration: `supabase/migrations/<timestamp>_ludy_kernel_vy_channels.sql`
   - Backend: `packages/kernel/src/vy-channels.ts` (new), `packages/kernel/src/vy-activity.ts`, `packages/kernel/src/coworker-chat.ts`, `apps/kernel/src/orpc.ts`
   - Frontend: `apps/app/src/components/vy/vy-left-sidebar.tsx`, `apps/app/src/components/vy/vy-outputs-tab.tsx` (new), `apps/app/src/components/vy/vy-tasks-rail.tsx`, `apps/app/src/routes/vy-workspace.tsx`
-  - Tests: `apps/kernel/test/vy-channels.db.test.ts` (strict per-member RLS + `org_purge` + `personal-data`), `apps/app/test/vy-workspace-channels.test.tsx`
+  - Tests: security/RLS invariants in `apps/kernel/test/invariant/vy-channels-rls.db.test.ts` (`own_member_vy_channel`, cross-org isolation, `org_purge`, `personal-data`), product-flow DB tests in `apps/kernel/test/vy-channels.db.test.ts`, and UI tests in `apps/app/test/vy-workspace-channels.test.tsx`
 - **Acceptance Criteria:**
   - Creating, renaming, and archiving a topic channel persists in Postgres with strict per-member RLS (`own_member_vy_channel`).
   - Switching channels filters both the thread list and the right-hand `Activity / Tasks` rail accurately.
