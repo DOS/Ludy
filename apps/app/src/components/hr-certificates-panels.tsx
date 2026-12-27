@@ -204,14 +204,26 @@ function CertificateEvidenceField({
   const t = useTranslations('hrEmployees.certificates');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const uploadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadSeqRef.current += 1;
+    };
+  }, []);
 
   const handleFileChange = async (ev: ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
+    const seq = ++uploadSeqRef.current;
     setUploadError(null);
     onUploadingChange(true);
     try {
       const uploaded = await uploadFiles([file], CERTIFICATE_UPLOAD_PURPOSE);
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return;
       const stored = uploaded.files[0];
       if (stored?.fileId) {
         onFileIdChange(stored.fileId);
@@ -219,9 +231,12 @@ function CertificateEvidenceField({
         setUploadError(t('evidenceUploadFailed'));
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return;
       setUploadError(errorMessage(err));
     } finally {
-      onUploadingChange(false);
+      if (mountedRef.current && seq === uploadSeqRef.current) {
+        onUploadingChange(false);
+      }
       ev.target.value = '';
     }
   };
@@ -681,51 +696,45 @@ function CertificateEditorForm({
   );
 }
 
-export function HrCertificateRenewalDrawer({
-  open,
+function RenewalDrawerForm({
   item,
-  today,
+  effectiveToday,
+  onPendingChange,
   onClose,
   onDone,
 }: {
-  open: boolean;
-  item: HrCertificateView | null;
-  today?: string;
+  item: HrCertificateView;
+  effectiveToday: string;
+  onPendingChange: (pending: boolean) => void;
   onClose: () => void;
-  onDone: () => Promise<void> | void;
+  onDone: (renewedId: string) => Promise<void> | void;
 }) {
   const t = useTranslations('hrEmployees.certificates');
-  const tc = useTranslations('common');
-  const effectiveToday = today ?? vietnamToday();
-
-  const sessionKey = open && item ? item.id : null;
-  const [prevSessionKey, setPrevSessionKey] = useState<string | null>(sessionKey);
-  const [title, setTitle] = useState(item?.title ?? '');
-  const [issuer, setIssuer] = useState(item?.issuer ?? '');
-  const [certificateNo, setCertificateNo] = useState(item?.certificateNo ?? '');
-  const [recordKind, setRecordKind] = useState<HrCertificateRecordKind>(item?.recordKind ?? 'certificate');
-  const [skillArea, setSkillArea] = useState(item?.skillArea ?? '');
+  const [title, setTitle] = useState(item.title);
+  const [issuer, setIssuer] = useState(item.issuer ?? '');
+  const [certificateNo, setCertificateNo] = useState(item.certificateNo ?? '');
+  const [recordKind, setRecordKind] = useState<HrCertificateRecordKind>(item.recordKind);
+  const [skillArea, setSkillArea] = useState(item.skillArea ?? '');
   const [proficiencyLevel, setProficiencyLevel] = useState<'' | HrCertificateProficiencyLevel>(
-    item?.proficiencyLevel ?? '',
+    item.proficiencyLevel ?? '',
   );
-  const [trainingHours, setTrainingHours] = useState(item?.trainingHours ?? '');
-  const [isMandatory, setIsMandatory] = useState(item?.isMandatory ?? false);
+  const [trainingHours, setTrainingHours] = useState(item.trainingHours ?? '');
+  const [isMandatory, setIsMandatory] = useState(item.isMandatory);
   const [issuedOn, setIssuedOn] = useState(effectiveToday);
   const [expiresOn, setExpiresOn] = useState('');
-  const [reminderDays, setReminderDays] = useState(String(item?.renewalReminderDays === 60 ? 60 : 30));
-  const [note, setNote] = useState(item?.note ?? '');
+  const [reminderDays, setReminderDays] = useState(String(item.renewalReminderDays === 60 ? 60 : 30));
+  const [note, setNote] = useState(item.note ?? '');
   // Reset evidence file on renewal so old proof is never silently attached to a renewed record.
   const [fileId, setFileId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const invalidDates = Boolean(expiresOn && issuedOn && expiresOn < issuedOn);
   const invalidHours = !isValidTrainingHours(trainingHours);
-  const canSubmit = Boolean(item && title.trim() && issuedOn && !invalidDates && !invalidHours && !uploading);
+  const canSubmit = Boolean(title.trim() && issuedOn && !invalidDates && !invalidHours && !uploading);
 
   const renewMut = useMutation({
-    mutationFn: async () => {
-      if (!item) return null;
-      return client.hr.certificates.renew({
+    mutationFn: async () =>
+      client.hr.certificates.renew({
         certificateId: item.id,
         recordKind,
         skillArea: skillArea.trim() ? skillArea.trim() : null,
@@ -741,36 +750,18 @@ export function HrCertificateRenewalDrawer({
         expiresOn: expiresOn.trim() ? expiresOn.trim() : null,
         renewalReminderDays: reminderDays === '60' ? 60 : 30,
         note: note.trim() ? note.trim() : null,
-      });
-    },
+      }),
+    onMutate: () => onPendingChange(true),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
-      await onDone();
+      await onDone(item.id);
     },
+    onSettled: () => onPendingChange(false),
   });
 
-  if (sessionKey !== prevSessionKey) {
-    setPrevSessionKey(sessionKey);
-    setTitle(item?.title ?? '');
-    setIssuer(item?.issuer ?? '');
-    setCertificateNo(item?.certificateNo ?? '');
-    setRecordKind(item?.recordKind ?? 'certificate');
-    setSkillArea(item?.skillArea ?? '');
-    setProficiencyLevel(item?.proficiencyLevel ?? '');
-    setTrainingHours(item?.trainingHours ?? '');
-    setIsMandatory(item?.isMandatory ?? false);
-    setIssuedOn(effectiveToday);
-    setExpiresOn('');
-    setReminderDays(String(item?.renewalReminderDays === 60 ? 60 : 30));
-    setNote(item?.note ?? '');
-    setFileId(null);
-    setUploading(false);
-  }
-
-  const renewReset = renewMut.reset;
   useEffect(() => {
-    renewReset();
-  }, [sessionKey, renewReset]);
+    return () => onPendingChange(false);
+  }, [onPendingChange]);
 
   const handleSubmit = (ev: FormEvent) => {
     ev.preventDefault();
@@ -779,225 +770,256 @@ export function HrCertificateRenewalDrawer({
   };
 
   return (
+    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+      <SheetHeader>
+        <SheetTitle>{t('renewalDrawerTitle')}</SheetTitle>
+        <SheetDescription>
+          {t('renewalDrawerSubtitle', {
+            employee: item.employeeName,
+            title: item.title,
+          })}
+        </SheetDescription>
+      </SheetHeader>
+      <SheetBody className="grid gap-3 p-4 sm:grid-cols-2">
+        <div className="sm:col-span-2 rounded-md border bg-muted/20 p-2.5 text-xs text-subtle-foreground">
+          {t('renewalDrawerEvidenceNote')}
+        </div>
+        <div className="space-y-1 sm:col-span-2">
+          <Label htmlFor="hr-renew-title">{t('titleLabel')}</Label>
+          <Input
+            id="hr-renew-title"
+            className={PHONE_TARGET}
+            value={title}
+            maxLength={HR_CERTIFICATE_TITLE_MAX}
+            onChange={(ev) => setTitle(ev.target.value)}
+            data-testid="hr-renew-title"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-kind">{t('recordKindLabel')}</Label>
+          <NativeSelect
+            id="hr-renew-kind"
+            className={PHONE_TARGET}
+            value={recordKind}
+            onChange={(ev) => setRecordKind(ev.target.value as HrCertificateRecordKind)}
+            data-testid="hr-renew-record-kind"
+          >
+            {HR_CERTIFICATE_RECORD_KINDS.map((kind) => (
+              <NativeSelectOption key={kind} value={kind}>
+                {t(`recordKinds.${kind}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-skill">{t('skillAreaLabel')}</Label>
+          <Input
+            id="hr-renew-skill"
+            className={PHONE_TARGET}
+            value={skillArea}
+            maxLength={HR_CERTIFICATE_SKILL_AREA_MAX}
+            onChange={(ev) => setSkillArea(ev.target.value)}
+            data-testid="hr-renew-skill-area"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-prof">{t('proficiencyLabel')}</Label>
+          <NativeSelect
+            id="hr-renew-prof"
+            className={PHONE_TARGET}
+            value={proficiencyLevel}
+            onChange={(ev) => setProficiencyLevel(ev.target.value as '' | HrCertificateProficiencyLevel)}
+            data-testid="hr-renew-proficiency"
+          >
+            <NativeSelectOption value="">{t('proficiencyNone')}</NativeSelectOption>
+            {HR_CERTIFICATE_PROFICIENCY_LEVELS.map((lvl) => (
+              <NativeSelectOption key={lvl} value={lvl}>
+                {t(`proficiencyLevels.${lvl}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-hours">{t('trainingHoursLabel')}</Label>
+          <Input
+            id="hr-renew-hours"
+            inputMode="decimal"
+            className={PHONE_TARGET}
+            value={trainingHours}
+            onChange={(ev) => setTrainingHours(ev.target.value)}
+            data-testid="hr-renew-training-hours"
+          />
+          {invalidHours && <ErrorText>{t('trainingHoursInvalid')}</ErrorText>}
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-issuer">{t('issuerLabel')}</Label>
+          <Input
+            id="hr-renew-issuer"
+            className={PHONE_TARGET}
+            value={issuer}
+            maxLength={HR_CERTIFICATE_ISSUER_MAX}
+            onChange={(ev) => setIssuer(ev.target.value)}
+            data-testid="hr-renew-issuer"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-no">{t('certNoLabel')}</Label>
+          <Input
+            id="hr-renew-no"
+            className={PHONE_TARGET}
+            value={certificateNo}
+            maxLength={HR_CERTIFICATE_NO_MAX}
+            onChange={(ev) => setCertificateNo(ev.target.value)}
+            data-testid="hr-renew-no"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-issued">{t('issuedOnLabel')}</Label>
+          <Input
+            id="hr-renew-issued"
+            type="date"
+            className={PHONE_TARGET}
+            value={issuedOn}
+            onChange={(ev) => setIssuedOn(ev.target.value)}
+            data-testid="hr-renew-issued-on"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-expires">{t('expiresOnLabel')}</Label>
+          <Input
+            id="hr-renew-expires"
+            type="date"
+            className={PHONE_TARGET}
+            value={expiresOn}
+            onChange={(ev) => setExpiresOn(ev.target.value)}
+            data-testid="hr-renew-expires-on"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-renew-reminder">{t('reminderDaysLabel')}</Label>
+          <NativeSelect
+            id="hr-renew-reminder"
+            className={PHONE_TARGET}
+            value={reminderDays}
+            onChange={(ev) => setReminderDays(ev.target.value)}
+            data-testid="hr-renew-reminder"
+          >
+            <NativeSelectOption value="30">{t('reminder30')}</NativeSelectOption>
+            <NativeSelectOption value="60">{t('reminder60')}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+        <div className="flex items-center gap-2 sm:col-span-2">
+          <Checkbox
+            id="hr-renew-mandatory"
+            checked={isMandatory}
+            onCheckedChange={(checked) => setIsMandatory(Boolean(checked))}
+            data-testid="hr-renew-mandatory"
+          />
+          <Label htmlFor="hr-renew-mandatory" className="min-h-11 cursor-pointer flex items-center text-xs">
+            {t('isMandatoryLabel')}
+          </Label>
+        </div>
+        <div className="sm:col-span-2">
+          <CertificateEvidenceField
+            id="hr-renew-file"
+            fileId={fileId}
+            onFileIdChange={setFileId}
+            uploading={uploading}
+            onUploadingChange={setUploading}
+            testIdPrefix="hr-renew"
+          />
+        </div>
+        <div className="space-y-1 sm:col-span-2">
+          <Label htmlFor="hr-renew-note">{t('noteLabel')}</Label>
+          <Textarea
+            id="hr-renew-note"
+            className={PHONE_TARGET}
+            rows={2}
+            maxLength={HR_CERTIFICATE_NOTE_MAX}
+            value={note}
+            onChange={(ev) => setNote(ev.target.value)}
+            data-testid="hr-renew-note"
+          />
+        </div>
+        {invalidDates && (
+          <div className="sm:col-span-2">
+            <ErrorText>{t('invalidDatesError')}</ErrorText>
+          </div>
+        )}
+        {renewMut.error && (
+          <div className="sm:col-span-2">
+            <ErrorText>{errorMessage(renewMut.error)}</ErrorText>
+          </div>
+        )}
+      </SheetBody>
+      <SheetFooter className="flex flex-wrap justify-end gap-2 border-t p-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={PHONE_TARGET}
+          disabled={renewMut.isPending}
+          onClick={onClose}
+          data-testid="hr-renew-cancel-btn"
+        >
+          {t('cancelBtn')}
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          className={PHONE_TARGET}
+          loading={renewMut.isPending}
+          disabled={!canSubmit}
+          data-testid="hr-renew-submit-btn"
+        >
+          {t('confirmRenewBtn')}
+        </Button>
+      </SheetFooter>
+    </form>
+  );
+}
+
+export function HrCertificateRenewalDrawer({
+  open,
+  item,
+  today,
+  onClose,
+  onDone,
+}: {
+  open: boolean;
+  item: HrCertificateView | null;
+  today?: string;
+  onClose: () => void;
+  onDone: (renewedId: string) => Promise<void> | void;
+}) {
+  const tc = useTranslations('common');
+  const effectiveToday = today ?? vietnamToday();
+  const [pending, setPending] = useState(false);
+
+  return (
     <Sheet
       open={open && item !== null}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !pending) onClose();
       }}
     >
       <SheetContent
         side="right"
         className="sm:max-w-lg"
         closeLabel={tc('close')}
+        showCloseButton={!pending}
         data-testid="hr-cert-renewal-drawer"
       >
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <SheetHeader>
-            <SheetTitle>{t('renewalDrawerTitle')}</SheetTitle>
-            <SheetDescription>
-              {item
-                ? t('renewalDrawerSubtitle', {
-                    employee: item.employeeName,
-                    title: item.title,
-                  })
-                : ''}
-            </SheetDescription>
-          </SheetHeader>
-          <SheetBody className="grid gap-3 p-4 sm:grid-cols-2">
-            <div className="sm:col-span-2 rounded-md border bg-muted/20 p-2.5 text-xs text-subtle-foreground">
-              {t('renewalDrawerEvidenceNote')}
-            </div>
-            <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="hr-renew-title">{t('titleLabel')}</Label>
-              <Input
-                id="hr-renew-title"
-                className={PHONE_TARGET}
-                value={title}
-                maxLength={HR_CERTIFICATE_TITLE_MAX}
-                onChange={(ev) => setTitle(ev.target.value)}
-                data-testid="hr-renew-title"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-kind">{t('recordKindLabel')}</Label>
-              <NativeSelect
-                id="hr-renew-kind"
-                className={PHONE_TARGET}
-                value={recordKind}
-                onChange={(ev) => setRecordKind(ev.target.value as HrCertificateRecordKind)}
-                data-testid="hr-renew-record-kind"
-              >
-                {HR_CERTIFICATE_RECORD_KINDS.map((kind) => (
-                  <NativeSelectOption key={kind} value={kind}>
-                    {t(`recordKinds.${kind}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-skill">{t('skillAreaLabel')}</Label>
-              <Input
-                id="hr-renew-skill"
-                className={PHONE_TARGET}
-                value={skillArea}
-                maxLength={HR_CERTIFICATE_SKILL_AREA_MAX}
-                onChange={(ev) => setSkillArea(ev.target.value)}
-                data-testid="hr-renew-skill-area"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-prof">{t('proficiencyLabel')}</Label>
-              <NativeSelect
-                id="hr-renew-prof"
-                className={PHONE_TARGET}
-                value={proficiencyLevel}
-                onChange={(ev) => setProficiencyLevel(ev.target.value as '' | HrCertificateProficiencyLevel)}
-                data-testid="hr-renew-proficiency"
-              >
-                <NativeSelectOption value="">{t('proficiencyNone')}</NativeSelectOption>
-                {HR_CERTIFICATE_PROFICIENCY_LEVELS.map((lvl) => (
-                  <NativeSelectOption key={lvl} value={lvl}>
-                    {t(`proficiencyLevels.${lvl}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-hours">{t('trainingHoursLabel')}</Label>
-              <Input
-                id="hr-renew-hours"
-                inputMode="decimal"
-                className={PHONE_TARGET}
-                value={trainingHours}
-                onChange={(ev) => setTrainingHours(ev.target.value)}
-                data-testid="hr-renew-training-hours"
-              />
-              {invalidHours && <ErrorText>{t('trainingHoursInvalid')}</ErrorText>}
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-issuer">{t('issuerLabel')}</Label>
-              <Input
-                id="hr-renew-issuer"
-                className={PHONE_TARGET}
-                value={issuer}
-                maxLength={HR_CERTIFICATE_ISSUER_MAX}
-                onChange={(ev) => setIssuer(ev.target.value)}
-                data-testid="hr-renew-issuer"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-no">{t('certNoLabel')}</Label>
-              <Input
-                id="hr-renew-no"
-                className={PHONE_TARGET}
-                value={certificateNo}
-                maxLength={HR_CERTIFICATE_NO_MAX}
-                onChange={(ev) => setCertificateNo(ev.target.value)}
-                data-testid="hr-renew-no"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-issued">{t('issuedOnLabel')}</Label>
-              <Input
-                id="hr-renew-issued"
-                type="date"
-                className={PHONE_TARGET}
-                value={issuedOn}
-                onChange={(ev) => setIssuedOn(ev.target.value)}
-                data-testid="hr-renew-issued-on"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-expires">{t('expiresOnLabel')}</Label>
-              <Input
-                id="hr-renew-expires"
-                type="date"
-                className={PHONE_TARGET}
-                value={expiresOn}
-                onChange={(ev) => setExpiresOn(ev.target.value)}
-                data-testid="hr-renew-expires-on"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-renew-reminder">{t('reminderDaysLabel')}</Label>
-              <NativeSelect
-                id="hr-renew-reminder"
-                className={PHONE_TARGET}
-                value={reminderDays}
-                onChange={(ev) => setReminderDays(ev.target.value)}
-                data-testid="hr-renew-reminder"
-              >
-                <NativeSelectOption value="30">{t('reminder30')}</NativeSelectOption>
-                <NativeSelectOption value="60">{t('reminder60')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-            <div className="flex items-center gap-2 sm:col-span-2">
-              <Checkbox
-                id="hr-renew-mandatory"
-                checked={isMandatory}
-                onCheckedChange={(checked) => setIsMandatory(Boolean(checked))}
-                data-testid="hr-renew-mandatory"
-              />
-              <Label htmlFor="hr-renew-mandatory" className="min-h-11 cursor-pointer flex items-center text-xs">
-                {t('isMandatoryLabel')}
-              </Label>
-            </div>
-            <div className="sm:col-span-2">
-              <CertificateEvidenceField
-                id="hr-renew-file"
-                fileId={fileId}
-                onFileIdChange={setFileId}
-                uploading={uploading}
-                onUploadingChange={setUploading}
-                testIdPrefix="hr-renew"
-              />
-            </div>
-            <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="hr-renew-note">{t('noteLabel')}</Label>
-              <Textarea
-                id="hr-renew-note"
-                className={PHONE_TARGET}
-                rows={2}
-                maxLength={HR_CERTIFICATE_NOTE_MAX}
-                value={note}
-                onChange={(ev) => setNote(ev.target.value)}
-                data-testid="hr-renew-note"
-              />
-            </div>
-            {invalidDates && (
-              <div className="sm:col-span-2">
-                <ErrorText>{t('invalidDatesError')}</ErrorText>
-              </div>
-            )}
-            {renewMut.error && (
-              <div className="sm:col-span-2">
-                <ErrorText>{errorMessage(renewMut.error)}</ErrorText>
-              </div>
-            )}
-          </SheetBody>
-          <SheetFooter className="flex flex-wrap justify-end gap-2 border-t p-4">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className={PHONE_TARGET}
-              onClick={onClose}
-              data-testid="hr-renew-cancel-btn"
-            >
-              {t('cancelBtn')}
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              className={PHONE_TARGET}
-              loading={renewMut.isPending}
-              disabled={!canSubmit}
-              data-testid="hr-renew-submit-btn"
-            >
-              {t('confirmRenewBtn')}
-            </Button>
-          </SheetFooter>
-        </form>
+        {open && item !== null && (
+          <RenewalDrawerForm
+            key={item.id}
+            item={item}
+            effectiveToday={effectiveToday}
+            onPendingChange={setPending}
+            onClose={onClose}
+            onDone={onDone}
+          />
+        )}
       </SheetContent>
     </Sheet>
   );
@@ -1120,7 +1142,7 @@ export function HrCertificatesWorkspace({
   };
   const activeEmployees = employees.filter((e) => e.status === 'active');
 
-  const handleMatrixSelectRecord = async (recordId: string) => {
+  const handleMatrixSelectRecord = async (recordId: string, _cell: unknown, employeeId: string) => {
     const seq = ++matrixLookupSeqRef.current;
     setMatrixLookupErr(null);
     const loaded = items.find((it) => it.id === recordId);
@@ -1134,6 +1156,7 @@ export function HrCertificatesWorkspace({
     }
     try {
       const full = await client.hr.certificates.list({
+        employeeId,
         ...(legalEntityId ? { legalEntityId } : {}),
         status: 'all',
       });
@@ -1269,6 +1292,10 @@ export function HrCertificatesWorkspace({
             entities={entities}
             departments={departments}
             legalEntityId={legalEntityId}
+            onLegalEntityChange={(next) => {
+              setLegalEntityId(next);
+              setSummaryResult(null);
+            }}
             orgSlug={orgSlug}
             initialMatrix={initialMatrixResult}
             onSelectRecord={handleMatrixSelectRecord}
@@ -1625,8 +1652,8 @@ export function HrCertificatesWorkspace({
         item={renewItem}
         {...(data?.todayVn ? { today: data.todayVn } : {})}
         onClose={() => setRenewItem(null)}
-        onDone={async () => {
-          setRenewItem(null);
+        onDone={async (renewedId) => {
+          setRenewItem((cur) => (cur?.id === renewedId ? null : cur));
           setSummaryResult(null);
           await listQ.refetch();
         }}
@@ -1858,8 +1885,8 @@ export function HrEmployeeCertificatesPanel({
         item={renewItem}
         {...(listQ.data?.todayVn ? { today: listQ.data.todayVn } : {})}
         onClose={() => setRenewItem(null)}
-        onDone={async () => {
-          setRenewItem(null);
+        onDone={async (renewedId) => {
+          setRenewItem((cur) => (cur?.id === renewedId ? null : cur));
           await listQ.refetch();
         }}
       />
@@ -1958,6 +1985,11 @@ export function HrSelfCertificatesCard() {
                       <span className="font-medium text-foreground [overflow-wrap:anywhere]">{item.title}</span>
                       <Badge variant="outline">{t(`recordKinds.${item.recordKind}`)}</Badge>
                       {item.isMandatory && <Badge variant="secondary">{t('mandatoryBadge')}</Badge>}
+                      {item.completionStatus !== 'completed' && (
+                        <Badge variant="outline" data-testid="hr-my-cert-completion-badge">
+                          {t(`completionStatuses.${item.completionStatus}`)}
+                        </Badge>
+                      )}
                     </div>
                     <div className="text-xs text-subtle-foreground [overflow-wrap:anywhere]">
                       {t(`categories.${item.category}`)}
@@ -1998,22 +2030,28 @@ export function HrSelfCertificatesCard() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <CertificateExpiryMeta
-                      expiryState={item.expiryState}
-                      daysRemaining={item.daysRemaining}
-                      label={t(`expiryStates.${item.expiryState}`)}
-                      overdueText={
-                        item.daysRemaining !== null && item.daysRemaining < 0
-                          ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
-                          : null
-                      }
-                      dueTodayText={t('dueTodayInline')}
-                      daysLeftText={
-                        item.daysRemaining !== null && item.daysRemaining > 0
-                          ? t('daysLeftInline', { days: String(item.daysRemaining) })
-                          : null
-                      }
-                    />
+                    {item.completionStatus !== 'completed' ? (
+                      <Badge variant="secondary" data-testid="hr-my-cert-expiry-badge">
+                        {t(`completionStatuses.${item.completionStatus}`)}
+                      </Badge>
+                    ) : (
+                      <CertificateExpiryMeta
+                        expiryState={item.expiryState}
+                        daysRemaining={item.daysRemaining}
+                        label={t(`expiryStates.${item.expiryState}`)}
+                        overdueText={
+                          item.daysRemaining !== null && item.daysRemaining < 0
+                            ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                            : null
+                        }
+                        dueTodayText={t('dueTodayInline')}
+                        daysLeftText={
+                          item.daysRemaining !== null && item.daysRemaining > 0
+                            ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                            : null
+                        }
+                      />
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

@@ -13454,6 +13454,11 @@ export const en = {
         proficient: 'Proficient',
         expert: 'Expert',
       },
+      completionStatuses: {
+        enrolled: 'Enrolled',
+        in_progress: 'In progress',
+        completed: 'Completed',
+      },
       categories: {
         safety_atld: 'Occupational safety (ATLD-VSLD)',
         fire_pccc: 'Fire safety (PCCC)',

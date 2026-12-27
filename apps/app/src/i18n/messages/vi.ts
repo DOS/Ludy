@@ -13483,6 +13483,11 @@ export const vi = {
         proficient: 'Thành thạo',
         expert: 'Chuyên gia',
       },
+      completionStatuses: {
+        enrolled: 'Đã đăng ký',
+        in_progress: 'Đang học',
+        completed: 'Đã hoàn thành',
+      },
       categories: {
         safety_atld: 'An toàn lao động (ATLD-VSLD)',
         fire_pccc: 'Phòng cháy chữa cháy (PCCC)',

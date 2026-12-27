@@ -277,6 +277,7 @@ export function HrSkillsMatrixPanel({
   entities,
   departments = [],
   legalEntityId = '',
+  onLegalEntityChange,
   orgSlug = '',
   initialMatrix = null,
   onSelectRecord,
@@ -284,9 +285,10 @@ export function HrSkillsMatrixPanel({
   entities: readonly LegalEntity[];
   departments?: readonly HrDepartmentView[];
   legalEntityId?: string;
+  onLegalEntityChange?: ((next: string) => void) | undefined;
   orgSlug?: string;
   initialMatrix?: HrSkillsMatrixResult | null;
-  onSelectRecord?: ((recordId: string, cell: HrSkillsMatrixCell) => void) | undefined;
+  onSelectRecord?: ((recordId: string, cell: HrSkillsMatrixCell, employeeId: string) => void) | undefined;
 }) {
   const t = useTranslations('hrEmployees.certificates');
   const f = useFormat();
@@ -309,7 +311,14 @@ export function HrSkillsMatrixPanel({
     setMandatoryOnly(false);
   }
 
-  const effectiveEntityId = legalEntityId || selectedEntityId;
+  const effectiveEntityId = onLegalEntityChange ? legalEntityId : (legalEntityId || selectedEntityId);
+  const handleEntityChange = (next: string) => {
+    if (onLegalEntityChange) {
+      onLegalEntityChange(next);
+    } else {
+      setSelectedEntityId(next);
+    }
+  };
   const visibleDepartments = effectiveEntityId
     ? departments.filter((d) => d.legalEntityId === effectiveEntityId)
     : departments;
@@ -404,7 +413,7 @@ export function HrSkillsMatrixPanel({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {!legalEntityId && entities.length > 1 && (
+        {entities.length > 1 && (
           <div className="space-y-1">
             <Label htmlFor="hr-matrix-entity-filter" className="text-xs">
               {t('filterEntityAria')}
@@ -412,8 +421,8 @@ export function HrSkillsMatrixPanel({
             <NativeSelect
               id="hr-matrix-entity-filter"
               className={PHONE_TARGET}
-              value={selectedEntityId}
-              onChange={(ev) => setSelectedEntityId(ev.target.value)}
+              value={effectiveEntityId}
+              onChange={(ev) => handleEntityChange(ev.target.value)}
               data-testid="hr-matrix-entity-filter"
             >
               <NativeSelectOption value="">{t('allEntities')}</NativeSelectOption>
@@ -664,7 +673,7 @@ export function HrSkillsMatrixPanel({
                           <button
                             type="button"
                             className={`w-full rounded-sm p-1 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring ${PHONE_TARGET}`}
-                            onClick={() => onSelectRecord?.(cell.recordId!, cell)}
+                            onClick={() => onSelectRecord?.(cell.recordId!, cell, emp.employeeId)}
                             data-testid="hr-matrix-cell-btn"
                           >
                             {content}

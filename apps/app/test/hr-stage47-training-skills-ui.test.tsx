@@ -417,9 +417,14 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
       'utf8',
     );
     expect(src).toContain("const CERTIFICATE_UPLOAD_PURPOSE = 'agreement' as const");
+    expect(src).toContain('uploadSeqRef');
+    expect(src).toContain('key={item.id}');
+    expect(src).toContain('cur?.id === renewedId ? null : cur');
+    expect(src).toContain('employeeId,');
     expect(src).not.toMatch(/uploadFiles\([^)]*['"]document['"]/);
     expect(src).not.toMatch(/Hỏi\s+Ly/);
     expect(matrixSrc).toContain('orpc.hr.certificates.skillsMatrix.queryOptions');
+    expect(matrixSrc).toContain('onLegalEntityChange');
     expect(matrixSrc).not.toContain('skills_matrix');
   });
 
@@ -500,7 +505,7 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
           skillArea: CERT_ITEM.skillArea,
           proficiencyLevel: CERT_ITEM.proficiencyLevel,
           trainingHours: CERT_ITEM.trainingHours,
-          completionStatus: CERT_ITEM.completionStatus,
+          completionStatus: 'in_progress',
           isMandatory: CERT_ITEM.isMandatory,
           fileId: CERT_ITEM.fileId,
           title: CERT_ITEM.title,
@@ -510,8 +515,8 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
           expiresOn: CERT_ITEM.expiresOn,
           renewalReminderDays: CERT_ITEM.renewalReminderDays,
           status: CERT_ITEM.status,
-          expiryState: CERT_ITEM.expiryState,
-          daysRemaining: CERT_ITEM.daysRemaining,
+          expiryState: 'valid',
+          daysRemaining: 120,
         },
       ],
       counts: { total: 1, valid: 1, expiringSoon: 1, expired: 0 },
@@ -555,7 +560,13 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
 
       const selfHtml = wrap(<HrSelfCertificatesCard />, locale);
       expect(selfHtml).toContain('data-testid="hr-my-cert-view-evidence-btn"');
+      expect(selfHtml).toContain('data-testid="hr-my-cert-completion-badge"');
       expect(selfHtml).toContain('Forklift Ops');
+      expect(selfHtml).toContain(
+        locale === 'vi'
+          ? viMessages.hrMy.certificates.completionStatuses.in_progress
+          : en.hrMy.certificates.completionStatuses.in_progress,
+      );
       expect(selfHtml).not.toMatch(/[\u2013\u2014]/u);
     }
   });
