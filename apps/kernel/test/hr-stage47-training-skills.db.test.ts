@@ -668,10 +668,17 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
     const hrDup = await ingest(o.orgId, o.admin, hrBytes, 'hr_evidence');
     expect(hrDup).toEqual({ fileId: hrStored.fileId, duplicate: true });
 
-    // 3. Source isolation: collisions with agreement/upload/social/import/expense_receipt fail 409; inbound email stays duplicate.
-    for (const other of ['agreement', 'upload', 'social', 'import', 'expense_receipt'] as const) {
+    // 3. Source isolation: collisions with agreement/upload/expense_receipt fail FILE_SOURCE_CONFLICT; social fails FILE_IS_DOCUMENT; import fails FILE_IS_NOT_IMPORT; inbound email stays duplicate.
+    const expectedConflicts: ReadonlyArray<readonly ['agreement' | 'upload' | 'social' | 'import' | 'expense_receipt', string]> = [
+      ['agreement', 'FILE_SOURCE_CONFLICT'],
+      ['upload', 'FILE_SOURCE_CONFLICT'],
+      ['social', 'FILE_IS_DOCUMENT'],
+      ['import', 'FILE_IS_NOT_IMPORT'],
+      ['expense_receipt', 'FILE_SOURCE_CONFLICT'],
+    ];
+    for (const [other, code] of expectedConflicts) {
       await expect(ingest(o.orgId, o.owner, hrBytes, other)).rejects.toMatchObject({
-        code: 'FILE_SOURCE_CONFLICT',
+        code,
         status: 409,
       });
     }
@@ -739,17 +746,21 @@ suite('HR Stage 47 S47-1 training, skills matrix, renewal reminders, and Global 
       status: 404,
     });
 
-    // Narrowed le_scope excluding Alice's legal entity denies readAccessibleOrgFile with 404.
-    await expect(
-      db.transaction().execute(async (trx) => {
-        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
-          'role', 'admin', 'le_scope', jsonb_build_array(${branchB!.id}::text), 'flags', '[]'::jsonb
-        ))`.execute(trx);
-        await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
-        return readAccessibleOrgFile({ trx, orgId: o.orgId }, hrStored.fileId);
-      }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    // Narrowed le_scope excluding Alice's legal entity denies readAccessibleOrgFile with 404
+    // for BOTH owner and the uploading admin (no unattached-preview fallthrough bypass).
+    const adminDb = createDb(adminPool);
+    for (const scopedUser of [o.owner, o.admin]) {
+      await expect(
+        adminDb.transaction().execute(async (trx) => {
+          await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+            'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${scopedUser}::uuid,
+            'role', 'admin', 'le_scope', jsonb_build_array(${branchB!.id}::text), 'flags', '[]'::jsonb
+          ))`.execute(trx);
+          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+          return readAccessibleOrgFile({ trx, orgId: o.orgId }, hrStored.fileId);
+        }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    }
 
     // 6. After PDPL erasure clears employee_certificate.file_id, linked staffA loses read access immediately (404).
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empAId, endedOn: today });

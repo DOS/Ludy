@@ -11557,14 +11557,20 @@ export function createHttpApp(deps: HttpDeps) {
     return purpose;
   }
 
+  function assertUploadPurposeRole(purpose: UploadPurpose, role: string, user: AuthUser): void {
+    if (purpose === 'hr_evidence' && (user.extension || (role !== 'owner' && role !== 'admin'))) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
+    }
+  }
+
   async function uploader(c: Context<{ Variables: { user: AuthUser } }>) {
     const user = c.get('user');
     // An extension token's one org is its own; its member's role is checked by the command that records the file, and by
     // the token's standing, which the database reads on every request (a viewer's token is void).
-    if (user.extension) return { user, orgId: await resolveOrg(runtime, user, null) };
+    if (user.extension) return { user, orgId: await resolveOrg(runtime, user, null), role: 'member' };
     const membership = await resolveMembership(runtime, user, readOrgHeader(c));
     if (membership.role === 'viewer') throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tải được chứng từ');
-    return { user, orgId: membership.orgId };
+    return { user, orgId: membership.orgId, role: membership.role };
   }
 
   const assertUploadOrigin = (c: Context) => {
@@ -11584,9 +11590,9 @@ export function createHttpApp(deps: HttpDeps) {
   // direct-upload slot. The slot is taken in front of bodyLimit, which reads a body without a length whole before the
   // handler runs, and after the membership check, so only a member who may upload can hold one.
   const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
-  const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string }>();
+  const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string; role: string }>();
   const uploadSlot: MiddlewareHandler<{ Variables: { user: AuthUser } }> = async (c, next) => {
-    let who: { user: AuthUser; orgId: string };
+    let who: { user: AuthUser; orgId: string; role: string };
     try {
       who = await uploader(c);
     } catch (error) {
@@ -11614,7 +11620,7 @@ export function createHttpApp(deps: HttpDeps) {
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-      const { user, orgId } = who;
+      const { user, orgId, role } = who;
       if (isRawSocialVideoUpload(c)) {
         if (user.extension) {
           throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
@@ -11652,6 +11658,7 @@ export function createHttpApp(deps: HttpDeps) {
       const body = await c.req.parseBody({ all: true });
       const files = ([] as unknown[]).concat(body.file ?? []).filter((f): f is File => f instanceof File);
       const purpose = await uploadPurposeFor(body.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       if (purpose === 'meeting_audio' || purpose === 'meeting_video') {
         throw new DomainError('STAGED_UPLOAD_REQUIRED', 400, 'Tệp phương tiện cuộc họp phải tải lên qua cơ chế phân đoạn (POST /api/files/uploads)');
       }
@@ -11690,9 +11697,10 @@ export function createHttpApp(deps: HttpDeps) {
   app.post('/api/files/uploads', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
-      const { user, orgId } = await uploader(c);
+      const { user, orgId, role } = await uploader(c);
       const input = (await c.req.json().catch(() => null)) as { purpose?: unknown } | null;
       const purpose = await uploadPurposeFor(input?.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       const grant = await runtime.execute<{ uploadId: string; stagingKey: string; maxBytes: number }>('kernel.file.upload.begin', { purpose }, {
         actor: actorOf(user),
         orgId,
@@ -11721,9 +11729,10 @@ export function createHttpApp(deps: HttpDeps) {
   app.post('/api/files/uploads/:id/complete', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
-      const { user, orgId } = await uploader(c);
+      const { user, orgId, role } = await uploader(c);
       const input = (await c.req.json().catch(() => null)) as { filename?: unknown; purpose?: unknown; legalEntityId?: unknown } | null;
       const purpose = await uploadPurposeFor(input?.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       const legalEntityId = uploadEntity(input?.legalEntityId);
       const filename = typeof input?.filename === 'string' && input.filename.trim() ? input.filename.slice(0, 255) : 'chung-tu';
       const release = completes.tryAcquire(user.userId);
@@ -11751,7 +11760,11 @@ export function createHttpApp(deps: HttpDeps) {
           // Staged meeting media is sealed only by POST /api/meetings/:id/media: completing it here would store plaintext.
           // (Other purposes keep their old, lenient pairing of begin and complete.) The grant is used up by the claim, so
           // the refusal drops the staged object with the other refusals below (#2780).
-          if (claim.purpose === 'meeting_audio' || claim.purpose === 'meeting_video') {
+          if (
+            claim.purpose === 'meeting_audio' ||
+            claim.purpose === 'meeting_video' ||
+            ((claim.purpose === 'hr_evidence' || purpose === 'hr_evidence') && claim.purpose !== purpose)
+          ) {
             throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với lượt đăng ký tải lên');
           }
           // Streamed Social completion (#414): inspect leading bytes via openStaged so MP4/MOV videos up to 500 MB

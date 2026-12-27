@@ -1293,30 +1293,118 @@ describe('ZIP uploads (bulk intake, #314)', () => {
     expect(executed.length).toBe(count);
   });
 
-  it('stores HR certificate evidence as source hr_evidence for PDF or image only (#13235)', async () => {
+  it('stores HR certificate evidence as source hr_evidence for PDF or image only and rejects members before storing (#13235)', async () => {
     const pdf = new Uint8Array([...new TextEncoder().encode('%PDF-1.4\n'), 7, 8, 9]);
-    const ok = await post(pdf, 'chung-chi.pdf', 'hr_evidence');
+    // Member role must be rejected 403 BEFORE kernel.file.ingest or blob storage writes.
+    const countBeforeMember = executed.length;
+    const memberRes = await post(pdf, 'chung-chi.pdf', 'hr_evidence');
+    expect(memberRes.status).toBe(403);
+    expect(await memberRes.json()).toMatchObject({ code: 'FORBIDDEN' });
+    expect(executed.length).toBe(countBeforeMember);
+
+    const adminExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const adminStored: string[] = [];
+    const adminApp = createHttpApp({
+      config: loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' }),
+      runtime: {
+        installed: () => true,
+        appOn: async () => true,
+        modules: () => ['kernel', 'finance', 'hr'],
+        forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'admin' }],
+        execute: async (name: string, input: Record<string, unknown>) => {
+          adminExecuted.push({ name, input });
+          return { fileId: randomUUID(), duplicate: false };
+        },
+      } as unknown as Runtime,
+      store: {
+        ...store,
+        put: async (key: string) => {
+          adminStored.push(key);
+          return `content:${key}`;
+        },
+      },
+      authenticate: async () => user,
+      pool: {} as pg.Pool,
+      aiEnabled: false,
+    });
+    const postAdmin = (bytes: Uint8Array<ArrayBuffer>, name: string, purpose: string) => {
+      const form = new FormData();
+      form.append('purpose', purpose);
+      form.append('file', new File([bytes], name, { type: 'application/octet-stream' }));
+      return adminApp.request('/api/files', { method: 'POST', body: form, headers });
+    };
+
+    const ok = await postAdmin(pdf, 'chung-chi.pdf', 'hr_evidence');
     expect(ok.status).toBe(200);
-    const ingest = executed.at(-1);
+    const ingest = adminExecuted.at(-1);
     expect(ingest?.name).toBe('kernel.file.ingest');
     expect(ingest?.input).toMatchObject({
       contentType: 'application/pdf',
       source: 'hr_evidence',
       sizeBytes: pdf.byteLength,
     });
+    expect(adminStored.length).toBe(1);
     const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89]);
     const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x1a, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0, 0, 0, 0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 7, 0]);
     for (const [bytes, type] of [[jpg, 'image/jpeg'], [png, 'image/png'], [webp, 'image/webp']] as const) {
-      expect((await post(bytes, 'cert.bin', 'hr_evidence')).status).toBe(200);
-      expect(executed.at(-1)?.input).toMatchObject({ contentType: type, source: 'hr_evidence' });
+      expect((await postAdmin(bytes, 'cert.bin', 'hr_evidence')).status).toBe(200);
+      expect(adminExecuted.at(-1)?.input).toMatchObject({ contentType: type, source: 'hr_evidence' });
     }
-    const count = executed.length;
-    const xml = await post(FIXTURE, 'hd.xml', 'hr_evidence');
+    const count = adminExecuted.length;
+    const xml = await postAdmin(FIXTURE, 'hd.xml', 'hr_evidence');
     expect(xml.status).toBe(415);
     expect(await xml.json()).toMatchObject({ code: 'UNSUPPORTED_TYPE' });
-    expect((await post(zip, 'certs.zip', 'hr_evidence')).status).toBe(415);
-    expect(executed.length).toBe(count);
+    expect((await postAdmin(zip, 'certs.zip', 'hr_evidence')).status).toBe(415);
+    expect(adminExecuted.length).toBe(count);
+
+    // Staged upload pairing: mismatched claim.purpose vs complete purpose involving hr_evidence returns 400 INVALID_PURPOSE.
+    const stagedCompleteApp = (claimPurpose: string) =>
+      createHttpApp({
+        config: loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' }),
+        runtime: {
+          installed: () => true,
+          appOn: async () => true,
+          modules: () => ['kernel', 'finance', 'hr'],
+          forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'admin' }],
+          execute: async (name: string) => {
+            if (name === 'kernel.file.upload.claim') {
+              return { stagingKey: `staging/${randomUUID()}`, maxBytes: 25 * 1024 * 1024, purpose: claimPurpose };
+            }
+            throw new Error(`Unexpected command ${name}`);
+          },
+        } as unknown as Runtime,
+        store: {
+          ...store,
+          direct: {
+            presignUpload: async () => {
+              throw new Error('unused');
+            },
+            presignDownload: async () => null,
+            readStaged: async () => {
+              throw new Error('should not read staged bytes on purpose mismatch');
+            },
+          },
+        },
+        authenticate: async () => user,
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
+    const mismatchDown = await stagedCompleteApp('hr_evidence').request(`/api/files/uploads/${randomUUID()}/complete`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: 'cert.pdf', purpose: 'document' }),
+    });
+    expect(mismatchDown.status).toBe(400);
+    expect(await mismatchDown.json()).toMatchObject({ code: 'INVALID_PURPOSE' });
+
+    const mismatchUp = await stagedCompleteApp('document').request(`/api/files/uploads/${randomUUID()}/complete`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: 'cert.pdf', purpose: 'hr_evidence' }),
+    });
+    expect(mismatchUp.status).toBe(400);
+    expect(await mismatchUp.json()).toMatchObject({ code: 'INVALID_PURPOSE' });
   });
 });
 

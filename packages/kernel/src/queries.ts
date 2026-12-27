@@ -1177,11 +1177,11 @@ async function canReadHrEvidenceFile(
   `.execute(ctx.trx);
   if (attached.rows.length > 0) return true;
 
-  // Unattached upload preview: only the uploading owner/admin may preview their own file before saving,
-  // respecting upload_entity_id scope when recorded.
-  if ((member.role === 'owner' || member.role === 'admin') && file.created_by === userId) {
-    if (file.upload_entity_id === null) return true;
-    return leScope.includes('*') || leScope.includes(file.upload_entity_id);
+  // Unattached upload preview: only the uploading owner/admin with whole-org scope ('*') may preview their own
+  // file before saving. Requiring '*' guarantees zero rows from employee_certificate truly means unattached (never
+  // attached to another legal entity hidden by le_scope RLS).
+  if ((member.role === 'owner' || member.role === 'admin') && file.created_by === userId && leScope.includes('*')) {
+    return true;
   }
   return false;
 }

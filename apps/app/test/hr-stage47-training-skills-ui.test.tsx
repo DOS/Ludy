@@ -895,6 +895,32 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
       expect(detailHtml).toContain(`data-testid="hr-cert-expiry-badge"`);
       expect(detailHtml).toContain(expectedStatus);
       expect(detailHtml).not.toContain(`data-testid="hr-cert-expiry-badge">${validLabel}<`);
+
+      // A revoked unfinished training must still display the revoked status badge (not in_progress).
+      const revokedInProgress: HrCertificateListResult = {
+        ...unfinishedList,
+        items: [{ ...inProgressCert, status: 'revoked', expiryState: 'revoked', daysRemaining: null }],
+      };
+      const revokedLabel =
+        locale === 'vi'
+          ? viMessages.hrEmployees.certificates.expiryStates.revoked
+          : en.hrEmployees.certificates.expiryStates.revoked;
+      cache.current.setQueryData(['hr', 'certificates', 'list', { status: 'valid' }], revokedInProgress);
+      cache.current.setQueryData(['hr', 'certificates', 'list', { employeeId: EMP_1, status: 'all' }], revokedInProgress);
+      const revokedLedgerHtml = wrap(
+        <HrCertificatesWorkspace
+          employees={EMPLOYEES}
+          entities={ENTITIES}
+          departments={DEPARTMENTS}
+          orgSlug="ludy-global"
+        />,
+        locale,
+      );
+      expect(revokedLedgerHtml).toContain(`data-testid="hr-cert-expiry-badge">${revokedLabel}<`);
+      const revokedDetailHtml = wrap(<HrEmployeeCertificatesPanel employeeId={EMP_1} active orgSlug="ludy-global" />, locale);
+      expect(revokedDetailHtml).toContain(`data-testid="hr-cert-expiry-badge">${revokedLabel}<`);
+      cache.current.setQueryData(['hr', 'certificates', 'list', { status: 'valid' }], unfinishedList);
+      cache.current.setQueryData(['hr', 'certificates', 'list', { employeeId: EMP_1, status: 'all' }], unfinishedList);
     }
   });
 
@@ -923,11 +949,11 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     expect(container.querySelector('[data-testid="hr-cert-renewal-drawer"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="sheet-close"]')).not.toBeNull();
 
-    const submitBtn = container.querySelector('button[data-testid="hr-renew-submit-btn"]')!;
+    const form = container.querySelector('[data-testid="hr-cert-renewal-drawer"] form')!;
     const cancelBtn = container.querySelector('button[data-testid="hr-renew-cancel-btn"]')!;
     await act(async () => {
-      clickNode(submitBtn);
-      await Promise.resolve();
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
 
     // While pending: close button hidden, cancel disabled, Escape ignored.
@@ -935,7 +961,6 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     expect(container.querySelector('[data-slot="sheet-close"]')).toBeNull();
     expect(cancelBtn.disabled).toBe(true);
     await act(async () => {
-      globalThis.document.dispatchEvent?.({ type: 'keydown', key: 'Escape' } as unknown as Event);
       for (const entry of (globalThis.document as unknown as { _listeners: Map<string, Set<{ fn: (e: unknown) => void }>> })._listeners.get('keydown') ?? []) {
         entry.fn({ key: 'Escape' });
       }
@@ -951,7 +976,7 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
         renewedFromId: CERT_1,
       });
       await renewGate.promise;
-      await Promise.resolve();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
 
     expect(doneIds).toEqual([CERT_1]);

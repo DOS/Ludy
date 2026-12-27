@@ -1594,7 +1594,7 @@ export function HrCertificatesWorkspace({
                         </div>
                       </TableCell>
                       <TableCell>
-                        {item.completionStatus !== 'completed' ? (
+                        {item.status === 'valid' && item.completionStatus !== 'completed' ? (
                           <Badge variant="secondary" data-testid="hr-cert-expiry-badge">
                             {t(`completionStatuses.${item.completionStatus}`)}
                           </Badge>
@@ -1864,7 +1864,7 @@ export function HrEmployeeCertificatesPanel({
                     ? t('expiresInline', { date: f.date(item.expiresOn) })
                     : t('noExpiryLabel')}
                 </div>
-                {item.completionStatus !== 'completed' ? (
+                {item.status === 'valid' && item.completionStatus !== 'completed' ? (
                   <Badge variant="secondary" data-testid="hr-cert-expiry-badge">
                     {t(`completionStatuses.${item.completionStatus}`)}
                   </Badge>
@@ -2112,7 +2112,7 @@ export function HrSelfCertificatesCard() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    {item.completionStatus !== 'completed' ? (
+                    {item.status === 'valid' && item.completionStatus !== 'completed' ? (
                       <Badge variant="secondary" data-testid="hr-my-cert-expiry-badge">
                         {t(`completionStatuses.${item.completionStatus}`)}
                       </Badge>
