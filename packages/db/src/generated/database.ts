@@ -7788,6 +7788,7 @@ export interface KernelCalendarEventTable {
   all_day: Generated<boolean>;
   join_url: string | null;
   sync_external: Generated<boolean>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.channel_access */

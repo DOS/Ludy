@@ -291,30 +291,78 @@ suite('calendar core on PostgreSQL (#1313)', () => {
     });
     expect(slotsWithAccepted.some((s) => s.start === at(day, 540) && s.end === at(day, 600))).toBe(false);
 
-    // Owner updates event: preserves retained attendee's accepted RSVP and drops removed attendee
-    const updated = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {
+    // Inviting a read-only viewer is rejected (viewers cannot RSVP)
+    await expect(
+      o.exec(o.owner, 'kernel.calendar.event.add', {
+        startsAt: at(day, 540),
+        endsAt: at(day, 600),
+        timeZone: VN,
+        title: 'Viewer Invite Blocked',
+        attendeeUserIds: [o.viewer],
+      }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_ATTENDEE_NOT_MEMBER' });
+
+    // Owner updates metadata & attendees without changing time: preserves retained attendee's accepted RSVP
+    const updatedMeta = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {
       eventId: created.id,
       title: 'Weekly Product Sync (Updated)',
-      startsAt: at(day, 600),
-      endsAt: at(day, 660),
-      allDay: false,
       joinUrl: 'https://zoom.us/j/123456789',
       syncExternal: false,
       attendeeUserIds: [o.member],
     });
-    expect(updated).toMatchObject({
+    expect(updatedMeta).toMatchObject({
       id: created.id,
       title: 'Weekly Product Sync (Updated)',
       joinUrl: 'https://zoom.us/j/123456789',
       syncExternal: false,
     });
-    expect(updated.attendees).toHaveLength(1);
-    expect(updated.attendees?.[0]).toMatchObject({ userId: o.member, rsvpStatus: 'accepted' });
+    expect(updatedMeta.attendees).toHaveLength(1);
+    expect(updatedMeta.attendees?.[0]).toMatchObject({ userId: o.member, rsvpStatus: 'accepted' });
+
+    // Rescheduling resets retained attendee RSVPs to pending so unaccepted new slots are not blocked
+    const rescheduled = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {
+      eventId: created.id,
+      startsAt: at(day, 600),
+      endsAt: at(day, 660),
+      allDay: false,
+    });
+    expect(rescheduled.attendees).toHaveLength(1);
+    expect(rescheduled.attendees?.[0]).toMatchObject({ userId: o.member, rsvpStatus: 'pending' });
+    const slotsAfterReschedule = await o.query<Array<{ start: string; end: string }>>(o.member, 'kernel.calendar.slots', {
+      ...dayRange(day),
+      durationMin: 60,
+    });
+    expect(slotsAfterReschedule.some((s) => s.start === at(day, 600) && s.end === at(day, 660))).toBe(true);
 
     // Removed attendee can no longer RSVP
     await expect(
       o.exec(other, 'kernel.calendar.event.rsvp', { eventId: created.id, rsvpStatus: 'tentative' }),
     ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
+
+    // Removing a member cancels active future hosted events with attendees so remaining members stay unblocked
+    const otherHosted = await o.exec<CalendarEventView>(other, 'kernel.calendar.event.add', {
+      startsAt: at(day, 660),
+      endsAt: at(day, 720),
+      timeZone: VN,
+      title: 'Departing Organizer Sync',
+      attendeeUserIds: [o.member],
+    });
+    await o.exec(o.member, 'kernel.calendar.event.rsvp', { eventId: otherHosted.id, rsvpStatus: 'accepted' });
+    await rt.execute(
+      'kernel.member.remove',
+      { userId: other },
+      {
+        actor: { type: 'user', userId: o.owner, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) },
+        orgId: o.orgId,
+      },
+    );
+    const departedRow = await admin((c) =>
+      c.query<{ status: string }>(
+        'SELECT status FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2',
+        [o.orgId, otherHosted.id],
+      ),
+    );
+    expect(departedRow.rows[0]?.status).toBe('cancelled');
 
     // Bookings cannot be edited via kernel.calendar.event.update
     const bookingRow = await admin((c) =>
@@ -338,6 +386,9 @@ suite('calendar core on PostgreSQL (#1313)', () => {
       'kernel.calendar.event.add',
       'kernel.calendar.event.rsvp',
       'kernel.calendar.event.update',
+      'kernel.calendar.event.update',
+      'kernel.calendar.event.add',
+      'kernel.calendar.event.rsvp',
     ]);
   });
 });

@@ -8,7 +8,8 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_kernel.calendar_event
   ADD COLUMN IF NOT EXISTS all_day boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS join_url text,
-  ADD COLUMN IF NOT EXISTS sync_external boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS sync_external boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 DO $$
 BEGIN

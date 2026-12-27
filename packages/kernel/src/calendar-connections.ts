@@ -1410,7 +1410,13 @@ export const calendarWriteBackPlan = defineQuery({
                   ...(manualWriteBack
                     ? [
                         eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'cancelled'), eb('e.ends_at', '<=', since)]),
-                        eb.and([eb('e.kind', '=', 'manual'), eb('e.status', '=', 'active'), eb('e.sync_external', '=', true), eb('e.ends_at', '<=', since)]),
+                        eb.and([
+                          eb('e.kind', '=', 'manual'),
+                          eb('e.status', '=', 'active'),
+                          eb('e.sync_external', '=', true),
+                          eb('e.ends_at', '<=', since),
+                          eb.or([eb('e.updated_at', '>', eb.ref('l.updated_at')), eb('l.state', '=', 'error')]),
+                        ]),
                         eb.and([eb('e.kind', '=', 'manual'), eb('e.sync_external', '=', false)]),
                       ]
                     : []),

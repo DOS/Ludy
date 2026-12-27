@@ -642,7 +642,8 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       { userId: users.lan, displayName: 'lan', rsvpStatus: 'accepted' },
     ]);
 
-    // After Lan declines, the event drops from Lan's active my_calendar grid while organizer still sees 'declined'
+    // After Lan declines, the event stays visible muted (declined) so Lan can change RSVP in-place,
+    // while organizer also sees 'declined'.
     await runtime.execute(
       'kernel.calendar.event.rsvp',
       { eventId: created.id, rsvpStatus: 'declined' },
@@ -654,7 +655,11 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
       timeZone: 'Asia/Ho_Chi_Minh',
       layers: ['my_calendar'],
     });
-    expect(lanDeclined.items.some((i) => i.id === `ev:${created.id}`)).toBe(false);
+    expect(lanDeclined.items.find((i) => i.id === `ev:${created.id}`)).toMatchObject({
+      myRsvpStatus: 'declined',
+      rsvpStatus: 'declined',
+      editable: false,
+    });
     const ownerAfterDecline = await query('owner', {
       from: rangeFrom,
       to: rangeTo,
@@ -664,5 +669,52 @@ suite('Unified Calendar Slice 1: calendar.unifiedRange (#13243)', () => {
     expect(ownerAfterDecline.items.find((i) => i.id === `ev:${created.id}`)?.attendees).toEqual([
       { userId: users.lan, displayName: 'lan', rsvpStatus: 'declined' },
     ]);
+
+    // Plain member interviewer on an HR interview event sees editable=false on my_calendar AND cannot edit via update
+    // even though ludy_hr.candidate is owner/admin RLS-gated (enforced via ludy_hr.managed_interview_event_ids).
+    const memberIvEvId = randomUUID();
+    const memberOpeningId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, title, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'manual', 'active', 'Interviewer Slot', $6)`,
+      [orgA, memberIvEvId, users.lan, new Date(startMs), new Date(endMs), users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, created_by)
+       VALUES ($1, $2, $3, 'Frontend Engineer', $4)`,
+      [orgA, memberOpeningId, orgALegalEntityId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, interview_event_id, interview_starts_at, interview_ends_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Candidate Member Interviewer', $5, $6, $7, $8)`,
+      [
+        orgA,
+        randomUUID(),
+        orgALegalEntityId,
+        memberOpeningId,
+        memberIvEvId,
+        new Date(startMs),
+        new Date(endMs),
+        users.owner,
+      ],
+    );
+    const lanManagedView = await query('lan', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+    });
+    expect(lanManagedView.items.find((i) => i.id === `ev:${memberIvEvId}`)).toMatchObject({
+      editable: false,
+    });
+    expect(
+      await refuses(
+        runtime.execute(
+          'kernel.calendar.event.update',
+          { eventId: memberIvEvId, title: 'Mutated Interview' },
+          { actor: asUser('lan'), orgId: orgA },
+        ),
+      ),
+    ).toBe('CALENDAR_EVENT_IS_MANAGED');
   });
 });

@@ -429,6 +429,27 @@ export const removeMember = defineCommand({
     // and credential-less connections directly, and moves credentialed active connections to disconnecting (clearing busy
     // blocks, event links, and agenda cache immediately so the worker revokes the provider grant before deleting).
     const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
+    // Cancel active future internal events hosted by the removed member that still have attendees so remaining
+    // org members do not keep blocked slots or stale invites from a departed organizer.
+    const cancelledHostedEvents = await ctx.trx
+      .updateTable('ludy_kernel.calendar_event')
+      .set({ status: 'cancelled', cancelled_by: actorId, cancelled_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', input.userId)
+      .where('status', '=', 'active')
+      .where('kind', 'in', ['manual', 'time_off'])
+      .where('ends_at', '>', ctx.now)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_kernel.calendar_event_attendee as a')
+            .select('a.id')
+            .whereRef('a.org_id', '=', 'ludy_kernel.calendar_event.org_id')
+            .whereRef('a.event_id', '=', 'ludy_kernel.calendar_event.id'),
+        ),
+      )
+      .returning('id')
+      .execute();
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).
     const revokedInvites = await ctx.trx
@@ -447,6 +468,7 @@ export const removeMember = defineCommand({
       revoked_invites_to_member: addressedInvites.map((r) => r.id),
       cancelled_vy_runs: cancelledVyRuns,
       dropped_calendar_connections: droppedCalendarConnections,
+      cancelled_hosted_events: cancelledHostedEvents.map((r) => r.id),
     });
     await rerouteStrandedTasks(ctx, seats);
     await ctx.activity('kernel.member', input.userId, 'member.removed', `Xóa thành viên (${target.role})`);

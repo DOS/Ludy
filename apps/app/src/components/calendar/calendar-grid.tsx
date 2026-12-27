@@ -320,6 +320,7 @@ export function CalendarGrid({
             {agendaDayItems.allDay.map((item) => {
               const visual = CALENDAR_LAYER_VISUALS[item.layer];
               const tentative = isTentativeOrPending(item);
+              const declined = item.rsvpStatus === 'declined';
               return (
                 <button
                   key={item.id}
@@ -332,13 +333,16 @@ export function CalendarGrid({
                     visual.cardBg,
                     visual.accentBorder,
                     tentative && 'border-dashed',
+                    declined && 'border-dashed opacity-60',
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className={cn('truncate font-medium', declined && 'line-through')}>
+                      {displayTitle(item)}
+                    </p>
                     <p className="text-xs text-muted-foreground">
                       {t('allDayLabel')}
-                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                      {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                     </p>
                   </div>
                   <Badge variant="secondary" className="shrink-0 text-xs">
@@ -350,6 +354,7 @@ export function CalendarGrid({
             {agendaDayItems.timed.map((item) => {
               const visual = CALENDAR_LAYER_VISUALS[item.layer];
               const tentative = isTentativeOrPending(item);
+              const declined = item.rsvpStatus === 'declined';
               const startStr = formatShortTime(item.startsAt, locale, timeZone);
               const endStr = formatShortTime(item.endsAt, locale, timeZone);
               return (
@@ -364,13 +369,16 @@ export function CalendarGrid({
                     visual.cardBg,
                     visual.accentBorder,
                     tentative && 'border-dashed',
+                    declined && 'border-dashed opacity-60',
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className={cn('truncate font-medium', declined && 'line-through')}>
+                      {displayTitle(item)}
+                    </p>
                     <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                       {startStr} - {endStr}
-                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                      {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -514,6 +522,7 @@ export function CalendarGrid({
                     {visible.map((item) => {
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       return (
                         <button
                           key={item.id}
@@ -526,6 +535,7 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
                           {!item.allDay && (
@@ -533,7 +543,9 @@ export function CalendarGrid({
                               {formatShortTime(item.startsAt, locale, timeZone)}
                             </span>
                           )}
-                          <span className="truncate font-medium">{displayTitle(item)}</span>
+                          <span className={cn('truncate font-medium', declined && 'line-through')}>
+                            {displayTitle(item)}
+                          </span>
                         </button>
                       );
                     })}
@@ -639,6 +651,7 @@ export function CalendarGrid({
                     {dayAllDay.map((item) => {
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       return (
                         <button
                           key={item.id}
@@ -651,10 +664,13 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
-                          <span className="truncate">{displayTitle(item)}</span>
-                          {tentative && item.rsvpStatus && (
+                          <span className={cn('truncate', declined && 'line-through')}>
+                            {displayTitle(item)}
+                          </span>
+                          {(tentative || declined) && item.rsvpStatus && (
                             <span className="shrink-0 text-xs opacity-80">
                               ({t(`rsvp.${item.rsvpStatus}`)})
                             </span>
@@ -781,6 +797,7 @@ export function CalendarGrid({
                       const { item, startMinute, endMinute, column, columns } = placement;
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       const topPx = (startMinute / 60) * HOUR_HEIGHT_PX;
                       const heightPx = Math.max(22, ((endMinute - startMinute) / 60) * HOUR_HEIGHT_PX - 2);
                       const widthPct = 100 / columns;
@@ -807,10 +824,13 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
                           <div className="flex items-center gap-1 leading-tight">
-                            <span className="truncate font-medium">{displayTitle(item)}</span>
+                            <span className={cn('truncate font-medium', declined && 'line-through')}>
+                              {displayTitle(item)}
+                            </span>
                             {item.joinUrl && (
                               <ProjectIcon name="video" className="size-3 shrink-0 text-primary" />
                             )}
@@ -818,7 +838,7 @@ export function CalendarGrid({
                           {heightPx >= 34 && (
                             <span className="truncate text-xs text-muted-foreground tabular-nums">
                               {startStr}
-                              {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                              {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                             </span>
                           )}
                         </button>

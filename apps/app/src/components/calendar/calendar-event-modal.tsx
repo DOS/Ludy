@@ -166,7 +166,7 @@ export function CalendarEventModal({
   const invitableMembers = useMemo(
     () =>
       members
-        .filter((m) => m.userId !== currentUserId)
+        .filter((m) => m.userId !== currentUserId && m.role !== 'viewer')
         .sort((a, b) => (a.displayName ?? a.email).localeCompare(b.displayName ?? b.email)),
     [members, currentUserId],
   );

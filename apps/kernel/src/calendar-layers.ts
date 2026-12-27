@@ -832,16 +832,13 @@ export const hrManagedCalendarEventsResolver: ManagedCalendarEventsResolver = {
   module: 'hr',
   async findManagedIds(ctx, eventIds): Promise<ReadonlySet<string>> {
     if (eventIds.length === 0) return new Set();
-    const rows = await ctx.trx
-      .selectFrom('ludy_hr.candidate')
-      .select('interview_event_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('erased_at', 'is', null)
-      .where('interview_event_id', 'in', [...eventIds])
-      .execute();
+    const res = await sql<{ event_id: string }>`
+      SELECT event_id
+      FROM ludy_hr.managed_interview_event_ids(${[...eventIds]}::uuid[])
+    `.execute(ctx.trx);
     const out = new Set<string>();
-    for (const row of rows) {
-      if (row.interview_event_id) out.add(row.interview_event_id);
+    for (const row of res.rows) {
+      if (row.event_id) out.add(row.event_id);
     }
     return out;
   },

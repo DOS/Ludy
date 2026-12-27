@@ -191,6 +191,7 @@ async function resolveValidatedAttendeeIds(
     .select('user_id')
     .where('org_id', '=', ctx.orgId)
     .where('user_id', 'in', unique)
+    .where('role', 'in', ['owner', 'admin', 'member'])
     .execute();
   const memberSet = new Set(members.map((m) => m.user_id));
   if (unique.some((id) => !memberSet.has(id))) {
@@ -363,6 +364,7 @@ export const calendarEventAdd = defineCommand({
         sync_external: syncExternal,
         created_by: userId,
         created_at: ctx.now,
+        updated_at: ctx.now,
       })
       .returning(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'all_day', 'join_url', 'sync_external'])
       .executeTakeFirstOrThrow();
@@ -438,8 +440,10 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
         }
       }
 
-    const nextStartsAt = input.startsAt ?? new Date(event.starts_at).toISOString();
-    const nextEndsAt = input.endsAt ?? new Date(event.ends_at).toISOString();
+    const prevStartsAt = new Date(event.starts_at).toISOString();
+    const prevEndsAt = new Date(event.ends_at).toISOString();
+    const nextStartsAt = input.startsAt ?? prevStartsAt;
+    const nextEndsAt = input.endsAt ?? prevEndsAt;
     const startMs = Date.parse(nextStartsAt);
     const endMs = Date.parse(nextEndsAt);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
@@ -454,6 +458,8 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
     const nextAllDay = input.allDay ?? event.all_day;
     const nextJoinUrl = input.joinUrl !== undefined ? input.joinUrl : event.join_url;
     const nextSyncExternal = event.kind === 'manual' ? (input.syncExternal ?? event.sync_external) : false;
+    const timeChanged =
+      nextStartsAt !== prevStartsAt || nextEndsAt !== prevEndsAt || nextAllDay !== event.all_day;
 
     let validatedAttendees: string[] | undefined;
     if (input.attendeeUserIds !== undefined) {
@@ -470,6 +476,7 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
         all_day: nextAllDay,
         join_url: nextJoinUrl,
         sync_external: nextSyncExternal,
+        updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventId)
@@ -512,6 +519,21 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
           )
           .execute();
       }
+    }
+
+    // Rescheduling changes the time commitment attendees accepted, so retained RSVPs reset to pending.
+    if (timeChanged) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event_attendee')
+        .set({
+          rsvp_status: 'pending',
+          responded_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('event_id', '=', input.eventId)
+        .where('rsvp_status', '<>', 'pending')
+        .execute();
     }
 
     if (event.sync_external || nextSyncExternal) {
@@ -568,7 +590,7 @@ export const calendarEventCancel = defineCommand({
     if (event.status === 'active') {
       await ctx.trx
         .updateTable('ludy_kernel.calendar_event')
-        .set({ status: 'cancelled', cancelled_by: userId, cancelled_at: ctx.now })
+        .set({ status: 'cancelled', cancelled_by: userId, cancelled_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.eventId)
         .execute();
@@ -670,7 +692,6 @@ async function readKernelCalendarEvents(
       WHERE a.org_id = ludy_kernel.calendar_event.org_id
         AND a.event_id = ludy_kernel.calendar_event.id
         AND a.user_id = ${input.userId}::uuid
-        AND a.rsvp_status <> 'declined'
     )
   )`;
   const rows = await ctx.trx
