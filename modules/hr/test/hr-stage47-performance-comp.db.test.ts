@@ -973,22 +973,17 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
         o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: pO2.change!.id }, asMfa(o.admin)),
       ),
     ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
-    // apply_due targeting C (10-01) before A (08-01) must skip with HR_ALLOWANCE_SCHEDULED_CONFLICT.
-    const skipC = await withVietnamDate('2026-10-01', () =>
-      o.exec<HrJobPayChangeApplyDueResult>(
-        o.admin,
-        'hr.job_pay_change.apply_due',
-        { asOfDate: '2026-10-01', changeId: pO3.change!.id },
-        asMfa(o.admin),
+    // apply_due targeting C (10-01) before A (08-01) must reject with HR_ALLOWANCE_SCHEDULED_CONFLICT.
+    await expect(
+      withVietnamDate('2026-10-01', () =>
+        o.exec<HrJobPayChangeApplyDueResult>(
+          o.admin,
+          'hr.job_pay_change.apply_due',
+          { asOfDate: '2026-10-01', changeId: pO3.change!.id },
+          asMfa(o.admin),
+        ),
       ),
-    );
-    expect(skipC.items).toEqual([
-      expect.objectContaining({
-        changeId: pO3.change!.id,
-        outcome: 'skipped_conflict',
-        errorCode: 'HR_ALLOWANCE_SCHEDULED_CONFLICT',
-      }),
-    ]);
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
 
     // Scheduled deactivate with allowanceId paired with same-code non-'other' upsert without allowanceId
     // must reject with HR_ALLOWANCE_SCHEDULED_CONFLICT in both approval orders.
