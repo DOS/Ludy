@@ -48,9 +48,18 @@ describe('factsHeldBack security invariants: G1 nested layers and G2 multi-fact 
     expect(factsHeldBack(['Xem acme', '.', ' Vn nhé'])).toEqual([true, true, true]);
     expect(factsHeldBack(['Xem acme', '.', ' V', 'n nhé'])).toEqual([true, true, true, true]);
 
-    // Long tokens carrying scheme prefixes, phone-context words, or non-ASCII/CJK numerals must still join in stretches.
+    // Monotonicity vs origin/dev: trimmed pair must not suppress overlapping triple holds.
+    expect(factsHeldBack(['Gửi lan@a. ', 'Cong gửi bob@x ', 'bc ', '.pdf']).slice(1)).toEqual([true, true, true]);
+
+    // Long tokens carrying scheme prefixes/continuations, unspaced `@`-host continuations, phone-context words, or non-ASCII/CJK numerals must still join in stretches.
     expect(factsHeldBack(['link=htt', 'ps', ':', '//example'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['xemhttp', 's', ':', '//'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['khachhangh', 'ttp', ':', '//example'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['khachhangw', 'w', 'w', '.'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['Gửi lan@abc', 'defghij', 'klmnopq', '.x'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['Gửi lan@abc', 'defghij', 'klmnopq', '.pdf'])).toEqual([true, true, true, true]);
+    expect(factsHeldBack(['Gửi lan@abc', 'def_ghij', 'klmnopq', 'rstuvwx', '.pdf'])).toEqual([true, true, true, true, true]);
+    expect(factsHeldBack(['Gửi lan@abc', 'defghij', 'côngtyvn', '.x'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['whatsapp', 'em', '912/', '345/678'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['khachhang၀၉၀၁', '၂', '၃', '၄'])).toEqual([true, true, true, true]);
     expect(factsHeldBack(['khachhang〇九〇一', '二', '三', '四'])).toEqual([true, true, true, true]);

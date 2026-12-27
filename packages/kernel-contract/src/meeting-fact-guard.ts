@@ -394,9 +394,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
           // ordinary sentence boundaries ("Đã chốt xong." + " Ai phụ trách?") do not glue into false domains ("xong.Ai").
           const trimmedGlued = members.reduce((joined, index, at) => {
             const part = edges[index] as string;
-            if (at === 0) return part;
-            const prevPart = edges[members[at - 1] as number] as string;
-            return keepsSentenceSpace(joined, prevPart, opensAt(index)) ? `${joined} ${part}` : `${joined}${part}`;
+            return at === 0 ? part : opensAt(index) ? `${joined} ${part}` : `${joined}${part}`;
           }, '');
           result = contact(spaced) || contact(trimmedGlued) || (link !== undefined && (linkOf(spaced) || linkOf(trimmedGlued)));
         } else {
@@ -672,6 +670,14 @@ function hasSchemeOrPhoneEdge(token: string): boolean {
   return false;
 }
 
+function hasSchemeContinuation(tail: string, head: string): boolean {
+  const tailLower = tail.toLowerCase();
+  const headLower = head.toLowerCase();
+  if (tailLower.endsWith('h') && (headLower === 't' || headLower.startsWith('tt'))) return true;
+  if (tailLower.endsWith('w') && (headLower === 'w' || headLower.startsWith('ww'))) return true;
+  return false;
+}
+
 function mayJoin(left: string, right: string): boolean {
   const tail = left.slice(left.lastIndexOf(' ') + 1);
   const space = right.indexOf(' ');
@@ -682,6 +688,7 @@ function mayJoin(left: string, right: string): boolean {
     hasNonAsciiNumeral(tail) ||
     hasNonAsciiNumeral(head) ||
     hasSchemeOrPhoneEdge(tail) ||
+    hasSchemeContinuation(tail, head) ||
     (tail.length <= SHORT_EDGE_TOKEN && head.length <= SHORT_EDGE_TOKEN)
   );
 }
@@ -694,10 +701,21 @@ function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: 
     if (sent.length < 2) return;
     const trimmed = sent.map((index) => trimFactEdges(reads[index] as string));
     // The stretches of facts that are joined by edges that may join them, two facts or more.
+    // Also continue an unspaced `@`-token across any spaceless fragment (`!right.includes(' ')`, since `trimmed` is already space-flattened) so split email domains with long, accented, or underscored segments stay in one stretch.
     const stretches: Array<[number, number]> = [];
     for (let at = 0; at + 1 < sent.length; ) {
       let end = at;
-      while (end + 1 < sent.length && mayJoin(trimmed[end] as string, trimmed[end + 1] as string)) end += 1;
+      let inAtToken = lastTokenOf(trimmed[at] as string).includes('@');
+      while (end + 1 < sent.length) {
+        const left = trimmed[end] as string;
+        const right = trimmed[end + 1] as string;
+        const spacelessRight = right !== '' && !right.includes(' ');
+        if (!mayJoin(left, right) && !(inAtToken && spacelessRight)) break;
+        end += 1;
+        const rightTail = lastTokenOf(right);
+        if (rightTail.includes('@')) inAtToken = true;
+        else if (!spacelessRight) inAtToken = false;
+      }
       if (end > at) stretches.push([at, end]);
       at = end + 1;
     }
@@ -881,8 +899,10 @@ export function sentInRounds<T extends { text: string }>(
     const left = safeLists.map((list, index) =>
       list.flatMap((entry, at) => (gone[index]?.has(at) === true ? [] : [{ at, entry }])),
     );
+    const maxListLen = left.reduce((best, list) => (list.length > best ? list.length : best), 0);
+    const roundLimit = Math.min(perList, maxListLen);
     const out: Array<{ list: number; at: number; entry: T }> = [];
-    for (let round = 0; out.length < maxCount && round < perList; round += 1) {
+    for (let round = 0; out.length < maxCount && round < roundLimit; round += 1) {
       for (let index = 0; index < left.length; index += 1) {
         const next = left[index]?.[round];
         if (next !== undefined && out.length < maxCount) out.push({ list: index, at: next.at, entry: next.entry });

@@ -172,5 +172,11 @@ describe('sentInRounds, customerVoiceLines, and projectStatusLines: round-robin 
     expect(customerVoiceEligibleCount(crossVoice)).toBe(0);
     const crossStatus = { projectId: ids(99), meetings: [status(1, ['Khách gọi 0901']), status(2, ['234 567 nhé'])], cut: false, empty: false };
     expect(projectStatusEligibleCount(crossStatus)).toBe(0);
+
+    // Huge perListMax with short lists terminates immediately without iterating empty rounds.
+    expect(sentInRounds([[{ text: 'Khách chê giá' }], [{ text: 'Giao thứ Sáu' }]], 60, 1_000_000_000).map(({ entry }) => entry.text)).toEqual([
+      'Khách chê giá',
+      'Giao thứ Sáu',
+    ]);
   });
 });
