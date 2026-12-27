@@ -13,6 +13,7 @@ import type {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -308,7 +309,7 @@ export function CalendarSidebar({
           data-testid="calendar-settings-link"
           className="flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-8"
         >
-          <ProjectIcon name="settings" className="size-3.5 shrink-0" />
+          <NavIcon name="settings" className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{t('calendarSettings')}</span>
           <ProjectIcon name="chevronRight" className="size-3 shrink-0 opacity-60" />
         </Link>

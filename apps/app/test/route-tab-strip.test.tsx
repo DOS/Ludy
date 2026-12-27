@@ -246,6 +246,20 @@ describe('RouteTabStrip resolver & rendering (#13301)', () => {
     expect(inboxHtml).toContain('>7</span>');
     expect(inboxHtml).not.toContain('data-testid="route-tab-strip-more"');
 
+    // Nested sub-routes match their parent workflow tab using longest prefix match (#13301).
+    expect(resolveRouteTabs('/acme/social/campaigns/123', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('social/campaigns');
+    expect(resolveRouteTabs('/acme/journal/opening-balances', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('journal');
+    expect(resolveRouteTabs('/acme/sales-invoices/0190-abc', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('sales-invoices');
+    expect(resolveRouteTabs('/acme/social/bio/settings', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('social/bio');
+
+    const nestedCampaignHtml = renderStrip('/acme/social/campaigns/123');
+    expect(nestedCampaignHtml).toMatch(/data-testid="route-tab-social-campaigns"[^>]*data-active="true"[^>]*aria-current="page"/);
+    expect(nestedCampaignHtml).not.toMatch(/data-testid="route-tab-social"[^>]*data-active="true"/);
+
+    const nestedBioHtml = renderStrip('/acme/social/bio/settings');
+    expect(nestedBioHtml).toMatch(/data-testid="route-tab-strip-more"[^>]*data-active="true"/);
+    expect(nestedBioHtml).toContain('>Trang bio</span>');
+
     // English locale renders English labels cleanly.
     const enHtml = renderStrip('/acme/social', { locale: 'en' });
     expect(enHtml).toContain('>More...</span>');
@@ -379,10 +393,9 @@ describe('Flat subsidebars, dynamic 6-row caps, and bottom-pinned app settings (
     });
     expect(teamworkMember).not.toContain('data-app-settings="teamwork"');
 
-    const emailOnlyMarketing = installedApps(['kernel', 'email']);
-    const marketingMember = renderShell('/acme/email', {
+    const marketingMember = renderShell('/acme/social', {
       app: 'marketing',
-      apps: emailOnlyMarketing,
+      apps: memberApps,
       settingsItems: allSettings,
       manager: false,
     });

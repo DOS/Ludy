@@ -754,18 +754,18 @@ export function ShellNav({
                   })}
                   {hasMoreTodoLists && (
                     <li>
-                      <Link
-                        to="/$slug/my-work"
-                        params={{ slug }}
+                      <a
+                        href={buildMyWorkHref(slug, { bucket: 'all' })}
                         onClick={(event) => {
-                          markPendingPath(resolveRoutePath('/$slug/my-work'), event);
-                          onNavigate?.();
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          navigateMyWorkBucket({ bucket: 'all' });
                         }}
                         data-testid="sidebar-my-work-view-all"
                         className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
                       >
                         <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
-                      </Link>
+                      </a>
                     </li>
                   )}
                 </>
@@ -862,18 +862,18 @@ export function ShellNav({
                   })}
                   {hasMoreNotebooks && (
                     <li>
-                      <Link
-                        to="/$slug/notes"
-                        params={{ slug }}
+                      <a
+                        href={buildNotesHref(slug, { view: 'all' })}
                         onClick={(event) => {
-                          markPendingPath(resolveRoutePath('/$slug/notes'), event);
-                          onNavigate?.();
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          navigateNotesView({ view: 'all' });
                         }}
                         data-testid="sidebar-notes-view-all"
                         className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
                       >
                         <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
-                      </Link>
+                      </a>
                     </li>
                   )}
                 </>
@@ -1047,13 +1047,14 @@ export function ShellNav({
     to: '/$slug/social/channels' | '/$slug/social/snippets' | '/$slug/social/labels';
     label: string;
     testId: string;
-  }> = hasMarketingSocial
-    ? [
-        { key: 'channels', to: '/$slug/social/channels', label: t('socialChannels'), testId: 'sidebar-marketing-settings-channels' },
-        { key: 'snippets', to: '/$slug/social/snippets', label: t('socialSnippets'), testId: 'sidebar-marketing-settings-snippets' },
-        { key: 'labels', to: '/$slug/social/labels', label: t('socialLabels'), testId: 'sidebar-marketing-settings-labels' },
-      ]
-    : [];
+  }> =
+    hasMarketingSocial && manager
+      ? [
+          { key: 'channels', to: '/$slug/social/channels', label: t('socialChannels'), testId: 'sidebar-marketing-settings-channels' },
+          { key: 'snippets', to: '/$slug/social/snippets', label: t('socialSnippets'), testId: 'sidebar-marketing-settings-snippets' },
+          { key: 'labels', to: '/$slug/social/labels', label: t('socialLabels'), testId: 'sidebar-marketing-settings-labels' },
+        ]
+      : [];
   const marketingEmailSetupItems: ReadonlyArray<{
     key: 'domains' | 'messages' | 'api';
     label: string;
@@ -1245,18 +1246,14 @@ export function ShellNav({
                     })}
                     {sidebarSign.folders.length > MAX_SIDEBAR_DYNAMIC_ITEMS && (
                       <li>
-                        <Link
-                          to="/$slug/sign/envelopes"
-                          params={{ slug }}
-                          onClick={(event) => {
-                            markPendingPath(resolveRoutePath('/$slug/sign/envelopes'), event);
-                            onNavigate?.();
-                          }}
+                        <a
+                          href={buildSignEnvelopesHref(slug, {})}
+                          onClick={(event) => navigateSignShortcut({}, event)}
                           data-testid="sidebar-sign-folders-view-all"
                           className={cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5 text-xs font-medium text-primary')}
                         >
                           <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
-                        </Link>
+                        </a>
                       </li>
                     )}
                   </ul>
@@ -1272,6 +1269,7 @@ export function ShellNav({
                 type="button"
                 data-testid="sidebar-marketing-settings-trigger"
                 data-active={marketingSettingsActive ? 'true' : undefined}
+                {...(marketingSettingsActive ? { 'aria-current': 'page' as const } : {})}
                 className={cn(sidebarRowClass(marketingSettingsActive), 'w-full justify-start text-left')}
               >
                 <NavIcon name="settings" className={cn('size-4 shrink-0', marketingSettingsActive && 'text-primary')} />

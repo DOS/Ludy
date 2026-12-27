@@ -92,6 +92,18 @@ export function resolveRouteTabs(
 
   if (visibleTabs.length < 2) return null;
 
+  // Match the active tab using longest prefix match so nested sub-routes (e.g. /social/campaigns/123,
+  // /journal/opening-balances, /sales-invoices/0190-abc) highlight their parent workflow tab cleanly.
+  let matchedTabPath: string | null = null;
+  for (const tab of visibleTabs) {
+    const lowerPath = tab.path.toLowerCase();
+    if (activeScreen === lowerPath || activeScreen.startsWith(`${lowerPath}/`)) {
+      if (matchedTabPath === null || tab.path.length > matchedTabPath.length) {
+        matchedTabPath = tab.path;
+      }
+    }
+  }
+
   const flaggedPrimary = visibleTabs.filter((tab) => !tab.secondary);
   const flaggedSecondary = visibleTabs.filter((tab) => tab.secondary);
 
@@ -115,7 +127,7 @@ export function resolveRouteTabs(
 
   return {
     group,
-    activeScreen,
+    activeScreen: matchedTabPath ?? activeScreen,
     primaryTabs,
     overflowTabs,
     allTabs: visibleTabs,

@@ -283,12 +283,12 @@ describe('CRM and Marketing flat 1-level subsidebars and bottom-pinned app setti
     const emailTopicsHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=topics', app: 'marketing' });
     expect(emailTopicsHtml).toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
 
-    // Setup routes highlight the bottom-pinned Cài đặt Marketing trigger instead of daily nav items.
+    // Setup routes highlight the bottom-pinned Cài đặt Marketing trigger with aria-current="page" instead of daily nav items.
     const channelsHtml = renderEngageNav({ pathname: '/acme/social/channels', app: 'marketing' });
-    expect(channelsHtml).toMatch(/data-testid="sidebar-marketing-settings-trigger"[^>]*data-active="true"/);
+    expect(channelsHtml).toMatch(/data-testid="sidebar-marketing-settings-trigger"[^>]*data-active="true"[^>]*aria-current="page"/);
 
     const emailApiHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=api', app: 'marketing' });
-    expect(emailApiHtml).toMatch(/data-testid="sidebar-marketing-settings-trigger"[^>]*data-active="true"/);
+    expect(emailApiHtml).toMatch(/data-testid="sidebar-marketing-settings-trigger"[^>]*data-active="true"[^>]*aria-current="page"/);
     expect(emailApiHtml).not.toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
   });
 
