@@ -75382,6 +75382,7 @@ export const vi = {
     onlineCreateLink: 'Tạo liên kết đối chiếu online',
     onlineCreatingLink: 'Đang tạo liên kết...',
     onlineLinkCreated: 'Đã tạo liên kết đối chiếu công nợ online.',
+    onlineLinkOtherScope: 'Liên kết vừa tạo thuộc màn hình trước đó. Hãy quay lại đó và đổi liên kết trong lịch sử để sao chép liên kết mới.',
     onlineMarkedSent: 'Đã đánh dấu biên bản là đã gửi.',
     onlineLinkRotated: 'Đã tạo liên kết đối chiếu mới và vô hiệu hóa liên kết cũ.',
     onlineLinkRevoked: 'Đã thu hồi liên kết đối chiếu online.',

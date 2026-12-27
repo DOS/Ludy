@@ -210,6 +210,11 @@ export function buildPartyStatementCsv(input: {
     return [text(label), money(value.abs().toFixed()), text(side)];
   };
 
+  // The server matches invoices only against a balance on the account's own side (131 debit, 331 credit). For an
+  // advance it answers 0 unlinked without looking, so that figure is left out rather than stated as a fact.
+  const closing = new Decimal(summary.closingBalance);
+  const isAdvance = data.accountCode === '131' ? closing.lessThan(0) : closing.greaterThan(0);
+
   const rows: string[][] = [
     [text(labels.title)],
     [text(labels.entity), text(data.entity.name)],
@@ -231,7 +236,7 @@ export function buildPartyStatementCsv(input: {
     balance(labels.closingBalance, summary.closingBalance),
     [text(labels.openInvoices), money(summary.openInvoiceRemaining)],
     [text(labels.overdue), money(summary.overdueRemaining)],
-    [text(labels.unlinked), money(summary.unlinkedBalance)],
+    ...(isAdvance ? [] : [[text(labels.unlinked), money(summary.unlinkedBalance)]]),
     [],
     [text(labels.aging), text(labels.invoiceCount), text(labels.remaining)],
     ...summary.aging.map((row) => [text(labels.buckets[row.bucket]), String(row.count), money(row.remaining)]),

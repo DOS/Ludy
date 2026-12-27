@@ -75349,6 +75349,7 @@ export const en = {
     onlineCreateLink: 'Create online confirmation link',
     onlineCreatingLink: 'Creating link...',
     onlineLinkCreated: 'Online balance confirmation link created.',
+    onlineLinkOtherScope: 'The link was created for the previous view. Go back to it and rotate the link in the history to copy a new one.',
     onlineMarkedSent: 'Marked confirmation request as sent.',
     onlineLinkRotated: 'New confirmation link created and previous link invalidated.',
     onlineLinkRevoked: 'Online confirmation link revoked.',

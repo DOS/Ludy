@@ -317,7 +317,13 @@ export function PartyStatementPanel({ data, orgSlug, isGlobal }: PartyStatementP
   const f = useFormat();
   const [csvStatus, setCsvStatus] = useState<'idle' | 'done' | 'failed'>('idle');
   const summary = summarizePartyStatement(data);
-  if (!summary) return <ErrorText>{t('statementUnreadable')}</ErrorText>;
+  if (!summary) {
+    return (
+      <div className="print:hidden">
+        <ErrorText>{t('statementUnreadable')}</ErrorText>
+      </div>
+    );
+  }
 
   const accountCode = statementAccountCode(data, isGlobal);
   const money = (value: string) => f.money(value, data.currency);
@@ -636,7 +642,10 @@ export function PartyBalanceConfirmationDialog({
     onMutate: captureScope,
     onSuccess: (res, vars, ctx) => {
       void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
-      if (ctx.scope !== scopeKeyRef.current) return;
+      if (ctx.scope !== scopeKeyRef.current) {
+        toast(t('onlineLinkOtherScope'), 'success');
+        return;
+      }
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setActiveLink({
         requestId: res.id,
@@ -674,7 +683,10 @@ export function PartyBalanceConfirmationDialog({
     onMutate: captureScope,
     onSuccess: (res, row, ctx) => {
       void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
-      if (ctx.scope !== scopeKeyRef.current) return;
+      if (ctx.scope !== scopeKeyRef.current) {
+        toast(t('onlineLinkOtherScope'), 'success');
+        return;
+      }
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setActiveLink({
         requestId: res.requestId,
@@ -809,7 +821,8 @@ export function PartyBalanceConfirmationDialog({
     }
   };
 
-  const historyRows = historyQuery.data ?? [];
+  // A disabled query still returns cached rows: none are shown or actionable until the route's org is confirmed.
+  const historyRows = scopeReady ? (historyQuery.data ?? []) : [];
 
   return (
     <>
@@ -1001,14 +1014,16 @@ export function PartyBalanceConfirmationDialog({
                 <h3 id="balance-confirmation-history-heading" className="text-sm font-semibold text-foreground">
                   {t('onlineHistoryHeading')}
                 </h3>
-                <span className="text-xs text-muted-foreground">
-                  {t('onlineHistoryCount', { count: String(historyRows.length) })}
-                </span>
+                {scopeReady && (
+                  <span className="text-xs text-muted-foreground">
+                    {t('onlineHistoryCount', { count: String(historyRows.length) })}
+                  </span>
+                )}
               </div>
 
-              {historyQuery.isLoading && <RowsSkeleton rows={2} />}
+              {(historyQuery.isLoading || (!scopeReady && !org.error)) && <RowsSkeleton rows={2} />}
               {historyQuery.error && <ErrorText>{errorMessage(historyQuery.error)}</ErrorText>}
-              {!historyQuery.isLoading && !historyQuery.error && historyRows.length === 0 && (
+              {scopeReady && !historyQuery.isLoading && !historyQuery.error && historyRows.length === 0 && (
                 <p className="text-xs text-muted-foreground">{t('onlineHistoryEmpty')}</p>
               )}
 

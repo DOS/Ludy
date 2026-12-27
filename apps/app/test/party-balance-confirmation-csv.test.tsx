@@ -97,6 +97,7 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { PartyBalanceConfirmationDialog } = await import('../src/components/party-balance-confirmation-dialog.tsx');
 
 const ENTITY_ID = '00000000-0000-4000-8000-0000000000e1';
+const ENTITY_B = '00000000-0000-4000-8000-0000000000e2';
 const PARTY_A = '00000000-0000-4000-8000-0000000000a1';
 const PARTY_B = '00000000-0000-4000-8000-0000000000b1';
 
@@ -252,6 +253,13 @@ describe('party statement summary and CSV (#12789)', () => {
     expect(csv).toContain('\r\nNone,');
   });
 
+  it('states no unlinked figure for an advance, which the server does not match to invoices', () => {
+    const summary = { openingBalance: '0', periodDebit: '0', periodCredit: '50', closingBalance: '-50', unlinkedBalance: '0' };
+    const csv = buildPartyStatementCsv({ data: statement({ openInvoices: [], summary }), accountCode: '1100', labels })!;
+    expect(csv).toContain('\r\nClosing,50.00,Credit,');
+    expect(csv).not.toContain('Unlinked');
+  });
+
   it('neutralizes formulas, also behind control, whitespace and invisible characters', () => {
     for (const raw of ['=1+1', '+1', '-1', '@x', '\tx', '\rx', '\nx', '  =1', '\u200B=1', '\u00A0@x']) {
       expect(escapeStatementCsvText(raw).replace(/^"/, '').startsWith("'"), JSON.stringify(raw)).toBe(true);
@@ -292,7 +300,7 @@ describe('party statement summary and CSV (#12789)', () => {
 
 describe('PartyBalanceConfirmationDialog scope handling (#12789)', () => {
   const harness = createScopedDomHarness();
-  let rerender: (partyId: string) => Promise<void>;
+  let rerender: (partyId: string, entityId?: string) => Promise<void>;
 
   beforeEach(() => {
     testState.queryClient.clear();
@@ -323,7 +331,7 @@ describe('PartyBalanceConfirmationDialog scope handling (#12789)', () => {
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     harness.setMountedRoot(root);
-    rerender = async (partyId) => {
+    rerender = async (partyId, entityId = ENTITY_ID) => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={testState.queryClient}>
@@ -333,7 +341,7 @@ describe('PartyBalanceConfirmationDialog scope handling (#12789)', () => {
                 onOpenChange={() => {}}
                 partyId={partyId}
                 partyName="Northwind, Inc"
-                legalEntityId={ENTITY_ID}
+                legalEntityId={entityId}
               />
             </I18nProvider>
           </QueryClientProvider>,
@@ -380,6 +388,18 @@ describe('PartyBalanceConfirmationDialog scope handling (#12789)', () => {
     await rerender(PARTY_A);
     expect(byTestId(container, 'balance-confirmation-statement')).toBeNull();
     expect(testState.statementCalls).toHaveLength(1);
+  });
+
+  it('reloads for a new legal entity and drops the export status of the earlier one', async () => {
+    const container = await mount();
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    await click(byTestId(container, 'balance-confirmation-export-csv')!);
+    expect(byTestId(container, 'balance-confirmation-csv-status')!.textContent).not.toBe('');
+    await rerender(PARTY_A, ENTITY_B);
+    expect(testState.statementCalls.map((call) => call.legalEntityId)).toEqual([ENTITY_ID, ENTITY_B]);
+    expect(byTestId(container, 'balance-confirmation-csv-status')!.textContent).toBe('');
   });
 
   it('never shows a link created for the previous party', async () => {
