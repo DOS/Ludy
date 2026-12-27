@@ -55,6 +55,9 @@ function sessionStore(): Storage | undefined {
 
 // The MFA_REQUIRED answer being checked, so a burst of refused requests asks once.
 let checkingMfa: Promise<void> | null = null;
+// One-shot latches so a burst of 401 or org-revoked responses triggers a single wipe and teardown (#13280).
+let signingOut: Promise<void> | null = null;
+let leavingOrg = false;
 // When the queries refused with MFA_REQUIRED were last sent again (#1912).
 const lastMfaRetry = { at: -Infinity };
 
@@ -64,12 +67,15 @@ const lastMfaRetry = { at: -Infinity };
 const onError = createSessionErrorHandler({
   currentOrg: getCurrentOrg,
   leaveOrg: (slug) => {
+    if (leavingOrg) return;
+    leavingOrg = true;
     const me = queryClient.getQueryData<{ orgs: Array<{ orgId?: string; slug: string; name: string }> }>(orpc.me.get.queryKey());
     const revokedOrg = me?.orgs.find((o) => o.slug === slug);
     rememberOrgLeft(sessionStore(), { name: revokedOrg?.name ?? slug });
     clearCustomerPortalLinks();
     setCurrentOrg(null);
-    // Wait briefly for the IndexedDB org+membership wipe to commit before navigating away (#13280).
+    // Wipe IndexedDB and notify other tabs without clearing in-memory QueryClient inside QueryCache.onError
+    // so mounted observers cannot refetch before navigation completes (#13280).
     let navigated = false;
     const goHome = () => {
       if (navigated) return;
@@ -79,7 +85,6 @@ const onError = createSessionErrorHandler({
     const fallbackTimer = setTimeout(goHome, 150);
     void wipeQueryCache({
       reason: 'org_revoked',
-      queryClient,
       ...(revokedOrg?.orgId ? { orgId: revokedOrg.orgId } : {}),
     }).finally(() => {
       clearTimeout(fallbackTimer);
@@ -87,8 +92,18 @@ const onError = createSessionErrorHandler({
     });
   },
   signOut: () => {
-    void wipeQueryCache({ reason: 'session_expired', queryClient });
-    void auth().signOut({ scope: 'local' });
+    if (signingOut) return;
+    // Wipe IndexedDB only (omit queryClient): clearing in-memory QueryClient inside QueryCache.onError
+    // destroys the failed query synchronously, causing mounted observers (e.g. me.get) to refetch in a
+    // 401 loop until local sign-out settles. In-memory cleanup runs in SIGNED_OUT once the token is gone (#13280).
+    signingOut = Promise.allSettled([
+      wipeQueryCache({ reason: 'session_expired' }),
+      auth().signOut({ scope: 'local' }),
+    ])
+      .then(() => undefined)
+      .finally(() => {
+        signingOut = null;
+      });
   },
   openMfa: () => {
     if (window.location.pathname === '/mfa' || checkingMfa) return;

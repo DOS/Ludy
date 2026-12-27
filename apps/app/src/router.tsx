@@ -3,7 +3,7 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -53,7 +53,7 @@ import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
-import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache } from './lib/query-cache-idb.ts';
+import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache, wipeQueryCache } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -316,6 +316,11 @@ async function requireAuth() {
 
 function ErrorPage({ error }: ErrorComponentProps) {
   const t = useTranslations('common');
+  useEffect(() => {
+    // Clear persisted IndexedDB cache on unhandled root errors so a stale cached payload shape
+    // cannot trap the user in a reload crash loop (#13280).
+    void wipeQueryCache({ reason: 'manual' });
+  }, []);
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
@@ -323,7 +328,13 @@ function ErrorPage({ error }: ErrorComponentProps) {
         <h1 className="text-lg font-semibold text-foreground">{t('error')}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
         <div className="mt-6 flex justify-center gap-2">
-          <Button variant="outline" size="lg" onClick={() => window.location.reload()}>{t('reload')}</Button>
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={() => void wipeQueryCache({ reason: 'manual', queryClient }).finally(() => window.location.reload())}
+          >
+            {t('reload')}
+          </Button>
           <Button
             variant="ghost"
             size="lg"

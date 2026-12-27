@@ -5,6 +5,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  QUERY_CACHE_BUILD_TAG,
   QUERY_CACHE_CHANNEL_NAME,
   QUERY_CACHE_DB_NAME,
   QUERY_CACHE_MAX_ENTRY_BYTES,
@@ -408,6 +409,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         userFingerprint: fpA,
         orgScope: USER_CACHE_SCOPE,
         version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'me',
         queryKey: [['me', 'get'], { type: 'query' }],
         data: {
@@ -429,6 +431,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         userFingerprint: fpA,
         orgScope: 'org-1',
         version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'today',
         queryKey: [['today', 'list'], { type: 'query' }],
         data: { items: [{ id: 'acme-item' }] },
@@ -443,6 +446,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         userFingerprint: fpA,
         orgScope: 'org-2',
         version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'today',
         queryKey: [['today', 'list'], { type: 'query' }],
         data: { items: [{ id: 'beta-item' }] },
@@ -457,6 +461,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         userFingerprint: fpA,
         orgScope: 'org-1',
         version: 0,
+        buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'old',
         queryKey: [['tasks', 'list'], { type: 'query' }],
         data: [{ id: 'stale-version-task' }],
@@ -471,6 +476,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         userFingerprint: fpB,
         orgScope: 'org-1',
         version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'today',
         queryKey: [['today', 'list'], { type: 'query' }],
         data: { items: [{ id: 'user-b-secret' }] },
@@ -553,6 +559,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: USER_CACHE_SCOPE,
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'me',
       queryKey: [['me', 'get'], { type: 'query' }],
       data: { userId: 'user-wb', orgs: [{ orgId: 'org-wb', slug: 'acme', name: 'Acme' }] },
@@ -567,6 +574,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: 'org-wb',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'today',
       queryKey: [['today', 'list'], { type: 'query' }],
       data: { items: [{ id: 'item-1' }] },
@@ -696,6 +704,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fpSlow,
       orgScope: USER_CACHE_SCOPE,
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'me',
       queryKey: [['me', 'get'], { type: 'query' }],
       data: { userId: 'user-1', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
@@ -810,6 +819,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fpOther,
       orgScope: 'org-x',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'today',
       queryKey: [['today', 'list'], { type: 'query' }],
       data: { items: [] },
@@ -824,6 +834,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fpRace,
       orgScope: 'org-old',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'today',
       queryKey: [['today', 'list'], { type: 'query' }],
       data: { items: [] },
@@ -866,6 +877,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: 'org-1',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'today',
       queryKey: [['today', 'list'], { type: 'query' }],
       data: { items: ['org-1'] },
@@ -880,6 +892,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: 'org-2',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'today',
       queryKey: [['today', 'list'], { type: 'query' }],
       data: { items: ['org-2'] },
@@ -896,6 +909,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: USER_CACHE_SCOPE,
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'me',
       queryKey: [['me', 'get'], { type: 'query' }],
       data: { userId: 'user-sync', orgs: [{ orgId: 'org-1', slug: 'one', name: 'One' }] },
@@ -1022,6 +1036,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: 'org-1',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'events',
       queryKey: ['coworker-chat', 'events', 'org-1', 'gm', 'th-1'],
       data: { events: [{ type: 'agent.message', text: 'private' }] },
@@ -1057,6 +1072,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: USER_CACHE_SCOPE,
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'me',
       queryKey: [['me', 'get'], { type: 'query' }],
       data: { userId: 'user-slow-wipe', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
@@ -1087,6 +1103,7 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       userFingerprint: fp,
       orgScope: 'org-1',
       version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
       queryHash: 'events',
       queryKey: ['coworker-chat', 'events', 'org-1', 'gm', 'th-1'],
       data: { events: [{ type: 'agent.message', text: 'must-retry-wipe' }] },
@@ -1102,5 +1119,40 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     });
     expect(abortingIdb.records.size).toBe(1);
     expect(storage.getItem(QUERY_CACHE_PENDING_WIPE_KEY)).not.toBeNull();
+  });
+
+  it('auto-busts and purges entries from an older app build tag on deploy (#13280)', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-deploy');
+    const fp = fingerprintCacheUserId('user-deploy');
+    const now = 1_750_000_000_000;
+
+    fakeIdb.records.set(`${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:build-old:me`, {
+      id: `${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:build-old:me`,
+      scopeKey: `${fp}:${USER_CACHE_SCOPE}`,
+      userFingerprint: fp,
+      orgScope: USER_CACHE_SCOPE,
+      version: QUERY_CACHE_VERSION,
+      buildTag: 'build-old',
+      queryHash: 'me',
+      queryKey: [['me', 'get'], { type: 'query' }],
+      data: { userId: 'user-deploy', legacyShape: true, orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
+      dataUpdatedAt: now - 1_000,
+      persistedAt: now - 1_000,
+      lastAccessedAt: now - 1_000,
+      approxBytes: 120,
+    });
+
+    const qc = new QueryClient();
+    const res = await hydrateQueryCacheForBoot({
+      queryClient: qc,
+      pathname: '/acme/vy',
+      deps: { indexedDB: fakeIdb.factory, storage, now: () => now, isIsolated: () => false, buildTag: 'build-new' },
+    });
+    expect(res.hydratedCount).toBe(0);
+    expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeUndefined();
+    await flushAsync();
+    // Stale entry from old build is purged automatically.
+    expect(fakeIdb.records.size).toBe(0);
   });
 });

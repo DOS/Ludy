@@ -14,6 +14,23 @@ export const QUERY_CACHE_DB_NAME = 'ludy-query-cache';
 export const QUERY_CACHE_STORE_NAME = 'entries';
 export const QUERY_CACHE_DB_VERSION = 1;
 export const QUERY_CACHE_VERSION = 1;
+
+function resolveDefaultBuildTag(): string {
+  try {
+    const metaEnv = (import.meta as { env?: Record<string, unknown> }).env;
+    const raw = typeof metaEnv?.['VITE_BUILD'] === 'string' ? metaEnv['VITE_BUILD'].trim() : '';
+    if (raw) {
+      const compact = raw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 16);
+      if (compact) return compact;
+    }
+  } catch {
+    // Ignore when import.meta.env is unavailable.
+  }
+  return 'dev';
+}
+
+/** Build tag tying persisted cache entries to the deployed app bundle so schema deploys auto-bust (#13280). */
+export const QUERY_CACHE_BUILD_TAG: string = resolveDefaultBuildTag();
 export const QUERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const QUERY_CACHE_BOOT_TIMEOUT_MS = 80;
 export const QUERY_CACHE_WIPE_TIMEOUT_MS = 150;
@@ -35,13 +52,14 @@ export type QueryCacheWipeReason =
   | 'manual';
 
 export interface PersistedQueryEntry {
-  /** Composite primary key: `${userFingerprint}:${orgScope}:v${version}:${queryHash}` */
+  /** Composite primary key: `${userFingerprint}:${orgScope}:v${version}:${buildTag}:${queryHash}` */
   id: string;
   /** Indexed scope key: `${userFingerprint}:${orgScope}` */
   scopeKey: string;
   userFingerprint: string;
   orgScope: string;
   version: number;
+  buildTag?: string | undefined;
   queryHash: string;
   queryKey: QueryKey;
   data: unknown;
@@ -82,6 +100,7 @@ export interface QueryCacheRuntimeDeps {
   isIsolated?: (() => boolean) | undefined;
   pathname?: (() => string) | undefined;
   senderId?: string | undefined;
+  buildTag?: string | undefined;
 }
 
 interface MeCacheShape {
@@ -511,12 +530,23 @@ export function readAuthSessionFingerprint(deps?: QueryCacheRuntimeDeps): string
   }
 }
 
+function resolveBuildTag(deps?: QueryCacheRuntimeDeps): string {
+  const custom = deps?.buildTag?.trim();
+  return custom || QUERY_CACHE_BUILD_TAG;
+}
+
 function makeScopeKey(userFingerprint: string, orgScope: string): string {
   return `${userFingerprint}:${orgScope}`;
 }
 
-function makeEntryId(userFingerprint: string, orgScope: string, version: number, queryHash: string): string {
-  return `${userFingerprint}:${orgScope}:v${version}:${queryHash}`;
+function makeEntryId(
+  userFingerprint: string,
+  orgScope: string,
+  version: number,
+  buildTag: string,
+  queryHash: string,
+): string {
+  return `${userFingerprint}:${orgScope}:v${version}:${buildTag}:${queryHash}`;
 }
 
 function recordHydratedTimestamp(queryClient: QueryClient, queryKey: QueryKey, updatedAt: number): void {
@@ -778,6 +808,7 @@ export async function sweepExpiredQueryCacheEntries(options: {
   const startGeneration = wipeGeneration;
   const now = (options.deps?.now ?? Date.now)();
   const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
+  const activeBuildTag = resolveBuildTag(options.deps);
   const db = await openCacheDatabase(options.deps);
   if (!db || wipeGeneration !== startGeneration) return 0;
   try {
@@ -790,6 +821,7 @@ export async function sweepExpiredQueryCacheEntries(options: {
     for (const item of all) {
       const expired =
         item.version !== QUERY_CACHE_VERSION ||
+        item.buildTag !== activeBuildTag ||
         typeof item.dataUpdatedAt !== 'number' ||
         !Number.isFinite(item.dataUpdatedAt) ||
         now - item.dataUpdatedAt > ttlMs ||
@@ -856,6 +888,7 @@ async function putScopeBatchAndEnforceBounds(
   batchEntries: readonly PersistedQueryEntry[],
   options: {
     now: number;
+    buildTag: string;
     maxEntries?: number | undefined;
     maxBytes?: number | undefined;
     ttlMs?: number | undefined;
@@ -890,6 +923,7 @@ async function putScopeBatchAndEnforceBounds(
     for (const item of entries) {
       const expired =
         item.version !== QUERY_CACHE_VERSION ||
+        item.buildTag !== options.buildTag ||
         options.now - item.dataUpdatedAt > ttlMs ||
         item.dataUpdatedAt > options.now + 60_000;
       if (expired && !batchById.has(item.id)) {
@@ -961,6 +995,7 @@ function hydrateEntriesIntoQueryClient(
   expected: {
     userFingerprint: string;
     orgScope: string;
+    buildTag: string;
     now: number;
     ttlMs: number;
   },
@@ -972,6 +1007,7 @@ function hydrateEntriesIntoQueryClient(
   for (const entry of entries) {
     const invalid =
       entry.version !== QUERY_CACHE_VERSION ||
+      entry.buildTag !== expected.buildTag ||
       entry.userFingerprint !== expected.userFingerprint ||
       entry.orgScope !== expected.orgScope ||
       !Array.isArray(entry.queryKey) ||
@@ -1149,6 +1185,7 @@ export async function hydrateQueryCacheForBoot(options: {
   const startEpoch = hydrationEpoch;
   const now = (runtimeDeps.now ?? Date.now)();
   const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
+  const activeBuildTag = resolveBuildTag(runtimeDeps);
   const parsedPath = parseOrgPathname(pathname);
   const orgSlug = parsedPath?.slug ?? null;
 
@@ -1186,6 +1223,7 @@ export async function hydrateQueryCacheForBoot(options: {
       const userHydrated = hydrateEntriesIntoQueryClient(options.queryClient, userEntries, {
         userFingerprint,
         orgScope: USER_CACHE_SCOPE,
+        buildTag: activeBuildTag,
         now,
         ttlMs,
       });
@@ -1202,6 +1240,7 @@ export async function hydrateQueryCacheForBoot(options: {
         const orgHydrated = hydrateEntriesIntoQueryClient(options.queryClient, orgEntries, {
           userFingerprint,
           orgScope: orgId,
+          buildTag: activeBuildTag,
           now,
           ttlMs,
         });
@@ -1254,6 +1293,7 @@ export async function hydrateOrgQueryCache(options: {
   const startEpoch = hydrationEpoch;
   const now = (options.deps?.now ?? Date.now)();
   const ttlMs = options.ttlMs ?? QUERY_CACHE_TTL_MS;
+  const activeBuildTag = resolveBuildTag(options.deps);
   const pendingWipe = readPendingWipeMarker(options.deps);
   const timeoutMs = options.timeoutMs ?? QUERY_CACHE_BOOT_TIMEOUT_MS;
   if (pendingWipe?.all) {
@@ -1281,6 +1321,7 @@ export async function hydrateOrgQueryCache(options: {
         const userHydrated = hydrateEntriesIntoQueryClient(options.queryClient, userEntries, {
           userFingerprint,
           orgScope: USER_CACHE_SCOPE,
+          buildTag: activeBuildTag,
           now,
           ttlMs,
         });
@@ -1296,6 +1337,7 @@ export async function hydrateOrgQueryCache(options: {
         const orgHydrated = hydrateEntriesIntoQueryClient(options.queryClient, orgEntries, {
           userFingerprint,
           orgScope: orgId,
+          buildTag: activeBuildTag,
           now,
           ttlMs,
         });
@@ -1407,10 +1449,12 @@ export function attachQueryCachePersister(options: {
       }
     }
 
+    const activeBuildTag = resolveBuildTag(options.deps);
     for (const [scopeKey, scopeEntries] of byScope) {
       if (wipeGeneration !== startGeneration || activeWipeCount > 0) return;
       await putScopeBatchAndEnforceBounds(db, scopeKey, scopeEntries, {
         now,
+        buildTag: activeBuildTag,
         maxEntries: options.maxEntriesPerScope,
         maxBytes: options.maxBytesPerScope,
         ttlMs: options.ttlMs,
@@ -1451,8 +1495,9 @@ export function attachQueryCachePersister(options: {
       orgScope = activeOrgId;
     }
 
+    const activeBuildTag = resolveBuildTag(options.deps);
     const queryHash = query.queryHash || hashKey(query.queryKey);
-    const entryId = makeEntryId(userFingerprint, orgScope, QUERY_CACHE_VERSION, queryHash);
+    const entryId = makeEntryId(userFingerprint, orgScope, QUERY_CACHE_VERSION, activeBuildTag, queryHash);
     const updatedAt = query.state.dataUpdatedAt;
     // Skip re-persisting unchanged queries (e.g. during me.get refetches) so we avoid
     // unnecessary scope scans and preserve LRU lastAccessedAt order (#13280).
@@ -1470,6 +1515,7 @@ export function attachQueryCachePersister(options: {
       userFingerprint,
       orgScope,
       version: QUERY_CACHE_VERSION,
+      buildTag: activeBuildTag,
       queryHash,
       queryKey: query.queryKey,
       data,
