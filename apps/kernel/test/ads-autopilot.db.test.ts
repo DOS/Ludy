@@ -188,9 +188,9 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
 
   async function seedSpendDay(
     o: Org,
-    params: { externalObjectId: string; objectName: string; spend: string; purchases: string | null; impressions?: number; clicks?: number; reach?: number },
+    params: { externalObjectId: string; objectName: string; spend: string; purchases: string | null; impressions?: number; clicks?: number; reach?: number; dayOffset?: number },
   ): Promise<void> {
-    const today = todayIn('Asia/Ho_Chi_Minh', new Date());
+    const day = addDays(todayIn('Asia/Ho_Chi_Minh', new Date()), params.dayOffset ?? 0);
     await rows(
       `INSERT INTO ludy_ads.ad_spend_day
          (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, reach, results)
@@ -201,7 +201,7 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
         o.entityId,
         params.externalObjectId,
         params.objectName,
-        today,
+        day,
         params.spend,
         params.impressions ?? 2000,
         params.clicks ?? 30,
@@ -753,5 +753,88 @@ suite('Uy Autopilot guardrails and lower-first rebalance on PostgreSQL (Wave K4,
         ),
       ),
     ).rejects.toThrow(/ADS_MANAGE_FORBIDDEN/);
+  });
+
+  it('respects an owner-approved campaign resume on the next-day sweep and purges cleanly via ludy_kernel.org_purge', async () => {
+    const o = await createTestOrg();
+    const policyId = await activatePolicy(o, { autoRebalanceEnabled: false, maxZeroResultSpend: '300000' });
+    const policyRow = (
+      await rows<{ proposal_id: string }>('SELECT proposal_id FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1 AND id = $2', [o.orgId, policyId])
+    )[0]!;
+
+    const resumedLaunch = await seedLiveLaunch(o, {
+      dailyBudget: '200000',
+      campaignExtId: 'camp_resumed_1',
+      adSetExtId: 'adset_resumed_1',
+      campaignName: 'Resumed Campaign',
+      startOnOffsetDays: -5,
+      endOnOffsetDays: 10,
+    });
+    const today = todayIn('Asia/Ho_Chi_Minh', new Date());
+    const twoDaysAgo = addDays(today, -2);
+    const yesterday = addDays(today, -1);
+
+    // Pre-resume bleeder spend (2 days ago) followed by an applied pause and an owner-approved applied resume settled yesterday.
+    await seedSpendDay(o, {
+      externalObjectId: 'camp_resumed_1',
+      objectName: 'Resumed Campaign',
+      spend: '400000',
+      purchases: null,
+      dayOffset: -2,
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, proposal_id, state, settled_on, settled_at, requested_by)
+         VALUES
+           ($1, $2, $3, $4, $5, 'pause', 'campaign', 'campaign', $6, NULL, 'applied', $7::date, pg_catalog.now(), $9),
+           ($1, $10, $3, $4, $5, 'resume', 'campaign', 'campaign', $6, $11, 'applied', $8::date, pg_catalog.now(), $9)`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, resumedLaunch.launchId, resumedLaunch.campaignExtId, twoDaysAgo, yesterday, o.owner, randomUUID(), policyRow.proposal_id],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+
+    // Next-day sweep: pre-resume spend on day <= settled_on is ignored so Autopilot does NOT undo the approved resume.
+    const nextDaySweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(nextDaySweep.actionsCreated).toBe(0);
+
+    // Fresh post-resume bleeder spend today (day > settled_on) triggers auto_pause as expected.
+    await seedSpendDay(o, {
+      externalObjectId: 'camp_resumed_1',
+      objectName: 'Resumed Campaign',
+      spend: '350000',
+      purchases: null,
+      dayOffset: 0,
+    });
+    const postResumeSweep = await runAdsAutopilotForOrg({ runtime: worker, noteWriter: null, meter: null }, o.orgId);
+    expect(postResumeSweep.actionsCreated).toBe(1);
+
+    // Verify ludy_kernel.org_purge succeeds cleanly with an activated policy + action + manage change (no FK violation on proposal).
+    const dayMs = 86_400_000;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1 AND status = 'active'", [o.orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+        [o.orgId, new Date(Date.now() - 40 * dayMs), o.owner, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
+      );
+    });
+    const purgeResult = await withTenantContext(o, { type: 'system', component: 'kernel.org.purge' }, async (c) => {
+      const res = await c.query<{ outcome: string; counts: Record<string, number> }>('SELECT outcome, counts FROM ludy_kernel.org_purge(30)');
+      return res.rows[0];
+    });
+    expect(purgeResult?.outcome).toBe('purged');
+    expect(purgeResult?.counts['ludy_ads.ad_autopilot_policy']).toBe(1);
+    expect(purgeResult?.counts['ludy_ads.ad_autopilot_action']).toBeGreaterThanOrEqual(1);
+    expect(purgeResult?.counts['ludy_ads.ad_manage_change']).toBeGreaterThanOrEqual(1);
+    const remainingPolicies = await rows<{ n: string }>('SELECT COUNT(*)::text AS n FROM ludy_ads.ad_autopilot_policy WHERE org_id = $1', [o.orgId]);
+    expect(remainingPolicies[0]?.n).toBe('0');
   });
 });

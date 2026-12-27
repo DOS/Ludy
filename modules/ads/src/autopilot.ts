@@ -890,6 +890,7 @@ export const adsAutopilotRun = defineCommand({
 
         const { rows: campaignSpendRows } = await sql<{
           external_object_id: string;
+          day: string;
           spend: string;
           results: string;
           impressions: string;
@@ -897,6 +898,7 @@ export const adsAutopilotRun = defineCommand({
           reach: string;
         }>`
           SELECT external_object_id,
+                 day::text AS day,
                  COALESCE(SUM(spend), 0)::text AS spend,
                  COALESCE(SUM(
                    CASE
@@ -913,8 +915,13 @@ export const adsAutopilotRun = defineCommand({
             AND level = 'campaign'
             AND day >= ${fromDay}::date
             AND day <= ${today}::date
-          GROUP BY external_object_id`.execute(ctx.trx);
-        const spendByCampaign = new Map(campaignSpendRows.map((r) => [r.external_object_id, r]));
+          GROUP BY external_object_id, day`.execute(ctx.trx);
+        const spendDaysByCampaign = new Map<string, typeof campaignSpendRows>();
+        for (const r of campaignSpendRows) {
+          const list = spendDaysByCampaign.get(r.external_object_id);
+          if (list) list.push(r);
+          else spendDaysByCampaign.set(r.external_object_id, [r]);
+        }
 
         const { rows: periodTotals } = await sql<{ weekly_spend: string; monthly_spend: string }>`
           SELECT
@@ -943,10 +950,21 @@ export const adsAutopilotRun = defineCommand({
           lastLaunchId = page[page.length - 1]!.id;
 
           const launchIds = page.map((l) => l.id);
-          const [objectsByLaunch, changesByLaunch] = await Promise.all([
+          const [objectsByLaunch, changesByLaunch, resumedRowsResult] = await Promise.all([
             objectsOfMany(ctx, launchIds),
             changesOfMany(ctx, launchIds),
+            sql<{ launch_id: string; resumed_on: string }>`
+              SELECT launch_id, MAX(settled_on)::text AS resumed_on
+              FROM ludy_ads.ad_manage_change
+              WHERE org_id = ${ctx.orgId}::uuid
+                AND launch_id = ANY(${launchIds}::uuid[])
+                AND slot = 'campaign'
+                AND kind = 'resume'
+                AND state = 'applied'
+                AND settled_on IS NOT NULL
+              GROUP BY launch_id`.execute(ctx.trx),
           ]);
+          const resumedOnByLaunch = new Map(resumedRowsResult.rows.map((r) => [r.launch_id, r.resumed_on]));
 
           for (const launch of page) {
             const objs = objectsByLaunch.get(launch.id) ?? [];
@@ -972,7 +990,22 @@ export const adsAutopilotRun = defineCommand({
               : campStatus.status === 'archived' || adSetStatus.status === 'archived'
                 ? 'archived'
                 : 'paused';
-            const stats = spendByCampaign.get(campaignObj.externalId);
+            // When an owner explicitly approved resuming a paused campaign, count only spend/results strictly after
+            // that resume's settled_on date so pre-resume spend does not undo the human approval on the next sweep.
+            const resumedOn = resumedOnByLaunch.get(launch.id) ?? null;
+            let spendTotal = new Decimal(0);
+            let resultsTotal = new Decimal(0);
+            let impressionsTotal = 0;
+            let clicksTotal = 0;
+            let reachTotal = 0;
+            for (const row of spendDaysByCampaign.get(campaignObj.externalId) ?? []) {
+              if (resumedOn !== null && row.day <= resumedOn) continue;
+              spendTotal = spendTotal.plus(row.spend);
+              resultsTotal = resultsTotal.plus(row.results);
+              impressionsTotal += Number(row.impressions);
+              clicksTotal += Number(row.clicks);
+              reachTotal += Number(row.reach);
+            }
             launchObjectsById.set(launch.id, {
               campaign: { externalId: campaignObj.externalId, level: campaignObj.level, name: campaignObj.name },
               adSet: { externalId: adSetObj.externalId, level: adSetObj.level, name: adSetObj.name },
@@ -983,12 +1016,12 @@ export const adsAutopilotRun = defineCommand({
               adSetObjectId: adSetObj.externalId,
               campaignName: campaignObj.name,
               dailyBudget: held.dailyBudget,
-              spend: stats?.spend ?? '0',
-              results: stats?.results ?? '0',
+              spend: spendTotal.toFixed(),
+              results: resultsTotal.toFixed(),
               revenue: null,
-              impressions: Number(stats?.impressions ?? '0'),
-              clicks: Number(stats?.clicks ?? '0'),
-              reach: Number(stats?.reach ?? '0'),
+              impressions: impressionsTotal,
+              clicks: clicksTotal,
+              reach: reachTotal,
               campaignStatus: effectiveStatus,
               hasOpenPauseChange: campStatus.pending !== null,
               hasOpenBudgetChange:

@@ -199,6 +199,7 @@ describe('the approval card of a change to a running ad (W4, #3835)', () => {
       adAccountId: 'a1',
       adAccountName: 'Shop',
       currency: 'VND',
+      resultKind: 'purchase',
       weeklyCap: '5000000',
       monthlyCap: '15000000',
       targetCpa: '120000',
