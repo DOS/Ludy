@@ -3,7 +3,7 @@
 // The facts are read by code as the member (a meeting they do not read, a draft result and a meeting past its text date show nothing) and work with AI off. Every fact is numbered and sits under the meeting
 // it comes from, with a link. On top, one click has the member's own Vy write two or three sentences from those numbered facts: code checked each sentence before it got here (it must cite facts above and write
 // no figure or date they do not hold), the answer lives only in this component's state and is never stored.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -184,6 +184,22 @@ export function digestFailureKey(code: string | null): (typeof KNOWN_FAILURES)[n
   return (KNOWN_FAILURES as readonly string[]).includes(code ?? '') ? (code as (typeof KNOWN_FAILURES)[number]) : 'default';
 }
 
+// A synchronous lock for a metered click: React state only updates after a re-render, so two quick clicks would both see "not pending" and both spend (#10525). The first click takes the lock; it is given back when the call settles.
+export function createRunLock(): { tryAcquire: () => boolean; release: () => void; held: () => boolean } {
+  let busy = false;
+  return {
+    tryAcquire: () => {
+      if (busy) return false;
+      busy = true;
+      return true;
+    },
+    release: () => {
+      busy = false;
+    },
+    held: () => busy,
+  };
+}
+
 export function MeetingDigest({ slug }: { slug: string }) {
   const t = useTranslations('meetings.digest');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -207,6 +223,13 @@ export function MeetingDigest({ slug }: { slug: string }) {
   const [digestEpoch, setDigestEpoch] = useState(0);
   const digestEpochRef = useRef(0);
   digestEpochRef.current = digestEpoch;
+  // Held by the card, not by Vy's keyed part: a window switch remounts that part, and a fresh lock there would let a second metered run start while the first is still in flight (#10525).
+  const [recapLock] = useState(createRunLock);
+  // The same run seen from the card, so a remounted Vy part still shows the run in flight instead of a button that does nothing.
+  const [recapBusy, setRecapBusy] = useState(false);
+  const handleRecapBusyChange = useCallback((nextBusy: boolean) => {
+    if (mountedRef.current) setRecapBusy(nextBusy);
+  }, []);
 
   const clearCopyFeedback = useCallback(() => {
     copyRequestSeqRef.current += 1;
@@ -269,6 +292,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
   const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days: activeDays } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
   const isWindowMismatch = facts.isPlaceholderData || (data !== undefined && data.days !== activeDays);
+  // What is on screen is not (yet) the window the member asked for: the previous window held while the new one loads, a mismatched window, or the new one failed. Vy waits until the facts it would cite are current (#10525).
+  const factsStale = isWindowMismatch || Boolean(facts.error);
   // The numbered facts once per render: the count and the key both read them (#7311).
   const lines = useMemo(() => (data ? safeDigestLines(data) : []), [data]);
   const pageKey = useMemo(
@@ -320,10 +345,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
     setCopying(true);
     const seq = ++copyRequestSeqRef.current;
     const windowDays = data.days;
-    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
     void (async () => {
       let ok = false;
       try {
+        const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
         ok = await copyPlainText(digestText, clipboard);
       } catch {
         ok = false;
@@ -364,10 +389,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
     setCopying(true);
     const seq = ++copyRequestSeqRef.current;
     const shownCount = filtered.visibleFacts;
-    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
     void (async () => {
       let ok = false;
       try {
+        const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
         ok = await copyPlainText(filteredDigestText, clipboard);
       } catch {
         ok = false;
@@ -476,16 +501,20 @@ export function MeetingDigest({ slug }: { slug: string }) {
           </NativeSelect>
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4" aria-busy={facts.isFetching || undefined}>
         <p role="status" className="sr-only" data-testid="digest-window-status">
           {activePicked && !isWindowMismatch && !facts.error ? t('windowShown', { count: String(activeDays) }) : ''}
         </p>
-        {!data ? (
-          <ErrorText>{errorMessage(facts.error)}</ErrorText>
-        ) : data.empty ? (
+        {/* A failed read always says so (`ErrorText` is an alert), even while the previous window's facts are still held below it, so they are never taken for the window just picked (#10525). */}
+        {facts.error && (
+          <div data-testid="digest-error">
+            <ErrorText>{errorMessage(facts.error)}</ErrorText>
+          </div>
+        )}
+        {!data ? null : data.empty ? (
           <>
             <p className="text-sm text-muted-foreground" data-testid="digest-nothing">
-              {t('nothing', { count: String(activeDays) })}
+              {t('nothing', { count: String(data.days) })}
             </p>
             {data.cut && (
               <p className="text-xs text-muted-foreground" data-testid="digest-cut">
@@ -612,7 +641,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
               days={activeDays}
               count={lines.length}
               pageKey={pageKey}
-              isPlaceholderData={isWindowMismatch}
+              factsStale={factsStale}
+              lock={recapLock}
+              busy={recapBusy}
+              onBusyChange={handleRecapBusyChange}
               onAnswerChange={(answer) => {
                 if (digestEpochRef.current !== currentDigestEpoch || activeSlugRef.current !== slug) return;
                 if (answer !== null || vyRecapRef.current !== null) {
@@ -685,13 +717,19 @@ function VyWords({
   days,
   count,
   pageKey,
-  isPlaceholderData,
+  factsStale,
+  lock,
+  busy,
+  onBusyChange,
   onAnswerChange,
 }: {
   days: DigestAsk['days'];
   count: number;
   pageKey: string;
-  isPlaceholderData: boolean;
+  factsStale: boolean;
+  lock: ReturnType<typeof createRunLock>;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
   onAnswerChange: (answer: DigestAnswer | null) => void;
 }) {
   const t = useTranslations('meetings.digest');
@@ -701,13 +739,14 @@ function VyWords({
   const status = useQuery({ ...orpc.meetings.digest.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
+  const queryClient = useQueryClient();
   const mountedRef = useRef(true);
-  const inFlightRef = useRef(false);
-  const inFlightSeqRef = useRef<number | null>(null);
   const requestSeqRef = useRef(0);
   const daysRef = useRef(days);
   daysRef.current = days;
   const prevDaysRef = useRef(days);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   const onAnswerChangeRef = useRef(onAnswerChange);
   onAnswerChangeRef.current = onAnswerChange;
   const blocked = status.data ? askBlocked(status.data, ai.status) : null;
@@ -724,8 +763,6 @@ function VyWords({
     if (prevDaysRef.current !== days) {
       prevDaysRef.current = days;
       requestSeqRef.current += 1;
-      inFlightSeqRef.current = null;
-      inFlightRef.current = false;
       setIsPendingReq(false);
       setResult({ kind: 'idle' });
     }
@@ -734,8 +771,6 @@ function VyWords({
   useEffect(() => {
     if (blocked === 'off' || blocked === 'noModel') {
       requestSeqRef.current += 1;
-      inFlightSeqRef.current = null;
-      inFlightRef.current = false;
       setIsPendingReq(false);
       setResult({ kind: 'idle' });
       onAnswerChangeRef.current(null);
@@ -747,8 +782,6 @@ function VyWords({
     return () => {
       mountedRef.current = false;
       requestSeqRef.current += 1;
-      inFlightSeqRef.current = null;
-      inFlightRef.current = false;
       statusRetrySeqRef.current += 1;
       statusRetryingRef.current = false;
       restoreRetryFocusRef.current = false;
@@ -764,14 +797,12 @@ function VyWords({
   }, [status.isFetching, status.isError, status.data]);
 
   const recap = useMutation<DigestAnswer, unknown, { days: DigestAsk['days']; seq: number }>({
-    mutationFn: async ({ days: reqDays, seq }): Promise<DigestAnswer> => {
+    mutationFn: async ({ days: reqDays }): Promise<DigestAnswer> => {
       try {
         return await orpc.meetings.digest.recap.call({ days: reqDays });
       } finally {
-        if (inFlightSeqRef.current === seq) {
-          inFlightSeqRef.current = null;
-          inFlightRef.current = false;
-        }
+        lock.release();
+        onBusyChangeRef.current(false);
       }
     },
     onSuccess: (answer, vars) => {
@@ -803,13 +834,14 @@ function VyWords({
       onAnswerChangeRef.current(null);
     },
     onSettled: (_data, _error, vars) => {
-      if (inFlightSeqRef.current === vars.seq) {
-        inFlightSeqRef.current = null;
-        inFlightRef.current = false;
-      }
       if (mountedRef.current && requestSeqRef.current === vars.seq) {
         setIsPendingReq(false);
       }
+      // A run spends the budget or finds it spent (AI_BUDGET_EXHAUSTED, AI_STOPPED): refresh the 5-minute READ_ONCE status cache so the button, its reason and its estimate reflect current state (#10525).
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.digest.status.queryOptions({ input: {} }).queryKey,
+        exact: true,
+      });
     },
   });
 
@@ -864,29 +896,31 @@ function VyWords({
   // With AI off the facts above are the whole digest: no button and no message about what is not there.
   if (blocked === 'off' || blocked === 'noModel') return null;
 
+  const isBusy = isPendingReq || busy;
   const handleRecap = () => {
     if (
       !mountedRef.current ||
-      inFlightRef.current ||
-      isPendingReq ||
+      isBusy ||
       blocked !== null ||
-      isPlaceholderData ||
-      count <= 0
+      factsStale ||
+      count <= 0 ||
+      !lock.tryAcquire()
     ) {
       return;
     }
-    inFlightRef.current = true;
     const seq = ++requestSeqRef.current;
-    inFlightSeqRef.current = seq;
     setIsPendingReq(true);
+    onBusyChangeRef.current(true);
     setResult({ kind: 'idle' });
     onAnswerChangeRef.current(null);
+    let started = false;
     try {
       recap.mutate({ days, seq });
+      started = true;
     } catch (error) {
-      if (inFlightSeqRef.current === seq) {
-        inFlightSeqRef.current = null;
-        inFlightRef.current = false;
+      if (!started) {
+        lock.release();
+        onBusyChangeRef.current(false);
       }
       if (mountedRef.current && requestSeqRef.current === seq) {
         setIsPendingReq(false);
@@ -910,8 +944,8 @@ function VyWords({
           size="sm"
           variant="outline"
           className="max-md:min-h-11"
-          loading={isPendingReq}
-          disabled={isPendingReq || isPlaceholderData}
+          loading={isBusy}
+          disabled={isBusy || factsStale}
           blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
           blockedReasonId={blockedId}
           onClick={handleRecap}
@@ -927,11 +961,19 @@ function VyWords({
         {blocked === null && cost !== null && <span className="text-xs text-muted-foreground">{t('estimate', { cost: f.aiAmount(cost) })}</span>}
         {blocked === null && cost === null && tokens !== null && <span className="text-xs text-muted-foreground">{t('estimateTokens', { tokens: f.number(tokens) })}</span>}
       </div>
-      <div aria-live="polite" className="space-y-2">
-        {isPendingReq && <p className="text-xs">{t('running')}</p>}
+      {/* Only the short progress line is polite; an error is an alert of its own, and the sentences are not inside a live region, so a screen reader does not read the whole list aloud as it arrives (#10525). */}
+      <p
+        role="status"
+        aria-live="polite"
+        className={isBusy ? 'text-xs' : 'sr-only'}
+        data-testid="digest-recap-status"
+      >
+        {isBusy ? t('running') : result.kind === 'answer' && result.answer.state === 'written' ? t('answerTitle') : ''}
+      </p>
+      <div className="space-y-2">
         {recapError !== null && <ErrorText>{recapError}</ErrorText>}
         {result.kind === 'answer' && (
-          <DigestResult answer={result.answer} count={count} pageKey={pageKey} suppressStale={isPlaceholderData} />
+          <DigestResult answer={result.answer} count={count} pageKey={pageKey} suppressStale={factsStale} />
         )}
       </div>
     </div>
