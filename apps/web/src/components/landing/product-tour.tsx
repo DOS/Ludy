@@ -454,8 +454,8 @@ export function ProductTour({
                   <div className="mt-2.5 divide-y divide-line rounded-md border border-line bg-surface text-xs">
                     <div className="flex items-center justify-between gap-2 px-3 py-2">
                       <span className="min-w-0 truncate">
-                        <span className="font-mono font-semibold text-accent-ink">
-                          {entry.debit} {debitAccount}
+                        <span className="font-semibold text-accent-ink">
+                          {entry.debit} <span className="font-mono font-medium">{debitAccount}</span>
                         </span>{' '}
                         <span className="text-muted">{debitName}</span>
                       </span>
@@ -464,8 +464,8 @@ export function ProductTour({
                     {vatLine ? (
                       <div className="flex items-center justify-between gap-2 px-3 py-2">
                         <span className="min-w-0 truncate">
-                          <span className="font-mono font-semibold text-accent-ink">
-                            {entry.debit} {vatLine.account}
+                          <span className="font-semibold text-accent-ink">
+                            {entry.debit} <span className="font-mono font-medium">{vatLine.account}</span>
                           </span>{' '}
                           <span className="text-muted">{vatLine.name}</span>
                         </span>
@@ -475,8 +475,8 @@ export function ProductTour({
                     {creditLine ? (
                       <div className="flex items-center justify-between gap-2 px-3 py-2">
                         <span className="min-w-0 truncate">
-                          <span className="font-mono font-semibold text-ok">
-                            {entry.credit} {creditLine.account}
+                          <span className="font-semibold text-ok">
+                            {entry.credit} <span className="font-mono font-medium">{creditLine.account}</span>
                           </span>{' '}
                           <span className="text-muted">{creditLine.name}</span>
                         </span>
@@ -574,17 +574,29 @@ export function ProductTour({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-                <span className="font-mono text-xs text-muted">
-                  {entry.debit} {debitAccount}, {vatLine?.account ?? '1331'} / {entry.credit}{' '}
-                  {creditLine?.account ?? '331'}
+                <span className="text-xs text-muted">
+                  {entry.debit}{' '}
+                  <span className="font-mono">
+                    {debitAccount}, {vatLine?.account ?? '1331'}
+                  </span>{' '}
+                  / {entry.credit} <span className="font-mono">{creditLine?.account ?? '331'}</span>
                 </span>
                 {approved ? (
                   <button
+                    key="reset-btn"
                     ref={approveActionRef}
                     type="button"
                     disabled={activeStep !== 'approve' || paletteOpen}
                     tabIndex={activeStep === 'approve' && !paletteOpen ? 0 : -1}
-                    onClick={() => dispatch({ type: 'reset-demo' }, 'approve-btn')}
+                    onKeyDown={(event) => {
+                      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                      }
+                    }}
+                    onClick={(event) => {
+                      if (event.detail > 1) return;
+                      dispatch({ type: 'reset-demo' }, 'approve-btn');
+                    }}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong/70 bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-2"
                   >
                     <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -592,10 +604,16 @@ export function ProductTour({
                   </button>
                 ) : (
                   <button
+                    key="approve-btn"
                     ref={approveActionRef}
                     type="button"
                     disabled={activeStep !== 'approve' || paletteOpen}
                     tabIndex={activeStep === 'approve' && !paletteOpen ? 0 : -1}
+                    onKeyDown={(event) => {
+                      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                      }
+                    }}
                     onClick={() => dispatch({ type: 'approve-confirm' }, 'approve-btn')}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent/90"
                   >
@@ -605,6 +623,10 @@ export function ProductTour({
                 )}
               </div>
             </div>
+
+            <p role="status" aria-live="polite" className="sr-only">
+              {approved ? `${p.approvedTitle}. ${p.approvedMeta.replace('152', debitAccount)}` : ''}
+            </p>
 
             {/* Interactive Cmd+K command bar preview overlaid inside the same fixed-height frame (zero CLS) */}
             <div
