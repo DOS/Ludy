@@ -151,28 +151,41 @@ export async function workingHoursOf(ctx: Reader, userId: string): Promise<{ hou
  * its own way).
  */
 export async function busyOf(ctx: Reader, userId: string, from: Date, to: Date, exceptEventId?: string): Promise<Interval[]> {
-  const acceptedInviteCond = sql<boolean>`(
-    kind IN ('manual', 'time_off')
-    AND EXISTS (
-      SELECT 1 FROM ludy_kernel.calendar_event_attendee a
-      WHERE a.org_id = ludy_kernel.calendar_event.org_id
-        AND a.event_id = ludy_kernel.calendar_event.id
-        AND a.user_id = ${userId}::uuid
-        AND a.rsvp_status = 'accepted'
-    )
-  )`;
-  const rows = await ctx.trx
+  const windowStart = new Date(from.getTime() - EVENT_MAX_MS);
+  // Two index-driven queries instead of `user_id = X OR EXISTS(...)` so Postgres seeks
+  // `calendar_event_user_idx (org_id, user_id, starts_at)` for owned events and
+  // `calendar_event_attendee_user_idx (org_id, user_id, event_id)` for accepted invites.
+  const ownRows = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event')
     .select(['starts_at', 'ends_at'])
     .where('org_id', '=', ctx.orgId)
-    .where((eb) => eb.or([eb('user_id', '=', userId), acceptedInviteCond]))
+    .where('user_id', '=', userId)
     .where('status', '=', 'active')
     .$if(exceptEventId !== undefined, (q) => q.where('id', '<>', exceptEventId as string))
     .where('starts_at', '<', to)
-    .where('starts_at', '>', new Date(from.getTime() - EVENT_MAX_MS))
+    .where('starts_at', '>', windowStart)
     .where('ends_at', '>', from)
     .execute();
-  return rows.map((r) => ({ start: new Date(r.starts_at).getTime(), end: new Date(r.ends_at).getTime() }));
+  const invitedRows = await ctx.trx
+    .selectFrom('ludy_kernel.calendar_event_attendee as a')
+    .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+      join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.event_id'),
+    )
+    .select(['e.starts_at', 'e.ends_at'])
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.user_id', '=', userId)
+    .where('a.rsvp_status', '=', 'accepted')
+    .where('e.status', '=', 'active')
+    .where('e.kind', 'in', ['manual', 'time_off'])
+    .$if(exceptEventId !== undefined, (q) => q.where('e.id', '<>', exceptEventId as string))
+    .where('e.starts_at', '<', to)
+    .where('e.starts_at', '>', windowStart)
+    .where('e.ends_at', '>', from)
+    .execute();
+  return [...ownRows, ...invitedRows].map((r) => ({
+    start: new Date(r.starts_at).getTime(),
+    end: new Date(r.ends_at).getTime(),
+  }));
 }
 
 async function resolveValidatedAttendeeIds(
@@ -440,10 +453,10 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
         }
       }
 
-    const prevStartsAt = new Date(event.starts_at).toISOString();
-    const prevEndsAt = new Date(event.ends_at).toISOString();
-    const nextStartsAt = input.startsAt ?? prevStartsAt;
-    const nextEndsAt = input.endsAt ?? prevEndsAt;
+    const prevStartMs = new Date(event.starts_at).getTime();
+    const prevEndMs = new Date(event.ends_at).getTime();
+    const nextStartsAt = input.startsAt ?? new Date(prevStartMs).toISOString();
+    const nextEndsAt = input.endsAt ?? new Date(prevEndMs).toISOString();
     const startMs = Date.parse(nextStartsAt);
     const endMs = Date.parse(nextEndsAt);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
@@ -459,11 +472,28 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
     const nextJoinUrl = input.joinUrl !== undefined ? input.joinUrl : event.join_url;
     const nextSyncExternal = event.kind === 'manual' ? (input.syncExternal ?? event.sync_external) : false;
     const timeChanged =
-      nextStartsAt !== prevStartsAt || nextEndsAt !== prevEndsAt || nextAllDay !== event.all_day;
+      startMs !== prevStartMs || endMs !== prevEndMs || nextAllDay !== event.all_day;
 
-    let validatedAttendees: string[] | undefined;
+    let attendeePlan: { toRemoveIds: string[]; toAddUserIds: string[] } | undefined;
     if (input.attendeeUserIds !== undefined) {
-      validatedAttendees = await resolveValidatedAttendeeIds(ctx, userId, input.attendeeUserIds);
+      const uniqueNext = [...new Set(input.attendeeUserIds)].filter((id) => id !== userId);
+      if (uniqueNext.length > CALENDAR_EVENT_MAX_ATTENDEES) {
+        throw new DomainError('VALIDATION', 422, `Mỗi sự kiện chỉ mời tối đa ${CALENDAR_EVENT_MAX_ATTENDEES} thành viên`);
+      }
+      const existingRows = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event_attendee')
+        .select(['id', 'user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('event_id', '=', input.eventId)
+        .forUpdate()
+        .execute();
+      const existingByUser = new Map(existingRows.map((r) => [r.user_id, r.id]));
+      const nextSet = new Set(uniqueNext);
+      const toRemoveIds = existingRows.filter((r) => !nextSet.has(r.user_id)).map((r) => r.id);
+      const rawAdditions = uniqueNext.filter((uid) => !existingByUser.has(uid));
+      // Only role-check newly added attendees so demoting an already-invited member to viewer never blocks editing the event.
+      const toAddUserIds = await resolveValidatedAttendeeIds(ctx, userId, rawAdditions);
+      attendeePlan = { toRemoveIds, toAddUserIds };
     }
 
     const updated = await ctx.trx
@@ -483,30 +513,19 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
       .returning(['id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'all_day', 'join_url', 'sync_external'])
       .executeTakeFirstOrThrow();
 
-    if (validatedAttendees !== undefined) {
-      const existingRows = await ctx.trx
-        .selectFrom('ludy_kernel.calendar_event_attendee')
-        .select(['id', 'user_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('event_id', '=', input.eventId)
-        .forUpdate()
-        .execute();
-      const existingByUser = new Map(existingRows.map((r) => [r.user_id, r.id]));
-      const nextSet = new Set(validatedAttendees);
-      const toRemoveIds = existingRows.filter((r) => !nextSet.has(r.user_id)).map((r) => r.id);
-      if (toRemoveIds.length > 0) {
+    if (attendeePlan !== undefined) {
+      if (attendeePlan.toRemoveIds.length > 0) {
         await ctx.trx
           .deleteFrom('ludy_kernel.calendar_event_attendee')
           .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', toRemoveIds)
+          .where('id', 'in', attendeePlan.toRemoveIds)
           .execute();
       }
-      const toAddUserIds = validatedAttendees.filter((uid) => !existingByUser.has(uid));
-      if (toAddUserIds.length > 0) {
+      if (attendeePlan.toAddUserIds.length > 0) {
         await ctx.trx
           .insertInto('ludy_kernel.calendar_event_attendee')
           .values(
-            toAddUserIds.map((uid) => ({
+            attendeePlan.toAddUserIds.map((uid) => ({
               org_id: ctx.orgId,
               event_id: input.eventId,
               user_id: uid,
@@ -551,7 +570,7 @@ function buildCalendarEventUpdate(options: CalendarCommandsOptions = {}) {
       endsAt: nextEndsAt,
       allDay: nextAllDay,
       syncExternal: nextSyncExternal,
-      attendeesUpdated: validatedAttendees !== undefined,
+      attendeesUpdated: attendeePlan !== undefined,
       attendeeCount: attendees.length,
     });
     return view(updated, attendees);
@@ -685,16 +704,11 @@ async function readKernelCalendarEvents(
   attendeesByEvent: Map<string, CalendarAttendeeView[]>;
   truncated: boolean;
 }> {
-  const invitedCond = sql<boolean>`(
-    kind IN ('manual', 'time_off')
-    AND EXISTS (
-      SELECT 1 FROM ludy_kernel.calendar_event_attendee a
-      WHERE a.org_id = ludy_kernel.calendar_event.org_id
-        AND a.event_id = ludy_kernel.calendar_event.id
-        AND a.user_id = ${input.userId}::uuid
-    )
-  )`;
-  const rows = await ctx.trx
+  const windowStart = new Date(input.from.getTime() - EVENT_MAX_MS);
+  // Two index-driven queries instead of `user_id = X OR EXISTS(...)` so Postgres seeks
+  // `calendar_event_user_idx (org_id, user_id, starts_at)` for owned events and
+  // `calendar_event_attendee_user_idx (org_id, user_id, event_id)` for invited events.
+  const ownRows = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event')
     .select([
       'id',
@@ -711,23 +725,54 @@ async function readKernelCalendarEvents(
       'sync_external',
     ])
     .where('org_id', '=', ctx.orgId)
-    .where((eb) => eb.or([eb('user_id', '=', input.userId), invitedCond]))
+    .where('user_id', '=', input.userId)
     .where('status', '=', 'active')
     .where('starts_at', '<', input.to)
-    .where('starts_at', '>', new Date(input.from.getTime() - EVENT_MAX_MS))
+    .where('starts_at', '>', windowStart)
     .where('ends_at', '>', input.from)
     .orderBy('starts_at')
     .orderBy('id')
     .limit(input.limit)
     .execute();
-  const truncated = rows.length >= input.limit;
-  const trimmed = truncated ? rows.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : rows;
-  const internalIds = trimmed
-    .filter((r) => r.kind === 'manual' || r.kind === 'time_off')
-    .map((r) => r.id);
-  const attendeesByEvent = await attendeesByEventId(ctx, internalIds);
-  return {
-    rows: trimmed.map((r) => ({
+
+  const invitedRows = await ctx.trx
+    .selectFrom('ludy_kernel.calendar_event_attendee as a')
+    .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+      join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.event_id'),
+    )
+    .select([
+      'e.id',
+      'e.user_id',
+      'e.starts_at',
+      'e.ends_at',
+      'e.time_zone',
+      'e.title',
+      'e.kind',
+      'e.source_id',
+      'e.external_id',
+      'e.all_day',
+      'e.join_url',
+      'e.sync_external',
+    ])
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.user_id', '=', input.userId)
+    .where('e.user_id', '<>', input.userId)
+    .where('e.status', '=', 'active')
+    .where('e.kind', 'in', ['manual', 'time_off'])
+    .where('e.starts_at', '<', input.to)
+    .where('e.starts_at', '>', windowStart)
+    .where('e.ends_at', '>', input.from)
+    .orderBy('e.starts_at')
+    .orderBy('e.id')
+    .limit(input.limit)
+    .execute();
+
+  const seen = new Set<string>();
+  const combined: RawKernelCalendarEvent[] = [];
+  for (const r of [...ownRows, ...invitedRows]) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    combined.push({
       id: r.id,
       user_id: r.user_id,
       starts_at: new Date(r.starts_at),
@@ -740,7 +785,18 @@ async function readKernelCalendarEvents(
       all_day: r.all_day,
       join_url: r.join_url,
       sync_external: r.sync_external,
-    })),
+    });
+  }
+  combined.sort((a, b) => a.starts_at.getTime() - b.starts_at.getTime() || a.id.localeCompare(b.id));
+  const truncated =
+    ownRows.length >= input.limit || invitedRows.length >= input.limit || combined.length >= input.limit;
+  const trimmed = truncated ? combined.slice(0, CALENDAR_UNIFIED_MAX_PER_LAYER) : combined;
+  const internalIds = trimmed
+    .filter((r) => r.kind === 'manual' || r.kind === 'time_off')
+    .map((r) => r.id);
+  const attendeesByEvent = await attendeesByEventId(ctx, internalIds);
+  return {
+    rows: trimmed,
     attendeesByEvent,
     truncated,
   };

@@ -339,6 +339,40 @@ suite('calendar core on PostgreSQL (#1313)', () => {
       o.exec(other, 'kernel.calendar.event.rsvp', { eventId: created.id, rsvpStatus: 'tentative' }),
     ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_NOT_FOUND' });
 
+    // Demoting an already-invited member to viewer must NOT block editing the event (even when resubmitting attendees)
+    const demotedEvent = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.add', {
+      startsAt: at(day, 780),
+      endsAt: at(day, 840),
+      timeZone: VN,
+      title: 'Before Demotion',
+      attendeeUserIds: [o.member, other],
+    });
+    await rt.execute(
+      'kernel.member.change_role',
+      { userId: other, role: 'viewer' },
+      {
+        actor: { type: 'user', userId: o.owner, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) },
+        orgId: o.orgId,
+      },
+    );
+    const editedAfterDemotion = await o.exec<CalendarEventView>(o.owner, 'kernel.calendar.event.update', {
+      eventId: demotedEvent.id,
+      title: 'After Demotion',
+      attendeeUserIds: [o.member, other],
+    });
+    expect(editedAfterDemotion.title).toBe('After Demotion');
+    expect(editedAfterDemotion.attendees?.map((a) => a.userId).sort()).toEqual([o.member, other].sort());
+
+    // Promote back to member before testing departing-organizer cleanup
+    await rt.execute(
+      'kernel.member.change_role',
+      { userId: other, role: 'member' },
+      {
+        actor: { type: 'user', userId: o.owner, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) },
+        orgId: o.orgId,
+      },
+    );
+
     // Removing a member cancels active future hosted events with attendees so remaining members stay unblocked
     const otherHosted = await o.exec<CalendarEventView>(other, 'kernel.calendar.event.add', {
       startsAt: at(day, 660),
@@ -386,6 +420,8 @@ suite('calendar core on PostgreSQL (#1313)', () => {
       'kernel.calendar.event.add',
       'kernel.calendar.event.rsvp',
       'kernel.calendar.event.update',
+      'kernel.calendar.event.update',
+      'kernel.calendar.event.add',
       'kernel.calendar.event.update',
       'kernel.calendar.event.add',
       'kernel.calendar.event.rsvp',

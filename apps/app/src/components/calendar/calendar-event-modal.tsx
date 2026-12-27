@@ -163,12 +163,17 @@ export function CalendarEventModal({
     setErrorText(null);
   }, [open, draft, effectiveAllDayZone]);
 
+  const initialAttendeeSet = useMemo(
+    () => new Set(draft?.attendeeUserIds ?? []),
+    [draft],
+  );
+
   const invitableMembers = useMemo(
     () =>
       members
-        .filter((m) => m.userId !== currentUserId && m.role !== 'viewer')
+        .filter((m) => m.userId !== currentUserId && (m.role !== 'viewer' || initialAttendeeSet.has(m.userId)))
         .sort((a, b) => (a.displayName ?? a.email).localeCompare(b.displayName ?? b.email)),
-    [members, currentUserId],
+    [members, currentUserId, initialAttendeeSet],
   );
 
   const filteredMembers = useMemo(() => {
