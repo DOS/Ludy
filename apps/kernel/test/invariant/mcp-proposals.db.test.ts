@@ -174,6 +174,20 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
     expect(declared.filter((c) => !Object.hasOwn(ENGAGE_TWINS, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);
   });
+
+  it('pins which real commands declare mode prepared_proposal (Wave K3, #13208): only server-prepared R3 launch proposals under their line scope', () => {
+    // Step 0 two-step allowance (#13208): optional before Step 1 registers it; graduates into an exact required list in Step 1.
+    const PREPARED_TWINS_PENDING: Record<string, string> = {
+      'ads.campaign.launch': 'ludy.ads.draft',
+    };
+    const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
+    const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'prepared_proposal');
+    expect(declared.filter((c) => !Object.hasOwn(PREPARED_TWINS_PENDING, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of declared) {
+      expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(PREPARED_TWINS_PENDING[c.name]);
+      expect(Object.hasOwn(PROPOSAL_PREPARERS, c.name), c.name).toBe(true);
+    }
+  });
 });
 
 suite('what an MCP call to a proposal command does, end to end (#3858 slice d)', () => {
