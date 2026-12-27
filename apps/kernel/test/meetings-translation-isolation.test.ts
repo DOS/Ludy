@@ -571,6 +571,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage47_performance_comp.sql',
       // #13209 (Wave K4 Uy Autopilot): org_purge restates the full table list adding ludy_ads.ad_autopilot_action and ad_autopilot_policy ahead of ad_manage_change/ad_account, preserving the meetings translation policy intact.
       'ludy_ads_autopilot.sql',
+      // #13278 (Vy Workspace v2 Slice 2): org_purge restates the full table list adding ludy_kernel.vy_activity_step ahead of external_mcp_action_proposal, task, and proposal, preserving the meetings translation policy intact.
+      'ludy_kernel_vy_activity_step.sql',
     ]);
   });
 });

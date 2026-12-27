@@ -2,11 +2,11 @@
 -- Vy Workspace v2 Slice 2 schema (#13278, Refs #13271; spec docs/plan/vy-workspace-v2.md section 3.3):
 --   * Extend ludy_kernel.member_coworker_thread with nullable pinned_at, task_id, and proposal_id columns,
 --     PostgreSQL 15+ column-targeted ON DELETE SET NULL composite FKs, single-subject CHECK constraint,
---     updated column-level UPDATE grants, restrictive subject-visibility WITH CHECK policy, FK-supporting
---     partial btree indexes, and partial lookup indexes.
+--     updated column-level UPDATE grants, SECURITY INVOKER BEFORE INSERT/UPDATE subject-visibility trigger,
+--     FK-supporting partial btree indexes, and partial lookup indexes.
 --   * Create ludy_kernel.vy_activity_step with PRIMARY KEY (org_id, id), subject lookup index,
---     apply_tenant_rls, and restrictive parent-visibility RLS policy preserving le_scope,
---     private_project_scope, and external_mcp_action_proposal visibility.
+--     apply_tenant_rls, restrictive parent-visibility RLS policy preserving le_scope,
+--     private_project_scope, and external_mcp_action_proposal visibility, and AFTER DELETE parent cleanup triggers.
 --   * Restate ludy_kernel.org_purge(integer) verbatim from 20270611040000_ludy_ads_autopilot.sql
 --     with ludy_kernel.vy_activity_step added to v_kernel_first ahead of external_mcp_action_proposal.
 -- Idempotent; applied files stay untouched.
@@ -65,24 +65,61 @@ REVOKE UPDATE ON ludy_kernel.member_coworker_thread FROM ludy_tenant;
 GRANT UPDATE (title, archived_at, pinned_at, task_id, proposal_id, updated_at)
   ON ludy_kernel.member_coworker_thread TO ludy_tenant;
 
--- Prevent a member from linking a thread to a task or proposal outside their RLS scope
--- (e.g. another legal entity or a private project they are not a member of).
+-- Prevent a member from attaching a thread to a task or proposal outside their RLS scope
+-- (e.g. another legal entity or a private project they are not a member of) without breaking
+-- subsequent rename, pin, archive, or unlink updates if the member later loses scope to that parent.
 DROP POLICY IF EXISTS member_coworker_thread_subject_visibility ON ludy_kernel.member_coworker_thread;
-CREATE POLICY member_coworker_thread_subject_visibility ON ludy_kernel.member_coworker_thread
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (true)
-  WITH CHECK (
-    (task_id IS NULL OR EXISTS (
+
+CREATE OR REPLACE FUNCTION ludy_kernel.member_coworker_thread_subject_visibility_guard()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.task_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.task_id IS DISTINCT FROM OLD.task_id) THEN
+    IF NOT EXISTS (
       SELECT 1 FROM ludy_kernel.task t
-      WHERE t.org_id = member_coworker_thread.org_id
-        AND t.id = member_coworker_thread.task_id
-    ))
-    AND (proposal_id IS NULL OR EXISTS (
+      WHERE t.org_id = NEW.org_id
+        AND t.id = NEW.task_id
+    ) THEN
+      RAISE EXCEPTION 'new row violates row-level security policy for table "member_coworker_thread"'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF NEW.proposal_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.proposal_id IS DISTINCT FROM OLD.proposal_id) THEN
+    IF NOT EXISTS (
       SELECT 1 FROM ludy_kernel.proposal p
-      WHERE p.org_id = member_coworker_thread.org_id
-        AND p.id = member_coworker_thread.proposal_id
-    ))
-  );
+      WHERE p.org_id = NEW.org_id
+        AND p.id = NEW.proposal_id
+    ) THEN
+      RAISE EXCEPTION 'new row violates row-level security policy for table "member_coworker_thread"'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.member_coworker_thread_subject_visibility_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION ludy_kernel.member_coworker_thread_subject_visibility_guard() FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION ludy_kernel.member_coworker_thread_subject_visibility_guard() FROM authenticated';
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS member_coworker_thread_subject_visibility_trg ON ludy_kernel.member_coworker_thread;
+CREATE TRIGGER member_coworker_thread_subject_visibility_trg
+  BEFORE INSERT OR UPDATE OF task_id, proposal_id ON ludy_kernel.member_coworker_thread
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.member_coworker_thread_subject_visibility_guard();
 
 -- FK-supporting partial btree indexes (conformance fk-index: leading FK columns, key-only IS NOT NULL predicate).
 CREATE INDEX IF NOT EXISTS member_coworker_thread_task_fk_idx
@@ -168,6 +205,58 @@ CREATE POLICY vy_activity_step_parent_visibility ON ludy_kernel.vy_activity_step
         AND a.id = vy_activity_step.subject_id
     ))
   );
+
+-- Cascade cleanup when a polymorphic parent (task, proposal, or external_mcp_action_proposal) is deleted,
+-- so vy_activity_step rows never become invisible orphans hidden from PDPL erasure or tenant queries.
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_subject_type text := TG_ARGV[0];
+BEGIN
+  IF v_subject_type NOT IN ('task', 'proposal', 'external_mcp_action') THEN
+    RAISE EXCEPTION 'INVALID_VY_ACTIVITY_SUBJECT_TYPE' USING ERRCODE = '22023';
+  END IF;
+
+  DELETE FROM ludy_kernel.vy_activity_step
+   WHERE org_id = OLD.org_id
+     AND subject_type = v_subject_type
+     AND subject_id = OLD.id;
+  RETURN NULL;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete() FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete() FROM authenticated';
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS task_vy_activity_step_cleanup_trg ON ludy_kernel.task;
+CREATE TRIGGER task_vy_activity_step_cleanup_trg
+  AFTER DELETE ON ludy_kernel.task
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete('task');
+
+DROP TRIGGER IF EXISTS proposal_vy_activity_step_cleanup_trg ON ludy_kernel.proposal;
+CREATE TRIGGER proposal_vy_activity_step_cleanup_trg
+  AFTER DELETE ON ludy_kernel.proposal
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete('proposal');
+
+DROP TRIGGER IF EXISTS external_mcp_action_vy_activity_step_cleanup_trg ON ludy_kernel.external_mcp_action_proposal;
+CREATE TRIGGER external_mcp_action_vy_activity_step_cleanup_trg
+  AFTER DELETE ON ludy_kernel.external_mcp_action_proposal
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_activity_step_cleanup_on_parent_delete('external_mcp_action');
 
 -- ============================================================================
 -- migration-lint: cross-module #13278 org_purge restates the full cross-module table list from 20270611040000_ludy_ads_autopilot.sql verbatim, deleting ludy_kernel.vy_activity_step ahead of ludy_kernel.external_mcp_action_proposal, ludy_kernel.task, and ludy_kernel.proposal

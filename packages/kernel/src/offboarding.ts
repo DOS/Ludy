@@ -69,7 +69,11 @@ export const EXPORT_TABLES = {
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
-  'kernel.vy_activity_step': { from: 'ludy_kernel.vy_activity_step', omit: [] },
+  // Structured Vy timeline steps for exported tasks and proposals (#13278); external_mcp_action rows stay out because external_mcp_action_proposal is not exported.
+  'kernel.vy_activity_step': {
+    from: "(SELECT s.* FROM ludy_kernel.vy_activity_step s WHERE s.subject_type <> 'external_mcp_action')",
+    omit: [],
+  },
   // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.
   'kernel.availability_rule': { from: 'ludy_kernel.availability_rule', omit: [] },
   'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: [] },

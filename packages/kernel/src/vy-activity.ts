@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vy Workspace v2 structured activity timeline helpers (#13278, Refs #13271; docs/plan/vy-workspace-v2.md section 3.3).
-// Every write to ludy_kernel.vy_activity_step locks its parent row (task, proposal, or external_mcp_action_proposal)
-// first via SELECT ... FOR UPDATE on the caller's command transaction (trx) so concurrent writers serialize without
-// deadlocks and step_order stays strictly monotonic per (org_id, subject_type, subject_id).
+// Every write to ludy_kernel.vy_activity_step locks its parent row first on the caller's command transaction (trx):
+//   - task and proposal: SELECT ... FOR UPDATE under caller RLS;
+//   - external_mcp_action: SELECT ... FOR KEY SHARE under caller SELECT RLS (allowing member proposers while blocking
+//     concurrent parent DELETE) plus a transaction-scoped advisory lock serializing step_order allocation.
 import { sql } from 'kysely';
 import type {
   VyActivityActorType,
@@ -12,8 +13,17 @@ import type {
   VyActivitySubjectType,
 } from '@ludy/db';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 
 export const VY_ACTIVITY_SUMMARY_MAX = 300;
+export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
+
+const VY_ACTIVITY_DETAIL_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const VY_ACTIVITY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// IDs, codes, enum tokens, and ISO timestamps only: no whitespace, '@', or free-text prose.
+const VY_ACTIVITY_DETAIL_CODE_RE = /^[A-Za-z0-9_.:/-]{1,80}$/;
+// Reject 10+ consecutive digits (Vietnamese phones, CCCD, bank accounts) in non-UUID strings.
+const VY_ACTIVITY_DETAIL_LONG_DIGITS_RE = /\d{10,}/;
 
 export interface AppendVyActivityStepInput {
   orgId: string;
@@ -52,9 +62,40 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function assertSafeVyActivityDetail(detail: Record<string, unknown>): void {
+  const entries = Object.entries(detail);
+  if (entries.length > VY_ACTIVITY_DETAIL_MAX_KEYS) {
+    throw new DomainError('INVALID_INPUT', 400, `Trường detail chỉ được chứa tối đa ${VY_ACTIVITY_DETAIL_MAX_KEYS} khóa`);
+  }
+  for (const [key, value] of entries) {
+    if (!VY_ACTIVITY_DETAIL_KEY_RE.test(key)) {
+      throw new DomainError('INVALID_INPUT', 400, 'Khóa trong trường detail của bước hoạt động không hợp lệ');
+    }
+    if (value === null || typeof value === 'boolean') continue;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        throw new DomainError('INVALID_INPUT', 400, 'Giá trị số trong trường detail phải hữu hạn');
+      }
+      continue;
+    }
+    if (typeof value === 'string') {
+      if (VY_ACTIVITY_UUID_RE.test(value)) continue;
+      if (!VY_ACTIVITY_DETAIL_CODE_RE.test(value) || VY_ACTIVITY_DETAIL_LONG_DIGITS_RE.test(value)) {
+        throw new DomainError(
+          'INVALID_INPUT',
+          400,
+          'Trường detail chỉ lưu mã định danh, mã trạng thái hoặc số lượng, không chứa văn bản tự do hoặc dữ liệu cá nhân',
+        );
+      }
+      continue;
+    }
+    throw new DomainError('INVALID_INPUT', 400, 'Trường detail chỉ chấp nhận giá trị đơn (mã, số, boolean hoặc null)');
+  }
+}
+
 /**
- * Acquires a row-level FOR UPDATE lock on the parent subject row inside `trx` under the caller's RLS context.
- * Returns true if the parent row exists and is visible/writable to the caller; false otherwise.
+ * Acquires the canonical parent-first serialization lock inside `trx` under the caller's RLS context.
+ * Returns true if the parent row exists and is visible/lockable to the caller; false otherwise.
  */
 export async function lockVyActivityParent(
   trx: CommandContext['trx'],
@@ -76,15 +117,25 @@ export async function lockVyActivityParent(
        FOR UPDATE`.execute(trx);
     return rows.length === 1;
   }
-  const { rows } = await sql<{ id: string }>`
-    SELECT id FROM ludy_kernel.external_mcp_action_proposal
-     WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid
-     FOR UPDATE`.execute(trx);
-  return rows.length === 1;
+  if (subjectType === 'external_mcp_action') {
+    // FOR KEY SHARE uses SELECT RLS (letting member proposers append steps while blocking concurrent parent DELETE),
+    // and the transaction-scoped advisory lock serializes monotonic step_order allocation.
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM ludy_kernel.external_mcp_action_proposal
+       WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid
+       FOR KEY SHARE`.execute(trx);
+    if (rows.length !== 1) return false;
+    await acquireAdvisoryXactLock(
+      trx,
+      advisoryLockKey('ludy.vy_activity', orgId.toLowerCase(), 'external_mcp_action', subjectId.toLowerCase()),
+    );
+    return true;
+  }
+  throw new DomainError('INVALID_INPUT', 400, 'Loại đối tượng bước hoạt động không hợp lệ');
 }
 
 /**
- * Locks the parent subject row FOR UPDATE, allocates the next monotonic step_order, and inserts one
+ * Locks the parent subject row, allocates the next monotonic step_order, and inserts one
  * ludy_kernel.vy_activity_step row on `trx`. Fails closed with NOT_FOUND if the parent is absent or outside RLS.
  */
 export async function appendVyActivityStep(
@@ -99,6 +150,7 @@ export async function appendVyActivityStep(
   if (!isPlainObject(detail)) {
     throw new DomainError('INVALID_INPUT', 400, 'Trường detail của bước hoạt động phải là đối tượng JSON');
   }
+  assertSafeVyActivityDetail(detail);
 
   const locked = await lockVyActivityParent(trx, input.orgId, input.subjectType, input.subjectId);
   if (!locked) {

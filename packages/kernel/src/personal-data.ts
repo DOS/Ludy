@@ -15,7 +15,8 @@
 // - hashed: a keyed hash, not the value; kept so a suppression still holds after the address itself is gone.
 // - not_personal: the name matches the pattern but the column holds no data about a person.
 import { sql, type RawBuilder } from 'kysely';
-import type { MemberRole } from '@ludy/db';
+import type { MemberRole, VyActivitySubjectType } from '@ludy/db';
+import { lockVyActivityParent } from './vy-activity.ts';
 import {
   bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
@@ -10235,9 +10236,24 @@ export const personalDataErase = defineCommand({
       add('ludy_kernel.task.checklist', tasks.filter((t) => t.checklist).length);
 
       const vyStepSummary = freeTextMatch(probe, sql.ref('s.summary'));
+      // Lock matching parent rows first in canonical (subject_type, subject_id) order matching appendVyActivityStep so
+      // concurrent writers and PDPL erasure never invert lock order or deadlock.
+      const { rows: vyParents } = await sql<{ subject_type: VyActivitySubjectType; subject_id: string }>`
+        SELECT DISTINCT s.subject_type, s.subject_id
+          FROM ludy_kernel.vy_activity_step s
+         WHERE s.org_id = ${ctx.orgId}::uuid
+           AND ${vyStepSummary}
+         ORDER BY s.subject_type ASC, s.subject_id ASC`.execute(ctx.trx);
+      for (const parent of vyParents) {
+        await lockVyActivityParent(ctx.trx, ctx.orgId, parent.subject_type, parent.subject_id);
+      }
+      const vyStepRedact = sql`coalesce(
+        nullif(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.summary'), REDACTED_MARK)}, 300)), ''),
+        ${REDACTED_MARK}
+      )`;
       const { rows: vySteps } = await sql<{ id: string }>`
         UPDATE ludy_kernel.vy_activity_step s
-           SET summary = pg_catalog.left(${freeTextRedact(probe, sql.ref('s.summary'), REDACTED_MARK)}, 300)
+           SET summary = ${vyStepRedact}
          WHERE s.org_id = ${ctx.orgId}::uuid
            AND ${vyStepSummary}
          RETURNING s.id`.execute(ctx.trx);
