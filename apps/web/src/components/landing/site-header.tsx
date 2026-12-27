@@ -68,6 +68,8 @@ export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict:
             apps={appCards.apps}
             allProductsHref={allProductsHref}
             allProductsLabel={nav.viewAllProducts}
+            signUpHref={signUpUrl}
+            homeBase={base}
             links={[...sections, { label: nav.signIn, href: signInUrl }, { label: nav.cta, href: signUpUrl }]}
             openLabel={nav.openMenu}
             closeLabel={nav.closeMenu}

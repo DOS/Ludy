@@ -98,21 +98,21 @@ export interface PricingCopy {
 
 export const pricingVi: PricingCopy = {
   title: 'Bảng giá trọn gói theo doanh nghiệp, không tính phí từng ghế',
-  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi (6 sản phẩm nghiệp vụ cùng Inbox, Messenger và ${N.gm}) và Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
+  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi qua 13 phân hệ và Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
   platformStrip: {
     label: 'Mọi gói Cloud đều bao gồm đủ 9 ứng dụng cốt lõi + Ludy AI',
     apps: [
-      N.gm,
-      'Inbox',
-      'Messenger',
-      'Ludy Teamwork',
       'Ludy Finance',
+      'Ludy Teamwork',
       'Ludy CRM',
       'Ludy Marketing',
       'Ludy HRM',
       'Ludy eSign',
+      'Ludy Messenger',
+      'Ludy Analytics',
+      'Ludy AI',
     ],
-    note: `Gồm 6 sản phẩm nghiệp vụ (Teamwork, Finance, CRM, Marketing, HRM, eSign) cùng Inbox, Messenger và ${N.gm} điều phối trên dữ liệu của bạn.`,
+    note: `Gồm đủ 9 ứng dụng cốt lõi (Finance, Teamwork, CRM, Marketing, HRM, eSign, Messenger, Analytics và Ludy AI) với ${N.gm} điều phối trên dữ liệu của bạn.`,
   },
   billing: {
     groupLabel: 'Chọn chu kỳ thanh toán',
@@ -288,21 +288,21 @@ export const pricingVi: PricingCopy = {
 
 export const pricingEn: PricingCopy = {
   title: 'Flat per-organization pricing, zero per-seat penalty',
-  lead: `Every Ludy Cloud plan includes all 9 core apps (6 domain apps plus Inbox, Messenger, and ${N.gm}) and Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
+  lead: `Every Ludy Cloud plan includes all 9 core apps across 13 modules and Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
   platformStrip: {
     label: 'Every Cloud plan includes all 9 core apps + Ludy AI',
     apps: [
-      N.gm,
-      'Inbox',
-      'Messenger',
-      'Ludy Teamwork',
       'Ludy Finance',
+      'Ludy Teamwork',
       'Ludy CRM',
       'Ludy Marketing',
       'Ludy HRM',
       'Ludy eSign',
+      'Ludy Messenger',
+      'Ludy Analytics',
+      'Ludy AI',
     ],
-    note: `Includes 6 domain apps (Teamwork, Finance, CRM, Marketing, HRM, eSign) plus Inbox, Messenger, and ${N.gm} coordinating work across your live workspace.`,
+    note: `Includes all 9 core apps (Finance, Teamwork, CRM, Marketing, HRM, eSign, Messenger, Analytics, and Ludy AI) with ${N.gm} coordinating work across your live workspace.`,
   },
   billing: {
     groupLabel: 'Select billing cycle',
@@ -524,7 +524,7 @@ export function pricingForEdition(pricing: PricingCopy, edition: Edition, lang: 
       billing: {
         ...pricing.billing,
         annualHint: 'Tiết kiệm từ 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).',
-        pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí các ứng dụng vận hành cùng Inbox, Messenger và ${N.gm} trong hạn mức AI thử nghiệm (Ludy Finance đa tiền tệ ngoài VND đang mở rộng tiếp theo).`,
+        pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí các ứng dụng vận hành cùng Messenger, Analytics và ${N.gm} trong hạn mức AI thử nghiệm (Ludy Finance đa tiền tệ ngoài VND đang mở rộng tiếp theo).`,
       },
       tiers: pricing.tiers.map((tier) => ({
         ...tier,
