@@ -22,7 +22,7 @@ import { marketingVi } from '../src/content/marketing-vi';
 import type { PrivacyBlock, PrivacyCopy } from '../src/content/privacy';
 import { privacyEn } from '../src/content/privacy-en';
 import { privacyVi } from '../src/content/privacy-vi';
-import { APP_PAGES, LEGAL_PAGES, PRIVACY_CONTACT_EMAIL, PRIVACY_OPERATOR, PRIVACY_UPDATED, PRIVACY_VERSION, RETIRED_PAGES, SITE_URL, TERMS_UPDATED, TERMS_VERSION, type AppPageKey } from '../src/content/site';
+import { APP_PAGES, LEGAL_PAGES, PRIVACY_CONTACT_EMAIL, PRIVACY_OPERATOR, PRIVACY_UPDATED, PRIVACY_VERSION, RETIRED_PAGES, SITE_URL, TERMS_UPDATED, TERMS_VERSION, appCardHref, appPagePath, type AppPageKey } from '../src/content/site';
 import type { SupportBlock } from '../src/content/support';
 import { supportEn } from '../src/content/support-en';
 import { supportVi } from '../src/content/support-vi';
@@ -160,8 +160,9 @@ describe('app pages', () => {
     // every page has a card in each language, and the card component links it through the registry.
     expect(footer).toContain('Object.keys(APP_PAGES)');
     const cards = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'app-cards.tsx'), 'utf8');
-    expect(cards).toContain('appPagePath(app.key');
-    for (const dict of [vi, en]) for (const key of KEYS) expect(dict.appCards.apps.some((item: any) => item.key === key), `${dict.lang} ${key}`).toBe(true);
+    expect(cards).toContain('appCardHref(app.key');
+    for (const key of KEYS) expect(appCardHref(key, { signUpHref: 'https://app.ludy.vn/login?mode=signup' }), key).toBe(appPagePath(key));
+    for (const dict of [vi, en]) for (const key of KEYS) expect(dict.appCards.apps.some((item) => item.key === key), `${dict.lang} ${key}`).toBe(true);
   });
 });
 

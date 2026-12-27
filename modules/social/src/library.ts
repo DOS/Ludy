@@ -149,6 +149,7 @@ export const mediaList = defineQuery({
     limit: z.number().int().min(1).max(100).optional(),
     usable: z.boolean().optional(),
     archived: z.boolean().optional(),
+    imagesOnly: z.boolean().optional(),
   }),
   access: ALL,
   handler: async (ctx, input): Promise<{ items: LibraryItem[]; more: boolean }> => {
@@ -177,7 +178,7 @@ export const mediaList = defineQuery({
       ])
       .where('f.org_id', '=', ctx.orgId)
       .where('f.source', '=', 'social')
-      .where('f.content_type', 'in', [...LIBRARY_MEDIA_TYPES])
+      .where('f.content_type', 'in', input.imagesOnly ? [...SOCIAL_IMAGE_TYPES] : [...LIBRARY_MEDIA_TYPES])
       .where('x.id', input.archived && !input.usable ? 'is not' : 'is', null);
     if (input.usable) q = q.where(sql<boolean>`NOT ${mediaHidden(await channelScope(ctx))}`);
     // Folded here, not stored (#1360): the list stops at a page.
@@ -287,6 +288,7 @@ export const mediaDraftImages = defineQuery({
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ fileId: string; storageKey: string; generation: string | null; sha256: string; contentType: string; sizeBytes: number }[]> => {
     const scope = await channelScope(ctx);
+    const normalizedIds = input.fileIds.map((id) => id.toLowerCase());
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.file as f')
       .select([
@@ -300,11 +302,11 @@ export const mediaDraftImages = defineQuery({
         mediaArchived().as('archived'),
       ])
       .where('f.org_id', '=', ctx.orgId)
-      .where('f.id', 'in', [...new Set(input.fileIds)])
+      .where('f.id', 'in', [...new Set(normalizedIds)])
       .where('f.source', '=', 'social')
       .execute();
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return input.fileIds.map((fileId) => {
+    const byId = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+    return normalizedIds.map((fileId) => {
       const file = byId.get(fileId);
       if (!file) throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này', { fileId });
       if (file.hidden) throw mediaNotAllowed(fileId, 'channel');

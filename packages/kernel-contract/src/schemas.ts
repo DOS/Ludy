@@ -2419,6 +2419,10 @@ export const zAgentTemplate = z.object({
   moduleEnabled: z.boolean(),
 });
 
+export const AI_PRICE_CURRENCIES = ['VND', 'USD'] as const;
+export const zAiPriceCurrency = z.enum(AI_PRICE_CURRENCIES);
+export type AiPriceCurrency = z.infer<typeof zAiPriceCurrency>;
+
 export const zAgentBudget = z.object({
   id: zId,
   scope: zAgentScope,
@@ -2429,6 +2433,8 @@ export const zAgentBudget = z.object({
   // What this month's model calls it covers cost so far (the AI budget meter's ledger, #2382).
   spent: z.string(),
   updatedAt: z.string(),
+  // Currency unit of the deployment's AI_PRICE_* table (#7351); null when unset (self-hosted default).
+  currency: zAiPriceCurrency.nullable().optional(),
 });
 
 // The small meter beside Vy's panels (#2382), for every member: where the tightest org or module AI budget stands, in
@@ -2450,6 +2456,8 @@ export const zAiUsageReport = z.object({
   resetAt: z.string(),
   spent: z.string(),
   calls: z.number().int(),
+  // Currency unit of the deployment's AI_PRICE_* table (#7351); null when unset (self-hosted default).
+  currency: zAiPriceCurrency.nullable().optional(),
   byFeature: z.array(z.object({ feature: z.string(), module: z.string(), calls: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int(), cost: z.string() })),
   byAgent: z.array(z.object({ agentId: zId, name: z.string().nullable(), calls: z.number().int(), cost: z.string() })),
 });

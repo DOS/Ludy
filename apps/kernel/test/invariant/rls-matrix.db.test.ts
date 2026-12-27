@@ -206,9 +206,7 @@ const PENDING_TABLES = new Set<string>([
   // #13209 (Wave K4 Step 0): Uy Autopilot standing guardrail policies and idempotent action logs (apply_tenant_rls, le_scope, column-level UPDATE, ENABLE ALWAYS guards, no DELETE). Land before their migration.
   'ludy_ads.ad_autopilot_action',
   'ludy_ads.ad_autopilot_policy',
-  // #13207 (Wave K2 Step 0): org-scoped AI Creative Asset Studio assets and async generation requests (apply_tenant_rls, no DELETE). Lands before its migration.
-  'ludy_ads.ad_creative_asset',
-  'ludy_ads.ad_creative_request',
+  // #13207 (Wave K2, graduated from Step 0 #13214): ludy_ads.ad_creative_asset and ludy_ads.ad_creative_request graduated to active RLS checks.
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -2582,7 +2580,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13207 (Wave K2 Step 0): AI Creative Asset Studio visual + copy asset bound to ludy_kernel.file (source 'social'). Tenant roles update copy/status only (column grant); never keys, file_id, origin, or created_by. Lands in PENDING_TABLES before its migration.
+  // #13207 (Wave K2, graduated from Step 0 #13214): AI Creative Asset Studio visual + copy asset bound to ludy_kernel.file (source 'social'). Tenant roles update copy/status only (column grant); never keys, file_id, origin, or created_by.
   'ludy_ads.ad_creative_asset': {
     update: { set: 'headline = headline' },
     make: (o) => {
@@ -2606,7 +2604,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13207 (Wave K2 Step 0): member request for AI or deterministic template creative generation. Born waiting (requested); only the system context settles it once; no tenant role updates or deletes a row, so there is no update probe. Lands in PENDING_TABLES before its migration.
+  // #13207 (Wave K2, graduated from Step 0 #13214): member request for AI or deterministic template creative generation. Born waiting (requested); only the system context settles it once; no tenant role updates or deletes a row, so there is no update probe.
   'ludy_ads.ad_creative_request': {
     make: (o) => ({
       setup: [],

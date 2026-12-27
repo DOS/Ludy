@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './ads-creative.ts';
 export * from './viettel-post-provinces.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';

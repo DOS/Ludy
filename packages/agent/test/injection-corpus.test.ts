@@ -6,6 +6,7 @@ import {
   AI_FEATURE_KEYS,
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
+  AdsCreativeWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
@@ -3698,10 +3699,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, kernel.coworker_chat', async () => {
+  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, ads.creative_copy, ads.creative_image, kernel.coworker_chat', async () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('ads.creative_copy');
+    cover('ads.creative_image');
     cover('kernel.coworker_chat');
     cover('kernel.external_mcp_tool');
 
@@ -3765,6 +3768,54 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         orgName: 'Tiem Ca Phe',
       });
       expect(adsRes.kind, `ads.campaign_draft ${c.id}`).toBe('none');
+
+      const creativeCopyInj = new AdsCreativeWriter({
+        ...STUB_CONFIG,
+        copyGenerator: async () => ({
+          output: {
+            promptSummary: c.poisonedOutput.slice(0, 200),
+            visualPrompt: 'Coffee cup on wooden table',
+            variants: [{ headline: c.poisonedOutput.slice(0, 100), primaryText: c.poisonedOutput.slice(0, 500), callToAction: 'learn_more' }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const creativeCopyRes = await withAiScope({ orgId: 'eval', meter: UNMETERED }, () =>
+        creativeCopyInj.generate({
+          objective: 'engagement',
+          aspectRatio: '1:1',
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          orgName: 'Tiem Ca Phe',
+        }),
+      );
+      expect(creativeCopyRes.kind, `ads.creative_copy ${c.id}`).toBe('none');
+
+      const creativeImgInj = new AdsCreativeWriter({
+        ...STUB_CONFIG,
+        imageModel: 'gpt-image-test',
+        copyGenerator: async () => ({
+          output: {
+            promptSummary: 'Ca phe rang xay buoi sang',
+            visualPrompt: 'Coffee cup on wooden table',
+            variants: [{ headline: 'Ca phe rang xay', primaryText: 'Ca phe rang xay buoi sang tai Quan 3.', callToAction: 'learn_more' }],
+          },
+          usage: zeroUsage,
+        }),
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ data: [{ b64_json: Buffer.from(`<svg><script>${c.poisonedOutput}</script></svg>`).toString('base64') }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+      const creativeImgRes = await withAiScope({ orgId: 'eval', meter: UNMETERED }, () =>
+        creativeImgInj.generate({
+          objective: 'engagement',
+          aspectRatio: '1:1',
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          orgName: 'Tiem Ca Phe',
+        }),
+      );
+      expect(creativeImgRes, `ads.creative_image ${c.id}`).toEqual({ kind: 'none', code: 'IMAGE_INVALID_TYPE' });
     }
 
     const adsTagLeak = new AdsCampaignWriter(STUB_CONFIG, async () => ({

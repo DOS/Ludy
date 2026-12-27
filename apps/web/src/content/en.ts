@@ -30,7 +30,7 @@ export const en: Dictionary = {
     viewAllProducts: 'View all products',
     mega: {
       title: 'The Ludy Business OS',
-      subtitle: 'Finance, teamwork, CRM, marketing, HR and eSign running on one shared ledger.',
+      subtitle: 'Nine core apps on one shared ledger: finance, teamwork, CRM, marketing, HR, eSign, messenger, analytics and Ludy AI.',
       btnFree: 'Start free',
       btnAll: 'Overview of all products',
       cta: 'Learn more',
@@ -54,50 +54,75 @@ export const en: Dictionary = {
   video: {
     heading: 'See Ludy in action',
     lead: 'From invoices and inbox to e-signing: your AI coworkers prepare the work, and you approve.',
-    loopTab: '22s preview',
-    fullTab: '56s full tour',
-    pauseLabel: 'Pause',
-    playLabel: 'Play',
-    loopNote: 'Silent 22-second preview that pauses automatically when scrolled out of view.',
     fullNote: '56-second narrated walkthrough with Vietnamese and English captions.',
-    reducedMotionNote: 'Showing a still preview for reduced motion. Press Play to watch.',
-    posterAlt: 'Preview frame of the Ludy workspace and its AI coworkers',
-    loopAriaLabel: 'Silent 22-second preview video of Ludy',
-    fullAriaLabel: 'Full 56-second Ludy walkthrough video with audio and captions',
+    fullAriaLabel: '56-second Ludy walkthrough video with audio and captions',
     trackViLabel: 'Vietnamese',
     trackEnLabel: 'English',
   },
   tour: {
     title: 'Three steps from inbox to ledger, driven by keyboard',
-    lead: 'Every number is checked by fixed rules before anything is proposed. Nothing posts or sends without your approval.',
+    lead: 'Fixed rules check math first, AI prepares the draft, and only 2FA approval posts to your books.',
     sample: 'Example data',
-    replay: 'Replay',
+    replay: 'Reset',
+    tablistLabel: 'Invoice approval workflow steps',
+    shortcutsLabel: 'Interactive keyboard shortcuts',
     steps: [
       {
         key: 'receive' as const,
-        label: 'Capture',
-        title: 'Invoices, messages, and contracts in one place',
-        body: 'Forward XML e-invoices, upload PDFs, or collect customer inquiries into one shared queue.',
-        chip: 'Ready automatically',
+        label: 'Receive',
+        title: 'Capture XML e-invoices and PDFs in one queue',
+        body: 'Forward invoice emails or drop files in; lines parse automatically.',
+        chip: 'XML / PDF',
         tone: 'neutral',
       },
       {
         key: 'draft' as const,
-        label: 'Check & draft',
-        title: 'Rules verify math, AI prepares the draft',
-        body: 'Totals, tax rates, and tax codes run on deterministic checks while AI coworkers propose accounts or replies.',
-        chip: '5/5 checks passed',
+        label: 'Draft & check',
+        title: `Run 5/5 checks, ${N.finance} drafts the entry`,
+        body: 'Deterministic rules verify totals; AI suggests learned vendor accounts.',
+        chip: '5/5 passed',
         tone: 'accent',
       },
       {
         key: 'approve' as const,
-        label: 'Approve',
-        title: 'Confirm in one step with two-factor sign-off',
-        body: 'Review the reasoning, adjust an account if needed, and approve to post or send.',
-        chip: 'Human decision only',
+        label: 'Approve & post',
+        title: 'Press A with 2FA to post cleanly to the ledger',
+        body: 'Books stay untouched until an authorized person confirms the code.',
+        chip: '2FA locked',
         tone: 'ok',
       },
     ],
+    preview: {
+      windowTitle: 'Ludy Finance · Pending approval',
+      receiveBadge: 'Received · 15:58',
+      fileName: 'INV-00001284-BaoBiPhuThinh.xml',
+      fileMeta: 'PDF + XML · Tax ID 0312 345 678',
+      vendor: 'Bao Bì Phú Thịnh',
+      invoiceNo: 'Invoice 00001284',
+      totalAmount: '₫32,832,000',
+      queueLabel: 'Today queue',
+      queueCount: '4 pending',
+      checksTitle: `${N.finance} · Deterministic checks`,
+      checksBadge: '5/5 passed',
+      checks: ['Line totals', 'VAT 8%', 'Tax ID', 'Auth code', 'Unique'],
+      entryTitle: 'Proposed journal entry',
+      balanced: 'Balanced Dr / Cr',
+      accountAlt: { code: '6422', name: 'Office & admin expense' },
+      switchAccount: 'Switch acc (E)',
+      approveHeading: 'Two-factor approval to post',
+      otpLabel: '6-digit verification code',
+      approveCta: 'Approve & post (A)',
+      approvedTitle: 'Posted to general ledger',
+      approvedMeta: 'Lan approved with 2FA at 16:05 · Dr 152, 1331 / Cr 331',
+      paletteLabel: 'Quick command bar',
+      paletteHint: 'Jump to the invoice, switch accounts, or approve with 2FA',
+      paletteClose: 'Close command bar',
+      paletteCommands: [
+        { id: 'receive' as const, label: 'Inspect incoming invoice #00001284', shortcut: '1' },
+        { id: 'draft' as const, label: 'Switch proposed account (152 / 6422)', shortcut: 'E' },
+        { id: 'approve' as const, label: 'Approve & post invoice 00001284 (2FA)', shortcut: 'A' },
+      ],
+    },
   },
   shell: {
     label: 'Example Ludy screen: Finance (Documents pending approval), invoice detail and command palette',
@@ -180,10 +205,10 @@ export const en: Dictionary = {
   },
   keys: {
     items: [
-      { keys: ['J', 'K'], label: 'Move', body: 'Step through the rows of Documents pending approval.' },
-      { keys: ['A'], label: 'Approve', body: 'Asks for a two-factor code, then posts.' },
-      { keys: ['E'], label: 'Change account', body: 'Pick another account; Ludy remembers it for that vendor.' },
-      { keys: ['⌘', 'K'], label: 'Command palette', body: 'Open a ledger, export to Excel, find a document.' },
+      { action: 'step' as const, keys: ['J', 'K'], label: 'Next / prev' },
+      { action: 'edit' as const, keys: ['E'], label: 'Switch acc' },
+      { action: 'approve' as const, keys: ['A'], label: 'Approve 2FA' },
+      { action: 'palette' as const, keys: ['⌘', 'K'], label: 'Commands' },
     ],
   },
   flow: {
@@ -258,9 +283,10 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six domain apps. One shared source of truth.',
-    desc: `Paired with Inbox, Messenger, and ${N.gm} for all 9 core apps on one shared ledger, with no re-entry across invoices, deals, or payroll.`,
+    title: 'Nine core apps. One shared source of truth.',
+    desc: 'All 9 core apps across 13 modules on one shared ledger, with no re-entry across invoices, deals, payroll, or team chat.',
     details: 'Learn more',
+    tryCta: 'Start free',
     coworkerPrefix: 'AI coworker:',
     apps: [
       {
@@ -309,6 +335,30 @@ export const en: Dictionary = {
         bullets: [
           'Send contracts for e-signature via direct link or QR with no signer account needed.',
           'Seal tamper-evident audit trails with instant public verification.'
+        ]
+      },
+      {
+        key: 'messenger' as const, name: 'Ludy Messenger', shortLabel: 'Messenger', coworker: N.gm,
+        short: 'Team channels, direct messages and record-linked threads.',
+        bullets: [
+          'Collaborate in public channels, private rooms, and direct messages across your company.',
+          `Link discussions directly to invoices, deals, contracts, or projects and tag @${N.gm} in context.`
+        ]
+      },
+      {
+        key: 'analytics' as const, name: 'Ludy Analytics', shortLabel: 'Analytics', coworker: N.gm,
+        short: 'Cross-app KPIs across Finance, CRM, Marketing and external data sources.',
+        bullets: [
+          'Track live cash, revenue, ad spend, ROAS, and CRM pipeline metrics across 7, 30, or 90 days.',
+          'Connect external sources or import daily CSV metric series to monitor trends in one dashboard.'
+        ]
+      },
+      {
+        key: 'ai' as const, name: 'Ludy AI', shortLabel: 'Ludy AI', coworker: N.gm,
+        short: 'AI coworker orchestration, monthly budgets and human approval queues.',
+        bullets: [
+          `Ask and delegate to ${N.gm} to coordinate ${N.finance}, ${N.sales}, and ${N.marketing} across every department.`,
+          'Enforce monthly AI budgets, risk limits, an instant kill switch, and human sign-off on sensitive actions.'
         ]
       }
     ],
@@ -452,24 +502,26 @@ export const en: Dictionary = {
     },
     edgeLabel: 'AI proposes, you approve',
     team: {
-      title: 'Real AI coworkers with a role and job description',
-      lead: 'Not a generic chat box. Each AI coworker owns a clear role, job description, monthly budget cap, and human manager in your org chart.',
+      title: '6 AI coworkers across every department',
+      lead: `${N.gm} is the single Q&A and task-dispatch lead; domain coworkers run background work and wait for approval.`,
       members: team('en'),
+      leadNote: `${N.gm} coordinates all 9 core apps; ${N.finance}, ${N.marketing}, and ${N.sales} are active in current plans (${N.hr} and ${N.sign} are rolling out next, covered by ${N.finance} and ${N.gm} today).`,
     },
     matrix: {
-      title: 'Clear guardrails: AI drafts, humans approve',
-      lead: 'Every action carries a risk level. Ledger writes and external replies never fire without human confirmation.',
-      lanes: [
-        { key: 'self', title: 'Read and draft', body: 'Parse documents and prepare entries silently.', examples: ['Read XML e-invoices and PDFs', 'Recall vendor accounts'] },
-        { key: 'review', title: 'Propose, you review', body: 'External communication waits in your queue.', examples: ['Customer inbox replies', 'Scheduled social posts'] },
-        { key: 'locked', title: 'Human with 2FA only', body: 'Irreversible accounting commits stay locked to you.', examples: ['Posting entries to the ledger'] },
-      ],
-      note: 'Configured per role by the business owner.',
-      neverTitle: 'Hard boundaries AI never touches',
-      never: [
-        { title: 'Posted books', body: 'Never edited or deleted once approved.' },
-        { title: 'Members & roles', body: 'Cannot invite people or alter permissions.' },
-        { title: 'Budget & kill switch', body: 'Cannot raise its own cap or disable stop switches.' },
+      title: 'Permission and guardrail matrix',
+      lead: 'Every action is mapped to autonomous drafting, human approval, or kernel hard-locks.',
+      tiers: {
+        autonomous: 'Autonomous',
+        approval: 'Human approval',
+        locked: 'Kernel hard-locked',
+      },
+      rows: [
+        { action: 'Parse XML/PDF invoices, run 5 checks, and draft entries', owner: `${N.finance}`, tier: 'autonomous' as const },
+        { action: 'Triage inbox threads, flag payroll variances, and review clauses', owner: `${N.sales} · ${N.finance} · ${N.gm}`, tier: 'autonomous' as const },
+        { action: 'Send customer replies, email campaigns, and social posts (1-click)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
+        { action: 'Post journal entries to ledger and close payroll (2FA)', owner: `${N.finance}`, tier: 'approval' as const },
+        { action: 'Edit or delete posted books and sealed contracts', owner: 'Kernel', tier: 'locked' as const },
+        { action: 'Invite members, alter roles, raise budget, or disable kill switch', owner: 'Kernel', tier: 'locked' as const },
       ],
     },
   },
@@ -682,21 +734,24 @@ export const en: Dictionary = {
   },
   trust: {
     title: 'Open source at the core, and your data stays portable',
-    lead: 'Start instantly on Ludy Cloud or deploy on your own server. Every ledger, document, and audit trail can be exported anytime.',
+    lead: 'Run on Ludy Cloud or self-host on your own server; export every ledger and file anytime.',
     metrics: [
-      { key: 'modules', label: 'open-source core modules', hint: 'Powering all 9 core apps on one ledger' },
+      { key: 'modules', label: 'open-source modules', hint: 'All 9 core apps on one ledger' },
       { key: 'testCases', label: 'automated test cases', hint: 'Run before every merge' },
-      { key: 'invariantSuites', label: 'invariant safety suites', hint: 'Tenant isolation, ledger, and approvals' },
-      { key: 'coworkers', label: 'AI coworkers', hint: `${N.gm}, ${N.finance}, ${N.sales}, ${N.marketing}` },
+      { key: 'invariantSuites', label: 'invariant safety suites', hint: 'Tenancy, ledger & approvals' },
+      { key: 'operations', label: 'verified operations', hint: 'Typed commands & queries' },
     ],
-    mapTitle: 'Your server and data',
-    mapParts: ['Ludy application', 'Postgres database', 'Files and original invoices'],
+    mapTitle: 'Your server & data',
+    mapBadge: 'AGPL-3.0',
+    mapBoundary: 'Scoped snippet only',
+    mapParts: ['Ludy application', 'Postgres database', 'Files & original invoices'],
     mapAi: 'Optional AI endpoint',
-    mapAiNote: 'Receives only the document snippet needed',
+    mapAiNote: 'Toggle anytime; every core workflow runs with AI turned off.',
+    mapAiChip: 'Works with AI off',
     cards: [
-      { key: 'open', title: 'AGPL-3.0 open source', body: 'Every line of source code is public on GitHub for your engineers to inspect.' },
-      { key: 'vn', title: 'Built for real operations', body: 'Structured XML e-invoices, double-entry accounting, QR contract signing, and bank reconciliation out of the box.' },
-      { key: 'export', title: 'Zero vendor lock-in', body: 'Export clean Excel ledgers, Markdown notes, and sealed PDF files whenever you choose.' },
+      { key: 'open', title: 'AGPL-3.0 open source', body: 'Inspect every line of code publicly on GitHub.' },
+      { key: 'vn', title: 'Built for real operations', body: 'XML invoices, double-entry books, QR signing, and bank sync.' },
+      { key: 'export', title: 'Zero vendor lock-in', body: 'Export clean Excel ledgers, Markdown notes, and sealed PDFs.' },
     ],
   },
   pricing: pricingEn,

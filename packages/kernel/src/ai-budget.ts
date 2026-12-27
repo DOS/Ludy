@@ -17,6 +17,7 @@
 // own the deployment's default.
 import { sql, type RawBuilder } from "kysely";
 import { z } from "zod";
+import type { AiPriceCurrency } from "@ludy/kernel-contract";
 import {
   DomainError,
   defineCommand,
@@ -1112,6 +1113,8 @@ export interface AiUsageReport {
   // This month's estimated cost of every model call, a decimal string in the deployment's price unit.
   spent: string;
   calls: number;
+  // Currency unit of the deployment's AI_PRICE_* table (#7351); null when unset (self-hosted default).
+  currency: AiPriceCurrency | null;
   byFeature: {
     feature: string;
     module: string;
@@ -1129,75 +1132,80 @@ export interface AiUsageReport {
 }
 
 // This month's use for Settings, by feature and by agent. Owners and admins: costs are management data.
-export const aiUsageReport = defineQuery({
-  name: "kernel.ai.usage.report",
-  input: z.strictObject({}),
-  access: ["owner", "admin"],
-  handler: async (ctx): Promise<AiUsageReport> => {
-    const head = await sql<{
-      month: string;
-      reset_at: Date;
-      spent: string;
-      calls: number;
-    }>`
-      SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month,
-             ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at,
-             ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')::text AS spent,
-             (SELECT pg_catalog.count(*)::int FROM ludy_kernel.org_usage u WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.created_at >= ${MONTH_START}) AS calls`.execute(
-      ctx.trx,
-    );
-    const byFeature = await sql<{
-      feature: string;
-      module: string;
-      calls: number;
-      input_tokens: string;
-      output_tokens: string;
-      cost: string;
-    }>`
-      SELECT coalesce(u.feature, 'kernel.unattributed') AS feature, coalesce(u.module, '') AS module, pg_catalog.count(*)::int AS calls,
-             coalesce(pg_catalog.sum(u.input_tokens), 0)::text AS input_tokens, coalesce(pg_catalog.sum(u.output_tokens), 0)::text AS output_tokens,
-             pg_catalog.sum(u.amount)::text AS cost
-      FROM ludy_kernel.org_usage u
-      WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.created_at >= ${MONTH_START}
-      GROUP BY coalesce(u.feature, 'kernel.unattributed'), coalesce(u.module, '') ORDER BY pg_catalog.sum(u.amount) DESC, 1`.execute(
-      ctx.trx,
-    );
-    const byAgent = await sql<{
-      agent_id: string;
-      name: string | null;
-      calls: number;
-      cost: string;
-    }>`
-      SELECT u.agent_id, a.display_name AS name, pg_catalog.count(*)::int AS calls, pg_catalog.sum(u.amount)::text AS cost
-      FROM ludy_kernel.org_usage u LEFT JOIN ludy_kernel.agent a ON a.org_id = u.org_id AND a.id = u.agent_id
-      WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.agent_id IS NOT NULL AND u.created_at >= ${MONTH_START}
-      GROUP BY u.agent_id, a.display_name ORDER BY pg_catalog.sum(u.amount) DESC, u.agent_id`.execute(
-      ctx.trx,
-    );
-    const h = head.rows[0];
-    if (!h) throw new Error("usage report returned no row");
-    return {
-      month: h.month,
-      resetAt: h.reset_at.toISOString(),
-      spent: h.spent,
-      calls: h.calls,
-      byFeature: byFeature.rows.map((r) => ({
-        feature: r.feature,
-        module: r.module,
-        calls: r.calls,
-        inputTokens: Number(r.input_tokens),
-        outputTokens: Number(r.output_tokens),
-        cost: r.cost,
-      })),
-      byAgent: byAgent.rows.map((r) => ({
-        agentId: r.agent_id,
-        name: r.name,
-        calls: r.calls,
-        cost: r.cost,
-      })),
-    };
-  },
-});
+export function buildAiUsageReport(aiPriceCurrency: AiPriceCurrency | null = null) {
+  return defineQuery({
+    name: "kernel.ai.usage.report",
+    input: z.strictObject({}),
+    access: ["owner", "admin"],
+    handler: async (ctx): Promise<AiUsageReport> => {
+      const head = await sql<{
+        month: string;
+        reset_at: Date;
+        spent: string;
+        calls: number;
+      }>`
+        SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month,
+               ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at,
+               ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')::text AS spent,
+               (SELECT pg_catalog.count(*)::int FROM ludy_kernel.org_usage u WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.created_at >= ${MONTH_START}) AS calls`.execute(
+        ctx.trx,
+      );
+      const byFeature = await sql<{
+        feature: string;
+        module: string;
+        calls: number;
+        input_tokens: string;
+        output_tokens: string;
+        cost: string;
+      }>`
+        SELECT coalesce(u.feature, 'kernel.unattributed') AS feature, coalesce(u.module, '') AS module, pg_catalog.count(*)::int AS calls,
+               coalesce(pg_catalog.sum(u.input_tokens), 0)::text AS input_tokens, coalesce(pg_catalog.sum(u.output_tokens), 0)::text AS output_tokens,
+               pg_catalog.sum(u.amount)::text AS cost
+        FROM ludy_kernel.org_usage u
+        WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.created_at >= ${MONTH_START}
+        GROUP BY coalesce(u.feature, 'kernel.unattributed'), coalesce(u.module, '') ORDER BY pg_catalog.sum(u.amount) DESC, 1`.execute(
+        ctx.trx,
+      );
+      const byAgent = await sql<{
+        agent_id: string;
+        name: string | null;
+        calls: number;
+        cost: string;
+      }>`
+        SELECT u.agent_id, a.display_name AS name, pg_catalog.count(*)::int AS calls, pg_catalog.sum(u.amount)::text AS cost
+        FROM ludy_kernel.org_usage u LEFT JOIN ludy_kernel.agent a ON a.org_id = u.org_id AND a.id = u.agent_id
+        WHERE u.org_id = ${ctx.orgId}::uuid AND u.metric = 'ai_cost' AND u.agent_id IS NOT NULL AND u.created_at >= ${MONTH_START}
+        GROUP BY u.agent_id, a.display_name ORDER BY pg_catalog.sum(u.amount) DESC, u.agent_id`.execute(
+        ctx.trx,
+      );
+      const h = head.rows[0];
+      if (!h) throw new Error("usage report returned no row");
+      return {
+        month: h.month,
+        resetAt: h.reset_at.toISOString(),
+        spent: h.spent,
+        calls: h.calls,
+        currency: aiPriceCurrency,
+        byFeature: byFeature.rows.map((r) => ({
+          feature: r.feature,
+          module: r.module,
+          calls: r.calls,
+          inputTokens: Number(r.input_tokens),
+          outputTokens: Number(r.output_tokens),
+          cost: r.cost,
+        })),
+        byAgent: byAgent.rows.map((r) => ({
+          agentId: r.agent_id,
+          name: r.name,
+          calls: r.calls,
+          cost: r.cost,
+        })),
+      };
+    },
+  });
+}
+
+export const aiUsageReport = buildAiUsageReport();
 
 // The most documents a raised budget sends to be read again at once; the rest are asked again by their own recheck.
 export const AI_BUDGET_RELEASE_LIMIT = 200;
@@ -1363,13 +1371,14 @@ export function buildAiBudgetCommands(options?: {
 
 export function buildAiBudgetQueries(options?: {
   billingSnapshot?: BillingSnapshotPort | undefined;
+  aiPriceCurrency?: AiPriceCurrency | null | undefined;
 }) {
   const snap = options?.billingSnapshot;
   return [
     checkQuery("kernel.ai.budget.check", "system", snap),
     checkQuery("kernel.ai.budget.check_member", AI_MEMBER_ROLES, snap),
     buildAiMeterStatus(snap),
-    aiUsageReport,
+    buildAiUsageReport(options?.aiPriceCurrency ?? null),
     aiOveragePending,
   ];
 }

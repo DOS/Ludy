@@ -74,6 +74,9 @@ export const AI_FEATURES = {
   'kernel.external_mcp_tool': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
+  // AI Creative Asset Studio (Wave K2, #13207): metered 3-variant Vietnamese ad copy and OpenAI-compatible image generation.
+  'ads.creative_copy': 'ads',
+  'ads.creative_image': 'ads',
   // Uy operational coworker outbound Conversions API signal-health & EMQ advisor (#13108, Wave J1): strictly zero-PII aggregates, deterministic AI-off fallback, zero DB writes.
   'ads.conversion_signal_health': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -670,6 +673,8 @@ export interface AiUsage {
   outputTokens: number;
   // Speech to text (#2578): the seconds of audio the call transcribed, as the caller measured them. Absent for a call priced by tokens.
   audioSeconds?: number | undefined;
+  // Image generation (#13207): number of images generated, priced per image via AI_PRICE_IMAGE. Absent for token/audio calls.
+  imageCount?: number | undefined;
 }
 export type AiUsageSink = (usage: AiUsage) => void;
 
@@ -813,9 +818,10 @@ export const UNMETERED: AiMeter = {
   release: async () => {},
 };
 
-function tokens(usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined } | undefined): AiUsage {
+function tokens(usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined; imageCount?: number | undefined } | undefined): AiUsage {
   const used: AiUsage = { inputTokens: usage?.inputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0 };
   if (usage?.audioSeconds !== undefined) used.audioSeconds = usage.audioSeconds;
+  if (usage?.imageCount !== undefined) used.imageCount = usage.imageCount;
   return used;
 }
 
@@ -837,6 +843,7 @@ function isCutOff(error: unknown, depth = 0): boolean {
 function inputPart(expected: AiUsage): AiUsage {
   const input: AiUsage = { inputTokens: expected.inputTokens, outputTokens: 0 };
   if (expected.audioSeconds !== undefined) input.audioSeconds = expected.audioSeconds;
+  if (expected.imageCount !== undefined) input.imageCount = expected.imageCount;
   return input;
 }
 
@@ -849,7 +856,7 @@ const DEFAULT_PROJECTED_INPUT_TOKENS = 4_000;
 // A call that is not a call to the deployment's chat model keeps its own rule and is projected at nothing unless its caller says: `kernel.coworker_chat` goes to the operator's external agent
 // gateway (external-agent-http.ts), whose output is bounded by the stream's byte cap (maxOutputBytes) and its timeout, whose usage is what the remote agent reports in the stream, and whose
 // cost Ludy has no price for; a cut-off turn is released to zero and named in the log. `meetings.transcribe` is priced by audio seconds, which its caller always passes as `expected`.
-const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe', 'conversation.attachment_transcribe']);
+const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe', 'conversation.attachment_transcribe', 'ads.creative_image']);
 
 /** What the meter reserves against before a call: what the caller expects, else the default for a text call, else nothing (a call on its own rule). */
 export function projectedUsage(call: Pick<AiCall, 'feature' | 'expected'>): AiUsage | undefined {
@@ -878,7 +885,7 @@ export type AiSent = () => void;
 // connection is still being made cannot be told from one that fires mid-request (the fetch gives no sign of the connection): such a call is settled once `sent` was called; the transports'
 // own connect timeouts surface as network errors, not as aborts, and are released.
 // `expected` is what the caller knows the call will use before it is made; the meter reserves against it in admit().
-export async function metered<R extends { usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined } }>(
+export async function metered<R extends { usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined; imageCount?: number | undefined } }>(
   feature: AiFeature,
   call: (sent: AiSent) => Promise<R>,
   onUsage?: AiUsageSink,
@@ -970,13 +977,18 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
 // The estimated cost of calls in the deployment's price unit (AI_PRICE_*, per million tokens, and per minute of audio for speech to
 // text), as a decimal string with 6 decimals. Without a price AI costs nothing to count: the budget then counts calls' tokens only
 // through its report.
-export function aiCost(usage: readonly AiUsage[], price: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string | undefined } | undefined): string {
+export function aiCost(
+  usage: readonly AiUsage[],
+  price: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string | undefined; imagePerUnit?: string | undefined } | undefined,
+): string {
   if (!price) return '0';
   let tokenCost = new Decimal(0);
   let audioCost = new Decimal(0);
+  let imageCost = new Decimal(0);
   for (const call of usage) {
     tokenCost = tokenCost.plus(new Decimal(call.inputTokens).times(price.inputPerMTok)).plus(new Decimal(call.outputTokens).times(price.outputPerMTok));
     if (call.audioSeconds !== undefined && price.audioPerMinute) audioCost = audioCost.plus(new Decimal(call.audioSeconds).dividedBy(60).times(price.audioPerMinute));
+    if (call.imageCount !== undefined && price.imagePerUnit) imageCost = imageCost.plus(new Decimal(call.imageCount).times(price.imagePerUnit));
   }
-  return tokenCost.dividedBy(1_000_000).plus(audioCost).toFixed(6);
+  return tokenCost.dividedBy(1_000_000).plus(audioCost).plus(imageCost).toFixed(6);
 }

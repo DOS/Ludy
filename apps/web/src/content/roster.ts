@@ -4,12 +4,14 @@
 // The copy files read the names from here (`N.finance`, `N.sales`), so a name is a change of one line in this file and the copy
 // is never edited for it. The app has its own roster by the same keys (packages/kernel-contract/src/coworkers.ts); the two are
 // kept in step by hand.
-export type CoworkerKey = 'gm' | 'finance' | 'sales' | 'marketing' | 'system';
+export type CoworkerKey = 'gm' | 'finance' | 'sales' | 'marketing' | 'hr' | 'sign' | 'system';
 
 interface Coworker {
   name: string;
   // The job title, in each language.
   title: { vi: string; en: string };
+  // Short domain badge shown in the landing AI team strip.
+  domain?: { vi: string; en: string };
   // What the coworker does today, in each language: only work that ships (DESIGN.md 6.2). A coworker with no scope is not
   // shown on the site.
   scope?: { vi: string; en: string };
@@ -20,25 +22,43 @@ export const ROSTER: Readonly<Record<CoworkerKey, Coworker>> = {
   gm: {
     name: 'Vy',
     title: { vi: 'Tổng quản', en: 'General manager' },
-    scope: { vi: 'Điều phối cả đội, xuyên suốt mọi ứng dụng', en: 'Coordinates the whole team, across every app' },
+    domain: { vi: 'Điều phối', en: 'Lead' },
+    scope: { vi: 'Hỏi đáp, giao việc và điều phối cả đội', en: 'Single Q&A and task dispatch across every app' },
   },
-  // Ludy Finance and Ludy HRM (#3225).
+  // Ludy Finance.
   finance: {
     name: 'Ly',
-    title: { vi: 'Giám đốc tài chính', en: 'CFO' },
-    scope: { vi: 'Ludy Finance và Ludy HRM: đọc hóa đơn, soạn sẵn bút toán và rà bảng lương', en: 'Ludy Finance and HR: reads invoices, drafts the entries and reviews payroll' },
+    title: { vi: 'Tài chính', en: 'Finance' },
+    domain: { vi: 'Finance', en: 'Finance' },
+    scope: { vi: 'Đọc hóa đơn, kiểm số và soạn bút toán', en: 'Reads invoices, checks math and drafts entries' },
   },
   // Ludy CRM: Unified Inbox, social comments, leads/deals pipeline, and customer profiles.
   sales: {
     name: 'Dy',
-    title: { vi: 'Trưởng phòng bán hàng và chăm sóc khách hàng', en: 'Head of sales and customer care' },
-    scope: { vi: 'Ludy CRM: Hộp thư chung, khách hàng và bán hàng', en: 'Ludy CRM: Unified Inbox, customers and sales' },
+    title: { vi: 'Bán hàng & CSKH', en: 'Sales & CRM' },
+    domain: { vi: 'CRM', en: 'CRM' },
+    scope: { vi: 'Hộp thư chung, khách hàng và bán hàng', en: 'Unified Inbox, customers and sales' },
   },
   // Ludy Marketing: social publishing, ads, Email Marketing, and reports.
   marketing: {
     name: 'Uy',
-    title: { vi: 'Giám đốc marketing', en: 'CMO' },
-    scope: { vi: 'Ludy Marketing: đăng bài, quảng cáo và email marketing', en: 'Ludy Marketing: social publishing, ads and email marketing' },
+    title: { vi: 'Marketing', en: 'Marketing' },
+    domain: { vi: 'Marketing', en: 'Marketing' },
+    scope: { vi: 'Đăng bài đa kênh, quảng cáo và email marketing', en: 'Social publishing, ads and email marketing' },
+  },
+  // Ludy HRM: dedicated HR specialist rolling out (covered by Ly today in app and pricing).
+  hr: {
+    name: 'My',
+    title: { vi: 'Nhân sự', en: 'HR & Payroll' },
+    domain: { vi: 'HRM · Sắp ra', en: 'HR · Next' },
+    scope: { vi: 'Hồ sơ nhân sự, chấm công và rà bảng lương', en: 'Staff records, timekeeping and payroll checks' },
+  },
+  // Ludy eSign: dedicated eSign specialist rolling out (covered by Vy today in app).
+  sign: {
+    name: 'Ty',
+    title: { vi: 'Ký số', en: 'eSign' },
+    domain: { vi: 'eSign · Sắp ra', en: 'eSign · Next' },
+    scope: { vi: 'Soạn hợp đồng, rà điều khoản và theo dõi ký', en: 'Contract drafts, clause checks and signing status' },
   },
   // Reserved: no scope, so the site does not list it.
   system: { name: 'Hy', title: { vi: 'Giám đốc công nghệ', en: 'CTO' } },
@@ -50,10 +70,17 @@ export const N: Readonly<Record<CoworkerKey, string>> = {
   finance: ROSTER.finance.name,
   sales: ROSTER.sales.name,
   marketing: ROSTER.marketing.name,
+  hr: ROSTER.hr.name,
+  sign: ROSTER.sign.name,
   system: ROSTER.system.name,
 };
 
-// The team block of the agents section: every coworker that has work to show, the general manager first.
-export function team(lang: 'vi' | 'en'): Array<{ name: string; role: string; scope: string }> {
-  return (Object.values(ROSTER) as Coworker[]).flatMap((c) => (c.scope ? [{ name: c.name, role: c.title[lang], scope: c.scope[lang] }] : []));
+const TEAM_ORDER: readonly CoworkerKey[] = ['gm', 'finance', 'marketing', 'sales', 'hr', 'sign'];
+
+// The team strip of the agents section: all 6 active AI coworkers, the general manager first.
+export function team(lang: 'vi' | 'en'): Array<{ key: CoworkerKey; name: string; role: string; domain: string; scope: string }> {
+  return TEAM_ORDER.flatMap((key) => {
+    const c = ROSTER[key];
+    return c.scope ? [{ key, name: c.name, role: c.title[lang], domain: c.domain?.[lang] ?? c.title[lang], scope: c.scope[lang] }] : [];
+  });
 }

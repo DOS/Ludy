@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { defaultCoworkerName, isKnownModule } from '@ludy/kernel-contract';
+import { defaultCoworkerName, isKnownModule, type AiPriceCurrency } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -35,11 +35,12 @@ import {
   defaultScope,
   deriveRoleKey,
   holderCandidates,
-  isBudgetAmount,
   isEveryEntity,
+  parseBudgetLimitInput,
   resolvePositionTitle,
   resolveTemplateTitle,
   scopeNames,
+  tidyBudgetLimitInput,
   toggleScopeEntity,
   type ActiveCoworkerKey,
   type AgentPermissions,
@@ -842,20 +843,28 @@ function Templates({ perms, entities, entitiesReady }: { perms: AgentPermissions
 type BudgetField = 'target' | 'limit' | 'warnPercent';
 
 // "Đặt ngân sách" opens the dialog below (#3608).
-function BudgetForm({ agents }: { agents: Agent[] }) {
+function BudgetForm({ agents, currency, ready }: { agents: Agent[]; currency: AiPriceCurrency | null; ready: boolean }) {
   const t = useTranslations('agents');
   const [open, setOpen] = useState(false);
   return (
     <div className="mt-4">
-      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+      <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen(true)}>
         {t('setBudget')}
       </Button>
-      {open && <BudgetDialog agents={agents} onClose={() => setOpen(false)} />}
+      {open && <BudgetDialog agents={agents} currency={currency} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
-export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: () => void }) {
+export function BudgetDialog({
+  agents,
+  currency = null,
+  onClose,
+}: {
+  agents: Agent[];
+  currency?: AiPriceCurrency | null | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('agents');
   const moduleName = useModuleName();
   useModulesVersion(); // the apps of the org can change while this screen is open
@@ -870,16 +879,25 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
   const set = useMutation(orpc.agents.setBudget.mutationOptions({ onSuccess: refresh }));
   const live = useLive();
   const done = { onSuccess: onClose };
+  const resolvedCurrency: AiPriceCurrency | null = currency ?? null;
+  const unitLabel = resolvedCurrency ?? t('budgetUnitDefault');
+  const limitHint =
+    resolvedCurrency === 'VND'
+      ? t('budgetLimitHintVnd')
+      : resolvedCurrency === 'USD'
+        ? t('budgetLimitHintUsd')
+        : t('budgetLimitHintDefault');
+  const limitInvalidMessage = resolvedCurrency === 'VND' ? t('budgetAmountInvalidVnd') : t('budgetAmountInvalid');
   const targets: Array<{ value: string; label: string }> =
     scope === 'org' ? [{ value: '*', label: t('scope.org') }] : scope === 'module' ? modules.map((m) => ({ value: m, label: moduleName(m) })) : agents.map((a) => ({ value: a.id, label: a.displayName }));
-  const amountOk = isBudgetAmount(limit);
+  const parsedLimit = parseBudgetLimitInput(limit, resolvedCurrency);
   const warn = Number(warnPercent);
   const warnOk = Number.isInteger(warn) && warn >= 1 && warn <= 100;
   // Each error sits under its field, checked on leaving it and on submit (DESIGN.md §4.2, #2004); the server checks again.
   const ids = useId();
   const idOf = (field: BudgetField) => `${ids}-${field}`;
   const fields = useFieldErrors<BudgetField>((field) =>
-    field === 'limit' ? (amountOk ? null : t('budgetAmountInvalid')) : field === 'warnPercent' ? (warnOk ? null : t('warnPercentInvalid')) : chosenTarget ? null : t('budgetTargetMissing'),
+    field === 'limit' ? (parsedLimit !== null ? null : limitInvalidMessage) : field === 'warnPercent' ? (warnOk ? null : t('warnPercentInvalid')) : chosenTarget ? null : t('budgetTargetMissing'),
   );
   const pickScope = (next: (typeof SCOPES)[number]) => {
     setScope(next);
@@ -897,29 +915,39 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
       onClose={onClose}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!fields.checkAll(['target', 'limit', 'warnPercent'])) {
+        if (!fields.checkAll(['target', 'limit', 'warnPercent']) || parsedLimit === null) {
           focusFirstInvalid(event.currentTarget);
           return;
         }
-        set.mutate({ scope, target: chosenTarget, monthlyLimit: limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
+        set.mutate({ scope, target: chosenTarget, monthlyLimit: parsedLimit, warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
       }}
       outside={locked ? <Refusal error={set.error} variables={set.variables} retry={(v) => live.current && set.mutate(v, done)} reset={() => set.reset()} action={t('stepUpBudget')} className="text-xs text-destructive" /> : null}
     >
       {/* The amount first: it is what the owner decides. The scope starts at the whole org. */}
-      <Field id={idOf('limit')} label={t('budgetLimit')} error={fields.of('limit')}>
+      <Field id={idOf('limit')} label={t('budgetLimitWithUnit', { unit: unitLabel })} hint={limitHint} error={fields.of('limit')}>
         {(c) => (
-          <Input
-            {...c}
-            inputMode="decimal"
-            required
-            value={limit}
-            disabled={locked}
-            onChange={(e) => {
-              setLimit(e.target.value);
-              fields.edit('limit');
-            }}
-            onBlur={(e) => fields.blur('limit', e.target.value)}
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              {...c}
+              inputMode="decimal"
+              required
+              className="min-w-0 flex-1"
+              value={limit}
+              disabled={locked}
+              onChange={(e) => {
+                setLimit(e.target.value);
+                fields.edit('limit');
+              }}
+              onBlur={(e) => {
+                const tidied = tidyBudgetLimitInput(e.target.value, resolvedCurrency);
+                if (tidied !== e.target.value) setLimit(tidied);
+                fields.blur('limit', tidied);
+              }}
+            />
+            <span aria-hidden="true" data-testid="budget-limit-unit" className="shrink-0 text-sm font-medium text-muted-foreground">
+              {unitLabel}
+            </span>
+          </div>
         )}
       </Field>
       <Field label={t('budgetScope')}>
@@ -987,7 +1015,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
 
 // The features the app has a name for (aiMeter.features); the keys are the server's with the dot as an underscore.
 // `finance_ly_ops_turn` is retained solely as a retired/legacy meter label for historical usage rows (#1210, #8549).
-const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'finance_ly_ops_turn', 'finance_ly_action_draft', 'finance_export_template_suggest', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'social_landing_page_draft', 'social_landing_catalog_copy_draft', 'social_landing_flash_copy_draft', 'social_campaign_qr_copy_draft', 'social_marketing_campaign_kit_draft', 'social_marketing_campaign_roi_brief', 'social_testimonial_quote', 'social_landing_testimonials', 'social_promo_copy_draft', 'social_workshop_promo_draft', 'social_listening_triage', 'social_label_suggest', 'social_inbox_bottleneck_digest', 'email_draft', 'email_rewrite', 'email_campaign_summary', 'email_sequence_funnel_summary', 'email_journey_recommend', 'email_journey_step_copy', 'email_reply_opt_out', 'email_send_time_explain', 'messenger_vy_mention', 'crm_booking_schedule', 'conversation_draft', 'conversation_faq_mining', 'conversation_comment_rule_suggest', 'conversation_attachment_transcribe', 'conversation_attachment_summary', 'conversation_intent', 'conversation_contact_rank', 'conversations_task_title_suggest', 'crm_company_rank', 'crm_quote_suggest', 'crm_chat_order_suggest', 'crm_order_payment_reminder', 'crm_booking_deposit_reminder', 'crm_loyalty_message_suggest', 'crm_loyalty_campaign_suggest', 'crm_referral_message_suggest', 'crm_referral_campaign_suggest', 'crm_customer_portal_suggest', 'crm_csat_recovery', 'crm_order_return_triage', 'crm_followup_draft', 'crm_retainer_renewal_draft', 'crm_service_pack_renewal', 'crm_group_session_waitlist_offer', 'crm_gift_card_expiry_reminder', 'crm_gift_card_promo_copy', 'crm_affiliate_promo_kit', 'crm_affiliate_settlement_notice', 'crm_lifecycle_message_suggest', 'crm_lifecycle_birthday_campaign_suggest', 'crm_restock_waitlist_notice_draft', 'crm_lead_score_followup', 'crm_rep_mailbox_extract', 'crm_meeting_brief', 'crm_meeting_research', 'crm_contact_profile_extract', 'crm_enrichment_prioritize', 'crm_enrichment_signature', 'crm_pipeline_insights', 'crm_attribution_brief', 'crm_company_dossier', 'crm_dy_bundle', 'crm_custom_fields_fill_suggest', 'crm_shipping_recommendation', 'finance_payment_reminder', 'finance_reminder_draft', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'hr_payslip_delivery_summary', 'hr_salary_advance_summary', 'hr_asset_clearance_summary', 'hr_certificate_compliance_summary', 'hr_document_checklist_summary', 'hr_recognition_discipline_summary', 'hr_approval_triage', 'hr_candidate_email_draft', 'hr_candidate_screen_draft', 'hr_review_draft', 'hr_pit_finalization_summary', 'hr_contractor_payout_check', 'hr_preboarding_readiness', 'hr_shift_schedule_check', 'hr_timesheet_freeze_check', 'hr_payroll_variance_digest', 'hr_payroll_gl_reconcile_explain', 'hr_payroll_pit_annual_explain', 'hr_payroll_bhxh_reconcile_explain', 'hr_offboarding_blocker_explain', 'hr_contract_conversion_audit', 'hr_self_payslip_variance_explain', 'hr_payroll_close_audit', 'hr_team_manager_coverage_advise', 'hr_attendance_pay_brief', 'hr_staff_expense_brief', 'hr_commission_brief', 'hr_budget_brief', 'hr_global_payroll_brief', 'hr_guided_payroll_brief', 'hr_job_pay_change_brief', 'hr_performance_comp_brief', 'hr_leave_calendar_brief', 'hr_attendance_workbench_brief', 'hr_recruiting_pipeline_brief', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'kernel_external_mcp_tool', 'ads_campaign_draft', 'ads_conversion_signal_health', 'finance_overview_explain', 'finance_month_close_explain', 'finance_month_end_summary', 'finance_tax_calendar_brief', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cit_estimate_note', 'finance_fct_classify', 'finance_capitalization_guard_classify', 'finance_tax_risk_explanation_draft', 'finance_owner_tax_brief', 'finance_supplier_risk_summary', 'finance_cit_evidence_summary', 'finance_tax_dossier_readiness', 'finance_working_capital_commentary', 'finance_inventory_health_commentary', 'finance_statement_variance_commentary', 'finance_opening_invoice_draft', 'finance_advance_settle', 'finance_intake_classify', 'finance_cash_forecast_explain', 'finance_budget_alert', 'finance_recurring_sales_brief', 'finance_document_request_assist', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'finance_stock_costing_explain', 'finance_stock_transfer_suggest', 'finance_stock_expiry_alert', 'finance_marketplace_stock_anomaly', 'meetings_transcribe', 'meetings_summary', 'meetings_live_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_open_focus', 'meetings_customer_voice', 'meetings_decision_conflict', 'meetings_pay_promise', 'meetings_procedure', 'meetings_catch_up', 'meetings_chat_recap', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_word_lookalikes', 'meetings_speaker_guess', 'meetings_followup_words', 'meetings_reminder_words', 'meetings_followup_note', 'meetings_followup_reply', 'meetings_quote_check', 'meetings_portal_update_draft', 'projects_weekly_status', 'projects_okr_delivery_brief', 'projects_cash_gap_brief', 'projects_retainer_advisor', 'projects_portfolio_margin_audit', 'projects_retainer_month_end_brief', 'projects_handover_client_summary', 'projects_handover_retro_draft', 'projects_bulk_triage_suggest', 'projects_expense_cost_audit', 'projects_time_billing_audit', 'projects_change_order_draft', 'projects_work_order_audit', 'projects_cost_control_audit', 'projects_boq_advisor', 'projects_warranty_advisor', 'projects_proof_advisor', 'projects_site_log_advisor', 'projects_subcontract_advisor', 'projects_material_receipt_advisor', 'projects_punch_handover_advisor', 'projects_equipment_advisor', 'projects_drawing_advisor', 'projects_import_assist', 'projects_voice_capture', 'projects_mobile_daily_brief', 'projects_sop_advisor', 'projects_crm_kickoff_plan', 'projects_messenger_thread_actions', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_kickoff_from_note', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_issue_triage_suggest', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'projects_delivery_insights', 'projects_automation_rule_draft', 'projects_automation_vy_suggest', 'projects_goal_checkin_draft', 'projects_custom_fields_schema_suggest', 'projects_custom_fields_fill_suggest', 'projects_meta_fields_schema_suggest', 'projects_comms_thread_digest', 'projects_comms_decision_note_draft', 'projects_comms_blocker_summary', 'projects_portal_status_draft', 'projects_portal_feedback_digest', 'projects_portal_reply_draft', 'projects_portal_doc_reminder_draft', 'projects_esign_handoff_draft', 'projects_client_delivery_brief', 'projects_schedule_risk_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'wiki_sop_audit', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'sign_negotiation_assist', 'sign_bulk_list_check', 'sign_approval_brief', 'sign_invite_draft', 'sign_intake_check', 'sign_folder_suggest', 'sign_renewal_brief', 'sign_template_field_suggest', 'sign_attachment_checklist_check', 'sign_signature_kit_check', 'sign_pipeline_pulse_brief', 'sign_installment_extract', 'sign_installment_reminder_draft', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest', 'meetings_share_check', 'meetings_project_status', 'projects_portal_cash_csat_draft', 'projects_portal_notification_draft'] as const;
+const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'finance_ly_ops_turn', 'finance_ly_action_draft', 'finance_export_template_suggest', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'social_landing_page_draft', 'social_landing_catalog_copy_draft', 'social_landing_flash_copy_draft', 'social_campaign_qr_copy_draft', 'social_marketing_campaign_kit_draft', 'social_marketing_campaign_roi_brief', 'social_testimonial_quote', 'social_landing_testimonials', 'social_promo_copy_draft', 'social_workshop_promo_draft', 'social_listening_triage', 'social_label_suggest', 'social_inbox_bottleneck_digest', 'email_draft', 'email_rewrite', 'email_campaign_summary', 'email_sequence_funnel_summary', 'email_journey_recommend', 'email_journey_step_copy', 'email_reply_opt_out', 'email_send_time_explain', 'messenger_vy_mention', 'crm_booking_schedule', 'conversation_draft', 'conversation_faq_mining', 'conversation_comment_rule_suggest', 'conversation_attachment_transcribe', 'conversation_attachment_summary', 'conversation_intent', 'conversation_contact_rank', 'conversations_task_title_suggest', 'crm_company_rank', 'crm_quote_suggest', 'crm_chat_order_suggest', 'crm_order_payment_reminder', 'crm_booking_deposit_reminder', 'crm_loyalty_message_suggest', 'crm_loyalty_campaign_suggest', 'crm_referral_message_suggest', 'crm_referral_campaign_suggest', 'crm_customer_portal_suggest', 'crm_csat_recovery', 'crm_order_return_triage', 'crm_followup_draft', 'crm_retainer_renewal_draft', 'crm_service_pack_renewal', 'crm_group_session_waitlist_offer', 'crm_gift_card_expiry_reminder', 'crm_gift_card_promo_copy', 'crm_affiliate_promo_kit', 'crm_affiliate_settlement_notice', 'crm_lifecycle_message_suggest', 'crm_lifecycle_birthday_campaign_suggest', 'crm_restock_waitlist_notice_draft', 'crm_lead_score_followup', 'crm_rep_mailbox_extract', 'crm_meeting_brief', 'crm_meeting_research', 'crm_contact_profile_extract', 'crm_enrichment_prioritize', 'crm_enrichment_signature', 'crm_pipeline_insights', 'crm_attribution_brief', 'crm_company_dossier', 'crm_dy_bundle', 'crm_custom_fields_fill_suggest', 'crm_shipping_recommendation', 'finance_payment_reminder', 'finance_reminder_draft', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'hr_payslip_delivery_summary', 'hr_salary_advance_summary', 'hr_asset_clearance_summary', 'hr_certificate_compliance_summary', 'hr_document_checklist_summary', 'hr_recognition_discipline_summary', 'hr_approval_triage', 'hr_candidate_email_draft', 'hr_candidate_screen_draft', 'hr_review_draft', 'hr_pit_finalization_summary', 'hr_contractor_payout_check', 'hr_preboarding_readiness', 'hr_shift_schedule_check', 'hr_timesheet_freeze_check', 'hr_payroll_variance_digest', 'hr_payroll_gl_reconcile_explain', 'hr_payroll_pit_annual_explain', 'hr_payroll_bhxh_reconcile_explain', 'hr_offboarding_blocker_explain', 'hr_contract_conversion_audit', 'hr_self_payslip_variance_explain', 'hr_payroll_close_audit', 'hr_team_manager_coverage_advise', 'hr_attendance_pay_brief', 'hr_staff_expense_brief', 'hr_commission_brief', 'hr_budget_brief', 'hr_global_payroll_brief', 'hr_guided_payroll_brief', 'hr_job_pay_change_brief', 'hr_performance_comp_brief', 'hr_leave_calendar_brief', 'hr_attendance_workbench_brief', 'hr_recruiting_pipeline_brief', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'kernel_external_mcp_tool', 'ads_campaign_draft', 'ads_creative_copy', 'ads_creative_image', 'ads_conversion_signal_health', 'finance_overview_explain', 'finance_month_close_explain', 'finance_month_end_summary', 'finance_tax_calendar_brief', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cit_estimate_note', 'finance_fct_classify', 'finance_capitalization_guard_classify', 'finance_tax_risk_explanation_draft', 'finance_owner_tax_brief', 'finance_supplier_risk_summary', 'finance_cit_evidence_summary', 'finance_tax_dossier_readiness', 'finance_working_capital_commentary', 'finance_inventory_health_commentary', 'finance_statement_variance_commentary', 'finance_opening_invoice_draft', 'finance_advance_settle', 'finance_intake_classify', 'finance_cash_forecast_explain', 'finance_budget_alert', 'finance_recurring_sales_brief', 'finance_document_request_assist', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'finance_stock_costing_explain', 'finance_stock_transfer_suggest', 'finance_stock_expiry_alert', 'finance_marketplace_stock_anomaly', 'meetings_transcribe', 'meetings_summary', 'meetings_live_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_open_focus', 'meetings_customer_voice', 'meetings_decision_conflict', 'meetings_pay_promise', 'meetings_procedure', 'meetings_catch_up', 'meetings_chat_recap', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_word_lookalikes', 'meetings_speaker_guess', 'meetings_followup_words', 'meetings_reminder_words', 'meetings_followup_note', 'meetings_followup_reply', 'meetings_quote_check', 'meetings_portal_update_draft', 'projects_weekly_status', 'projects_okr_delivery_brief', 'projects_cash_gap_brief', 'projects_retainer_advisor', 'projects_portfolio_margin_audit', 'projects_retainer_month_end_brief', 'projects_handover_client_summary', 'projects_handover_retro_draft', 'projects_bulk_triage_suggest', 'projects_expense_cost_audit', 'projects_time_billing_audit', 'projects_change_order_draft', 'projects_work_order_audit', 'projects_cost_control_audit', 'projects_boq_advisor', 'projects_warranty_advisor', 'projects_proof_advisor', 'projects_site_log_advisor', 'projects_subcontract_advisor', 'projects_material_receipt_advisor', 'projects_punch_handover_advisor', 'projects_equipment_advisor', 'projects_drawing_advisor', 'projects_import_assist', 'projects_voice_capture', 'projects_mobile_daily_brief', 'projects_sop_advisor', 'projects_crm_kickoff_plan', 'projects_messenger_thread_actions', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_kickoff_from_note', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_issue_triage_suggest', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'projects_delivery_insights', 'projects_automation_rule_draft', 'projects_automation_vy_suggest', 'projects_goal_checkin_draft', 'projects_custom_fields_schema_suggest', 'projects_custom_fields_fill_suggest', 'projects_meta_fields_schema_suggest', 'projects_comms_thread_digest', 'projects_comms_decision_note_draft', 'projects_comms_blocker_summary', 'projects_portal_status_draft', 'projects_portal_feedback_digest', 'projects_portal_reply_draft', 'projects_portal_doc_reminder_draft', 'projects_esign_handoff_draft', 'projects_client_delivery_brief', 'projects_schedule_risk_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'wiki_sop_audit', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'sign_negotiation_assist', 'sign_bulk_list_check', 'sign_approval_brief', 'sign_invite_draft', 'sign_intake_check', 'sign_folder_suggest', 'sign_renewal_brief', 'sign_template_field_suggest', 'sign_attachment_checklist_check', 'sign_signature_kit_check', 'sign_pipeline_pulse_brief', 'sign_installment_extract', 'sign_installment_reminder_draft', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest', 'meetings_share_check', 'meetings_project_status', 'projects_portal_cash_csat_draft', 'projects_portal_notification_draft'] as const;
 
 // This month's AI use by feature and by agent (#2382): the meter's ledger, numbers only. Owners and admins.
 export function AiUse({ agents }: { agents: Agent[] }) {
@@ -1001,6 +1029,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
     const name = key.replace('.', '_');
     return (AI_FEATURE_NAMES as readonly string[]).includes(name) ? tf(name as (typeof AI_FEATURE_NAMES)[number]) : key;
   };
+  const formatCost = (amount: string) => (report.data?.currency ? `${f.aiAmount(amount)} ${report.data.currency}` : f.aiAmount(amount));
   return (
     <section className="space-y-4" data-testid="ai-use">
       <div>
@@ -1014,7 +1043,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
       ) : (
         <>
           <StatStrip columns={3}>
-            <StatCard label={tu('statSpent')} value={f.aiAmount(report.data.spent)} />
+            <StatCard label={tu('statSpent')} value={formatCost(report.data.spent)} />
             <StatCard label={tu('statCalls')} value={f.number(report.data.calls)} />
             <StatCard label={tu('statReset')} value={f.date(report.data.resetAt)} />
           </StatStrip>
@@ -1026,7 +1055,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
             <AiMeter />
           )}
           <p className="sr-only" data-testid="ai-use-total">
-            {t('aiUseTotal', { spent: f.aiAmount(report.data.spent), calls: report.data.calls, date: f.date(report.data.resetAt) })}
+            {t('aiUseTotal', { spent: formatCost(report.data.spent), calls: report.data.calls, date: f.date(report.data.resetAt) })}
           </p>
           {report.data.byFeature.length === 0 ? (
             <Empty title={t('aiUseEmpty')} />
@@ -1039,7 +1068,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
                   <TableCell className="tabular-nums">
                     {f.number(row.inputTokens)} / {f.number(row.outputTokens)}
                   </TableCell>
-                  <TableCell className="tabular-nums">{f.aiAmount(row.cost)}</TableCell>
+                  <TableCell className="tabular-nums">{formatCost(row.cost)}</TableCell>
                 </TableRow>
               ))}
             </DataTable>
@@ -1052,7 +1081,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
                   <TableRow key={row.agentId} data-testid="ai-use-agent">
                     <TableCell>{agents.find((a) => a.id === row.agentId)?.displayName ?? row.name ?? row.agentId}</TableCell>
                     <TableCell className="tabular-nums">{f.number(row.calls)}</TableCell>
-                    <TableCell className="tabular-nums">{f.aiAmount(row.cost)}</TableCell>
+                    <TableCell className="tabular-nums">{formatCost(row.cost)}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -1069,6 +1098,10 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
   const moduleName = useModuleName();
   const f = useFormat();
   const budgets = useQuery(orpc.agents.budgets.queryOptions());
+  const needsUsageCurrency = budgets.data !== undefined && budgets.data.length === 0;
+  const aiUsage = useQuery({ ...orpc.ai.usage.queryOptions(), enabled: needsUsageCurrency });
+  const currencyKnown = Boolean(budgets.data?.length) || aiUsage.data !== undefined;
+  const deploymentCurrency = budgets.data?.[0]?.currency ?? aiUsage.data?.currency ?? null;
   const targetText = (scope: string, target: string) =>
     scope === 'org' ? t('scope.org') : scope === 'module' ? t('scopeModule', { module: moduleName(target) }) : t('scopeAgent', { name: agents.find((a) => a.id === target)?.displayName ?? target });
   return (
@@ -1085,13 +1118,20 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
         <DataTable head={[t('colScope'), t('colLimit'), t('colSpent'), t('colUsage')]}>
           {budgets.data.map((b) => {
             const usage = budgetUsage(b.spent, b.monthlyLimit, b.warnPercent);
+            const rowUnit = b.currency ?? deploymentCurrency ?? t('budgetUnitDefault');
             return (
               <TableRow key={b.id} data-testid="budget-row">
                 <TableCell>{targetText(b.scope, b.target)}</TableCell>
                 <TableCell className="tabular-nums">
-                  {f.aiAmount(b.monthlyLimit)} <span className="text-xs text-subtle-foreground">({b.hardStop ? t('hardStop') : t('softLimit')})</span>
+                  {f.aiAmount(b.monthlyLimit)}{' '}
+                  <span data-testid="budget-row-unit" className="text-xs font-medium text-muted-foreground">
+                    {rowUnit}
+                  </span>{' '}
+                  <span className="text-xs text-subtle-foreground">({b.hardStop ? t('hardStop') : t('softLimit')})</span>
                 </TableCell>
-                <TableCell className="tabular-nums">{f.aiAmount(b.spent)}</TableCell>
+                <TableCell className="tabular-nums">
+                  {f.aiAmount(b.spent)} <span className="text-xs text-muted-foreground">{rowUnit}</span>
+                </TableCell>
                 <TableCell>
                   <Badge variant={usage.state === 'spent' ? 'destructive' : usage.state === 'warn' ? 'warning' : 'success'}>
                     {t('usage', { percent: String(usage.percent) })} {t(`usageState.${usage.state}`)}
@@ -1102,7 +1142,12 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
           })}
         </DataTable>
       )}
-      {perms.manage && <BudgetForm agents={agents} />}
+      {perms.manage && needsUsageCurrency && aiUsage.error && (
+        <div className="mt-3">
+          <LoadError error={aiUsage.error} refetch={aiUsage.refetch} isFetching={aiUsage.isFetching} />
+        </div>
+      )}
+      {perms.manage && <BudgetForm agents={agents} currency={deploymentCurrency} ready={currencyKnown} />}
     </section>
   );
 }
@@ -1175,7 +1220,7 @@ function CoworkerTeam({
                     {c.budget && usage
                       ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
                           spent: f.aiAmount(c.budget.spent),
-                          limit: f.aiAmount(c.budget.monthlyLimit),
+                          limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
                           percent: String(usage.percent),
                         })
                       : t('coworkerBudgetNone')}

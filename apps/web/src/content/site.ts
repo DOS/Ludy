@@ -32,6 +32,23 @@ export const RETIRED_PAGES: Readonly<Record<string, string>> = {
 };
 export const appPagePath = (key: AppPageKey) => APP_PAGES[key].path;
 
+// All 9 core apps surfaced on ludy.vn in landing grid order (matching APP_IDS in packages/kernel-contract/src/apps.ts).
+export const CORE_APP_KEYS = ['finance', 'teamwork', 'crm', 'marketing', 'hr', 'sign', 'messenger', 'analytics', 'ai'] as const;
+export type CoreAppKey = (typeof CORE_APP_KEYS)[number];
+
+export function isAppPageKey(key: string): key is AppPageKey {
+  return Object.hasOwn(APP_PAGES, key);
+}
+
+// Live, zero-404 destination for every core app in AppCards, ProductsMenu, and MobileMenu:
+// dedicated product pages link to their canonical route, Ludy AI links to the on-page #agents section,
+// and apps without a standalone marketing subpage yet route directly to the edition-aware sign-up URL.
+export function appCardHref(key: CoreAppKey, { homeBase = '', signUpHref }: { homeBase?: string; signUpHref: string }): string {
+  if (isAppPageKey(key)) return appPagePath(key);
+  if (key === 'ai') return `${homeBase}#agents`;
+  return signUpHref;
+}
+
 // Pages that are not an app: legal and support text. Same rule as the app pages (one public path for both languages, the
 // English tree at `enRoute` behind the proxy). /privacy, /terms and /support are linked from the footer, the sitemap, the
 // Chrome Web Store listing and AI connector directories (ludy.vn and ludy.so both serve this app); they are not app cards.
