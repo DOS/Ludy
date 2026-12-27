@@ -23,6 +23,7 @@ import { accountLabel, detectChartStyle, pickableAccounts } from '../lib/account
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   EMPTY_COST_OBJECT_DRAFT,
+  costObjectDraftOf,
   validateCostObjectDraft,
   type CostObjectDraft,
 } from '../lib/costing-project-pnl.ts';
@@ -105,6 +106,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           credit: formatCopyAmount(l.credit, locale, bookCurrency),
           partyId: l.partyId ?? '',
           memo: l.memo ?? '',
+          costObjectDraft: costObjectDraftOf(l.costObject),
         }))
       : [newLine(locale), newLine(locale)],
   );

@@ -14,6 +14,7 @@ import {
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
+  zCostObjectSummary,
   zDepreciationProposal,
   zExpenseClaimProposalPayload,
   zJournalVoucherProposal,
@@ -21,6 +22,7 @@ import {
   zSupplierPaymentPayload,
   zId,
   plainLine,
+  INBOX_COST_OBJECTS_MAX,
   LEARNED_RULE_IDS_MAX,
   STAGED_STATEMENTS_LIMIT,
   zFilesStagedInput,
@@ -36,6 +38,7 @@ import {
   type AdvanceRequestProposalPayload,
   type AiPriceCurrency,
   type CashVoucherProposal,
+  type CostObjectSummary,
   type ExpenseClaimProposalPayload,
   type FileStatus,
   type InboxJournalVoucherProposal,
@@ -464,6 +467,22 @@ function listedRuleFields(ids: readonly string[], otherLines: string) {
   return { learnedRuleIds: learned.slice(0, LEARNED_RULE_IDS_MAX), otherRuleLines: Number(otherLines) };
 }
 
+// The distinct cost tags of a proposal's lines (#13204), from the tags as stored: kind and code only, in code order, so a row reads the
+// same each time. A stored value that is no tag is left out.
+export function costObjectFields(raw: unknown): { costObjects?: CostObjectSummary[] } {
+  if (!Array.isArray(raw)) return {};
+  const byKey = new Map<string, CostObjectSummary>();
+  for (const value of raw) {
+    if (!value || typeof value !== 'object') continue;
+    const { kind, code } = value as { kind?: unknown; code?: unknown };
+    const tag = zCostObjectSummary.safeParse({ kind, code });
+    if (tag.success) byKey.set(`${tag.data.kind}:${tag.data.code}`, tag.data);
+  }
+  if (byKey.size === 0) return {};
+  const keys = [...byKey.keys()].sort();
+  return { costObjects: keys.slice(0, INBOX_COST_OBJECTS_MAX).flatMap((key) => byKey.get(key) ?? []) };
+}
+
 const VALID_RULE_SOURCES: ReadonlySet<string> = new Set(['learned', 'vendor_default', 'builtin', 'user', 'unclassified']);
 
 function parseLineRuleSources(raw: unknown): ProposalLineRuleSource[] {
@@ -629,6 +648,9 @@ export const inboxList = defineQuery({
         // The learned rules behind the lines' accounts and the lines no learned rule set (#2379), as ruleFields reads them.
         sql<string[]>`(SELECT coalesce(array_agg(DISTINCT l #>> '{accountRule,ruleId}'), '{}') FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'learned' AND l #>> '{accountRule,ruleId}' IS NOT NULL)`.as('learned_rule_ids'),
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' IS DISTINCT FROM 'learned')`.as('other_rule_lines'),
+        // The cost tags the approval would post (#13204): a cash or bank voucher's line takes the voucher's own tag unless it names one or
+        // opts out with null, as finance.voucher.record reads it; an invoice's or a journal voucher's line has only its own.
+        sql<unknown>`(SELECT jsonb_agg(DISTINCT jsonb_build_object('kind', x.tag ->> 'kind', 'code', left(x.tag ->> 'code', 200))) FROM (SELECT CASE WHEN kind = ${VOUCHER_KIND} AND NOT (l ? 'costObject') THEN payload -> 'costObject' ELSE l -> 'costObject' END AS tag FROM jsonb_array_elements(CASE WHEN kind IN (${PURCHASE_KIND}, ${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE jsonb_typeof(l) = 'object') x WHERE jsonb_typeof(x.tag) = 'object')`.as('cost_objects'),
         // As the approval decides (kernel.proposal.approve): an invoice read from XML whose signature is not verified is
         // unverified, one read before #674 (no verification stored) included.
         sql<string | null>`left(CASE WHEN payload ->> 'extractionMethod' = 'einvoice_xml' AND coalesce(payload #>> '{signature,status}', '') <> 'verified' THEN 'unverified' ELSE payload #>> '{signature,status}' END, 20)`.as('signature_status'),
@@ -723,6 +745,7 @@ export const inboxList = defineQuery({
         anomalyChecks,
         unclassifiedLines,
         ...ruleInfo,
+        ...costObjectFields(row.cost_objects),
         signatureStatus,
         duplicateOf: row.duplicate_of,
         createdAt: row.created_at.toISOString(),

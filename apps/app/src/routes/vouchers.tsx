@@ -49,6 +49,7 @@ import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-act
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import {
   EMPTY_COST_OBJECT_DRAFT,
+  costObjectDraftOf,
   validateCostObjectDraft,
   type CostObjectDraft,
   type CostObjectValidationError,
@@ -248,7 +249,7 @@ export function VoucherFormPanel({
     prefill
       ? [{ ...newLine(prefill.counterAccount, locale), amount: formatCanonicalForInput(prefill.amount) }]
       : copy
-        ? copy.lines.map((l) => ({ ...newLine(l.account, locale), amount: formatCanonicalForInput(l.amount) }))
+        ? copy.lines.map((l) => ({ ...newLine(l.account, locale), amount: formatCanonicalForInput(l.amount), costObjectDraft: costObjectDraftOf(l.costObject) }))
         : [newLine(defaultCounterAccount('cash_payment', regime), locale)],
   );
   const prevRegimeRef = useRef<AccountingRegime | undefined>(regime);
@@ -322,7 +323,7 @@ export function VoucherFormPanel({
     enabled: entity.ready && Boolean(partyId),
   });
   // Details (the name typed for a person, a note on each line) open on request: a bookkeeper rarely needs them.
-  const [details, setDetails] = useState(Boolean(copy?.personName));
+  const [details, setDetails] = useState(() => Boolean(copy?.personName || copy?.lines.some((l) => l.costObject)));
 
   const fxInvoiceMap = new Map<string, OpenForeignInvoice>();
   for (const inv of Object.values(selectedFxById)) {

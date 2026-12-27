@@ -416,6 +416,8 @@ describe('costing-project-pnl pure helpers (#13188)', () => {
     expect(csv).toContain(',-50,');
     expect(csv).toContain('Unassigned');
     expect(csv).toContain('Total');
+    // #13204: the summary row is named in the file's language, never by the report's reserved code.
+    expect(csv).not.toContain('UNASSIGNED');
   });
 });
 
@@ -530,6 +532,8 @@ describe('FinanceCostingPage Projects & Contracts tab (#13188)', () => {
     expect(body.querySelector('[data-testid="costing-project-row-PRJ-WEB"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="costing-project-row-HD-LOSS"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="costing-project-row-UNASSIGNED"]')).not.toBeNull();
+    // #13204: the row reads as its translated name, not the reserved code.
+    expect(body.querySelector('[data-testid="costing-project-row-UNASSIGNED"]')?.textContent).not.toContain('UNASSIGNED');
     expect(body.querySelector('[data-testid="costing-projects-open-statements"]')?.getAttribute('href')).toContain(
       '/hoa-mai-vn/ledger?period=2026-10&report=statements',
     );

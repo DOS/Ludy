@@ -2,15 +2,16 @@
 // The badges on a proposal's row in the Inbox lists (DESIGN.md §4.4): its kind, what its checks found, who asked for it,
 // and, once a reversal voided its posting, that it is no longer in the books (#2054).
 import { useLocale, useTranslations } from 'use-intl';
-import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier, type CostObjectSummary } from '@ludy/kernel-contract';
 import { highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { formatMoney } from '../lib/format.ts';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
-import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
+import { ROW_COST_OBJECTS_MAX, isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { VOUCHER_KIND } from '../lib/vouchers.ts';
+import { CostObjectTagBadge } from './finance/cost-object-tag-input.tsx';
 export { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
 import type { ProposalCoworkerKey } from './proposal-surface.tsx';
 
@@ -93,6 +94,8 @@ export interface ProposalBadgesItem {
   warnChecks: number;
   // Lines of an invoice proposal no rule matched (#2091); absent counts as none.
   unclassifiedLines?: number;
+  // The distinct cost tags its lines would be posted with (#13204); absent when none is tagged.
+  costObjects?: readonly CostObjectSummary[] | undefined;
   requestedByAgent: { name: string } | null;
   requestedByMcp?: { client: string; host: string; coworker?: ProposalCoworkerKey | null | undefined } | null;
   extracted: boolean;
@@ -102,6 +105,21 @@ export interface ProposalBadgesItem {
 }
 
 // hideSignature: the list states once that every row's signature is unverified (#3598), so the chip is not repeated on each.
+
+// The cost tags an approval would post (#13204), so a tagged voucher is never approved in bulk without its tag in sight. Past the row's
+// limit it says how many more there are, and the row is left out of the bulk approval (bulkExclusion).
+function CostObjectBadges({ tags }: { tags: readonly CostObjectSummary[] }) {
+  const t = useTranslations('inbox');
+  const more = tags.length - ROW_COST_OBJECTS_MAX;
+  return (
+    <>
+      {tags.slice(0, ROW_COST_OBJECTS_MAX).map((tag) => (
+        <CostObjectTagBadge key={`${tag.kind}:${tag.code}`} tag={tag} testId="proposal-badge-cost-object" />
+      ))}
+      {more > 0 && <Badge variant="outline" data-testid="proposal-badge-cost-object-more">{t('costObjectsMore', { count: more })}</Badge>}
+    </>
+  );
+}
 
 export function ProposalBadges({ item, hideSignature = false }: { item: ProposalBadgesItem; hideSignature?: boolean }) {
   const t = useTranslations('inbox');
@@ -124,6 +142,7 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {isAdsProposalKind(item.kind) && <Badge variant="secondary">{t('adsKind')}</Badge>}
       {isEngageKind(item.kind) && <Badge variant="secondary">{t('engageKind')}</Badge>}
       {item.direction === 'sale' && <Badge variant="secondary">{t('saleKind')}</Badge>}
+      {item.costObjects && item.costObjects.length > 0 && <CostObjectBadges tags={item.costObjects} />}
       {item.duplicateOf && <Badge variant="warning">{t('maybeDuplicate')}</Badge>}
       {item.signatureStatus === 'unverified' && !hideSignature && <Badge variant="destructive">{t('signatureUnverified')}</Badge>}
       {(item.unclassifiedLines ?? 0) > 0 && <Badge variant="warning">{t('unclassifiedBadge', { count: item.unclassifiedLines ?? 0 })}</Badge>}

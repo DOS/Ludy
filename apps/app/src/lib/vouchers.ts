@@ -173,7 +173,7 @@ export interface VoucherCopyStart {
   partyId: string;
   personName: string;
   description: string;
-  lines: Array<{ account: string; amount: string }>;
+  lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }>;
   // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy (a staff advance to settle, #6916).
   note?: string;
 }
@@ -182,7 +182,7 @@ export interface VoucherCopyStart {
 // voucher moves; every other line sits on the opposite side and adds up to the amount. A foreign-currency settlement is never copied (an invoice cannot be settled twice) and neither is an entry that does not reduce to
 // one cash line and counter lines on one side (it needs a person's hand). A voucher made from a bank statement line copies as a plain one: the copy names no line, so it never settles one twice. Line notes are not in the
 // entry view, so a copy has none.
-export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string }> } | { ok: false; reason: 'foreign' | 'complex' };
+export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }> } | { ok: false; reason: 'foreign' | 'complex' };
 
 const voucherAmountOf = (value: string, currency = 'VND'): string | null => {
   const minor = minorUnitsOf(currency);
@@ -206,7 +206,7 @@ const voucherAmountOf = (value: string, currency = 'VND'): string | null => {
 
 export function voucherCopyOf(
   voucher: { type: VoucherType; cashAccount: string; amount: string; fxSettlements?: readonly unknown[] | undefined },
-  entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> },
+  entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string; costObject?: CostObjectTag | undefined }> },
   currency = 'VND',
 ): VoucherCopy {
   if (voucher.fxSettlements && voucher.fxSettlements.length > 0) return { ok: false, reason: 'foreign' };
@@ -218,7 +218,7 @@ export function voucherCopyOf(
   const expected = new Decimal(amount);
   let cash = new Decimal(0);
   let counter = new Decimal(0);
-  const lines: Array<{ account: string; amount: string }> = [];
+  const lines: Array<{ account: string; amount: string; costObject?: CostObjectTag | undefined }> = [];
   for (const line of entry.lines.toSorted((a, b) => a.lineNo - b.lineNo)) {
     const onCash = !isZeroAmount(line[cashSide]);
     const onCounter = !isZeroAmount(line[counterSide]);
@@ -231,7 +231,7 @@ export function voucherCopyOf(
       const value = voucherAmountOf(line[counterSide], currency);
       if (value === null) return { ok: false, reason: 'complex' };
       counter = counter.plus(value);
-      lines.push({ account: line.accountCode, amount: value });
+      lines.push({ account: line.accountCode, amount: value, ...(line.costObject ? { costObject: line.costObject } : {}) });
     }
   }
   if (lines.length === 0 || lines.length > VOUCHER_MAX_LINES || !cash.equals(expected) || !counter.equals(expected)) {

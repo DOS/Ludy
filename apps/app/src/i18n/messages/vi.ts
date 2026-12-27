@@ -38304,6 +38304,7 @@ export const vi = {
     saleKind: 'Bán ra',
     // Dòng hóa đơn không khớp quy tắc nào (#2091): nhãn trên dòng đề xuất và bộ lọc phía trên danh sách.
     unclassifiedBadge: '{count, plural, other {# dòng chưa phân loại}}',
+    costObjectsMore: '+{count, number} mã chi phí khác',
     filter: {
       label: 'Lọc các đề xuất',
       all: 'Tất cả ({count, number})',
@@ -38383,6 +38384,7 @@ export const vi = {
         reversal: 'Duyệt riêng: là bút toán đảo',
         account: 'Duyệt riêng: cần chọn tài khoản',
         anomaly: 'Duyệt riêng: có điểm bất thường',
+        cost_objects: 'Duyệt riêng: mở đề xuất để xem đủ các mã chi phí',
       },
       confirmUnverified: 'Có {count, number} hóa đơn đã chọn chưa xác minh được chữ ký số. Tôi đã kiểm tra hóa đơn gốc và vẫn muốn duyệt.',
       sending: 'Đang duyệt: lô {done, number}/{total, number}',
