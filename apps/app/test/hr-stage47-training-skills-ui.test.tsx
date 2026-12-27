@@ -955,7 +955,8 @@ describe('HR Stage 47 S47-3 training, skills matrix & renewal UI (#13212)', () =
     expect(container.querySelector('[data-testid="hr-cert-renewal-drawer"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="sheet-close"]')).not.toBeNull();
 
-    const form = container.querySelector('[data-testid="hr-cert-renewal-drawer"] form')!;
+    const drawer = container.querySelector('[data-testid="hr-cert-renewal-drawer"]')!;
+    const form = drawer.querySelector('form')!;
     const cancelBtn = container.querySelector('button[data-testid="hr-renew-cancel-btn"]')!;
     await act(async () => {
       form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });

@@ -1166,13 +1166,15 @@ async function canReadHrEvidenceFile(
     .executeTakeFirst();
   if (!member || member.role === 'viewer') return false;
 
-  // Attached evidence: rely directly on ludy_hr.employee_certificate RLS (owner/admin in le_scope,
-  // or member linked to that exact employee via ludy_hr.is_self_employee).
+  // Attached evidence: rely on ludy_hr.employee_certificate RLS (owner/admin in le_scope,
+  // or member linked to that exact employee via ludy_hr.is_self_employee), plus an explicit
+  // defense-in-depth le_scope check on legal_entity_id.
   const attached = await sql<{ ok: number }>`
     SELECT 1 AS ok
       FROM ludy_hr.employee_certificate c
      WHERE c.org_id = ${ctx.orgId}::uuid
        AND c.file_id = ${file.id}::uuid
+       AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
      LIMIT 1
   `.execute(ctx.trx);
   if (attached.rows.length > 0) return true;
