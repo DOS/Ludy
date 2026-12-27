@@ -521,17 +521,26 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       return;
     }
     if (eventsQuery.isSuccess && hydratedThreadRef.current !== activeThreadId) {
+      const state = queryClient.getQueryState<CoworkerEventsPage>([
+        'coworker-chat',
+        'events',
+        orgId,
+        VY_COWORKER_KEY,
+        activeThreadId,
+      ]);
+      const updateCount = state?.dataUpdateCount ?? 0;
+      const events = state?.data?.events ?? eventsQuery.data.events;
       const minGate = minEventsUpdateCountRef.current;
-      if (minGate && minGate.threadId === activeThreadId && eventsQuery.dataUpdateCount < minGate.minCount) {
+      if (minGate && minGate.threadId === activeThreadId && updateCount < minGate.minCount) {
         // Post-send server resync in flight: never replay the pre-send snapshot over the live turn (#13280).
         return;
       }
       const alreadyApplied =
         appliedEventsRef.current?.threadId === activeThreadId &&
-        appliedEventsRef.current.updateCount === eventsQuery.dataUpdateCount;
+        appliedEventsRef.current.updateCount === updateCount;
       if (!alreadyApplied) {
-        appliedEventsRef.current = { threadId: activeThreadId, updateCount: eventsQuery.dataUpdateCount };
-        setChatState(replayEventsToChatState(eventsQuery.data.events));
+        appliedEventsRef.current = { threadId: activeThreadId, updateCount };
+        setChatState(replayEventsToChatState(events));
       }
       // Render cached or IndexedDB events immediately on Frame 1, but lock hydration only after
       // a server fetch has completed since mount/selection so recent turns are never hidden (#13280).
@@ -548,8 +557,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     eventsQuery.isFetchedAfterMount,
     eventsQuery.isFetching,
     eventsQuery.data,
-    eventsQuery.dataUpdateCount,
+    eventsQuery.dataUpdatedAt,
     isStreaming,
+    orgId,
+    queryClient,
   ]);
 
   const hasUploadingAttachment = pendingAttachments.some((item) => item.status === 'uploading');
