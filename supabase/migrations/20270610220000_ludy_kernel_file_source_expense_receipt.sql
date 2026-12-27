@@ -122,7 +122,7 @@ BEGIN
         AND x.file_id = f.id
     ),
     (
-      SELECT pg_catalog.min(a.created_at)
+      SELECT pg_catalog.min(a.occurred_at)
       FROM ludy_kernel.activity a
       WHERE a.org_id = f.org_id
         AND a.record_type = 'kernel.file'
