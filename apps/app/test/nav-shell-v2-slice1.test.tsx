@@ -261,6 +261,9 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     const scrollRoomSrc = readFileSync(new URL('../src/lib/scroll-room.ts', import.meta.url), 'utf8');
     expect(scrollRoomSrc).toContain("APP_SHELL_SCROLLER_SELECTOR = '[data-app-shell-scroller]'");
 
+    const inboxScreenSrc = readFileSync(new URL('../src/components/conversation-inbox-screen.tsx', import.meta.url), 'utf8');
+    expect(inboxScreenSrc).toContain('APP_SHELL_SCROLLER_SELECTOR');
+
     const messengerSidebarSrc = readFileSync(new URL('../src/components/messenger/channel-sidebar.tsx', import.meta.url), 'utf8');
     expect(messengerSidebarSrc).toContain('border-r border-border/60 bg-background');
     expect(messengerSidebarSrc).toContain('rounded-xl');
