@@ -22,6 +22,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../lib/api.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 import { getConfig } from '../lib/auth.ts';
+import type { CoworkerThreadView } from '../lib/coworker-chat.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { OPEN_TASK_STATUSES, aiConnectionsVisible } from '../lib/agents.ts';
@@ -223,24 +224,51 @@ export function VyWorkspacePage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
+  const readCachedThreads = (targetOrgId: string): readonly CoworkerThreadView[] => {
+    if (!targetOrgId) return EMPTY_THREADS_SNAPSHOT.threads;
+    const cached = activeQueryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
+      'coworker-chat',
+      'threads',
+      targetOrgId,
+      'gm',
+    ]);
+    return cached?.threads ?? EMPTY_THREADS_SNAPSHOT.threads;
+  };
+
   // Controlled Vy thread bridge between VyLeftSidebar and CoworkerChatPanel.
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  // Hydrate initial activeThreadId & threads from the IndexedDB-backed query cache on Frame 1 (#13280).
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readCachedThreads(orgId)[0]?.id ?? null);
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [newThreadNonce, setNewThreadNonce] = useState(0);
-  const [threadsSnapshot, setThreadsSnapshot] = useState<CoworkerChatThreadsSnapshot>(EMPTY_THREADS_SNAPSHOT);
+  const [threadsSnapshot, setThreadsSnapshot] = useState<CoworkerChatThreadsSnapshot>(() => {
+    const cachedThreads = readCachedThreads(orgId);
+    if (cachedThreads.length === 0) return EMPTY_THREADS_SNAPSHOT;
+    return {
+      threads: cachedThreads,
+      isLoading: false,
+      isError: false,
+      error: null,
+      canCreate: false,
+    };
+  });
   const pinnedThreadIds = useVyPinnedThreadIds(orgId);
 
   // Strict cross-org state isolation when slug changes.
   const [prevSlug, setPrevSlug] = useState(slug);
   if (slug !== prevSlug) {
     setPrevSlug(slug);
+    const nextCachedThreads = readCachedThreads(orgId);
     setFilter('all');
     setSelectedTask(null);
     setBriefPinnedOpen(!briefCollapsed);
-    setActiveThreadId(null);
+    setActiveThreadId(nextCachedThreads[0]?.id ?? null);
     setDraftNewThread(false);
     setNewThreadNonce(0);
-    setThreadsSnapshot(EMPTY_THREADS_SNAPSHOT);
+    setThreadsSnapshot(
+      nextCachedThreads.length > 0
+        ? { threads: nextCachedThreads, isLoading: false, isError: false, error: null, canCreate: false }
+        : EMPTY_THREADS_SNAPSHOT,
+    );
     setMobileSidebarOpen(false);
     setMobileRailOpen(false);
   }
@@ -560,7 +588,7 @@ export function VyWorkspacePage() {
         threads={threadsSnapshot.threads}
         activeThreadId={activeThreadId}
         draftNewThread={draftNewThread}
-        threadsLoading={threadsSnapshot.isLoading}
+        threadsLoading={(!orgId && me.isPending) || threadsSnapshot.isLoading}
         threadsError={threadsSnapshot.isError ? threadsSnapshot.error : null}
         canStartNewThread={canUseVy && threadsSnapshot.canCreate}
         pendingApprovalsCount={pendingApprovalsCount}
