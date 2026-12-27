@@ -18,7 +18,7 @@ test('turns an idea on the board into a draft, which moves it to Drafted (#701)'
   await createOrg(page, 'Công ty Ý Tưởng');
   await connectSandbox(page, 'Trang Ý Tưởng');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Ý tưởng', exact: true }).click();
+  await page.getByTestId('route-tab-strip').getByTestId('route-tab-social-ideas').click();
   await page.getByRole('button', { name: 'Thêm ý tưởng' }).click();
   await page.getByLabel('Ý tưởng', { exact: true }).fill('Món mới mùa thu');
   await page.getByLabel('Ghi chú (không bắt buộc)').fill('Chụp ở quầy, ánh sáng buổi sáng');

@@ -252,6 +252,13 @@ describe('RouteTabStrip resolver & rendering (#13301)', () => {
     expect(resolveRouteTabs('/acme/sales-invoices/0190-abc', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('sales-invoices');
     expect(resolveRouteTabs('/acme/social/bio/settings', ALL_MODULES, MANAGER_VISIBILITY)?.activeScreen).toBe('social/bio');
 
+    // Sibling routes under another menu or Marketing settings footer never hijack the Bài đăng strip.
+    expect(resolveRouteTabs('/acme/social/inbox', ALL_MODULES, MANAGER_VISIBILITY)).toBeNull();
+    expect(resolveRouteTabs('/acme/social/comments', ALL_MODULES, MANAGER_VISIBILITY)).toBeNull();
+    expect(resolveRouteTabs('/acme/social/channels', ALL_MODULES, MANAGER_VISIBILITY)).toBeNull();
+    expect(resolveRouteTabs('/acme/social/snippets', ALL_MODULES, MANAGER_VISIBILITY)).toBeNull();
+    expect(resolveRouteTabs('/acme/social/labels', ALL_MODULES, MANAGER_VISIBILITY)).toBeNull();
+
     const nestedCampaignHtml = renderStrip('/acme/social/campaigns/123');
     expect(nestedCampaignHtml).toMatch(/data-testid="route-tab-social-campaigns"[^>]*data-active="true"[^>]*aria-current="page"/);
     expect(nestedCampaignHtml).not.toMatch(/data-testid="route-tab-social"[^>]*data-active="true"/);

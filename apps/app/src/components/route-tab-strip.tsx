@@ -14,6 +14,8 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   ALL_NAV,
+  TAB_GROUPS,
+  currentMenuItem,
   isShellItemHidden,
   tabGroupOfPath,
   type NavItem,
@@ -44,6 +46,43 @@ export interface ResolvedRouteTabs {
 
 const MAX_PRIMARY_TABS = 5;
 
+// Screens under /social/* that belong to Marketing settings footer or CRM redirect,
+// never to the Bài đăng workflow RouteTabStrip.
+const NON_TAB_SCREENS: ReadonlySet<string> = new Set([
+  'social/channels',
+  'social/snippets',
+  'social/labels',
+  'social/comments',
+]);
+
+function matchTabGroupForPath(pathname: string): TabGroup | null {
+  const exact = tabGroupOfPath(pathname);
+  if (exact) return exact;
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed || parsed.segments.length === 0) return null;
+  const screen = parsed.screen.toLowerCase();
+  for (const excluded of NON_TAB_SCREENS) {
+    if (screen === excluded || screen.startsWith(`${excluded}/`)) return null;
+  }
+  const ownerMenu = currentMenuItem(pathname);
+  if (!ownerMenu) return null;
+  let bestGroup: TabGroup | null = null;
+  let bestPrefixLen = -1;
+  for (const group of TAB_GROUPS) {
+    if (`/$slug/${group.menu}` !== ownerMenu) continue;
+    for (const tab of group.tabs) {
+      const lowerPath = tab.path.toLowerCase();
+      if (screen === lowerPath || screen.startsWith(`${lowerPath}/`)) {
+        if (lowerPath.length > bestPrefixLen) {
+          bestPrefixLen = lowerPath.length;
+          bestGroup = group;
+        }
+      }
+    }
+  }
+  return bestGroup;
+}
+
 function tabTestId(path: string): string {
   return `route-tab-${path.replace(/[^a-zA-Z0-9]+/g, '-')}`;
 }
@@ -71,7 +110,7 @@ export function resolveRouteTabs(
   visibility: ShellVisibility,
   skipMenus: ReadonlySet<string> = DEFAULT_SKIP_ROUTE_TAB_MENUS,
 ): ResolvedRouteTabs | null {
-  const group = tabGroupOfPath(pathname);
+  const group = matchTabGroupForPath(pathname);
   if (!group || skipMenus.has(group.menu)) return null;
   const activeScreen = parseOrgPathname(pathname)?.screen.toLowerCase() ?? '';
 

@@ -24,6 +24,8 @@ const ROUTE_TAB_TESTID: Record<string, string> = {
   'Hóa đơn Cổng thuế': 'route-tab-portal-invoices',
   'Hộ kinh doanh': 'route-tab-household',
   'Công ty': 'route-tab-companies',
+  'Ý tưởng': 'route-tab-social-ideas',
+  'Ý tưởng bài đăng': 'route-tab-social-ideas',
   'Cập nhật bài đăng': 'route-tab-social-notifications',
   'Thông báo bài đăng': 'route-tab-social-notifications',
   'Chiến dịch': 'route-tab-ads-campaigns',
