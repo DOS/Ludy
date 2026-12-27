@@ -989,8 +989,15 @@ async function runSimulationInternal(
     payrollEffectiveMonth,
   );
 
+  const makeBeforeForTargetMonth = (termRow: typeof baseline, snap: HrJobPayChangeSnapshotFigure) =>
+    termRow.pay_basis === 'piece_rate' || afterTerms.payBasis === 'piece_rate'
+      ? undefined
+      : (includeEmployerBurden: boolean) =>
+          money(includeEmployerBurden ? snap.totalEmployerCost : snap.gross);
+
   let bonusMonthGrossDeltaDec = ZERO;
   let bonusMonthEmployerCostDeltaDec = ZERO;
+  let bonusBaselineForBaseDiff: typeof baseline | null = null;
   let bonusBeforeSnapForBaseDiff: HrJobPayChangeSnapshotFigure | null = null;
   if (checkSeparateBonusMonth) {
     // Use the employment terms actually in force in bonusPeriodMonth so earlier base runs always reconcile
@@ -1003,6 +1010,7 @@ async function runSimulationInternal(
       workingBefore,
       bonusPeriodMonth,
     ).snap;
+    bonusBaselineForBaseDiff = bonusBaseline;
     bonusBeforeSnapForBaseDiff = bonusBeforeSnap;
     if (recomputeBonusMonthDeltas) {
       const bonusSupersededByNewerTerm = iso(bonusBaseline.effective_from) > input.effectiveOn;
@@ -1020,19 +1028,31 @@ async function runSimulationInternal(
     }
   }
 
-  const primaryBeforeSnap = bonusOnly
-    ? (() => {
-        const primaryTerm = termsInForceForMonth(allRowsAsc, budgetTargetMonth) ?? baseline;
-        return computeSnapForMonth(primaryTerm, termsOfRow(primaryTerm), workingBefore, budgetTargetMonth).snap;
-      })()
-    : before;
-  const primaryBeforeForTargetMonth = (includeEmployerBurden: boolean) =>
-    money(includeEmployerBurden ? primaryBeforeSnap.totalEmployerCost : primaryBeforeSnap.gross);
+  const primaryTerm = termsInForceForMonth(allRowsAsc, budgetTargetMonth) ?? baseline;
+  const primarySupersededByNewerTerm = iso(primaryTerm.effective_from) > input.effectiveOn;
+  const primaryBeforeTerms = termsOfRow(primaryTerm);
+  const primaryAfterTerms =
+    !bonusOnly && payChanged && !primarySupersededByNewerTerm ? afterTerms : primaryBeforeTerms;
+  const primaryBeforeSnap =
+    !bonusOnly && primaryTerm.id === baseline.id
+      ? before
+      : computeSnapForMonth(primaryTerm, primaryBeforeTerms, workingBefore, budgetTargetMonth).snap;
+  const primaryAfterSnap = bonusOnly
+    ? primaryBeforeSnap
+    : primaryTerm.id === baseline.id
+      ? after
+      : computeSnapForMonth(primaryTerm, primaryAfterTerms, workingAfter, budgetTargetMonth).snap;
+  const primaryGrossDeltaDec = bonusOnly
+    ? ZERO
+    : money(primaryAfterSnap.gross).minus(primaryBeforeSnap.gross);
+  const primaryEmployerCostDeltaDec = bonusOnly
+    ? ZERO
+    : money(primaryAfterSnap.totalEmployerCost).minus(primaryBeforeSnap.totalEmployerCost);
+  const primaryBeforeForTargetMonth = makeBeforeForTargetMonth(primaryTerm, primaryBeforeSnap);
 
   const bonusBeforeForTargetMonth =
-    checkSeparateBonusMonth && bonusBeforeSnapForBaseDiff
-      ? (includeEmployerBurden: boolean) =>
-          money(includeEmployerBurden ? bonusBeforeSnapForBaseDiff.totalEmployerCost : bonusBeforeSnapForBaseDiff.gross)
+    checkSeparateBonusMonth && bonusBaselineForBaseDiff && bonusBeforeSnapForBaseDiff
+      ? makeBeforeForTargetMonth(bonusBaselineForBaseDiff, bonusBeforeSnapForBaseDiff)
       : undefined;
 
   const grossDeltaDec = money(after.gross).minus(before.gross);
@@ -1080,8 +1100,8 @@ async function runSimulationInternal(
       targetMonth: budgetTargetMonth,
       currency,
       localizationPack: locale.localizationPack,
-      proposedMonthlyGrossDelta: bonusOnly ? ZERO : grossDeltaDec,
-      proposedMonthlyEmployerCostDelta: bonusOnly ? ZERO : employerCostDeltaDec,
+      proposedMonthlyGrossDelta: primaryGrossDeltaDec,
+      proposedMonthlyEmployerCostDelta: primaryEmployerCostDeltaDec,
       oneTimeBonusAmount: bonusPeriodMonth === budgetTargetMonth ? oneTimeBonusDec : ZERO,
       subjectEmployeeId: rp.employee_id,
       subjectBeforeForTargetMonth: primaryBeforeForTargetMonth,

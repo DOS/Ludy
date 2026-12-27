@@ -2439,7 +2439,9 @@ async function assertNoConflictingScheduledAllowanceChanges(
           const sameMonth = earlier.effFrom.slice(0, 7) === later.effFrom.slice(0, 7);
           const tempOverwrite =
             later.effTo !== null && (earlier.effTo === null || earlier.effTo > later.effTo);
-          if (sameMonth || tempOverwrite) {
+          const endsBeforeLater =
+            sameAllowanceId && earlier.effTo !== null && earlier.effTo < later.effFrom;
+          if (sameMonth || tempOverwrite || endsBeforeLater) {
             throw conflictErr();
           }
         }

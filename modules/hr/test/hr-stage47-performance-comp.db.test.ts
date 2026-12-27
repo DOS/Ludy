@@ -1394,5 +1394,59 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     expect(money(simPrimaryBaseRun.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('20000000');
     expect(money(simPrimaryBaseRun.budgetImpact!.proposedMonthlyIncrease).toFixed()).toBe('1000000');
     expect(money(simPrimaryBaseRun.budgetImpact!.projectedTotal).toFixed()).toBe('21000000');
+
+    // Case 5: piece-rate employees skip base-run reconciliation so committed keeps the actual approved run line
+    // (1,000 units * 10,000 = 10,000,000) instead of collapsing to pieceCount: '1' (~10,000).
+    const oPiece = await setupOrg('piece-base-run');
+    const addedPiece = await oPiece.exec<HrWritten>(oPiece.owner, 'hr.payroll.employee.add', {
+      legalEntityId: oPiece.legalEntityId,
+      displayName: 'Tran Piece Worker',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        payBasis: 'piece_rate',
+        baseWage: '0',
+        pieceRate: '10000',
+      },
+    });
+    const pieceEmp = addedPiece.employeeId as string;
+    const pieceJulyRun = await oPiece.exec<{ runId: string }>(oPiece.owner, 'hr.payroll.run.open', {
+      legalEntityId: oPiece.legalEntityId,
+      month: '2026-07',
+    });
+    const initialPieceSheet = await oPiece.query<HrRunSheet>(oPiece.owner, 'hr.payroll.run.sheet', {
+      runId: pieceJulyRun.runId,
+    });
+    const pieceLine = initialPieceSheet.lines.find((l) => l.employeeId === pieceEmp)!;
+    await oPiece.exec(oPiece.owner, 'hr.payroll.line.inputs.set', {
+      lineId: pieceLine.id,
+      inputs: { pieceCount: '1000' },
+    });
+    const pieceJulySheet = await oPiece.query<HrRunSheet>(oPiece.owner, 'hr.payroll.run.sheet', {
+      runId: pieceJulyRun.runId,
+    });
+    await oPiece.exec(
+      oPiece.admin,
+      'hr.payroll.run.approve',
+      { runId: pieceJulyRun.runId, fingerprint: pieceJulySheet.fingerprint, acceptFlags: true },
+      asMfa(oPiece.admin),
+    );
+    await oPiece.exec(oPiece.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: oPiece.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-08',
+      scopeType: 'org',
+      payrollCapVnd: '12000000',
+      employerBurdenIncluded: false,
+    });
+    const { participantId: rpPiece } = await oPiece.createFinalizedReview(pieceEmp, true);
+    const simPiece = await oPiece.query<HrPerformanceCompSimulateResult>(oPiece.owner, 'hr.performance_comp.simulate', {
+      reviewParticipantId: rpPiece,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newPieceRate: '12000',
+    });
+    expect(money(simPiece.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('10000000');
   }, 180_000);
 });
