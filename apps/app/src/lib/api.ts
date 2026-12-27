@@ -28,7 +28,12 @@ import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
-import { applyPersistedQueryDefaults, wipeQueryCache } from './query-cache-idb.ts';
+import {
+  applyPersistedQueryDefaults,
+  cancelPendingHydration,
+  revokeOrgAccessConfirmation,
+  wipeQueryCache,
+} from './query-cache-idb.ts';
 
 export { apiFetch, getCurrentOrg, setCurrentOrg };
 
@@ -71,6 +76,8 @@ const onError = createSessionErrorHandler({
     leavingOrg = true;
     const me = queryClient.getQueryData<{ orgs: Array<{ orgId?: string; slug: string; name: string }> }>(orpc.me.get.queryKey());
     const revokedOrg = me?.orgs.find((o) => o.slug === slug);
+    revokeOrgAccessConfirmation(queryClient, slug);
+    cancelPendingHydration();
     rememberOrgLeft(sessionStore(), { name: revokedOrg?.name ?? slug });
     clearCustomerPortalLinks();
     setCurrentOrg(null);

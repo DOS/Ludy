@@ -50,7 +50,13 @@ async function start() {
   const ensureQueryCacheLifecycle = () => {
     if (queryCacheLifecycleStarted) return;
     queryCacheLifecycleStarted = true;
-    attachQueryCachePersister({ queryClient, getActiveOrgSlug: getCurrentOrg });
+    attachQueryCachePersister({
+      queryClient,
+      getActiveOrgSlug: getCurrentOrg,
+      onSessionSwitch: () => {
+        clearShellChromeCache();
+      },
+    });
     startQueryCacheSync({
       queryClient,
       getActiveOrgSlug: getCurrentOrg,
@@ -62,6 +68,9 @@ async function start() {
         ) {
           clearShellChromeCache();
         }
+      },
+      onSessionSwitch: () => {
+        clearShellChromeCache();
       },
     });
     // One-shot idle sweep of expired IndexedDB records across all org scopes (#13280).

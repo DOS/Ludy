@@ -18,16 +18,21 @@ import {
   applyPersistedQueryDefaults,
   attachQueryCachePersister,
   classifyPersistableQuery,
+  confirmOrgAccess,
   consumeBootHydratedOrg,
   estimateCloneableBytes,
   fingerprintCacheUserId,
   getHydratedQueryUpdatedAt,
+  hydrateOrgContentQueryCache,
   hydrateOrgQueryCache,
   hydrateQueryCacheForBoot,
+  isOrgAccessConfirmed,
   isPersistableQueryKey,
   purgeOtherUsersQueryCache,
   readAuthSessionFingerprint,
+  reconcileQueryCacheSession,
   resetQueryCacheRuntimeForTest,
+  revokeOrgAccessConfirmation,
   startQueryCacheSync,
   sweepExpiredQueryCacheEntries,
   verifyBootHydratedSession,
@@ -262,51 +267,79 @@ afterEach(() => {
   resetQueryCacheRuntimeForTest();
 });
 
-describe('query-cache-idb strict allowlist and denylist (#13280)', () => {
-  it('classifies allowlisted user, org, and Vy chat queries accurately', () => {
+describe('query-cache-idb strict allowlist and denylist (#13280, #13315)', () => {
+  it('classifies allowlisted user, shell, content, and Vy chat queries accurately with tiers', () => {
     expect(classifyPersistableQuery([['me', 'get'], { type: 'query' }])).toEqual({
       scope: 'user',
+      tier: 'shell',
       path: 'me.get',
     });
     expect(classifyPersistableQuery([['org', 'apps'], { type: 'query' }])).toEqual({
       scope: 'org',
+      tier: 'shell',
       path: 'org.apps',
+    });
+    expect(classifyPersistableQuery([['navPrefs', 'get'], { type: 'query' }])).toEqual({
+      scope: 'org',
+      tier: 'shell',
+      path: 'navPrefs.get',
     });
     expect(classifyPersistableQuery([['today', 'list'], { type: 'query' }])).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'today.list',
     });
     expect(
       classifyPersistableQuery([['tasks', 'list'], { type: 'query', input: { mine: true } }]),
     ).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'tasks.list',
     });
     expect(
       classifyPersistableQuery([['conversations', 'list'], { type: 'query', input: { status: 'open' } }]),
     ).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'conversations.list',
+    });
+    expect(
+      classifyPersistableQuery([
+        ['calendar', 'unifiedRange'],
+        { type: 'query', input: { layers: ['my_calendar', 'my_tasks'] } },
+      ]),
+    ).toEqual({
+      scope: 'org',
+      tier: 'content',
+      path: 'calendar.unifiedRange',
     });
     expect(classifyPersistableQuery(['coworker-chat', 'coworkers', 'org-1'])).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'coworker-chat.coworkers',
       orgIdInKey: 'org-1',
     });
     expect(classifyPersistableQuery(['coworker-chat', 'threads', 'org-1', 'gm'])).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'coworker-chat.threads',
       orgIdInKey: 'org-1',
     });
     expect(classifyPersistableQuery(['coworker-chat', 'events', 'org-1', 'gm', 'th-1'])).toEqual({
       scope: 'org',
+      tier: 'content',
       path: 'coworker-chat.events',
       orgIdInKey: 'org-1',
     });
   });
 
-  it('strictly rejects sensitive, PII, payroll, eSign, bank, auth, attachment, paginated, and unknown keys', () => {
+  it('strictly rejects sensitive, org.get, hr_events calendar, PII, payroll, eSign, bank, auth, attachment, paginated, and unknown keys', () => {
     const forbiddenKeys: ReadonlyArray<readonly unknown[]> = [
+      [['org', 'get'], { type: 'query' }],
+      [['calendar', 'unifiedRange'], { type: 'query', input: { layers: ['my_calendar', 'hr_events'] } }],
+      [['calendar', 'unifiedRange'], { type: 'query', input: { layers: ['hr_leave'] } }],
+      [['calendar', 'unifiedRange'], { type: 'query', input: { sources: ['hr_events'] } }],
+      [['calendar', 'unifiedRange'], { type: 'query', input: { includeHrEvents: true } }],
       [['hr', 'payroll', 'list'], { type: 'query' }],
       [['hr', 'employees', 'list'], { type: 'query' }],
       [['hr', 'today', 'actionFeed'], { type: 'query' }],
@@ -331,6 +364,7 @@ describe('query-cache-idb strict allowlist and denylist (#13280)', () => {
       [['mcp', 'tokens'], { type: 'query' }],
       [['conversations', 'list'], { type: 'query', input: { olderPage: 'cursor-2' } }],
       [['conversations', 'list'], { type: 'query', input: { q: 'secret search' } }],
+      [['conversations', 'list'], { type: 'infinite', input: { status: 'open' } }],
       [['today', 'list'], { type: 'infinite' }],
       [['unlisted', 'feature'], { type: 'query' }],
       ['coworker-chat', 'attachments', 'org-1', 'th-1'],
@@ -351,12 +385,22 @@ describe('query-cache-idb strict allowlist and denylist (#13280)', () => {
     expect(estimateCloneableBytes({ huge: 'x'.repeat(QUERY_CACHE_MAX_ENTRY_BYTES) })).toBeNull();
   });
 
-  it('applies 24h gcTime defaults only to allowlisted query prefixes', () => {
+  it('applies 24h gcTime defaults only to static allowlisted prefixes and excludes input-restricted paths (#13315)', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { gcTime: 5 * 60_000 } } });
     applyPersistedQueryDefaults(qc);
     expect(qc.getQueryDefaults([['me', 'get']])?.gcTime).toBe(QUERY_CACHE_TTL_MS);
+    expect(qc.getQueryDefaults([['org', 'apps']])?.gcTime).toBe(QUERY_CACHE_TTL_MS);
+    expect(qc.getQueryDefaults([['navPrefs', 'get']])?.gcTime).toBe(QUERY_CACHE_TTL_MS);
     expect(qc.getQueryDefaults([['today', 'list']])?.gcTime).toBe(QUERY_CACHE_TTL_MS);
     expect(qc.getQueryDefaults(['coworker-chat', 'events'])?.gcTime).toBe(QUERY_CACHE_TTL_MS);
+
+    // Non-persistable / input-restricted paths must keep default React Query RAM gcTime (never blanket 24h).
+    expect(qc.getQueryDefaults([['org', 'get']])?.gcTime).toBeUndefined();
+    expect(qc.getQueryDefaults([['conversations', 'list']])?.gcTime).toBeUndefined();
+    expect(qc.getQueryDefaults([['conversations', 'list'], { type: 'query', input: { q: 'abc' } }])?.gcTime).toBeUndefined();
+    expect(qc.getQueryDefaults([['conversations', 'list'], { type: 'query', input: { olderPage: 'c2' } }])?.gcTime).toBeUndefined();
+    expect(qc.getQueryDefaults([['conversations', 'list'], { type: 'infinite' }])?.gcTime).toBeUndefined();
+    expect(qc.getQueryDefaults([['calendar', 'unifiedRange']])?.gcTime).toBeUndefined();
     expect(qc.getQueryDefaults([['hr', 'payroll', 'list']])?.gcTime).toBeUndefined();
   });
 });
@@ -420,13 +464,13 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     stop();
   });
 
-  it('hydrates active user + org before render, isolates other users/orgs, and busts stale versions', async () => {
+  it('hydrates Tier 1 shell chrome at boot, gates Tier 2 content behind org access confirmation, isolates users/orgs, and busts stale versions', async () => {
     const fakeIdb = createFakeIndexedDB();
     const now = 1_750_000_100_000;
     const fpA = fingerprintCacheUserId('user-a');
     const fpB = fingerprintCacheUserId('user-b');
 
-    // Seed User A (org-1 + org-2) and User B (org-1) plus a stale-version record.
+    // Seed User A (org-1 + org-2) and User B (org-1), plus stale v1 and forbidden org.get records.
     const seedEntries: PersistedQueryEntry[] = [
       {
         id: `${fpA}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:me`,
@@ -451,6 +495,21 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         approxBytes: 120,
       },
       {
+        id: `${fpA}:org-1:v${QUERY_CACHE_VERSION}:apps`,
+        scopeKey: `${fpA}:org-1`,
+        userFingerprint: fpA,
+        orgScope: 'org-1',
+        version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
+        queryHash: 'apps',
+        queryKey: [['org', 'apps'], { type: 'query' }],
+        data: { apps: [{ id: 'tasks', effective: true }] },
+        dataUpdatedAt: now - 4_500,
+        persistedAt: now - 4_500,
+        lastAccessedAt: now - 4_500,
+        approxBytes: 80,
+      },
+      {
         id: `${fpA}:org-1:v${QUERY_CACHE_VERSION}:today`,
         scopeKey: `${fpA}:org-1`,
         userFingerprint: fpA,
@@ -463,6 +522,21 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         dataUpdatedAt: now - 4_000,
         persistedAt: now - 4_000,
         lastAccessedAt: now - 4_000,
+        approxBytes: 80,
+      },
+      {
+        id: `${fpA}:org-2:v${QUERY_CACHE_VERSION}:apps`,
+        scopeKey: `${fpA}:org-2`,
+        userFingerprint: fpA,
+        orgScope: 'org-2',
+        version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
+        queryHash: 'apps',
+        queryKey: [['org', 'apps'], { type: 'query' }],
+        data: { apps: [{ id: 'projects', effective: true }] },
+        dataUpdatedAt: now - 4_500,
+        persistedAt: now - 4_500,
+        lastAccessedAt: now - 4_500,
         approxBytes: 80,
       },
       {
@@ -481,11 +555,11 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         approxBytes: 80,
       },
       {
-        id: `${fpA}:org-1:v0:old`,
+        id: `${fpA}:org-1:v1:old`,
         scopeKey: `${fpA}:org-1`,
         userFingerprint: fpA,
         orgScope: 'org-1',
-        version: 0,
+        version: 1,
         buildTag: QUERY_CACHE_BUILD_TAG,
         queryHash: 'old',
         queryKey: [['tasks', 'list'], { type: 'query' }],
@@ -494,6 +568,21 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
         persistedAt: now - 1_000,
         lastAccessedAt: now - 1_000,
         approxBytes: 80,
+      },
+      {
+        id: `${fpA}:org-1:v${QUERY_CACHE_VERSION}:org-get`,
+        scopeKey: `${fpA}:org-1`,
+        userFingerprint: fpA,
+        orgScope: 'org-1',
+        version: QUERY_CACHE_VERSION,
+        buildTag: QUERY_CACHE_BUILD_TAG,
+        queryHash: 'org-get',
+        queryKey: [['org', 'get'], { type: 'query' }],
+        data: { inboundAddress: 'secret-token@example.com', conversationAddress: 'conv-token@example.com' },
+        dataUpdatedAt: now - 1_000,
+        persistedAt: now - 1_000,
+        lastAccessedAt: now - 1_000,
+        approxBytes: 120,
       },
       {
         id: `${fpB}:org-1:v${QUERY_CACHE_VERSION}:today`,
@@ -513,54 +602,76 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     ];
     for (const entry of seedEntries) fakeIdb.records.set(entry.id, entry);
 
-    // Boot as User A on /acme/vy -> hydrates only User A + org-1 (never org-2, never User B, never version 0).
+    const depsA = {
+      indexedDB: fakeIdb.factory,
+      storage: makeAuthStorage('user-a'),
+      now: () => now,
+      isIsolated: () => false,
+    };
+
+    // Boot as User A on /acme/vy -> hydrates ONLY Tier 1 shell chrome (me.get + org.apps),
+    // never Tier 2 content (today.list), never org-2, never User B, never v1, never org.get (#13315).
     const qcA = new QueryClient();
     const resA = await hydrateQueryCacheForBoot({
       queryClient: qcA,
       pathname: '/acme/vy',
-      deps: {
-        indexedDB: fakeIdb.factory,
-        storage: makeAuthStorage('user-a'),
-        now: () => now,
-        isIsolated: () => false,
-      },
+      deps: depsA,
     });
     expect(resA.timedOut).toBe(false);
     expect(resA.orgId).toBe('org-1');
     expect(resA.hydratedCount).toBe(2);
-    expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: [{ id: 'acme-item' }] });
+    expect(qcA.getQueryData([['org', 'apps'], { type: 'query' }])).toEqual({ apps: [{ id: 'tasks', effective: true }] });
+    expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
     expect(qcA.getQueryData([['tasks', 'list'], { type: 'query' }])).toBeUndefined();
-    expect(getHydratedQueryUpdatedAt(qcA, [['today', 'list'], { type: 'query' }])).toBe(now - 4_000);
-    // Hydrated entries younger than staleTime must be marked invalidated so mount/fetch triggers background SWR (#13280).
-    expect(qcA.getQueryState([['today', 'list'], { type: 'query' }])?.isInvalidated).toBe(true);
-    const liveFetcher = vi.fn(async () => ({ items: [{ id: 'acme-fresh' }] }));
+    expect(qcA.getQueryData([['org', 'get'], { type: 'query' }])).toBeUndefined();
+    expect(getHydratedQueryUpdatedAt(qcA, [['org', 'apps'], { type: 'query' }])).toBe(now - 4_500);
+    // Hydrated Tier 1 entries younger than staleTime must be marked invalidated so mount/fetch triggers SWR (#13280).
+    expect(qcA.getQueryState([['org', 'apps'], { type: 'query' }])?.isInvalidated).toBe(true);
+    const liveFetcher = vi.fn(async () => ({ apps: [{ id: 'tasks', effective: true }, { id: 'notes', effective: true }] }));
     const fetched = await qcA.fetchQuery({
-      queryKey: [['today', 'list'], { type: 'query' }],
+      queryKey: [['org', 'apps'], { type: 'query' }],
       queryFn: liveFetcher,
       staleTime: 60_000,
     });
     expect(liveFetcher).toHaveBeenCalledTimes(1);
-    expect(fetched).toEqual({ items: [{ id: 'acme-fresh' }] });
+    expect(fetched).toEqual({ apps: [{ id: 'tasks', effective: true }, { id: 'notes', effective: true }] });
     expect(consumeBootHydratedOrg('acme')).toBe('matched_org');
     expect(consumeBootHydratedOrg('acme')).toBe('none');
 
     await flushAsync();
-    // Stale version 0 record was purged automatically.
-    expect(fakeIdb.records.has(`${fpA}:org-1:v0:old`)).toBe(false);
+    // Stale v1 record and forbidden org.get record were purged automatically, while Tier 2 today.list stays on disk.
+    expect(fakeIdb.records.has(`${fpA}:org-1:v1:old`)).toBe(false);
+    expect(fakeIdb.records.has(`${fpA}:org-1:v${QUERY_CACHE_VERSION}:org-get`)).toBe(false);
+    expect(fakeIdb.records.has(`${fpA}:org-1:v${QUERY_CACHE_VERSION}:today`)).toBe(true);
 
-    // Switching to org-2 hydrates only org-2's scope.
+    // Once the live server confirms org-1 access, Tier 2 content hydrates cleanly.
+    expect(confirmOrgAccess(qcA, { orgSlug: 'acme', deps: depsA })).toBe(true);
+    const contentCount = await hydrateOrgContentQueryCache({
+      queryClient: qcA,
+      orgSlug: 'acme',
+      deps: depsA,
+    });
+    expect(contentCount).toBe(1);
+    expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: [{ id: 'acme-item' }] });
+
+    // Switching to org-2 hydrates Tier 1 shell first, then Tier 2 after org-2 confirmation.
+    revokeOrgAccessConfirmation(qcA);
     qcA.clear();
-    const org2Count = await hydrateOrgQueryCache({
+    const org2ShellCount = await hydrateOrgQueryCache({
       queryClient: qcA,
       orgSlug: 'beta',
-      deps: {
-        indexedDB: fakeIdb.factory,
-        storage: makeAuthStorage('user-a'),
-        now: () => now,
-        isIsolated: () => false,
-      },
+      deps: depsA,
     });
-    expect(org2Count).toBe(2);
+    expect(org2ShellCount).toBe(2);
+    expect(qcA.getQueryData([['org', 'apps'], { type: 'query' }])).toEqual({ apps: [{ id: 'projects', effective: true }] });
+    expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
+    expect(confirmOrgAccess(qcA, { orgSlug: 'beta', deps: depsA })).toBe(true);
+    const org2ContentCount = await hydrateOrgContentQueryCache({
+      queryClient: qcA,
+      orgSlug: 'beta',
+      deps: depsA,
+    });
+    expect(org2ContentCount).toBe(1);
     expect(qcA.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: [{ id: 'beta-item' }] });
 
     // Ceremony isolated tabs never read auth fingerprint or hydrate cache.
@@ -593,6 +704,21 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       lastAccessedAt: now - 5_000,
       approxBytes: 120,
     });
+    fakeIdb.records.set(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:apps`, {
+      id: `${fp}:org-wb:v${QUERY_CACHE_VERSION}:apps`,
+      scopeKey: `${fp}:org-wb`,
+      userFingerprint: fp,
+      orgScope: 'org-wb',
+      version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
+      queryHash: 'apps',
+      queryKey: [['org', 'apps'], { type: 'query' }],
+      data: { apps: [{ id: 'tasks', effective: true }] },
+      dataUpdatedAt: now - 4_500,
+      persistedAt: now - 4_500,
+      lastAccessedAt: now - 4_500,
+      approxBytes: 80,
+    });
     fakeIdb.records.set(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`, {
       id: `${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`,
       scopeKey: `${fp}:org-wb`,
@@ -609,25 +735,35 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
       approxBytes: 80,
     });
 
+    const deps = { indexedDB: fakeIdb.factory, storage, now: () => now, isIsolated: () => false, pathname: () => '/acme/vy' };
     const qc = new QueryClient();
     const stop = attachQueryCachePersister({
       queryClient: qc,
       getActiveOrgSlug: () => 'acme',
-      deps: { indexedDB: fakeIdb.factory, storage, now: () => now, isIsolated: () => false, pathname: () => '/acme/vy' },
+      deps,
     });
 
     const putsBefore = fakeIdb.putLog.length;
-    const count = await hydrateOrgQueryCache({
+    const shellCount = await hydrateOrgQueryCache({
       queryClient: qc,
       orgSlug: 'acme',
-      deps: { indexedDB: fakeIdb.factory, storage, now: () => now, isIsolated: () => false },
+      deps,
     });
     await flushAsync();
-    expect(count).toBe(2);
+    expect(shellCount).toBe(2);
+    expect(confirmOrgAccess(qc, { orgSlug: 'acme', deps })).toBe(true);
+    const contentCount = await hydrateOrgContentQueryCache({
+      queryClient: qc,
+      orgSlug: 'acme',
+      deps,
+    });
+    await flushAsync();
+    expect(contentCount).toBe(1);
     // Persister did not write back hydrated entries (persistedAt remains unchanged);
     // only the lightweight LRU lastAccessedAt touch updated each hydrated record once.
-    expect(fakeIdb.putLog.length).toBe(putsBefore + 2);
+    expect(fakeIdb.putLog.length).toBe(putsBefore + 3);
     expect(fakeIdb.records.get(`${fp}:${USER_CACHE_SCOPE}:v${QUERY_CACHE_VERSION}:me`)?.persistedAt).toBe(now - 5_000);
+    expect(fakeIdb.records.get(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:apps`)?.persistedAt).toBe(now - 4_500);
     expect(fakeIdb.records.get(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`)?.persistedAt).toBe(now - 4_000);
     expect(fakeIdb.records.get(`${fp}:org-wb:v${QUERY_CACHE_VERSION}:today`)?.lastAccessedAt).toBe(now);
     stop();
@@ -1317,5 +1453,435 @@ describe('query-cache-idb granular persistence, isolation, TTL, LRU, and boot hy
     expect(qcTabHealthy.getQueryData([['today', 'list'], { type: 'query' }])).toEqual({ items: ['healthy-tab-data'] });
     expect(storage.getItem('ludy-shell-chrome-v1')).toBe(JSON.stringify({ sidebarCollapsed: true }));
     stopSync();
+  });
+});
+
+describe('query-cache-idb security hardening (#13315)', () => {
+  it('prevents cross-account IndexedDB cache poisoning when Account B signs in on another tab without SIGNED_OUT', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-a');
+    const now = 1_750_000_000_000;
+    const fpA = fingerprintCacheUserId('user-a');
+    const fpB = fingerprintCacheUserId('user-b');
+    const switchEvents: number[] = [];
+    const deps = {
+      indexedDB: fakeIdb.factory,
+      storage,
+      now: () => now,
+      isIsolated: () => false,
+      pathname: () => '/shared/vy',
+    };
+
+    const qc = new QueryClient();
+    const stop = attachQueryCachePersister({
+      queryClient: qc,
+      getActiveOrgSlug: () => 'shared',
+      onSessionSwitch: () => {
+        switchEvents.push(Date.now());
+      },
+      deps,
+    });
+
+    // Account A populates me.get + Vy coworker-chat events in shared org-1, plus starts an in-flight fetch.
+    qc.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      { userId: 'user-a', orgs: [{ orgId: 'org-1', slug: 'shared', name: 'Shared' }] },
+      { updatedAt: now },
+    );
+    qc.setQueryData(
+      ['coworker-chat', 'events', 'org-1', 'gm', 'th-secret-a'],
+      { events: [{ type: 'agent.message', text: 'Account A private Vy thread' }] },
+      { updatedAt: now },
+    );
+    await flushAsync();
+    expect(Array.from(fakeIdb.records.values()).every((r) => r.userFingerprint === fpA)).toBe(true);
+    expect(fakeIdb.records.size).toBe(2);
+
+    let resolveInflightA!: (val: { items: Array<{ id: string }> }) => void;
+    const inflightPromiseA = qc.fetchQuery({
+      queryKey: [['today', 'list'], { type: 'query' }],
+      queryFn: () =>
+        new Promise<{ items: Array<{ id: string }> }>((resolve) => {
+          resolveInflightA = resolve;
+        }),
+    });
+
+    // Account B signs in on another tab -> ludy-auth silently flips to user-b (no SIGNED_OUT event).
+    storage.setItem(
+      'ludy-auth',
+      JSON.stringify({
+        access_token: 'header.payload.sig',
+        user: { id: 'user-b' },
+      }),
+    );
+
+    // Account A's in-flight fetch resolves AFTER storage switched to Account B.
+    resolveInflightA({ items: [{ id: 'account-a-inflight-secret' }] });
+    await inflightPromiseA.catch(() => undefined);
+    await flushAsync();
+
+    // Session switch was detected: Account A's in-memory queries were cleared, Account A's IDB entries purged,
+    // and ZERO records were persisted under Account B's fingerprint.
+    expect(switchEvents.length).toBeGreaterThanOrEqual(1);
+    expect(qc.getQueryData(['coworker-chat', 'events', 'org-1', 'gm', 'th-secret-a'])).toBeUndefined();
+    expect(qc.getQueryData([['today', 'list'], { type: 'query' }])).toBeUndefined();
+    expect(Array.from(fakeIdb.records.values()).filter((r) => r.userFingerprint === fpB)).toHaveLength(0);
+    expect(Array.from(fakeIdb.records.values()).filter((r) => r.userFingerprint === fpA)).toHaveLength(0);
+
+    // Scenario 2: Account A has resolved coworker-chat in RAM when Account B signs in and fetches me.get
+    // for the SAME shared org-1. me.get rescan MUST NOT persist Account A's Vy history under fpB.
+    storage.setItem(
+      'ludy-auth',
+      JSON.stringify({
+        access_token: 'header.payload.sig',
+        user: { id: 'user-a' },
+      }),
+    );
+    reconcileQueryCacheSession({ queryClient: qc, deps });
+    qc.setQueryData(
+      ['coworker-chat', 'events', 'org-1', 'gm', 'th-secret-a2'],
+      { events: [{ type: 'agent.message', text: 'Account A secret 2' }] },
+      { updatedAt: now + 1_000 },
+    );
+    await flushAsync();
+
+    // Switch localStorage to Account B without calling reconcile first.
+    storage.setItem(
+      'ludy-auth',
+      JSON.stringify({
+        access_token: 'header.payload.sig',
+        user: { id: 'user-b' },
+      }),
+    );
+
+    // Account B fetches me.get in the same QueryClient (shared org-1).
+    await qc.fetchQuery({
+      queryKey: [['me', 'get'], { type: 'query' }],
+      queryFn: async () => ({
+        userId: 'user-b',
+        orgs: [{ orgId: 'org-1', slug: 'shared', name: 'Shared' }],
+      }),
+    });
+    await flushAsync();
+
+    // Only Account B's me.get may exist under fpB; Account A's coworker-chat was evicted and never cross-persisted.
+    const fpBRecords = Array.from(fakeIdb.records.values()).filter((r) => r.userFingerprint === fpB);
+    expect(fpBRecords).toHaveLength(1);
+    expect(classifyPersistableQuery(fpBRecords[0]!.queryKey)?.path).toBe('me.get');
+    expect(qc.getQueryData(['coworker-chat', 'events', 'org-1', 'gm', 'th-secret-a2'])).toBeUndefined();
+
+    stop();
+  });
+
+  it('cancels queries, clears memory, and aborts pending microtask writes on ludy-auth storage event switch', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-a');
+    const now = 1_750_000_000_000;
+    const fpA = fingerprintCacheUserId('user-a');
+    const fpB = fingerprintCacheUserId('user-b');
+    const listeners = new Map<string, Set<(ev: StorageEvent) => void>>();
+    const fakeWindow = {
+      addEventListener: (type: string, cb: (ev: StorageEvent) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(cb);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, cb: (ev: StorageEvent) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    vi.stubGlobal('window', fakeWindow);
+
+    try {
+      const deps = {
+        indexedDB: fakeIdb.factory,
+        storage,
+        now: () => now,
+        isIsolated: () => false,
+        pathname: () => '/acme/vy',
+      };
+      const qc = new QueryClient();
+      const onSwitch = vi.fn();
+      const stop = attachQueryCachePersister({
+        queryClient: qc,
+        getActiveOrgSlug: () => 'acme',
+        onSessionSwitch: onSwitch,
+        deps,
+      });
+
+      // Queue Account A writes (scheduled in microtask, not yet flushed to IDB).
+      qc.setQueryData(
+        [['me', 'get'], { type: 'query' }],
+        { userId: 'user-a', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
+        { updatedAt: now },
+      );
+      qc.setQueryData(
+        ['coworker-chat', 'events', 'org-1', 'gm', 'th-1'],
+        { events: [{ type: 'agent.message', text: 'Queued A write' }] },
+        { updatedAt: now },
+      );
+
+      // Before microtask flush runs, another tab writes Account B to ludy-auth and fires storage event.
+      storage.setItem(
+        'ludy-auth',
+        JSON.stringify({
+          access_token: 'header.payload.sig',
+          user: { id: 'user-b' },
+        }),
+      );
+      for (const cb of listeners.get('storage') ?? []) {
+        cb({ key: 'ludy-auth' } as StorageEvent);
+      }
+
+      await flushAsync();
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+      expect(qc.getQueryData(['coworker-chat', 'events', 'org-1', 'gm', 'th-1'])).toBeUndefined();
+      // Neither Account A's queued write nor anything under Account B was written.
+      expect(Array.from(fakeIdb.records.values()).filter((r) => r.userFingerprint === fpA)).toHaveLength(0);
+      expect(Array.from(fakeIdb.records.values()).filter((r) => r.userFingerprint === fpB)).toHaveLength(0);
+      stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('blocks revoked org members from seeing cached Vy/Inbox content prior to live server org confirmation and purges on revocation', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-revoked');
+    const fp = fingerprintCacheUserId('user-revoked');
+    const now = 1_750_000_000_000;
+    const deps = {
+      indexedDB: fakeIdb.factory,
+      storage,
+      now: () => now,
+      isIsolated: () => false,
+      pathname: () => '/acme/vy',
+    };
+
+    const seed = (
+      id: string,
+      orgScope: string,
+      queryKey: readonly unknown[],
+      data: unknown,
+    ): PersistedQueryEntry => ({
+      id,
+      scopeKey: `${fp}:${orgScope}`,
+      userFingerprint: fp,
+      orgScope,
+      version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
+      queryHash: id,
+      queryKey,
+      data,
+      dataUpdatedAt: now - 2_000,
+      persistedAt: now - 2_000,
+      lastAccessedAt: now - 2_000,
+      approxBytes: 120,
+    });
+
+    fakeIdb.records.set(
+      'me',
+      seed('me', USER_CACHE_SCOPE, [['me', 'get'], { type: 'query' }], {
+        userId: 'user-revoked',
+        orgs: [
+          { orgId: 'org-revoked', slug: 'acme', name: 'Acme' },
+          { orgId: 'org-healthy', slug: 'healthy', name: 'Healthy' },
+        ],
+      }),
+    );
+    fakeIdb.records.set(
+      'apps',
+      seed('apps', 'org-revoked', [['org', 'apps'], { type: 'query' }], {
+        apps: [{ id: 'inbox', effective: true }],
+      }),
+    );
+    fakeIdb.records.set(
+      'nav',
+      seed('nav', 'org-revoked', [['navPrefs', 'get'], { type: 'query' }], { pinned: ['/inbox'] }),
+    );
+    fakeIdb.records.set(
+      'vy',
+      seed('vy', 'org-revoked', ['coworker-chat', 'events', 'org-revoked', 'gm', 'th-1'], {
+        events: [{ type: 'agent.message', text: 'Confidential Vy thread' }],
+      }),
+    );
+    fakeIdb.records.set(
+      'conv',
+      seed('conv', 'org-revoked', [['conversations', 'list'], { type: 'query', input: { status: 'open' } }], {
+        items: [{ id: 'conv-1', subject: 'Confidential customer thread' }],
+      }),
+    );
+    fakeIdb.records.set(
+      'inbox',
+      seed('inbox', 'org-revoked', [['inbox', 'list'], { type: 'query' }], {
+        items: [{ id: 'msg-1' }],
+      }),
+    );
+    fakeIdb.records.set(
+      'healthy-vy',
+      seed('healthy-vy', 'org-healthy', ['coworker-chat', 'events', 'org-healthy', 'gm', 'th-2'], {
+        events: [{ type: 'agent.message', text: 'Healthy org Vy thread' }],
+      }),
+    );
+
+    const qc = new QueryClient();
+    const bootRes = await hydrateQueryCacheForBoot({
+      queryClient: qc,
+      pathname: '/acme/vy',
+      deps,
+    });
+
+    // Boot hydrates ONLY Tier 1 shell chrome (me.get, org.apps, navPrefs.get) and ZERO Tier 2 content.
+    expect(bootRes.hydratedCount).toBe(3);
+    expect(qc.getQueryData([['me', 'get'], { type: 'query' }])).toBeDefined();
+    expect(qc.getQueryData([['org', 'apps'], { type: 'query' }])).toBeDefined();
+    expect(qc.getQueryData([['navPrefs', 'get'], { type: 'query' }])).toBeDefined();
+    expect(qc.getQueryData(['coworker-chat', 'events', 'org-revoked', 'gm', 'th-1'])).toBeUndefined();
+    expect(
+      qc.getQueryData([['conversations', 'list'], { type: 'query', input: { status: 'open' } }]),
+    ).toBeUndefined();
+    expect(qc.getQueryData([['inbox', 'list'], { type: 'query' }])).toBeUndefined();
+    expect(isOrgAccessConfirmed(qc, { orgSlug: 'acme', orgId: 'org-revoked', deps })).toBe(false);
+
+    // Attempting Tier 2 hydration before server confirmation fails closed.
+    expect(await hydrateOrgContentQueryCache({ queryClient: qc, orgSlug: 'acme', deps })).toBe(0);
+    expect(qc.getQueryData(['coworker-chat', 'events', 'org-revoked', 'gm', 'th-1'])).toBeUndefined();
+
+    // Server returns SESSION_REVOKED_IN_ORG / 403 -> revoke confirmation & purge org-revoked + me.get,
+    // while keeping healthy org intact.
+    revokeOrgAccessConfirmation(qc, 'acme');
+    await wipeQueryCache({
+      reason: 'org_revoked',
+      orgId: 'org-revoked',
+      queryClient: qc,
+      deps: { ...deps, createChannel: null },
+    });
+    expect(fakeIdb.records.has('vy')).toBe(false);
+    expect(fakeIdb.records.has('conv')).toBe(false);
+    expect(fakeIdb.records.has('inbox')).toBe(false);
+    expect(fakeIdb.records.has('apps')).toBe(false);
+    expect(fakeIdb.records.has('me')).toBe(false);
+    expect(fakeIdb.records.has('healthy-vy')).toBe(true);
+
+    // If a live query errored (e.g. role downgrade 403) before content hydration, hydration must not overwrite it.
+    const qcHealthy = new QueryClient();
+    qcHealthy.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      { userId: 'user-revoked', orgs: [{ orgId: 'org-healthy', slug: 'healthy', name: 'Healthy' }] },
+      { updatedAt: now },
+    );
+    await qcHealthy
+      .fetchQuery({
+        queryKey: ['coworker-chat', 'events', 'org-healthy', 'gm', 'th-2'],
+        queryFn: async () => {
+          throw new Error('403 FORBIDDEN');
+        },
+        retry: false,
+      })
+      .catch(() => undefined);
+    expect(confirmOrgAccess(qcHealthy, { orgSlug: 'healthy', deps })).toBe(true);
+    expect(await hydrateOrgContentQueryCache({ queryClient: qcHealthy, orgSlug: 'healthy', deps })).toBe(0);
+    expect(qcHealthy.getQueryState(['coworker-chat', 'events', 'org-healthy', 'gm', 'th-2'])?.status).toBe('error');
+  });
+
+  it('never persists org.get tokens/PII or calendar.unifiedRange hr_events and purges tampered IDB records', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-scrub');
+    const fp = fingerprintCacheUserId('user-scrub');
+    const now = 1_750_000_000_000;
+    const deps = {
+      indexedDB: fakeIdb.factory,
+      storage,
+      now: () => now,
+      isIsolated: () => false,
+      pathname: () => '/acme/calendar',
+    };
+
+    const qc = new QueryClient();
+    const stop = attachQueryCachePersister({
+      queryClient: qc,
+      getActiveOrgSlug: () => 'acme',
+      deps,
+    });
+
+    qc.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      { userId: 'user-scrub', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
+      { updatedAt: now },
+    );
+    // org.get carries sensitive inboundAddress / conversationAddress tokens and member emails: must NEVER persist.
+    qc.setQueryData(
+      [['org', 'get'], { type: 'query' }],
+      {
+        id: 'org-1',
+        inboundAddress: 'tok-inbound-123@example.com',
+        conversationAddress: 'tok-conv-456@example.com',
+        taxCode: '0000000000',
+        members: [{ email: 'owner@example.com' }],
+      },
+      { updatedAt: now },
+    );
+    // calendar.unifiedRange with hr_events layer must NEVER persist.
+    qc.setQueryData(
+      [['calendar', 'unifiedRange'], { type: 'query', input: { layers: ['my_calendar', 'hr_events'] } }],
+      { items: [{ id: 'hr-1', layer: 'hr_events', title: 'Leave request' }] },
+      { updatedAt: now },
+    );
+    // Defense-in-depth: even without layers in input, a payload containing hr_events items must NEVER persist.
+    qc.setQueryData(
+      [['calendar', 'unifiedRange'], { type: 'query', input: { from: '2026-12-01', to: '2026-12-31' } }],
+      { items: [{ id: 'hr-2', layer: 'hr_events', title: 'Employee birthday' }] },
+      { updatedAt: now },
+    );
+    // Safe calendar.unifiedRange without hr_events IS persisted.
+    qc.setQueryData(
+      [['calendar', 'unifiedRange'], { type: 'query', input: { layers: ['my_calendar', 'my_tasks'] } }],
+      { items: [{ id: 'cal-1', layer: 'my_calendar', title: 'Team standup' }] },
+      { updatedAt: now },
+    );
+    await flushAsync();
+
+    const persistedPaths = Array.from(fakeIdb.records.values())
+      .map((r) => classifyPersistableQuery(r.queryKey)?.path)
+      .sort();
+    expect(persistedPaths).toEqual(['calendar.unifiedRange', 'me.get']);
+    const persistedCal = Array.from(fakeIdb.records.values()).find(
+      (r) => classifyPersistableQuery(r.queryKey)?.path === 'calendar.unifiedRange',
+    );
+    expect(persistedCal?.data).toEqual({ items: [{ id: 'cal-1', layer: 'my_calendar', title: 'Team standup' }] });
+
+    // Seed a tampered calendar entry with hr_events items in IDB: hydration must reject & delete it.
+    fakeIdb.records.set('tampered-hr-cal', {
+      id: 'tampered-hr-cal',
+      scopeKey: `${fp}:org-1`,
+      userFingerprint: fp,
+      orgScope: 'org-1',
+      version: QUERY_CACHE_VERSION,
+      buildTag: QUERY_CACHE_BUILD_TAG,
+      queryHash: 'tampered-hr-cal',
+      queryKey: [['calendar', 'unifiedRange'], { type: 'query', input: { from: '2026-12-01' } }],
+      data: { items: [{ id: 'hr-tampered', source: 'hr_leave', title: 'Sick leave' }] },
+      dataUpdatedAt: now - 1_000,
+      persistedAt: now - 1_000,
+      lastAccessedAt: now - 1_000,
+      approxBytes: 120,
+    });
+
+    const qcFresh = new QueryClient();
+    qcFresh.setQueryData(
+      [['me', 'get'], { type: 'query' }],
+      { userId: 'user-scrub', orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme' }] },
+      { updatedAt: now },
+    );
+    expect(confirmOrgAccess(qcFresh, { orgSlug: 'acme', deps })).toBe(true);
+    const hydratedCount = await hydrateOrgContentQueryCache({ queryClient: qcFresh, orgSlug: 'acme', deps });
+    await flushAsync();
+    expect(hydratedCount).toBe(1);
+    expect(
+      qcFresh.getQueryData([['calendar', 'unifiedRange'], { type: 'query', input: { from: '2026-12-01' } }]),
+    ).toBeUndefined();
+    expect(fakeIdb.records.has('tampered-hr-cal')).toBe(false);
+
+    stop();
   });
 });

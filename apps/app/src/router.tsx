@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
+import { isOrgAccessRevoked } from './lib/errors.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import {
   clearOauthLoginAttempt,
@@ -53,7 +54,16 @@ import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
-import { cancelPendingHydration, consumeBootHydratedOrg, hydrateOrgQueryCache, wipeQueryCache } from './lib/query-cache-idb.ts';
+import {
+  cancelPendingHydration,
+  confirmOrgAccess,
+  consumeBootHydratedOrg,
+  hydrateOrgContentQueryCache,
+  hydrateOrgQueryCache,
+  isOrgAccessConfirmed,
+  revokeOrgAccessConfirmation,
+  wipeQueryCache,
+} from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
@@ -960,18 +970,20 @@ async function enterOrg(slug: string) {
       if (bootMatch === 'user_only') {
         setCurrentOrg(slug);
         appsLoadedFor = null;
-        await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+        await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
         return;
       }
     }
-    // Cached data belongs to one org; cancel any late IDB hydration, bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    // Cached data belongs to one org; cancel any late IDB hydration, revoke prior org confirmation,
+    // bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
     cancelPendingHydration();
+    revokeOrgAccessConfirmation(queryClient);
     bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
-    await hydrateOrgQueryCache({ queryClient, orgSlug: slug });
+    await hydrateOrgQueryCache({ queryClient, orgSlug: slug, tier: 'shell' });
   }
 }
 
@@ -1006,21 +1018,66 @@ function cachedChosenEntityId(slug: string): string | null | undefined {
   return chooseEntity(entities, keptEntity(slug));
 }
 
+function isOrgAppsAccessDenied(error: unknown): boolean {
+  if (isOrgAccessRevoked(error) || isUnauthenticated(error)) return true;
+  const record = error as { status?: unknown; code?: unknown } | null;
+  return (
+    record?.status === 401 ||
+    record?.status === 403 ||
+    record?.code === 'NOT_A_MEMBER' ||
+    record?.code === 'FORBIDDEN'
+  );
+}
+
 // The org's own apps (kernel.org.apps, ADR-0053 slice d): read before a screen opens, once for each org entered, so a menu or a screen never flashes for an app the org switched off.
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
-// network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
+// network. Cached Tier 1 org.apps is ONLY used for zero-CLS Frame 1 shell chrome and NEVER counts as live org-access confirmation: an initial forced server fetch always runs and only
+// on 200 OK unlocks Tier 2 sensitive org content hydration from IndexedDB (#13315).
 let appsLoadedFor: string | null = null;
 async function readOrgApps(slug: string, forceRefresh = false) {
   try {
+    const orgAppsOptions = orpc.org.apps.queryOptions();
+    if (forceRefresh) {
+      // Force live network validation even under device clock skew (#13315).
+      void queryClient.invalidateQueries({
+        queryKey: orgAppsOptions.queryKey,
+        exact: true,
+        refetchType: 'none',
+      });
+    }
     const answer = await queryClient.fetchQuery({
-      ...orpc.org.apps.queryOptions(),
+      ...orgAppsOptions,
       staleTime: forceRefresh ? 0 : 30_000,
       retry: false,
     });
     if (getCurrentOrg() !== slug) return;
     setOrgModules(effectiveModules(getConfig().modules, answer.apps));
     appsLoadedFor = slug;
-  } catch {
+    const wasConfirmed = isOrgAccessConfirmed(queryClient, { orgSlug: slug });
+    if (confirmOrgAccess(queryClient, { orgSlug: slug }) && !wasConfirmed) {
+      void hydrateOrgContentQueryCache({ queryClient, orgSlug: slug });
+    }
+  } catch (error) {
+    if (isOrgAppsAccessDenied(error)) {
+      revokeOrgAccessConfirmation(queryClient, slug);
+      cancelPendingHydration();
+      if (appsLoadedFor === slug) appsLoadedFor = null;
+      setOrgModules(null);
+      // 401/SESSION_REVOKED_IN_ORG are already wiped by api.ts QueryCache.onError; explicitly purge
+      // cached org entries on 403 / NOT_A_MEMBER so revoked/removed members retain zero cached data (#13315).
+      if (!isUnauthenticated(error) && !isOrgAccessRevoked(error)) {
+        const me = queryClient.getQueryData<{ orgs?: ReadonlyArray<{ orgId?: string; slug?: string }> }>(
+          orpc.me.get.queryKey(),
+        );
+        const deniedOrgId = me?.orgs?.find((o) => o.slug === slug)?.orgId;
+        void wipeQueryCache({
+          reason: 'org_revoked',
+          ...(deniedOrgId ? { orgId: deniedOrgId } : {}),
+          queryClient,
+        });
+      }
+      return;
+    }
     // The first read of an org that fails leaves the deployment's list; one that fails later keeps the last answer.
     if (appsLoadedFor !== slug) setOrgModules(null);
   }
@@ -1033,11 +1090,11 @@ async function loadOrgApps(slug: string): Promise<boolean> {
   const cached = queryClient.getQueryData<{ apps?: readonly OrgAppRow[] }>(orpc.org.apps.queryKey());
   if (cached && Array.isArray(cached.apps)) {
     setOrgModules(effectiveModules(getConfig().modules, cached.apps));
-    appsLoadedFor = slug;
-    void readOrgApps(slug);
+    // Keep appsLoadedFor unset until the live server validates org access (#13315).
+    void readOrgApps(slug, true);
     return true;
   }
-  await readOrgApps(slug);
+  await readOrgApps(slug, true);
   return false;
 }
 

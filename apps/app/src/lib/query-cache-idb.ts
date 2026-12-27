@@ -13,7 +13,8 @@ import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.
 export const QUERY_CACHE_DB_NAME = 'ludy-query-cache';
 export const QUERY_CACHE_STORE_NAME = 'entries';
 export const QUERY_CACHE_DB_VERSION = 1;
-export const QUERY_CACHE_VERSION = 1;
+// Bumped to v2 (#13315) to auto-bust & purge pre-fix v1 records (e.g. org.get tokens, hr_events calendar).
+export const QUERY_CACHE_VERSION = 2;
 
 function resolveDefaultBuildTag(): string {
   try {
@@ -72,8 +73,11 @@ export interface PersistedQueryEntry {
   approxBytes: number;
 }
 
+export type PersistableQueryTier = 'shell' | 'content';
+
 export interface PersistableQueryClassification {
   scope: 'user' | 'org';
+  tier: PersistableQueryTier;
   path: string;
   orgIdInKey?: string | undefined;
 }
@@ -168,17 +172,24 @@ const DENYLISTED_SEGMENT_SUBSTRINGS = [
   'session',
 ] as const;
 
-// Explicit opt-in allowlist of user-scoped oRPC query paths.
+// Explicit opt-in allowlist of user-scoped oRPC query paths (Tier 1 shell chrome).
 const ALLOWLISTED_USER_PATHS: ReadonlySet<string> = new Set([
   'me.get',
 ]);
 
-// Explicit opt-in allowlist of org-scoped oRPC query paths (shell metadata, navigation, list previews).
-const ALLOWLISTED_ORG_PATHS: ReadonlySet<string> = new Set([
+// Tier 1 org-scoped oRPC paths: non-sensitive shell chrome & layout geometry safe to hydrate
+// before live server org-access confirmation so Frame 1 renders with zero CLS (#13315).
+const ALLOWLISTED_ORG_SHELL_PATHS: ReadonlySet<string> = new Set([
   'org.apps',
-  'org.get',
-  'ai.meter',
   'navPrefs.get',
+]);
+
+// Tier 2 org-scoped oRPC paths: business/conversation content gated behind live server org-access
+// confirmation before hydrating from IndexedDB (#13315).
+// Note: 'org.get' is strictly excluded because it carries sensitive inboundAddress/conversationAddress
+// tokens, member emails, and tax info (#13315).
+const ALLOWLISTED_ORG_CONTENT_PATHS: ReadonlySet<string> = new Set([
+  'ai.meter',
   'today.list',
   'tasks.list',
   'calendar.unifiedRange',
@@ -200,9 +211,19 @@ const ALLOWLISTED_ORG_PATHS: ReadonlySet<string> = new Set([
   'messenger.channelList',
 ]);
 
-const ALLOWLISTED_ORPC_PREFIXES: readonly (readonly string[])[] = [
+// Allowlisted org paths with input/variant restrictions (search, pagination, infiniteOptions, hr_events)
+// must NOT receive a blanket 24h RAM gcTime by bare prefix; they retain default React Query gcTime (#13315).
+const INPUT_RESTRICTED_ORG_PATHS: ReadonlySet<string> = new Set([
+  'conversations.list',
+  'calendar.unifiedRange',
+]);
+
+const ALLOWLISTED_GC_ORPC_PREFIXES: readonly (readonly string[])[] = [
   ...Array.from(ALLOWLISTED_USER_PATHS, (path) => path.split('.')),
-  ...Array.from(ALLOWLISTED_ORG_PATHS, (path) => path.split('.')),
+  ...Array.from(ALLOWLISTED_ORG_SHELL_PATHS, (path) => path.split('.')),
+  ...Array.from(ALLOWLISTED_ORG_CONTENT_PATHS)
+    .filter((path) => !INPUT_RESTRICTED_ORG_PATHS.has(path))
+    .map((path) => path.split('.')),
 ];
 
 const ALLOWLISTED_CUSTOM_PREFIXES: readonly QueryKey[] = [
@@ -211,7 +232,47 @@ const ALLOWLISTED_CUSTOM_PREFIXES: readonly QueryKey[] = [
   ['coworker-chat', 'events'],
 ];
 
+const SHELL_ONLY_TIERS: ReadonlySet<PersistableQueryTier> = new Set(['shell']);
+const CONTENT_ONLY_TIERS: ReadonlySet<PersistableQueryTier> = new Set(['content']);
+const ALL_TIERS: ReadonlySet<PersistableQueryTier> = new Set(['shell', 'content']);
+
+interface QueryOwnerStamp {
+  fingerprint: string;
+  epoch: number;
+}
+
+interface OrgConfirmationStamp {
+  epoch: number;
+  wipeGeneration: number;
+}
+
+interface ClientSessionState {
+  activeFingerprint: string | null;
+  epoch: number;
+  fetchOwners: WeakMap<object, QueryOwnerStamp>;
+  dataOwners: WeakMap<object, QueryOwnerStamp>;
+  confirmedOrgSlugs: Map<string, OrgConfirmationStamp>;
+  confirmedOrgIds: Map<string, OrgConfirmationStamp>;
+}
+
 const hydratedTimestampsByClient = new WeakMap<QueryClient, Map<string, number>>();
+const sessionStateByClient = new WeakMap<QueryClient, ClientSessionState>();
+
+function getOrCreateClientSessionState(queryClient: QueryClient): ClientSessionState {
+  let state = sessionStateByClient.get(queryClient);
+  if (!state) {
+    state = {
+      activeFingerprint: null,
+      epoch: 0,
+      fetchOwners: new WeakMap(),
+      dataOwners: new WeakMap(),
+      confirmedOrgSlugs: new Map(),
+      confirmedOrgIds: new Map(),
+    };
+    sessionStateByClient.set(queryClient, state);
+  }
+  return state;
+}
 
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let cachedDbFactory: IDBFactory | null = null;
@@ -327,6 +388,49 @@ function isSafeConversationsListInput(input: unknown): boolean {
   return true;
 }
 
+function isSafeCalendarUnifiedRangeInput(input: unknown): boolean {
+  if (input === undefined || input === null) return true;
+  if (typeof input !== 'object' || Array.isArray(input)) return false;
+  const record = input as Record<string, unknown>;
+  if (record['includeHrEvents'] === true) return false;
+  const layers = record['layers'];
+  if (layers !== undefined) {
+    if (!Array.isArray(layers)) return false;
+    for (const layer of layers) {
+      if (typeof layer !== 'string') return false;
+      const normalized = layer.trim().toLowerCase();
+      if (normalized === 'hr_events' || normalized === 'hr' || normalized.startsWith('hr_')) {
+        return false;
+      }
+    }
+  }
+  const sources = record['sources'];
+  if (sources !== undefined) {
+    if (!Array.isArray(sources)) return false;
+    for (const source of sources) {
+      if (typeof source !== 'string') return false;
+      const normalized = source.trim().toLowerCase();
+      if (normalized === 'hr_events' || normalized === 'hr' || normalized.startsWith('hr_')) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function containsHrCalendarItems(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
+  const items = (data as { items?: unknown }).items;
+  if (!Array.isArray(items)) return false;
+  for (const item of items) {
+    if (typeof item !== 'object' || item === null) continue;
+    const rec = item as { layer?: unknown; source?: unknown };
+    if (typeof rec.layer === 'string' && rec.layer.toLowerCase().startsWith('hr')) return true;
+    if (typeof rec.source === 'string' && rec.source.toLowerCase().startsWith('hr')) return true;
+  }
+  return false;
+}
+
 /**
  * Classifies a TanStack Query key against the strict opt-in allowlist and defense-in-depth denylist.
  * Returns `null` for every sensitive, unknown, or non-allowlisted query key.
@@ -356,18 +460,24 @@ export function classifyPersistableQuery(queryKey: QueryKey): PersistableQueryCl
 
     const path = first.join('.');
     if (ALLOWLISTED_USER_PATHS.has(path)) {
-      return { scope: 'user', path };
+      return { scope: 'user', tier: 'shell', path };
     }
-    if (ALLOWLISTED_ORG_PATHS.has(path)) {
+    if (ALLOWLISTED_ORG_SHELL_PATHS.has(path)) {
+      return { scope: 'org', tier: 'shell', path };
+    }
+    if (ALLOWLISTED_ORG_CONTENT_PATHS.has(path)) {
       if (path === 'conversations.list' && !isSafeConversationsListInput(metaRecord?.input)) {
         return null;
       }
-      return { scope: 'org', path };
+      if (path === 'calendar.unifiedRange' && !isSafeCalendarUnifiedRangeInput(metaRecord?.input)) {
+        return null;
+      }
+      return { scope: 'org', tier: 'content', path };
     }
     return null;
   }
 
-  // 2. Allowlisted Vy coworker chat keys (never attachments, never non-gm coworkers).
+  // 2. Allowlisted Vy coworker chat keys (never attachments, never non-gm coworkers; Tier 2 content).
   if (first === 'coworker-chat') {
     const kind = queryKey[1];
     const orgId = queryKey[2];
@@ -375,10 +485,10 @@ export function classifyPersistableQuery(queryKey: QueryKey): PersistableQueryCl
     if (kind === 'attachments') return null;
 
     if (kind === 'coworkers' && queryKey.length === 3) {
-      return { scope: 'org', path: 'coworker-chat.coworkers', orgIdInKey: orgId };
+      return { scope: 'org', tier: 'content', path: 'coworker-chat.coworkers', orgIdInKey: orgId };
     }
     if (kind === 'threads' && queryKey.length === 4 && queryKey[3] === 'gm') {
-      return { scope: 'org', path: 'coworker-chat.threads', orgIdInKey: orgId };
+      return { scope: 'org', tier: 'content', path: 'coworker-chat.threads', orgIdInKey: orgId };
     }
     if (
       kind === 'events' &&
@@ -387,7 +497,7 @@ export function classifyPersistableQuery(queryKey: QueryKey): PersistableQueryCl
       typeof queryKey[4] === 'string' &&
       queryKey[4].trim() !== ''
     ) {
-      return { scope: 'org', path: 'coworker-chat.events', orgIdInKey: orgId };
+      return { scope: 'org', tier: 'content', path: 'coworker-chat.events', orgIdInKey: orgId };
     }
     return null;
   }
@@ -400,10 +510,11 @@ export function isPersistableQueryKey(queryKey: QueryKey): boolean {
 }
 
 /**
- * Sets 24h gcTime ONLY on allowlisted query prefixes so non-allowlisted queries retain the default 5m GC window.
+ * Sets 24h gcTime ONLY on static allowlisted query prefixes without input/variant restrictions so
+ * search, paginated, infinite, hr_events, and non-allowlisted queries retain default 5m RAM GC (#13315).
  */
 export function applyPersistedQueryDefaults(queryClient: QueryClient): void {
-  for (const pathSegments of ALLOWLISTED_ORPC_PREFIXES) {
+  for (const pathSegments of ALLOWLISTED_GC_ORPC_PREFIXES) {
     queryClient.setQueryDefaults([pathSegments], { gcTime: QUERY_CACHE_TTL_MS });
   }
   for (const prefix of ALLOWLISTED_CUSTOM_PREFIXES) {
@@ -983,11 +1094,10 @@ async function clearIndexedDbEntries(
       const allRaw = await idbRequestToPromise(store.getAll());
       const all = Array.isArray(allRaw) ? (allRaw as PersistedQueryEntry[]) : [];
       for (const item of all) {
-        // On org_revoked, also delete USER_CACHE_SCOPE (me.get) for the active user so org membership
-        // refreshes from the server instead of redirecting back into the revoked org (#13280).
-        const isActiveUserScope =
-          item.orgScope === USER_CACHE_SCOPE && (!userFingerprint || item.userFingerprint === userFingerprint);
-        if (item.orgScope === orgId || isActiveUserScope) {
+        // On org_revoked, purge all cached entries for (userFingerprint, orgId) plus USER_CACHE_SCOPE
+        // (me.get) so org membership refreshes from the server instead of re-entering the revoked org (#13280, #13315).
+        const matchesUser = !userFingerprint || item.userFingerprint === userFingerprint;
+        if (matchesUser && (item.orgScope === orgId || item.orgScope === USER_CACHE_SCOPE)) {
           store.delete(item.id);
         }
       }
@@ -1009,6 +1119,7 @@ function hydrateEntriesIntoQueryClient(
     buildTag: string;
     now: number;
     ttlMs: number;
+    allowedTiers: ReadonlySet<PersistableQueryTier>;
   },
 ): { hydratedCount: number; hydratedIds: string[]; staleIds: string[] } {
   let hydratedCount = 0;
@@ -1037,6 +1148,10 @@ function hydrateEntriesIntoQueryClient(
       staleIds.push(entry.id);
       continue;
     }
+    if (classification.path === 'calendar.unifiedRange' && containsHrCalendarItems(entry.data)) {
+      staleIds.push(entry.id);
+      continue;
+    }
     if (expected.orgScope === USER_CACHE_SCOPE && classification.scope !== 'user') {
       staleIds.push(entry.id);
       continue;
@@ -1051,11 +1166,20 @@ function hydrateEntriesIntoQueryClient(
         continue;
       }
     }
-
-    // Never overwrite fresher in-memory data already populated by a live fetch.
-    const existing = queryClient.getQueryState(entry.queryKey);
-    if (existing && existing.dataUpdatedAt >= entry.dataUpdatedAt && existing.data !== undefined) {
+    // Defer Tier 2 content entries when only Tier 1 shell chrome is permitted; do NOT delete them as stale (#13315).
+    if (!expected.allowedTiers.has(classification.tier)) {
       continue;
+    }
+
+    // Never overwrite fresher in-memory data or a live server error (e.g. role downgrade 403/401).
+    const existing = queryClient.getQueryState(entry.queryKey);
+    if (existing) {
+      if (existing.status === 'error' || existing.errorUpdatedAt > entry.dataUpdatedAt) {
+        continue;
+      }
+      if (existing.dataUpdatedAt >= entry.dataUpdatedAt && existing.data !== undefined) {
+        continue;
+      }
     }
 
     // Record hydrated timestamp BEFORE setQueryData so synchronous QueryCache subscribers
@@ -1087,6 +1211,171 @@ function resolveOrgIdFromMeCache(queryClient: QueryClient, orgSlug: string | nul
     }
   }
   return null;
+}
+
+function clearClientConfirmations(state: ClientSessionState): void {
+  state.confirmedOrgSlugs.clear();
+  state.confirmedOrgIds.clear();
+}
+
+function resetClientForSessionChange(
+  queryClient: QueryClient,
+  nextFingerprint: string | null,
+  options: {
+    preserveQuery?: object | undefined;
+    deps?: QueryCacheRuntimeDeps | undefined;
+  } = {},
+): ClientSessionState {
+  const state = getOrCreateClientSessionState(queryClient);
+  state.epoch += 1;
+  state.activeFingerprint = nextFingerprint;
+  state.fetchOwners = new WeakMap();
+  state.dataOwners = new WeakMap();
+  clearClientConfirmations(state);
+  wipeGeneration += 1;
+  hydrationEpoch += 1;
+  bootHydratedState = null;
+  hydratedTimestampsByClient.delete(queryClient);
+
+  if (options.preserveQuery) {
+    // Cancel and evict every query belonging to the prior account while allowing a newly initiated
+    // fetch for the new account to proceed cleanly (#13315).
+    for (const q of queryClient.getQueryCache().getAll()) {
+      if (q === options.preserveQuery) continue;
+      if (typeof queryClient.cancelQueries === 'function') {
+        void queryClient.cancelQueries({ queryKey: q.queryKey, exact: true });
+      }
+      queryClient.removeQueries({ queryKey: q.queryKey, exact: true });
+    }
+  } else {
+    if (typeof queryClient.cancelQueries === 'function') {
+      void queryClient.cancelQueries();
+    }
+    queryClient.clear();
+  }
+
+  if (nextFingerprint) {
+    // Purge prior accounts' IndexedDB entries while preserving the newly active account's entries.
+    void purgeOtherUsersQueryCache({ keepUserFingerprint: nextFingerprint, deps: options.deps });
+  } else {
+    // Session disappeared without SIGNED_OUT: wipe IndexedDB locally without disrupting another tab's sign-in.
+    void wipeQueryCache({ reason: 'session_expired', broadcast: false, deps: options.deps });
+  }
+
+  return state;
+}
+
+/**
+ * Reconciles `queryClient`'s bound auth session fingerprint against the live persisted auth storage.
+ * When another tab signs into a different account or signs out (even without firing SIGNED_OUT),
+ * immediately cancels in-flight queries, clears in-memory cache, bumps the session epoch, revokes
+ * org access confirmations, and purges prior-user IndexedDB records (#13315).
+ * Returns `true` if a session identity change was detected and cleared.
+ */
+export function reconcileQueryCacheSession(options: {
+  queryClient: QueryClient;
+  deps?: QueryCacheRuntimeDeps | undefined;
+}): boolean {
+  if (isCeremonyBlocked(options.deps)) return false;
+  const state = getOrCreateClientSessionState(options.queryClient);
+  const liveFingerprint = readAuthSessionFingerprint(options.deps);
+  if (state.activeFingerprint === null) {
+    if (liveFingerprint !== null) {
+      state.activeFingerprint = liveFingerprint;
+    }
+    return false;
+  }
+  if (state.activeFingerprint === liveFingerprint) {
+    return false;
+  }
+  resetClientForSessionChange(options.queryClient, liveFingerprint, { deps: options.deps });
+  return true;
+}
+
+/**
+ * Records that the live server confirmed active session access to an org in the current session epoch,
+ * unlocking Tier 2 IndexedDB content hydration for that org (#13315).
+ */
+export function confirmOrgAccess(
+  queryClient: QueryClient,
+  options: {
+    orgSlug: string;
+    orgId?: string | null | undefined;
+    deps?: QueryCacheRuntimeDeps | undefined;
+  },
+): boolean {
+  if (isCeremonyBlocked(options.deps)) return false;
+  if (reconcileQueryCacheSession({ queryClient, deps: options.deps })) {
+    return false;
+  }
+  const liveFingerprint = readAuthSessionFingerprint(options.deps);
+  if (!liveFingerprint) return false;
+  const state = getOrCreateClientSessionState(queryClient);
+  if (state.activeFingerprint === null) {
+    state.activeFingerprint = liveFingerprint;
+  } else if (state.activeFingerprint !== liveFingerprint) {
+    return false;
+  }
+  const stamp: OrgConfirmationStamp = { epoch: state.epoch, wipeGeneration };
+  const slug = options.orgSlug.trim();
+  if (slug) {
+    state.confirmedOrgSlugs.set(slug, stamp);
+  }
+  const resolvedOrgId = options.orgId?.trim() || resolveOrgIdFromMeCache(queryClient, slug);
+  if (resolvedOrgId) {
+    state.confirmedOrgIds.set(resolvedOrgId, stamp);
+  }
+  return Boolean(slug || resolvedOrgId);
+}
+
+/**
+ * Revokes live server org-access confirmation for one org (slug or orgId) or all orgs on `queryClient` (#13315).
+ */
+export function revokeOrgAccessConfirmation(queryClient: QueryClient, orgSlugOrId?: string | null): void {
+  const state = sessionStateByClient.get(queryClient);
+  if (!state) return;
+  if (!orgSlugOrId) {
+    clearClientConfirmations(state);
+    return;
+  }
+  const target = orgSlugOrId.trim();
+  if (!target) {
+    clearClientConfirmations(state);
+    return;
+  }
+  state.confirmedOrgSlugs.delete(target);
+  state.confirmedOrgIds.delete(target);
+  const resolvedOrgId = resolveOrgIdFromMeCache(queryClient, target);
+  if (resolvedOrgId) {
+    state.confirmedOrgIds.delete(resolvedOrgId);
+  }
+}
+
+/**
+ * Returns `true` only when the live server has confirmed the current active session's access to the
+ * specified org within the current session epoch and wipe generation (#13315).
+ */
+export function isOrgAccessConfirmed(
+  queryClient: QueryClient,
+  options: {
+    orgSlug?: string | null | undefined;
+    orgId?: string | null | undefined;
+    deps?: QueryCacheRuntimeDeps | undefined;
+  },
+): boolean {
+  if (isCeremonyBlocked(options.deps)) return false;
+  const state = sessionStateByClient.get(queryClient);
+  if (!state) return false;
+  const liveFingerprint = readAuthSessionFingerprint(options.deps);
+  if (!liveFingerprint || state.activeFingerprint !== liveFingerprint) return false;
+  const isValidStamp = (stamp: OrgConfirmationStamp | undefined): boolean =>
+    Boolean(stamp && stamp.epoch === state.epoch && stamp.wipeGeneration === wipeGeneration);
+
+  const orgId = options.orgId?.trim() || null;
+  if (orgId && isValidStamp(state.confirmedOrgIds.get(orgId))) return true;
+  const orgSlug = options.orgSlug?.trim() || null;
+  if (orgSlug && isValidStamp(state.confirmedOrgSlugs.get(orgSlug))) return true;
+  return false;
 }
 
 function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
@@ -1164,8 +1453,10 @@ export interface HydrateBootResult {
 }
 
 /**
- * Hydrates allowlisted user (`me.get`) and active-org query cache entries from IndexedDB
+ * Hydrates Tier 1 shell-chrome entries (`me.get`, `org.apps`, `navPrefs.get`) from IndexedDB
  * BEFORE first `root.render(...)`, bounded by `timeoutMs` (default 80ms) so slow disk never blocks boot.
+ * Tier 2 sensitive org content (`coworker-chat`, `conversations.list`, `inbox.list`, etc.) is NEVER
+ * hydrated at boot before the live server confirms active session access to the org (#13315).
  */
 export async function hydrateQueryCacheForBoot(options: {
   queryClient: QueryClient;
@@ -1188,9 +1479,13 @@ export async function hydrateQueryCacheForBoot(options: {
   };
   if (isCeremonyBlocked(runtimeDeps)) return empty;
 
+  reconcileQueryCacheSession({ queryClient: options.queryClient, deps: runtimeDeps });
   const userFingerprint = readAuthSessionFingerprint(runtimeDeps);
   if (!userFingerprint) return empty;
 
+  const sessionState = getOrCreateClientSessionState(options.queryClient);
+  sessionState.activeFingerprint = userFingerprint;
+  const startSessionEpoch = sessionState.epoch;
   const startGeneration = wipeGeneration;
   hydrationEpoch += 1;
   const startEpoch = hydrationEpoch;
@@ -1211,7 +1506,13 @@ export async function hydrateQueryCacheForBoot(options: {
 
   return runCancellableWithTimeout(
     async (isCancelled): Promise<HydrateBootResult> => {
-      const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
+      const aborted = () =>
+        isCancelled() ||
+        hydrationEpoch !== startEpoch ||
+        wipeGeneration !== startGeneration ||
+        sessionState.epoch !== startSessionEpoch ||
+        sessionState.activeFingerprint !== userFingerprint ||
+        readAuthSessionFingerprint(runtimeDeps) !== userFingerprint;
       if (pendingWipe && pendingWipe.orgIds.length > 0) {
         const drained = await drainPendingWipeMarker(pendingWipe, startGeneration, runtimeDeps);
         if (!drained || aborted()) {
@@ -1237,6 +1538,7 @@ export async function hydrateQueryCacheForBoot(options: {
         buildTag: activeBuildTag,
         now,
         ttlMs,
+        allowedTiers: SHELL_ONLY_TIERS,
       });
       hydratedCount += userHydrated.hydratedCount;
       hydratedIds.push(...userHydrated.hydratedIds);
@@ -1248,12 +1550,15 @@ export async function hydrateQueryCacheForBoot(options: {
         if (aborted()) {
           return { userFingerprint, orgSlug, orgId: null, hydratedCount: 0, timedOut: false };
         }
+        // Boot hydration is strictly Tier 1 (shell chrome only): never seed sensitive Tier 2 content
+        // before live server validation confirms the session is not revoked in this org (#13315).
         const orgHydrated = hydrateEntriesIntoQueryClient(options.queryClient, orgEntries, {
           userFingerprint,
           orgScope: orgId,
           buildTag: activeBuildTag,
           now,
           ttlMs,
+          allowedTiers: SHELL_ONLY_TIERS,
         });
         hydratedCount += orgHydrated.hydratedCount;
         hydratedIds.push(...orgHydrated.hydratedIds);
@@ -1285,20 +1590,46 @@ export async function hydrateQueryCacheForBoot(options: {
 }
 
 /**
- * Hydrates a target org's cached entries (plus `me.get`) from IndexedDB when entering an org after boot
+ * Hydrates a target org's cached entries from IndexedDB when entering an org after boot
  * or switching between orgs belonging to the same authenticated user.
+ * Defaults to Tier 1 (`shell`) only; Tier 2 (`content`) fails closed unless the live server
+ * has confirmed active session access to this org via `confirmOrgAccess()` (#13315).
  */
 export async function hydrateOrgQueryCache(options: {
   queryClient: QueryClient;
   orgSlug: string;
+  orgId?: string | null | undefined;
+  tier?: 'shell' | 'content' | 'all' | undefined;
   timeoutMs?: number | undefined;
   ttlMs?: number | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
 }): Promise<number> {
   if (isCeremonyBlocked(options.deps)) return 0;
+  reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps });
   const userFingerprint = readAuthSessionFingerprint(options.deps);
   if (!userFingerprint) return 0;
 
+  const requestedTier = options.tier ?? 'shell';
+  const confirmedAtStart =
+    requestedTier !== 'shell' &&
+    isOrgAccessConfirmed(options.queryClient, {
+      orgSlug: options.orgSlug,
+      orgId: options.orgId,
+      deps: options.deps,
+    });
+  if (requestedTier === 'content' && !confirmedAtStart) {
+    return 0;
+  }
+  const allowedOrgTiers: ReadonlySet<PersistableQueryTier> =
+    requestedTier === 'content'
+      ? CONTENT_ONLY_TIERS
+      : requestedTier === 'all' && confirmedAtStart
+        ? ALL_TIERS
+        : SHELL_ONLY_TIERS;
+
+  const sessionState = getOrCreateClientSessionState(options.queryClient);
+  sessionState.activeFingerprint = userFingerprint;
+  const startSessionEpoch = sessionState.epoch;
   const startGeneration = wipeGeneration;
   hydrationEpoch += 1;
   const startEpoch = hydrationEpoch;
@@ -1314,7 +1645,13 @@ export async function hydrateOrgQueryCache(options: {
 
   return runCancellableWithTimeout(
     async (isCancelled): Promise<number> => {
-      const aborted = () => isCancelled() || hydrationEpoch !== startEpoch || wipeGeneration !== startGeneration;
+      const aborted = () =>
+        isCancelled() ||
+        hydrationEpoch !== startEpoch ||
+        wipeGeneration !== startGeneration ||
+        sessionState.epoch !== startSessionEpoch ||
+        sessionState.activeFingerprint !== userFingerprint ||
+        readAuthSessionFingerprint(options.deps) !== userFingerprint;
       if (pendingWipe && pendingWipe.orgIds.length > 0) {
         const drained = await drainPendingWipeMarker(pendingWipe, startGeneration, options.deps);
         if (!drained || aborted()) return 0;
@@ -1326,7 +1663,7 @@ export async function hydrateOrgQueryCache(options: {
       const hydratedIds: string[] = [];
       const staleIds: string[] = [];
 
-      if (!resolveOrgIdFromMeCache(options.queryClient, options.orgSlug)) {
+      if (requestedTier !== 'content' && !resolveOrgIdFromMeCache(options.queryClient, options.orgSlug)) {
         const userEntries = await readScopeEntries(db, userFingerprint, USER_CACHE_SCOPE);
         if (aborted()) return 0;
         const userHydrated = hydrateEntriesIntoQueryClient(options.queryClient, userEntries, {
@@ -1335,22 +1672,44 @@ export async function hydrateOrgQueryCache(options: {
           buildTag: activeBuildTag,
           now,
           ttlMs,
+          allowedTiers: SHELL_ONLY_TIERS,
         });
         hydratedCount += userHydrated.hydratedCount;
         hydratedIds.push(...userHydrated.hydratedIds);
         staleIds.push(...userHydrated.staleIds);
       }
 
-      const orgId = resolveOrgIdFromMeCache(options.queryClient, options.orgSlug);
+      const orgId = options.orgId?.trim() || resolveOrgIdFromMeCache(options.queryClient, options.orgSlug);
       if (orgId) {
+        if (
+          allowedOrgTiers.has('content') &&
+          !isOrgAccessConfirmed(options.queryClient, {
+            orgSlug: options.orgSlug,
+            orgId,
+            deps: options.deps,
+          })
+        ) {
+          return hydratedCount;
+        }
         const orgEntries = await readScopeEntries(db, userFingerprint, orgId);
         if (aborted()) return 0;
+        if (
+          allowedOrgTiers.has('content') &&
+          !isOrgAccessConfirmed(options.queryClient, {
+            orgSlug: options.orgSlug,
+            orgId,
+            deps: options.deps,
+          })
+        ) {
+          return hydratedCount;
+        }
         const orgHydrated = hydrateEntriesIntoQueryClient(options.queryClient, orgEntries, {
           userFingerprint,
           orgScope: orgId,
           buildTag: activeBuildTag,
           now,
           ttlMs,
+          allowedTiers: allowedOrgTiers,
         });
         hydratedCount += orgHydrated.hydratedCount;
         hydratedIds.push(...orgHydrated.hydratedIds);
@@ -1365,9 +1724,28 @@ export async function hydrateOrgQueryCache(options: {
       }
       return hydratedCount;
     },
-    options.timeoutMs ?? QUERY_CACHE_BOOT_TIMEOUT_MS,
+    timeoutMs,
     0,
   );
+}
+
+/**
+ * Hydrates Tier 2 sensitive org content (`coworker-chat`, `conversations.list`, `inbox.list`, etc.)
+ * from IndexedDB ONLY after the live server has confirmed active session access to the org via
+ * `confirmOrgAccess()` (#13315). Fails closed (returns 0) when unconfirmed.
+ */
+export async function hydrateOrgContentQueryCache(options: {
+  queryClient: QueryClient;
+  orgSlug: string;
+  orgId?: string | null | undefined;
+  timeoutMs?: number | undefined;
+  ttlMs?: number | undefined;
+  deps?: QueryCacheRuntimeDeps | undefined;
+}): Promise<number> {
+  return hydrateOrgQueryCache({
+    ...options,
+    tier: 'content',
+  });
 }
 
 /**
@@ -1408,20 +1786,25 @@ export async function verifyBootHydratedSession(options: {
 
 /**
  * Subscribes to `queryClient`'s QueryCache and persists allowlisted successful query updates
- * individually into IndexedDB using Structured Clone.
+ * individually into IndexedDB using Structured Clone, strictly bound to the initiating session
+ * fingerprint and session epoch so cross-tab account switches can never poison IndexedDB (#13280, #13315).
  */
 export function attachQueryCachePersister(options: {
   queryClient: QueryClient;
   getActiveOrgSlug: () => string | null;
+  onSessionSwitch?: (() => void) | undefined;
   maxEntriesPerScope?: number | undefined;
   maxBytesPerScope?: number | undefined;
   ttlMs?: number | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
 }): () => void {
-  const pendingByEntryId = new Map<string, PersistedQueryEntry>();
+  const pendingByEntryId = new Map<string, { entry: PersistedQueryEntry; epoch: number }>();
   const persistedUpdatedAtByEntryId = new Map<string, number>();
   let trackedWipeGeneration = wipeGeneration;
   let scheduled = false;
+
+  const sessionState = getOrCreateClientSessionState(options.queryClient);
+  reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps });
 
   const syncWipeGeneration = () => {
     if (trackedWipeGeneration !== wipeGeneration) {
@@ -1429,6 +1812,12 @@ export function attachQueryCachePersister(options: {
       persistedUpdatedAtByEntryId.clear();
       pendingByEntryId.clear();
     }
+  };
+
+  const clearPendingState = () => {
+    trackedWipeGeneration = wipeGeneration;
+    persistedUpdatedAtByEntryId.clear();
+    pendingByEntryId.clear();
   };
 
   const flush = async () => {
@@ -1449,20 +1838,39 @@ export function attachQueryCachePersister(options: {
     const db = await openCacheDatabase(options.deps);
     if (!db || wipeGeneration !== startGeneration || activeWipeCount > 0) return;
 
+    const liveFingerprintBeforeWrite = readAuthSessionFingerprint(options.deps);
+    if (!liveFingerprintBeforeWrite || sessionState.activeFingerprint !== liveFingerprintBeforeWrite) {
+      return;
+    }
+
     const now = (options.deps?.now ?? Date.now)();
     const byScope = new Map<string, PersistedQueryEntry[]>();
-    for (const entry of batch) {
-      const list = byScope.get(entry.scopeKey);
+    for (const item of batch) {
+      if (
+        item.epoch !== sessionState.epoch ||
+        item.entry.userFingerprint !== liveFingerprintBeforeWrite ||
+        item.entry.userFingerprint !== sessionState.activeFingerprint
+      ) {
+        continue;
+      }
+      const list = byScope.get(item.entry.scopeKey);
       if (list) {
-        list.push(entry);
+        list.push(item.entry);
       } else {
-        byScope.set(entry.scopeKey, [entry]);
+        byScope.set(item.entry.scopeKey, [item.entry]);
       }
     }
 
     const activeBuildTag = resolveBuildTag(options.deps);
     for (const [scopeKey, scopeEntries] of byScope) {
-      if (wipeGeneration !== startGeneration || activeWipeCount > 0) return;
+      if (
+        wipeGeneration !== startGeneration ||
+        activeWipeCount > 0 ||
+        readAuthSessionFingerprint(options.deps) !== liveFingerprintBeforeWrite ||
+        sessionState.activeFingerprint !== liveFingerprintBeforeWrite
+      ) {
+        return;
+      }
       await putScopeBatchAndEnforceBounds(db, scopeKey, scopeEntries, {
         now,
         buildTag: activeBuildTag,
@@ -1481,8 +1889,10 @@ export function attachQueryCachePersister(options: {
   const enqueueQueryForPersistence = (
     query: { queryKey: QueryKey; queryHash: string; state: { data: unknown; dataUpdatedAt: number } },
     userFingerprint: string,
+    epoch: number,
   ): void => {
     syncWipeGeneration();
+    if (sessionState.epoch !== epoch || sessionState.activeFingerprint !== userFingerprint) return;
     const data = query.state.data;
     if (data === undefined) return;
 
@@ -1494,6 +1904,9 @@ export function attachQueryCachePersister(options: {
 
     const classification = classifyPersistableQuery(query.queryKey);
     if (!classification) return;
+    if (classification.path === 'calendar.unifiedRange' && containsHrCalendarItems(data)) {
+      return;
+    }
 
     let orgScope: string;
     if (classification.scope === 'user') {
@@ -1536,7 +1949,7 @@ export function attachQueryCachePersister(options: {
       approxBytes,
     };
 
-    pendingByEntryId.set(entry.id, entry);
+    pendingByEntryId.set(entry.id, { entry, epoch });
     if (!scheduled) {
       scheduled = true;
       queueMicrotask(() => {
@@ -1545,29 +1958,111 @@ export function attachQueryCachePersister(options: {
     }
   };
 
+  let removeAuthStorageListener: (() => void) | null = null;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const onAuthStorage = (event: StorageEvent) => {
+      if (event.key !== AUTH_LOCAL_STORAGE_KEY && event.key !== null) return;
+      if (reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps })) {
+        clearPendingState();
+        options.onSessionSwitch?.();
+      }
+    };
+    window.addEventListener('storage', onAuthStorage);
+    removeAuthStorageListener = () => window.removeEventListener('storage', onAuthStorage);
+  }
+
   const unsubscribe = options.queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    if (event.type !== 'updated') return;
     if (activeWipeCount > 0 || isCeremonyBlocked(options.deps)) return;
 
-    const userFingerprint = readAuthSessionFingerprint(options.deps);
-    if (!userFingerprint) return;
+    if (event.action.type === 'fetch') {
+      const liveFingerprint = readAuthSessionFingerprint(options.deps);
+      if (sessionState.activeFingerprint !== null && sessionState.activeFingerprint !== liveFingerprint) {
+        const preserveFreshQuery =
+          liveFingerprint !== null && event.query.state.data === undefined ? event.query : undefined;
+        resetClientForSessionChange(options.queryClient, liveFingerprint, {
+          preserveQuery: preserveFreshQuery,
+          deps: options.deps,
+        });
+        clearPendingState();
+        options.onSessionSwitch?.();
+        if (!preserveFreshQuery) return;
+      }
+      if (!liveFingerprint) return;
+      if (sessionState.activeFingerprint === null) {
+        sessionState.activeFingerprint = liveFingerprint;
+      }
+      sessionState.fetchOwners.set(event.query, {
+        fingerprint: liveFingerprint,
+        epoch: sessionState.epoch,
+      });
+      return;
+    }
+
+    if (event.action.type !== 'success') return;
+
+    const liveFingerprint = readAuthSessionFingerprint(options.deps);
+    // If the persisted auth session changed without a SIGNED_OUT or storage event before this query
+    // resolved, immediately cancel/clear the prior session's cache and refuse to persist (#13315).
+    if (sessionState.activeFingerprint !== null && sessionState.activeFingerprint !== liveFingerprint) {
+      resetClientForSessionChange(options.queryClient, liveFingerprint, { deps: options.deps });
+      clearPendingState();
+      options.onSessionSwitch?.();
+      return;
+    }
+    if (!liveFingerprint) return;
+    if (sessionState.activeFingerprint === null) {
+      sessionState.activeFingerprint = liveFingerprint;
+    }
 
     const query = event.query;
+    const hydratedAt = getHydratedQueryUpdatedAt(options.queryClient, query.queryKey);
+    if (hydratedAt !== null && query.state.dataUpdatedAt === hydratedAt) {
+      return;
+    }
+
+    if (event.action.manual === true) {
+      // Explicit setQueryData in the active verified session (never after a mismatch, checked above).
+      const stamp: QueryOwnerStamp = {
+        fingerprint: liveFingerprint,
+        epoch: sessionState.epoch,
+      };
+      sessionState.fetchOwners.set(query, stamp);
+      sessionState.dataOwners.set(query, stamp);
+    } else {
+      // Network fetch resolution: MUST match the fingerprint & epoch recorded when the fetch started (#13315).
+      const owner = sessionState.fetchOwners.get(query);
+      if (!owner || owner.fingerprint !== liveFingerprint || owner.epoch !== sessionState.epoch) {
+        return;
+      }
+      sessionState.dataOwners.set(query, owner);
+    }
+
     const classification = classifyPersistableQuery(query.queryKey);
     if (!classification) return;
 
-    enqueueQueryForPersistence(query, userFingerprint);
+    const currentEpoch = sessionState.epoch;
+    enqueueQueryForPersistence(query, liveFingerprint, currentEpoch);
 
-    // On cold deep links, org-scoped queries (e.g. org.apps, org.get, ai.meter) can resolve before
-    // me.get supplies orgId. Once me.get succeeds, rescan already-resolved org queries so none are lost (#13280).
+    // On cold deep links, org-scoped queries (e.g. org.apps, ai.meter) can resolve before
+    // me.get supplies orgId. Once me.get succeeds, ONLY rescan queries whose resolved data belongs to
+    // the SAME verified (liveFingerprint, currentEpoch) so prior-account queries can never cross-persist (#13315).
     if (classification.scope === 'user' && classification.path === 'me.get') {
       const activeOrgId = resolveOrgIdFromMeCache(options.queryClient, options.getActiveOrgSlug());
       if (activeOrgId) {
         for (const cachedQuery of options.queryClient.getQueryCache().getAll()) {
           if (cachedQuery === query || cachedQuery.state.status !== 'success') continue;
+          const cachedOwner = sessionState.dataOwners.get(cachedQuery);
+          if (
+            !cachedOwner ||
+            cachedOwner.fingerprint !== liveFingerprint ||
+            cachedOwner.epoch !== currentEpoch
+          ) {
+            continue;
+          }
           const cachedClass = classifyPersistableQuery(cachedQuery.queryKey);
           if (cachedClass?.scope === 'org') {
-            enqueueQueryForPersistence(cachedQuery, userFingerprint);
+            enqueueQueryForPersistence(cachedQuery, liveFingerprint, currentEpoch);
           }
         }
       }
@@ -1576,6 +2071,8 @@ export function attachQueryCachePersister(options: {
 
   return () => {
     unsubscribe();
+    removeAuthStorageListener?.();
+    removeAuthStorageListener = null;
     pendingByEntryId.clear();
   };
 }
@@ -1644,6 +2141,14 @@ export async function wipeQueryCache(options: {
 
   try {
     if (options.queryClient) {
+      const state = getOrCreateClientSessionState(options.queryClient);
+      state.epoch += 1;
+      state.fetchOwners = new WeakMap();
+      state.dataOwners = new WeakMap();
+      clearClientConfirmations(state);
+      if (!options.orgId) {
+        state.activeFingerprint = null;
+      }
       hydratedTimestampsByClient.delete(options.queryClient);
       if (typeof options.queryClient.cancelQueries === 'function') {
         void options.queryClient.cancelQueries();
@@ -1730,9 +2235,12 @@ export function startQueryCacheSync(options: {
   queryClient: QueryClient;
   getActiveOrgSlug?: (() => string | null) | undefined;
   onRemoteWipe?: ((message: CacheSyncWipeMessage) => void) | undefined;
+  onSessionSwitch?: (() => void) | undefined;
   deps?: QueryCacheRuntimeDeps | undefined;
 }): () => void {
   const localSenderId = options.deps?.senderId ?? TAB_SENDER_ID;
+  reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps });
+
   const handleMessage = (raw: unknown) => {
     const message = parseSyncMessage(raw);
     if (!message || message.senderId === localSenderId) return;
@@ -1743,11 +2251,17 @@ export function startQueryCacheSync(options: {
     recordPendingWipeMarker(message.orgId, options.deps);
 
     if (message.reason === 'org_revoked' && message.orgId) {
+      revokeOrgAccessConfirmation(options.queryClient, message.orgId);
       const activeOrgId = resolveOrgIdFromMeCache(options.queryClient, options.getActiveOrgSlug?.() ?? null);
       if (activeOrgId !== null && activeOrgId !== message.orgId) {
         // Tab is in a different healthy org: keep its observers intact and only refresh org membership (#13280).
         void options.queryClient.invalidateQueries({ queryKey: [['me', 'get']] });
       } else {
+        const state = getOrCreateClientSessionState(options.queryClient);
+        state.epoch += 1;
+        state.fetchOwners = new WeakMap();
+        state.dataOwners = new WeakMap();
+        clearClientConfirmations(state);
         hydratedTimestampsByClient.delete(options.queryClient);
         if (typeof options.queryClient.cancelQueries === 'function') {
           void options.queryClient.cancelQueries();
@@ -1755,6 +2269,12 @@ export function startQueryCacheSync(options: {
         options.queryClient.clear();
       }
     } else {
+      const state = getOrCreateClientSessionState(options.queryClient);
+      state.epoch += 1;
+      state.fetchOwners = new WeakMap();
+      state.dataOwners = new WeakMap();
+      clearClientConfirmations(state);
+      state.activeFingerprint = null;
       hydratedTimestampsByClient.delete(options.queryClient);
       if (typeof options.queryClient.cancelQueries === 'function') {
         void options.queryClient.cancelQueries();
@@ -1801,6 +2321,12 @@ export function startQueryCacheSync(options: {
   let removeStorageListener: (() => void) | null = null;
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTH_LOCAL_STORAGE_KEY || event.key === null) {
+        if (reconcileQueryCacheSession({ queryClient: options.queryClient, deps: options.deps })) {
+          options.onSessionSwitch?.();
+        }
+        if (event.key === AUTH_LOCAL_STORAGE_KEY) return;
+      }
       if (event.key !== QUERY_CACHE_STORAGE_SYNC_KEY || !event.newValue) return;
       handleMessage(event.newValue);
     };

@@ -7,7 +7,7 @@ import { clearRecentItems } from './palette-recents.ts';
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
 import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
-import { wipeQueryCache } from './query-cache-idb.ts';
+import { reconcileQueryCacheSession, wipeQueryCache } from './query-cache-idb.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
@@ -109,6 +109,12 @@ export function ensureSignedOutListener(
       if (signedOutNavigate) {
         void signedOutNavigate();
       }
+      return;
+    }
+    // Cross-tab account switch (e.g. SIGNED_IN / TOKEN_REFRESHED for Account B without SIGNED_OUT):
+    // immediately cancel and clear Account A's in-memory queries and shell chrome (#13315).
+    if (!isIsolated() && reconcileQueryCacheSession({ queryClient })) {
+      clearShellChromeCache();
     }
   });
   signedOutListenerAttached = true;
