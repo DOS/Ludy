@@ -82,7 +82,7 @@ export const kernelManifest = defineModule({
       external_mcp_server_secret: columns(['org_id', 'id', 'server_id', 'key_id', 'created_at', 'updated_at'], { envelope: 'sensitive' }),
       external_mcp_tool: columns(['org_id', 'id', 'server_id', 'tool_name', 'description', 'input_schema', 'annotations', 'enabled', 'access_mode', 'discovered_at', 'created_at', 'updated_at']),
       extraction: columns(['org_id', 'id', 'file_id', 'method', 'status', 'checks', 'error', 'tainted', 'created_at', 'version', 'requested_by', 'completed_at', 'entry_count', 'legal_entity_id', 'original_of_proposal_id', 'original_differs', 'recorded_by_system'], { result: 'pii' }),
-      file: columns(['org_id', 'id', 'sha256', 'storage_key', 'content_type', 'size_bytes', 'source', 'created_by', 'created_at', 'generation', 'duration_ms', 'image_width', 'image_height', 'held_until', 'hold_attempted_at', 'hold_attempts', 'hold_error', 'upload_entity_id', 'inbound_message_id', 'original_deleted_at', 'promoted_at'], { filename: 'pii' }),
+      file: columns(['org_id', 'id', 'sha256', 'storage_key', 'content_type', 'size_bytes', 'source', 'created_by', 'created_at', 'generation', 'duration_ms', 'image_width', 'image_height', 'held_until', 'hold_attempted_at', 'hold_attempts', 'hold_error', 'upload_entity_id', 'inbound_message_id', 'original_deleted_at', 'promoted_at', 'erased_at'], { filename: 'pii' }),
       file_upload: columns(['org_id', 'id', 'staging_key', 'created_by', 'max_bytes', 'created_at', 'expires_at', 'used_at', 'purpose']),
       idempotency_key: columns(['org_id', 'actor_key', 'key', 'command', 'request_sha256', 'created_at'], { response: 'pii' }),
       inbound_drop: columns(['org_id', 'address_id', 'dropped_count', 'first_dropped_at', 'last_dropped_at']),
