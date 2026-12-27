@@ -195,11 +195,10 @@ export function WorkplaceLauncher({
         const app = appsById.get(appId);
         if (!app) continue;
         const label = t(`apps.${app.id}`);
-        const descKey =
+        const description =
           app.id === 'hr' && app.home === '/$slug/hr/my'
-            ? 'workplace.descriptions.hrMember'
-            : `workplace.descriptions.${app.id}`;
-        const description = t(descKey);
+            ? t('workplace.descriptions.hrMember')
+            : t(`workplace.descriptions.${app.id}`);
         if (tokens.length > 0) {
           const haystack = fold(
             `${label} ${description} ${catTitle} ${WORKPLACE_SEARCH_KEYWORDS[app.id] ?? ''}`,

@@ -202,20 +202,21 @@ export function OrgLayout() {
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
   const hrMemberHere = managerHere || roleHere === 'member';
+  // Strict fail-closed org verification: evaluates to false while orgDetail is pending/missing or
+  // belongs to another org, so tenant-scoped controls never rely on unverified org state.
   const orgMatchesSlug =
     Boolean(org && org.slug === slug) &&
-    (orgDetail.data === undefined || orgDetail.data.slug === slug);
-  // Allow zero-CLS synchronous hydration for the URL slug only while me.get is pending and
-  // orgDetail does not belong to another org; fail closed once me.get settles (success or error)
-  // if the user is not verified as a member of this slug.
-  const verifiedRailOrgKey =
-    orgDetail.data !== undefined && orgDetail.data.slug !== slug
-      ? null
+    orgDetail.data !== undefined &&
+    orgDetail.data.slug === slug;
+  // Frame-1 zero-CLS shell chrome hydration key: allows the URL slug only while membership/org
+  // queries are still pending and neither contradicts the slug; fails closed on error or mismatch.
+  const shellOrgMatchesSlug =
+    orgDetail.data !== undefined
+      ? orgMatchesSlug
       : me.isPending
-        ? slug
-        : orgMatchesSlug
-          ? slug
-          : null;
+        ? true
+        : Boolean(org && org.slug === slug) && orgDetail.isPending;
+  const verifiedRailOrgKey = shellOrgMatchesSlug ? slug : null;
   const canManageOrgApps = orgMatchesSlug && managerHere;
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
   const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg };

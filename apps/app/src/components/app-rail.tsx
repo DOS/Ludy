@@ -1022,24 +1022,23 @@ export function AppRail({
       )}
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+        const navEl = e.currentTarget;
         const target = e.target as HTMLElement | null;
-        if (
-          target?.closest(
-            '[role="menu"], [role="dialog"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="sheet-content"]',
-          )
-        ) {
+        if (!target || !navEl.contains(target)) return;
+        const overlaySelector =
+          '[role="menu"], [role="dialog"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="sheet-content"]';
+        const isInsideNestedOverlay = (node: HTMLElement): boolean => {
+          const overlay = node.closest(overlaySelector);
+          return Boolean(overlay && overlay !== navEl && navEl.contains(overlay));
+        };
+        if (isInsideNestedOverlay(target)) {
           return;
         }
         const items = Array.from(
-          e.currentTarget.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
+          navEl.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
         ).filter((el) => {
           const htmlEl = el as HTMLElement;
-          return (
-            htmlEl.offsetParent !== null &&
-            !htmlEl.closest(
-              '[role="menu"], [role="dialog"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="sheet-content"]',
-            )
-          );
+          return htmlEl.offsetParent !== null && !isInsideNestedOverlay(htmlEl);
         }) as HTMLElement[];
         const index = items.indexOf(target as HTMLElement);
         if (index === -1) return;
@@ -1226,27 +1225,23 @@ export function AppRail({
           })}
         </div>
 
-        {transientActiveApp && (() => {
-          const { badgeCount, showDot } = resolveWorkplaceAppBadge(transientActiveApp, badges, appDots);
-          return (
-            <TransientAppRailItem
-              app={transientActiveApp}
-              encodedSlug={encodedSlug}
-              layout={layout}
-              isDrawer={isDrawer}
-              showDot={showDot}
-              badgeCount={badgeCount}
-              canPinToRail={canCustomizeRail}
-              setAnchorRef={(el) => {
-                transientAnchorRef.current = el;
-              }}
-              onNavigateApp={(to) => {
-                void navigate({ to, params: { slug } });
-              }}
-              onPinToRail={(id) => handleToggleHiddenApp(id, true)}
-            />
-          );
-        })()}
+        {transientActiveApp && (
+          <TransientAppRailItem
+            app={transientActiveApp}
+            encodedSlug={encodedSlug}
+            layout={layout}
+            isDrawer={isDrawer}
+            {...resolveWorkplaceAppBadge(transientActiveApp, badges, appDots)}
+            canPinToRail={canCustomizeRail}
+            setAnchorRef={(el) => {
+              transientAnchorRef.current = el;
+            }}
+            onNavigateApp={(to) => {
+              void navigate({ to, params: { slug } });
+            }}
+            onPinToRail={(id) => handleToggleHiddenApp(id, true)}
+          />
+        )}
 
         {apps.length > 0 && (
           <WorkplaceLauncher

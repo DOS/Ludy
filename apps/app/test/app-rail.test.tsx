@@ -169,6 +169,63 @@ vi.mock('@ludy/ui/components/popover', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const SheetContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+    open: false,
+  });
+  return {
+    Sheet: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => h(SheetContext.Provider, { value: { open, onOpenChange } }, children),
+    SheetTrigger: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(!ctx.open);
+          },
+        },
+        children,
+      );
+    },
+    SheetClose: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          onClick: () => {
+            onClick?.();
+            ctx.onOpenChange?.(false);
+          },
+        },
+        children,
+      );
+    },
+    SheetContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(SheetContext);
+      if (!ctx.open) return null;
+      return h('div', { role: 'dialog', 'data-slot': 'sheet-content', ...rest }, children);
+    },
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', rest, children),
+  };
+});
+
 let mockCollapsed = false;
 vi.mock('../src/lib/app-rail-prefs.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/app-rail-prefs.ts')>();
@@ -1197,5 +1254,74 @@ describe('AppRail', () => {
     expect(html).not.toContain('data-testid="rail-app-unpin-teamwork"');
     expect(html.indexOf('rail-app-link-teamwork')).toBeLessThan(html.indexOf('rail-app-link-finance'));
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-teamwork"[^>]*draggable="false"/);
+  });
+
+  it('keeps ArrowUp/ArrowDown/Home/End keyboard navigation working when mounted inside an outer NavDrawer SheetContent (#13302)', async () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/tasks';
+    const body = domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <div role="dialog" data-slot="sheet-content">
+          <AppRail
+            variant="drawer"
+            slug="acme"
+            apps={mockApps}
+            currentAppId={'teamwork' as AppId}
+            badges={{}}
+            appDots={{}}
+            canUseVy={true}
+            gmName="Vy"
+          />
+        </div>,
+      );
+    });
+
+    const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]') as HTMLElement;
+    const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]') as HTMLElement;
+    const workplaceTrigger = body.querySelector('[data-testid="rail-workplace-trigger"]') as HTMLElement;
+    expect(teamworkLink).not.toBeNull();
+    expect(financeLink).not.toBeNull();
+    expect(workplaceTrigger).not.toBeNull();
+
+    // Pressing ArrowDown from Teamwork moves focus to Finance, then Workplace trigger even inside outer SheetContent.
+    teamworkLink.focus();
+    await act(async () => {
+      teamworkLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(financeLink);
+
+    await act(async () => {
+      financeLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(workplaceTrigger);
+
+    // Pressing ArrowUp returns focus to Finance; Home jumps to first focusable rail item.
+    await act(async () => {
+      workplaceTrigger.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(financeLink);
+
+    await act(async () => {
+      financeLink.dispatchEvent({ type: 'keydown', key: 'Home', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).not.toBe(financeLink);
+
+    // Opening the nested Workplace Sheet inside the drawer excludes nested sheet controls from rail roving focus.
+    await act(async () => {
+      workplaceTrigger.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    const searchInput = body.querySelector('[data-testid="workplace-search-input"]') as HTMLElement;
+    expect(searchInput).not.toBeNull();
+    searchInput.focus();
+    await act(async () => {
+      searchInput.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(document.activeElement).toBe(searchInput);
   });
 });
