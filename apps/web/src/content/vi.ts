@@ -487,13 +487,13 @@ export const vi = {
       lead: 'Mọi tác vụ gắn rõ mức tự động, mức cần duyệt hay khóa cứng ở tầng lõi.',
       tiers: {
         autonomous: 'AI tự làm',
-        approval: 'Người duyệt 1 chạm',
+        approval: 'Người duyệt',
         locked: 'Khóa cứng ở lõi',
       },
       rows: [
         { action: 'Đọc hóa đơn XML/PDF, đối chiếu 5 bước và soạn nháp', owner: `${N.finance}`, tier: 'autonomous' as const },
         { action: 'Gom tin nhắn, rà biến động bảng lương và điều khoản hợp đồng', owner: `${N.sales} · ${N.hr} · ${N.sign}`, tier: 'autonomous' as const },
-        { action: 'Gửi phản hồi khách hàng, email và lịch đăng mạng xã hội', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
+        { action: 'Gửi phản hồi khách hàng, email và lịch đăng mạng xã hội (1 chạm)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
         { action: 'Ghi bút toán vào sổ cái và chốt kỳ lương (xác nhận 2FA)', owner: `${N.finance} · ${N.hr}`, tier: 'approval' as const },
         { action: 'Sửa hoặc xóa bút toán, hợp đồng đã niêm phong', owner: 'Kernel', tier: 'locked' as const },
         { action: 'Mời thành viên, đổi phân quyền, tăng ngân sách hay tắt nút dừng', owner: 'Kernel', tier: 'locked' as const },

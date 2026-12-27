@@ -18,6 +18,24 @@ import { Chip, Kbd, Section, SectionHead, toneOf } from './ui';
 
 export type TourStepKey = Dictionary['tour']['steps'][number]['key'];
 
+export interface TourState {
+  activeStep: TourStepKey;
+  approved: boolean;
+  altAccount: boolean;
+  paletteOpen: boolean;
+}
+
+export type TourAction =
+  | { type: 'select'; step: TourStepKey }
+  | { type: 'step'; delta: 1 | -1 }
+  | { type: 'toggle-account' }
+  | { type: 'approve-key' }
+  | { type: 'approve-confirm' }
+  | { type: 'reset-demo' }
+  | { type: 'toggle-palette' }
+  | { type: 'close-palette' }
+  | { type: 'palette-command'; id: TourStepKey };
+
 const STEP_ORDER: readonly TourStepKey[] = ['receive', 'draft', 'approve'];
 
 const STEP_ICONS: Record<TourStepKey, LucideIcon> = {
@@ -30,6 +48,46 @@ export function nextTourStep(current: TourStepKey, delta: 1 | -1): TourStepKey {
   const index = STEP_ORDER.indexOf(current);
   const next = (index + delta + STEP_ORDER.length) % STEP_ORDER.length;
   return STEP_ORDER[next] ?? 'receive';
+}
+
+// Pure state machine for the interactive tour: enforces Ludy's real guardrails
+// (posted entries cannot be edited via E or silently un-posted via A; A opens the 2FA screen before posting).
+export function reduceTourState(state: TourState, action: TourAction): TourState {
+  switch (action.type) {
+    case 'select':
+      return { ...state, activeStep: action.step, paletteOpen: false };
+    case 'step':
+      return { ...state, activeStep: nextTourStep(state.activeStep, action.delta), paletteOpen: false };
+    case 'toggle-account':
+      if (state.approved) {
+        return { ...state, activeStep: 'approve', paletteOpen: false };
+      }
+      return { ...state, activeStep: 'draft', altAccount: !state.altAccount, paletteOpen: false };
+    case 'approve-key':
+      if (state.activeStep !== 'approve') {
+        return { ...state, activeStep: 'approve', paletteOpen: false };
+      }
+      return { ...state, approved: true, paletteOpen: false };
+    case 'approve-confirm':
+      return { ...state, activeStep: 'approve', approved: true, paletteOpen: false };
+    case 'reset-demo':
+      return { ...state, approved: false, paletteOpen: false };
+    case 'toggle-palette':
+      return { ...state, paletteOpen: !state.paletteOpen };
+    case 'close-palette':
+      return { ...state, paletteOpen: false };
+    case 'palette-command':
+      if (action.id === 'receive') {
+        return { ...state, activeStep: 'receive', paletteOpen: false };
+      }
+      if (action.id === 'draft') {
+        if (state.approved) {
+          return { ...state, activeStep: 'approve', paletteOpen: false };
+        }
+        return { ...state, activeStep: 'draft', altAccount: !state.altAccount, paletteOpen: false };
+      }
+      return { ...state, activeStep: 'approve', approved: state.activeStep === 'approve' ? true : state.approved, paletteOpen: false };
+  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -57,12 +115,18 @@ export function ProductTour({
 }: ProductTourProps) {
   const { tour, keys, shell, entry, flow } = dict;
   const p = tour.preview;
-  const [activeStep, setActiveStep] = useState<TourStepKey>(initialStep);
-  const [approved, setApproved] = useState(initialApproved);
-  const [altAccount, setAltAccount] = useState(initialAltAccount);
-  const [paletteOpen, setPaletteOpen] = useState(initialPaletteOpen);
+  const [state, setState] = useState<TourState>({
+    activeStep: initialStep,
+    approved: initialApproved,
+    altAccount: initialAltAccount,
+    paletteOpen: initialPaletteOpen,
+  });
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const paletteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const paletteFirstBtnRef = useRef<HTMLButtonElement | null>(null);
+  const approveActionRef = useRef<HTMLButtonElement | null>(null);
 
+  const { activeStep, approved, altAccount, paletteOpen } = state;
   const debitAccount = altAccount ? p.accountAlt.code : (entry.lines[0]?.account ?? '152');
   const debitName = altAccount ? p.accountAlt.name : (entry.lines[0]?.name ?? '');
   const debitAmount = entry.lines[0]?.amount ?? '30.400.000';
@@ -70,30 +134,47 @@ export function ProductTour({
   const creditLine = entry.lines[2];
   const otpDigits = flow.approve.code.split('');
 
-  function selectStep(step: TourStepKey) {
-    setActiveStep(step);
-    setPaletteOpen(false);
+  function focusTab(step: TourStepKey) {
+    const idx = STEP_ORDER.indexOf(step);
+    queueMicrotask(() => {
+      tabRefs.current[idx]?.focus();
+    });
+  }
+
+  function dispatch(action: TourAction, focusTarget?: 'tab' | 'palette-first' | 'palette-trigger' | 'approve-btn') {
+    const next = reduceTourState(state, action);
+    setState(next);
+    if (focusTarget === 'tab') {
+      focusTab(next.activeStep);
+    } else if (focusTarget === 'palette-first' && next.paletteOpen) {
+      queueMicrotask(() => {
+        paletteFirstBtnRef.current?.focus();
+      });
+    } else if (focusTarget === 'palette-trigger' || (focusTarget === 'palette-first' && !next.paletteOpen)) {
+      queueMicrotask(() => {
+        paletteTriggerRef.current?.focus();
+      });
+    } else if (focusTarget === 'approve-btn') {
+      queueMicrotask(() => {
+        approveActionRef.current?.focus();
+      });
+    }
   }
 
   function handleShortcut(action: Dictionary['keys']['items'][number]['action']) {
     if (action === 'step') {
-      setPaletteOpen(false);
-      setActiveStep((prev) => nextTourStep(prev, 1));
+      dispatch({ type: 'step', delta: 1 });
       return;
     }
     if (action === 'edit') {
-      setPaletteOpen(false);
-      setActiveStep('draft');
-      setAltAccount((prev) => !prev);
+      dispatch({ type: 'toggle-account' });
       return;
     }
     if (action === 'approve') {
-      setPaletteOpen(false);
-      setActiveStep('approve');
-      setApproved((prev) => (activeStep === 'approve' ? !prev : true));
+      dispatch({ type: 'approve-key' });
       return;
     }
-    setPaletteOpen((prev) => !prev);
+    dispatch({ type: 'toggle-palette' }, 'palette-first');
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -107,8 +188,7 @@ export function ProductTour({
     event.preventDefault();
     const target = tour.steps[nextIndex];
     if (!target) return;
-    selectStep(target.key);
-    tabRefs.current[nextIndex]?.focus();
+    dispatch({ type: 'select', step: target.key }, 'tab');
   }
 
   function handleSectionKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -116,43 +196,37 @@ export function ProductTour({
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && key === 'k') {
       event.preventDefault();
-      setPaletteOpen((prev) => !prev);
+      dispatch({ type: 'toggle-palette' }, 'palette-first');
       return;
     }
     if (event.key === 'Escape' && paletteOpen) {
       event.preventDefault();
-      setPaletteOpen(false);
+      dispatch({ type: 'close-palette' }, 'palette-trigger');
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (key === 'j') {
+    if (key === '1') {
       event.preventDefault();
-      setPaletteOpen(false);
-      setActiveStep((prev) => nextTourStep(prev, 1));
+      dispatch({ type: 'select', step: 'receive' }, 'tab');
+    } else if (key === '2') {
+      event.preventDefault();
+      dispatch({ type: 'select', step: 'draft' }, 'tab');
+    } else if (key === '3') {
+      event.preventDefault();
+      dispatch({ type: 'select', step: 'approve' }, 'tab');
+    } else if (key === 'j') {
+      event.preventDefault();
+      dispatch({ type: 'step', delta: 1 }, 'tab');
     } else if (key === 'k') {
       event.preventDefault();
-      setPaletteOpen(false);
-      setActiveStep((prev) => nextTourStep(prev, -1));
+      dispatch({ type: 'step', delta: -1 }, 'tab');
     } else if (key === 'e') {
       event.preventDefault();
-      handleShortcut('edit');
+      dispatch({ type: 'toggle-account' }, 'tab');
     } else if (key === 'a') {
       event.preventDefault();
-      handleShortcut('approve');
+      dispatch({ type: 'approve-key' }, 'tab');
     }
-  }
-
-  function runPaletteCommand(id: TourStepKey) {
-    if (id === 'receive') {
-      setActiveStep('receive');
-    } else if (id === 'draft') {
-      setActiveStep('draft');
-      setAltAccount((prev) => !prev);
-    } else {
-      setActiveStep('approve');
-      setApproved(true);
-    }
-    setPaletteOpen(false);
   }
 
   return (
@@ -185,7 +259,7 @@ export function ProductTour({
                   aria-selected={isSelected}
                   aria-controls={`tour-panel-${step.key}`}
                   tabIndex={isSelected ? 0 : -1}
-                  onClick={() => selectStep(step.key)}
+                  onClick={() => dispatch({ type: 'select', step: step.key })}
                   onKeyDown={(event) => handleTabKeyDown(event, i)}
                   className={`flex min-h-11 w-full min-w-0 flex-col rounded-xl border p-4 text-left transition-colors motion-reduce:transition-none ${
                     isSelected
@@ -229,6 +303,7 @@ export function ProductTour({
               return (
                 <button
                   key={item.action}
+                  ref={item.action === 'palette' ? paletteTriggerRef : undefined}
                   type="button"
                   onClick={() => handleShortcut(item.action)}
                   aria-pressed={item.action === 'step' ? undefined : isActive}
@@ -330,7 +405,7 @@ export function ProductTour({
                   type="button"
                   disabled={activeStep !== 'receive' || paletteOpen}
                   tabIndex={activeStep === 'receive' && !paletteOpen ? 0 : -1}
-                  onClick={() => selectStep('draft')}
+                  onClick={() => dispatch({ type: 'select', step: 'draft' }, 'tab')}
                   className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong/70 bg-surface px-3 py-1.5 text-xs font-semibold text-fg hover:bg-surface-2"
                 >
                   <span>{tour.steps[1]?.label}</span>
@@ -414,10 +489,10 @@ export function ProductTour({
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
                 <button
                   type="button"
-                  disabled={activeStep !== 'draft' || paletteOpen}
-                  tabIndex={activeStep === 'draft' && !paletteOpen ? 0 : -1}
-                  onClick={() => setAltAccount((prev) => !prev)}
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong/70 bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface-2"
+                  disabled={activeStep !== 'draft' || paletteOpen || approved}
+                  tabIndex={activeStep === 'draft' && !paletteOpen && !approved ? 0 : -1}
+                  onClick={() => dispatch({ type: 'toggle-account' })}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong/70 bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface-2 disabled:bg-surface-2 disabled:text-muted"
                 >
                   <span>{p.switchAccount}</span>
                 </button>
@@ -425,7 +500,7 @@ export function ProductTour({
                   type="button"
                   disabled={activeStep !== 'draft' || paletteOpen}
                   tabIndex={activeStep === 'draft' && !paletteOpen ? 0 : -1}
-                  onClick={() => selectStep('approve')}
+                  onClick={() => dispatch({ type: 'select', step: 'approve' }, 'tab')}
                   className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent/90"
                 >
                   <span>{tour.steps[2]?.label}</span>
@@ -502,10 +577,11 @@ export function ProductTour({
                 </span>
                 {approved ? (
                   <button
+                    ref={approveActionRef}
                     type="button"
                     disabled={activeStep !== 'approve' || paletteOpen}
                     tabIndex={activeStep === 'approve' && !paletteOpen ? 0 : -1}
-                    onClick={() => setApproved(false)}
+                    onClick={() => dispatch({ type: 'reset-demo' }, 'approve-btn')}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong/70 bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-2"
                   >
                     <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -513,10 +589,11 @@ export function ProductTour({
                   </button>
                 ) : (
                   <button
+                    ref={approveActionRef}
                     type="button"
                     disabled={activeStep !== 'approve' || paletteOpen}
                     tabIndex={activeStep === 'approve' && !paletteOpen ? 0 : -1}
-                    onClick={() => setApproved(true)}
+                    onClick={() => dispatch({ type: 'approve-confirm' }, 'approve-btn')}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent/90"
                   >
                     <Check className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
@@ -548,7 +625,7 @@ export function ProductTour({
                     type="button"
                     disabled={!paletteOpen}
                     tabIndex={paletteOpen ? 0 : -1}
-                    onClick={() => setPaletteOpen(false)}
+                    onClick={() => dispatch({ type: 'close-palette' }, 'palette-trigger')}
                     aria-label={p.paletteClose}
                     className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-surface-2 hover:text-fg"
                   >
@@ -557,13 +634,14 @@ export function ProductTour({
                 </div>
                 <p className="mt-2 text-xs text-muted">{p.paletteHint}</p>
                 <ul className="mt-2.5 flex flex-col gap-1.5">
-                  {p.paletteCommands.map((cmd) => (
+                  {p.paletteCommands.map((cmd, index) => (
                     <li key={cmd.id}>
                       <button
+                        ref={index === 0 ? paletteFirstBtnRef : undefined}
                         type="button"
                         disabled={!paletteOpen}
                         tabIndex={paletteOpen ? 0 : -1}
-                        onClick={() => runPaletteCommand(cmd.id)}
+                        onClick={() => dispatch({ type: 'palette-command', id: cmd.id }, 'tab')}
                         className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-line bg-bg px-3 py-2 text-left text-xs font-medium text-fg hover:border-accent hover:bg-accent-soft"
                       >
                         <span className="min-w-0 truncate">{cmd.label}</span>

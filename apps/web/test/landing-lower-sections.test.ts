@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Agents } from '../src/components/landing/agents';
-import { nextTourStep, ProductTour } from '../src/components/landing/product-tour';
+import { nextTourStep, ProductTour, reduceTourState, type TourState } from '../src/components/landing/product-tour';
 import { Trust } from '../src/components/landing/trust';
 import { en } from '../src/content/en';
 import { globalEn } from '../src/content/global-en';
@@ -57,6 +57,32 @@ describe('lower landing sections: ProductTour, Agents, Trust (#13233)', () => {
     expect(nextTourStep('draft', 1)).toBe('approve');
     expect(nextTourStep('approve', 1)).toBe('receive');
     expect(nextTourStep('receive', -1)).toBe('approve');
+
+    // Exercise interactive state transitions and real accounting guardrails:
+    // A opens the 2FA step first before posting, posted entries ignore E edits and second A presses,
+    // and only explicit reset restores the demo.
+    let s: TourState = { activeStep: 'receive', approved: false, altAccount: false, paletteOpen: false };
+    s = reduceTourState(s, { type: 'step', delta: 1 });
+    expect(s.activeStep).toBe('draft');
+    s = reduceTourState(s, { type: 'toggle-account' });
+    expect(s).toMatchObject({ activeStep: 'draft', altAccount: true, approved: false });
+    s = reduceTourState(s, { type: 'approve-key' });
+    expect(s).toMatchObject({ activeStep: 'approve', approved: false });
+    s = reduceTourState(s, { type: 'approve-key' });
+    expect(s).toMatchObject({ activeStep: 'approve', approved: true });
+    // Posted entries stay locked against E edits and repeated A presses.
+    s = reduceTourState(s, { type: 'toggle-account' });
+    expect(s).toMatchObject({ activeStep: 'approve', altAccount: true, approved: true });
+    s = reduceTourState(s, { type: 'approve-key' });
+    expect(s.approved).toBe(true);
+    // Palette toggles cleanly and Esc closes it.
+    s = reduceTourState(s, { type: 'toggle-palette' });
+    expect(s.paletteOpen).toBe(true);
+    s = reduceTourState(s, { type: 'close-palette' });
+    expect(s.paletteOpen).toBe(false);
+    // Explicit reset unlocks the demo.
+    s = reduceTourState(s, { type: 'reset-demo' });
+    expect(s.approved).toBe(false);
 
     for (const [label, dict] of [
       ['vi', vi],
