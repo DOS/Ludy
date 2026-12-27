@@ -2400,6 +2400,14 @@ export type CrmLeadScoreSnapshotTable = Refine<
     tier: CrmLeadScoreTier;
   }
 >;
+export const CRM_HELP_ARTICLE_STATUSES = ['draft', 'published', 'archived'] as const;
+export type CrmHelpArticleStatus = (typeof CRM_HELP_ARTICLE_STATUSES)[number];
+export type CrmHelpArticleTable = Refine<
+  G.CrmHelpArticleTable,
+  {
+    status: CrmHelpArticleStatus;
+  }
+>;
 export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
 export const LIFECYCLE_ACTION_KINDS = [
   'voucher_issued',
@@ -6431,6 +6439,7 @@ type Refined = Tables<{
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.gift_card': CrmGiftCardTable;
   'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
+  'ludy_crm.help_article': CrmHelpArticleTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;

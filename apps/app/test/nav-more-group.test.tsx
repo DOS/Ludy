@@ -371,6 +371,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Mới',
       'Đang chờ',
       'Đã xong',
+      'Trợ giúp',
       'Liên hệ',
       'Người liên hệ',
       'Công ty',

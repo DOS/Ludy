@@ -575,6 +575,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_vy_activity_step.sql',
       // #13257 (Unified Calendar Slice 2): org_purge restates the full table list adding ludy_kernel.calendar_event_attendee ahead of ludy_kernel.calendar_event, preserving the meetings translation policy intact.
       'ludy_kernel_calendar_event_attendees.sql',
+      // #13306 (Customer Support Help Center Slice 1): org_purge restates the full table list adding ludy_crm.help_article, help_collection, and help_center_settings ahead of ludy_crm.event_type, preserving the meetings translation policy intact.
+      'ludy_crm_help_center.sql',
     ]);
   });
 });

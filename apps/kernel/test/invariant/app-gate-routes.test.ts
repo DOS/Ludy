@@ -273,10 +273,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/rfi-submittal/decide': { app: 'projects', gate: 'sql', why: '#13145 (Wave 45B Slice 1, graduated from Step 0 #13133: ludy_projects.public_page_org(portal_link) + runtime.appEntitled + portal_rfi_submittal_decide gate org_app_on(projects) + entitlement -> opaque 404)' },
   // #13286 (graduated from Step 0 #13291): dual-domain OAuth callback return-origin lookup route (kernel-level, zero PII).
   '/api/channels/oauth/return-origin': { app: 'kernel', gate: 'kernel', why: '#13286 (graduated from Step 0 #13291: dual-domain OAuth callback return-origin lookup; POST-only, 1 KB body cap, 60/min per-IP rate limit, Cache-Control: no-store, SHA-256 lookup against dedicated ChannelOAuthAttempt record in ludy_kernel.oauth_record, strict appOrigins(config) re-validation, zero PII)' },
-  // #13306 (Help Center Slice 1 Step 0): public FAQ portal list, article view, and helpfulness vote routes; Step 1 moves these 3 routes from 'pending' to app: 'crm', gate: 'sql'.
-  '/api/help-center/:orgSlug': { app: 'pending', gate: 'pending', why: '#13306 (Help Center Slice 1 Step 0: public FAQ portal list/search gated via publicPageAllowed + ludy_crm.help_center_public_list -> opaque 404 in Step 1)' },
-  '/api/help-center/:orgSlug/articles/:articleSlug': { app: 'pending', gate: 'pending', why: '#13306 (Help Center Slice 1 Step 0: public FAQ published article view gated via publicPageAllowed + ludy_crm.help_center_public_article -> opaque 404 in Step 1)' },
-  '/api/help-center/:orgSlug/articles/:articleSlug/vote': { app: 'pending', gate: 'pending', why: '#13306 (Help Center Slice 1 Step 0: public FAQ article helpfulness vote gated via publicPageAllowed + ludy_crm.help_article_public_vote -> opaque 404 in Step 1)' },
+  // #13306 (Help Center Slice 1, graduated from Step 0 #13309): public FAQ portal list, article view, and helpfulness vote routes gated via publicPageAllowed + SQL definers.
+  '/api/help-center/:orgSlug': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_list -> opaque 404)' },
+  '/api/help-center/:orgSlug/articles/:articleSlug': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_article -> opaque 404)' },
+  '/api/help-center/:orgSlug/articles/:articleSlug/vote': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_article_public_vote -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

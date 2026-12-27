@@ -112,6 +112,7 @@ export * from './crm-dossier.ts';
 export * from './crm-dy-bundles.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-feedback.ts';
+export * from './crm-help-center.ts';
 export * from './crm-order-returns.ts';
 export * from './crm-followup.ts';
 export * from './crm-lead-scoring.ts';

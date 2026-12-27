@@ -346,18 +346,18 @@ const PUBLIC: Record<string, string> = {
     'Client Portal RFI & Submittal sign-off decision endpoint (#13145, Wave 45B Slice 1, graduated from Step 0 #13133): POST JSON with 43-char 256-bit portal capability token in x-portal-token header only, per-IP and per-token-hash rate limits before 16 KB body cap, publicPageAllowed (org_app_on(projects) + billing entitlement) -> opaque 404, OTP check when allowed_emails is configured, and tainted append-only portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide',
   '/api/channels/oauth/return-origin':
     'dual-domain OAuth callback return-origin lookup (#13286, graduated from Step 0 #13291): POST only, 1 KB body cap, per-IP rate limit (60/min), Cache-Control: no-store, takes only { provider, state } (43-char base64url hashed via SHA-256 against a dedicated ChannelOAuthAttempt record in definer-only ludy_kernel.oauth_record, isolated from MCP records and never consuming ludy_kernel.oauth_state), returns ONLY { returnOrigin: string | null } strictly re-validated against appOrigins(config) (APP_URL + APP_URL_ALIASES, no https->http downgrade), and exposes zero org, user, or tenant PII',
+  '/api/help-center/:orgSlug':
+    'public CRM Help Center FAQ portal list and accent-insensitive search (#13306, Slice 1 graduated from Step 0 #13309): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404 when disabled, unentitled, or missing), invokes ludy_crm.help_center_public_list(text,text) returning only published articles in active collections with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug':
+    'public CRM Help Center single published article view (#13306, Slice 1 graduated from Step 0 #13309): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug/vote':
+    'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 graduated from Step 0 #13309): POST only, 1 KB JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/help-center/:orgSlug':
-    'public CRM Help Center FAQ portal list and accent-insensitive search (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404 when disabled, unentitled, or missing), invokes ludy_crm.help_center_public_list(text,text) returning only published articles in active collections with zero org_id, draft, archived, or updated_by PII exposure',
-  '/api/help-center/:orgSlug/articles/:articleSlug':
-    'public CRM Help Center single published article view (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
-  '/api/help-center/:orgSlug/articles/:articleSlug/vote':
-    'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 Step 0): POST only, small JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -492,7 +492,7 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
-  it('pins HTTP methods on /api/help-center/* routes once registered (#13306)', () => {
+  it('pins HTTP methods on /api/help-center/* routes (#13306)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
     const helpCenterRoutes = registered.filter(
       (r) =>
@@ -500,6 +500,7 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
         r.path === '/api/help-center/:orgSlug/articles/:articleSlug' ||
         r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote',
     );
+    expect(helpCenterRoutes.length).toBe(3);
     for (const route of helpCenterRoutes) {
       if (route.path === '/api/help-center/:orgSlug' || route.path === '/api/help-center/:orgSlug/articles/:articleSlug') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);

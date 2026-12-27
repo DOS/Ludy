@@ -7312,6 +7312,28 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftSocialQuoteForTestimonial(runtime, crmFeedbackCoworker, orgId, actor, input)),
         ),
       },
+      helpCenter: {
+        settingsGet: os.crm.helpCenter.settingsGet.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.help_center.settings_get', {}, { actor, orgId })),
+        ),
+        settingsUpdate: os.crm.helpCenter.settingsUpdate.handler(crmCommand('crm.help_center.settings_save')),
+        starterSeed: os.crm.helpCenter.starterSeed.handler(crmCommand('crm.help_center.starter_seed')),
+        collectionList: os.crm.helpCenter.collectionList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.help_center.collection_list', input, { actor, orgId })),
+        ),
+        collectionCreate: os.crm.helpCenter.collectionCreate.handler(crmCommand('crm.help_center.collection_create')),
+        collectionUpdate: os.crm.helpCenter.collectionUpdate.handler(crmCommand('crm.help_center.collection_update')),
+        collectionArchive: os.crm.helpCenter.collectionArchive.handler(crmCommand('crm.help_center.collection_archive')),
+        articleList: os.crm.helpCenter.articleList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.help_center.article_list', input, { actor, orgId })),
+        ),
+        articleGet: os.crm.helpCenter.articleGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.help_center.article_get', input, { actor, orgId })),
+        ),
+        articleCreate: os.crm.helpCenter.articleCreate.handler(crmCommand('crm.help_center.article_create')),
+        articleUpdate: os.crm.helpCenter.articleUpdate.handler(crmCommand('crm.help_center.article_update')),
+        articleDelete: os.crm.helpCenter.articleDelete.handler(crmCommand('crm.help_center.article_delete')),
+      },
       orderReturns: {
         list: os.crm.orderReturns.list.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.order_return_claim.list', input, { actor, orgId })),

@@ -376,7 +376,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
 
     const crmApp = APPS.find((app) => app.id === 'crm');
     const crmPaths = crmApp?.groups.flatMap((group) => group.items.map((item) => item.to.replace('/$slug/', '')));
-    expect(crmPaths).toEqual(['social/inbox', 'contacts', 'deals', 'bookings']);
+    expect(crmPaths).toEqual(['social/inbox', 'help-center', 'contacts', 'deals', 'bookings']);
 
     const dealsGroup = TAB_GROUPS.find((group) => group.menu === 'deals');
     expect(dealsGroup).toEqual({
