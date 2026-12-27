@@ -28,6 +28,9 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_user uuid := ludy_kernel.ctx_user_id();
   v_actor text := ludy_kernel.ctx_actor_type();
+  v_caller_role text;
+  v_le_scope text[] := COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[]);
+  v_has_le_wildcard boolean := COALESCE('*' = ANY (v_le_scope), false);
   v_ids uuid[];
   v_valid_ids uuid[];
   v_exclude_apps_raw text := NULLIF(pg_catalog.btrim(pg_catalog.current_setting('ludy.calendar_busy_exclude_apps', true)), '');
@@ -50,14 +53,15 @@ BEGIN
     RAISE EXCEPTION 'CALENDAR_TEAMMATE_BUSY_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-      FROM ludy_kernel.tenant_member m
-      JOIN ludy_kernel.user_account u ON u.id = m.user_id
-     WHERE m.org_id = v_org
-       AND m.user_id = v_user
-       AND u.disabled_at IS NULL
-  ) THEN
+  SELECT m.role
+    INTO v_caller_role
+    FROM ludy_kernel.tenant_member m
+    JOIN ludy_kernel.user_account u ON u.id = m.user_id
+   WHERE m.org_id = v_org
+     AND m.user_id = v_user
+     AND u.disabled_at IS NULL;
+
+  IF v_caller_role IS NULL THEN
     RAISE EXCEPTION 'CALENDAR_TEAMMATE_BUSY_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -295,9 +299,12 @@ BEGIN
   END IF;
 
   -- 3. Optional approved HR leave requests mapped strictly to 'out_of_office' when HR is active and entitled.
+  -- Enforces HR team leave visibility (viewer denied; legal-entity scope and ludy_hr.has_team_visibility enforced).
   -- Zero leave kind, reason, medical note, hospital discharge, or BHXH fields are ever projected.
-  IF pg_catalog.to_regclass('ludy_hr.leave_request') IS NOT NULL
+  IF v_caller_role IN ('owner', 'admin', 'member')
+     AND pg_catalog.to_regclass('ludy_hr.leave_request') IS NOT NULL
      AND pg_catalog.to_regclass('ludy_hr.payroll_employee') IS NOT NULL
+     AND pg_catalog.to_regprocedure('ludy_hr.has_team_visibility(uuid,uuid)') IS NOT NULL
      AND ludy_kernel.org_app_on(v_org, 'hr')
      AND NOT ('hr' = ANY (v_exclude_apps)) THEN
     RETURN QUERY
@@ -315,6 +322,11 @@ BEGIN
         AND pe.user_id = ANY (v_valid_ids)
         AND pe.erased_at IS NULL
         AND lr.status = 'approved'
+        AND (v_has_le_wildcard OR pe.legal_entity_id::text = ANY (v_le_scope))
+        AND (
+          pe.user_id = v_user
+          OR ludy_hr.has_team_visibility(v_org, pe.legal_entity_id)
+        )
         AND (lr.start_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') < p_to
         AND (((lr.end_on + 1)::timestamp) AT TIME ZONE 'Asia/Ho_Chi_Minh') > p_from
     ),

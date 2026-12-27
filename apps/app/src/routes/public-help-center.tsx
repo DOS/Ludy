@@ -471,7 +471,7 @@ export function PublicHelpArticleView({
                       <Link
                         to="/-/help/$orgSlug/$articleSlug"
                         params={{ orgSlug: data.portal.orgSlug, articleSlug: rel.slug }}
-                        className="block rounded-lg border border-border/70 px-3.5 py-2.5 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="block min-h-11 rounded-lg border border-border/70 px-3.5 py-2.5 transition-colors hover:border-primary/40 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <p className="text-sm font-medium text-foreground">{rel.title}</p>
                         {rel.summary && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{rel.summary}</p>}

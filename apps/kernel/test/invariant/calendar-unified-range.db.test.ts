@@ -652,6 +652,7 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
 
     const deptId = randomUUID();
     const lanEmpId = randomUUID();
+    const namEmpId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, created_by)
        VALUES ($1, $2, $3, 'Phong Ky Thuat', 'ENG', $4)`,
@@ -659,8 +660,9 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, user_id, department_id, created_by)
-       VALUES ($1, $2, $3, 'Nguyen Thi Lan', 'active', $4, $5, $6)`,
-      [orgA, lanEmpId, orgALegalEntityId, users.lan, deptId, users.owner],
+       VALUES ($1, $2, $3, 'Nguyen Thi Lan', 'active', $4, $5, $6),
+              ($1, $7, $3, 'Tran Van Nam', 'active', $8, $5, $6)`,
+      [orgA, lanEmpId, orgALegalEntityId, users.lan, deptId, users.owner, namEmpId, users.nam],
     );
     await sqlAdmin(
       `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason, created_by)
@@ -698,6 +700,27 @@ suite('Unified Calendar Slice 1 security invariants (#13243)', () => {
     ]) {
       expect(serialized).not.toContain(secret);
     }
+
+    // 3b. Viewer and unlinked member (no HR team visibility) see Lan's calendar busy blocks, never HR out_of_office leave.
+    const viewerOverlayRes = await query('viewer', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+      teammateUserIds: [users.lan!],
+    });
+    expect(viewerOverlayRes.teammates?.[0]?.busy.some((b) => b.availability === 'busy')).toBe(true);
+    expect(viewerOverlayRes.teammates?.[0]?.busy.some((b) => b.availability === 'out_of_office')).toBe(false);
+
+    const unlinkedOverlayRes = await query('unlinked', {
+      from: rangeFrom,
+      to: rangeTo,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      layers: ['my_calendar'],
+      teammateUserIds: [users.lan!],
+    });
+    expect(unlinkedOverlayRes.teammates?.[0]?.busy.some((b) => b.availability === 'busy')).toBe(true);
+    expect(unlinkedOverlayRes.teammates?.[0]?.busy.some((b) => b.availability === 'out_of_office')).toBe(false);
 
     // 4. Cross-org user ID is rejected with 422 CALENDAR_TEAMMATE_NOT_MEMBER.
     await expect(

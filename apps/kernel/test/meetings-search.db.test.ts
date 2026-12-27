@@ -198,6 +198,30 @@ suite('search across readable meetings (#2589, L2)', () => {
     await expect(search('recorder', 'labelfilter', { limit: 5 }).then(() => runtime.query('meetings.search', { q: 'labelfilter', label: 'x'.repeat(41) }, { actor: asUser('recorder'), orgId }))).rejects.toBeDefined();
   }, 120_000);
 
+  it('finds a label stored with a Unicode space before the clean of #11611, by the label typed with plain spaces, and still no other label (#11635)', async () => {
+    const stored = ['Khách\u3000Hoa\u2003Sen', 'Khách\u00a0Hoa\u202fSen', '\u2003Khách  Hoa \t Sen\u3000', 'Khách Hoa Sen'];
+    const ids: string[] = [];
+    for (const [i, label] of stored.entries()) {
+      const id = await meeting('recorder', `Họp nhãn cũ ${i}`, 'org', [], orgId, `2026-02-0${1 + i}T03:00:00Z`);
+      await line(id, 'Oldlabel dòng của họp có nhãn cũ', 'published', 1);
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4)', [orgId, id, label, users.recorder]);
+      ids.push(id);
+    }
+    const other = await meeting('recorder', 'Họp nhãn khác', 'org', [], orgId, '2026-02-09T03:00:00Z');
+    await line(other, 'Oldlabel dòng của họp nhãn khác', 'published', 1);
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4)', [orgId, other, 'Khách Hoa Sen hai', users.recorder]);
+    const titles = async (label: string) => (await runtime.query<MeetingSearchResult>('meetings.search', { q: 'oldlabel', label }, { actor: asUser('recorder'), orgId })).hits.map((h) => h.meetingTitle).sort();
+    const all = ['Họp nhãn cũ 0', 'Họp nhãn cũ 1', 'Họp nhãn cũ 2', 'Họp nhãn cũ 3'];
+    // The label typed with plain spaces, in any case, finds every stored form of it, and not the label that only starts the same.
+    expect(await titles('Khách Hoa Sen')).toEqual(all);
+    expect(await titles('KHÁCH HOA SEN')).toEqual(all);
+    // The label typed with a Unicode space (the filter cleans it first) finds them too.
+    expect(await titles('Khách\u3000Hoa\u2003Sen')).toEqual(all);
+    expect(await titles('Khách Hoa Sen hai')).toEqual(['Họp nhãn khác']);
+    expect(await titles('Khách Hoa')).toEqual([]);
+    expect(ids).toHaveLength(4);
+  }, 120_000);
+
   it('says capped on the last page of a labelled search, and finds nothing beyond the 200 reachable hits (#4965)', async () => {
     // One newer meeting holds 210 lines with the word, so the search reaches 200 of them and no more; the older meeting with its own label is past that reach.
     const big = await meeting('recorder', 'Họp lớn', 'org', [], orgId, '2026-12-31T03:00:00Z');

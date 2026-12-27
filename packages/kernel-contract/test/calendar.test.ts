@@ -268,5 +268,15 @@ describe('team slots (#1373)', () => {
       { start: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 15), end: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 45) },
       { start: zonedInstant('Asia/Ho_Chi_Minh', day, 10 * 60 + 30), end: zonedInstant('Asia/Ho_Chi_Minh', day, 11 * 60) },
     ]);
+
+    // Off-grid interval start (09:07) aligns up to the next quarter-hour boundary (09:15) for stepMin=30.
+    const oddStart: SlotQuery = {
+      ...hostA,
+      hours: { timeZone: 'Asia/Ho_Chi_Minh', windows: [{ weekday: 1, start: 9 * 60 + 7, end: 10 * 60 + 15 }] },
+    };
+    expect(sharedFreeSlots([oddStart])).toEqual([
+      { start: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 15), end: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 45) },
+      { start: zonedInstant('Asia/Ho_Chi_Minh', day, 9 * 60 + 45), end: zonedInstant('Asia/Ho_Chi_Minh', day, 10 * 60 + 15) },
+    ]);
   });
 });

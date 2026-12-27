@@ -751,6 +751,7 @@ import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './proj
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
+import { draftHelpArticleForConversation, helpCenterFaqAi } from './help-center-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
@@ -2434,6 +2435,12 @@ export function createRpcHandler(
   const quoteCoworker = quoteAi(conversationReader?.quoteLines ? { quoteLines: conversationReader.quoteLines.bind(conversationReader) } : null, suggestionBudget());
   const chatOrderCoworker = chatOrderAi(
     conversationReader?.chatOrderDraft ? { chatOrderDraft: conversationReader.chatOrderDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const helpCenterFaqCoworker = helpCenterFaqAi(
+    conversationReader?.draftHelpArticleFromConversation
+      ? { draftHelpArticleFromConversation: conversationReader.draftHelpArticleFromConversation.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const orderPaymentCoworker = orderPaymentAi(
@@ -7340,6 +7347,11 @@ export function createRpcHandler(
         articleCreate: os.crm.helpCenter.articleCreate.handler(crmCommand('crm.help_center.article_create')),
         articleUpdate: os.crm.helpCenter.articleUpdate.handler(crmCommand('crm.help_center.article_update')),
         articleDelete: os.crm.helpCenter.articleDelete.handler(crmCommand('crm.help_center.article_delete')),
+        draftFromConversation: os.crm.helpCenter.draftFromConversation.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftHelpArticleForConversation(runtime, helpCenterFaqCoworker, orgId, actor, input),
+          ),
+        ),
       },
       orderReturns: {
         list: os.crm.orderReturns.list.handler(({ context, input }) =>

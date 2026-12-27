@@ -761,6 +761,8 @@ import {
   zHelpArticleCreateInput,
   zHelpArticleDeleted,
   zHelpArticleDeleteInput,
+  zHelpArticleDraftFromConversationInput,
+  zHelpArticleDraftFromConversationResult,
   zHelpArticleGetInput,
   zHelpArticleItem,
   zHelpArticleListInput,
@@ -2344,6 +2346,9 @@ export const crmContract = {
     articleCreate: oc.input(zHelpArticleCreateInput).output(zHelpArticleItem),
     articleUpdate: oc.input(zHelpArticleUpdateInput).output(zHelpArticleItem),
     articleDelete: oc.input(zHelpArticleDeleteInput).output(zHelpArticleDeleted),
+    draftFromConversation: oc
+      .input(zHelpArticleDraftFromConversationInput)
+      .output(zHelpArticleDraftFromConversationResult),
   },
   // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
   orderReturns: {

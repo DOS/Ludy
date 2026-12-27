@@ -101,6 +101,12 @@ export interface CalendarLayerReadResult {
   coveredAgendaKeys?: string[];
   /** Time intervals actually synced in calendar_agenda per connection (including declined & write-back echoes). */
   coveredAgendaIntervals?: CoveredAgendaInterval[];
+  /** Non-declined, non-writeback synced agenda busy intervals in each calendar's native time zone (uncapped by display items). */
+  agendaBusyIntervals?: ReadonlyArray<{ id: string; startsAt: number; endsAt: number }>;
+  /** True when calendar_agenda hit input.limit so open-slot calculation fails closed beyond lastAgendaStartsAt. */
+  agendaTruncated?: boolean;
+  /** Latest startsAt among fetched agenda rows when agendaTruncated is true. */
+  lastAgendaStartsAt?: number;
   /** Explicit availability override when a mounted module is gated by pack or role. */
   available?: boolean;
 }
@@ -1590,13 +1596,34 @@ async function callerBusyIntervals(
       out.push({ start, end });
     }
   }
-  // Re-add non-declined synced agenda items (declined invites stay excluded via coveredKeys/coveredAgendaIntervals above).
-  for (const item of meetingsAgenda.items) {
-    if (item.source !== 'external_agenda' || item.rsvpStatus === 'declined') continue;
-    const start = Date.parse(item.startsAt);
-    const end = Date.parse(item.endsAt);
-    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-      out.push({ start, end });
+  // Re-add non-declined, non-writeback synced agenda intervals using their native calendar time zone bounds
+  // (uncapped by the 150-item display limit) so declined invites stay excluded while cross-timezone all-day
+  // events and >150-item ranges remain accurate. Fail closed on the tail if agendaRows hit input.limit.
+  if (meetingsAgenda.agendaBusyIntervals !== undefined) {
+    for (const iv of meetingsAgenda.agendaBusyIntervals) {
+      if (exceptEventId !== undefined && iv.id === exceptEventId) continue;
+      if (Number.isFinite(iv.startsAt) && Number.isFinite(iv.endsAt) && iv.endsAt > iv.startsAt) {
+        out.push({ start: iv.startsAt, end: iv.endsAt });
+      }
+    }
+  } else {
+    for (const item of meetingsAgenda.items) {
+      if (item.source !== 'external_agenda' || item.rsvpStatus === 'declined') continue;
+      if (exceptEventId !== undefined && (item.id === exceptEventId || item.id === `ag:${exceptEventId}`)) continue;
+      const start = Date.parse(item.startsAt);
+      const end = Date.parse(item.endsAt);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        out.push({ start, end });
+      }
+    }
+  }
+  if (meetingsAgenda.agendaTruncated) {
+    const tailStart = Math.max(
+      from.getTime(),
+      Math.min(to.getTime(), meetingsAgenda.lastAgendaStartsAt ?? from.getTime()),
+    );
+    if (to.getTime() > tailStart) {
+      out.push({ start: tailStart, end: to.getTime() });
     }
   }
   return out;

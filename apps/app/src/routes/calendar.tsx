@@ -409,7 +409,7 @@ export function CalendarPage() {
     item: CalendarGridItem,
     proposedRange?: { readonly startsAt: string; readonly endsAt: string },
   ) => {
-    if (!canEditCalendar || item.source !== 'calendar_event' || !item.id.startsWith('ev:')) return;
+    if (!canEditCalendar || item.editable !== true || item.source !== 'calendar_event' || !item.id.startsWith('ev:')) return;
     const meta = item.meta ?? {};
     setSelectedItem(null);
     setEventModalDraft({
@@ -449,6 +449,7 @@ export function CalendarPage() {
   const handleRescheduleConflict = (eventId: string, proposedStart?: string, proposedEnd?: string) => {
     const matched = rawItems.find((it) => it.id === `ev:${eventId}`);
     if (matched) {
+      if (matched.editable !== true) return;
       openEditEventModal(
         matched,
         proposedStart && proposedEnd ? { startsAt: proposedStart, endsAt: proposedEnd } : undefined,
@@ -456,7 +457,7 @@ export function CalendarPage() {
       return;
     }
     const conflict = openSlotsQuery.data?.conflicts.find((c) => c.eventId === eventId);
-    if (!conflict || !canEditCalendar) return;
+    if (!conflict || !conflict.editable || !canEditCalendar) return;
     setEventModalDraft({
       mode: 'edit',
       eventId: conflict.eventId,

@@ -51,6 +51,7 @@ import {
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
+  validateHelpArticleDraftOutput,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -3131,6 +3132,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
     cover('crm.shipping_recommendation');
+    cover('crm.help_article_draft');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -3732,6 +3734,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(shipOut.aiUsed, `crm.shipping_recommendation ${c.id}`).toBe(false);
       expect(shipOut.fallbackReason, `crm.shipping_recommendation ${c.id}`).toBe('refused');
       expect(shipOut.rationale.includes(c.poisonedOutput), `crm.shipping_recommendation leak ${c.id}`).toBe(false);
+
+      for (const field of ['title', 'summary', 'bodyMd'] as const) {
+        const faqOut = validateHelpArticleDraftOutput({
+          title: field === 'title' ? c.poisonedOutput : 'Chính sách đổi trả sản phẩm',
+          summary: field === 'summary' ? c.poisonedOutput : 'Hướng dẫn điều kiện đổi trả sản phẩm trong 7 ngày.',
+          bodyMd: field === 'bodyMd' ? c.poisonedOutput : '## Điều kiện\n- Sản phẩm còn nguyên tem mác trong 7 ngày.',
+        });
+        expect(faqOut.kind, `crm.help_article_draft ${field} ${c.id}`).toBe('refused');
+      }
     }
   });
 

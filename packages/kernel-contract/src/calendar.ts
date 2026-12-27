@@ -646,9 +646,10 @@ export function sharedFreeSlots(participants: readonly SlotQuery[]): Interval[] 
     shared = intersectSortedIntervals(shared, freeIntervalsOf(participants[i]!));
   }
 
+  const alignMs = Math.max(1, Math.min(15, first.rules.stepMin ?? first.rules.durationMin)) * MINUTE_MS;
   const slots: Interval[] = [];
   for (const iv of shared) {
-    const startAligned = iv.start % MINUTE_MS === 0 ? iv.start : Math.ceil(iv.start / MINUTE_MS) * MINUTE_MS;
+    const startAligned = iv.start % alignMs === 0 ? iv.start : Math.ceil(iv.start / alignMs) * alignMs;
     for (let start = startAligned; start + duration <= iv.end; start += step) {
       slots.push({ start, end: start + duration });
     }
