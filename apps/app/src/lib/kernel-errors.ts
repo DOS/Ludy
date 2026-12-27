@@ -2630,6 +2630,8 @@ export const KERNEL_ERROR_CODES = [
   'ADS_DRAFT_SUBMITTED',
   'ADS_DRAFT_INCOMPLETE',
   'ADS_DRAFT_INVALID',
+  'ADS_BUNDLE_CURRENCY_MISMATCH',
+  'ADS_CREATIVE_CONFLICT',
   'ADS_DRAFT_CHANGED',
   'ADS_DRAFT_STALE',
   // The launch ledger (W2-2, #2296): the caps with what is already committed, and cancelling a launch that has not started.

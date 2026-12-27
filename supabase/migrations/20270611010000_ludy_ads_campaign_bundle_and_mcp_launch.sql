@@ -108,15 +108,16 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ludy_ads.campaign_draft_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
--- Allow server-side ads.campaign.prepare_launch inside sealed mcp_company_proposal contexts with scope ludy.ads.draft
--- to check live launch commitments against org/account spend caps, verifying the grantor's live owner/admin role.
+-- Allow server-side ads.campaign.prepare_launch inside sealed MCP company contexts holding ludy.ads.draft
+-- to check live launch commitments against org/account spend caps, verifying the live company grant,
+-- kill switch, and grantor owner/admin role using standard context accessors only.
 CREATE OR REPLACE FUNCTION ludy_ads.launch_commitments_pick(p_currency text, p_from date, p_to date, p_except uuid, p_only uuid)
 RETURNS TABLE (ad_account_id uuid, currency text, daily_budget text, start_on date, commit_until date)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_actor text := ludy_kernel.ctx_actor_type();
-  v_ctx jsonb;
+  v_agent uuid;
   v_grantor uuid;
   v_role text;
 BEGIN
@@ -125,14 +126,28 @@ BEGIN
   END IF;
   IF v_actor = 'user' THEN
     SELECT m.role INTO v_role FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id();
-  ELSIF v_actor = 'agent' THEN
-    v_ctx := ludy_kernel.ctx_verified();
-    IF v_ctx IS NOT NULL
-       AND (v_ctx ->> 'kind') = 'mcp_company_proposal'
-       AND (v_ctx ->> 'scope') = 'ludy.ads.draft'
-       AND (v_ctx ->> 'grantor') IS NOT NULL THEN
-      v_grantor := (v_ctx ->> 'grantor')::uuid;
-      SELECT m.role INTO v_role FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = v_grantor;
+  ELSIF v_actor = 'agent'
+        AND ludy_kernel.ctx_run_id() IS NULL
+        AND ludy_kernel.ctx_position_id() IS NULL THEN
+    v_agent := ludy_kernel.ctx_agent_id();
+    IF v_agent IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_kernel.kill_switch k
+         WHERE k.org_id = v_org AND k.released_at IS NULL
+           AND ((k.scope = 'org' AND k.target = '*') OR (k.scope = 'agent' AND k.target = v_agent::text))
+       ) THEN
+      SELECT g.user_id INTO v_grantor
+      FROM ludy_kernel.agent_grant g
+      WHERE g.org_id = v_org
+        AND g.id = v_agent
+        AND g.kind = 'company'
+        AND g.revoked_at IS NULL
+        AND g.expires_at > pg_catalog.clock_timestamp()
+        AND 'ludy.ads.draft' = ANY (g.scopes)
+        AND 'ludy.read' = ANY (g.scopes);
+      IF v_grantor IS NOT NULL THEN
+        SELECT m.role INTO v_role FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = v_grantor;
+      END IF;
     END IF;
   END IF;
   IF v_actor IS DISTINCT FROM 'system' AND v_role IS DISTINCT FROM 'owner' AND v_role IS DISTINCT FROM 'admin' THEN
