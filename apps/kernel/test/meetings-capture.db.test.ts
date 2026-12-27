@@ -709,9 +709,10 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect((await refusal(create(m3, orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
     const real = await create(m4, orgA, { agendaId: theirs });
     expect((await sessionsOf(real))[0]).toMatchObject({ agenda_id: theirs, meeting_key: keyOf(orgA, code), ended_at: null });
-    // A capture that is not a desktop one, or is over, has nothing to detach.
+    // A browser extension token never attached an event, so it may not take one off (#11304), and an extension capture has nothing to detach for its recorder either.
     const viaExtension = await create(ext(users.m1, tokens.m1), orgA, { joinUrl: meetUrl(meet()) });
-    expect((await runtime.execute<{ detached: boolean }>('meetings.capture.detach_event', { meetingId: viaExtension }, { actor: ext(users.m1, tokens.m1), orgId: orgA })).detached).toBe(false);
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: viaExtension }, { actor: ext(users.m1, tokens.m1), orgId: orgA }))).code).toBe('FORBIDDEN');
+    expect((await runtime.execute<{ detached: boolean }>('meetings.capture.detach_event', { meetingId: viaExtension }, { actor: app(users.m1), orgId: orgA })).detached).toBe(false);
   });
 
   it('the recorder\'s own app session may take the event off a desktop capture too: it is the member\'s own capture, whichever client they are on (#5830)', async () => {
