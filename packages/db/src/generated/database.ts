@@ -6339,6 +6339,7 @@ export interface HrEmployeeDocumentTable {
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_hr.employee_lifecycle_change */
