@@ -2821,6 +2821,83 @@ export const vyRoutineRunProposals = defineQuery({
   },
 });
 
+export interface VyRoutineDraftParseGate {
+  readonly canUseVy: boolean;
+  readonly canCreateRoutine: boolean;
+  readonly aiStopped: boolean;
+  readonly aiBudgetSpent: boolean;
+}
+
+export const vyRoutineDraftParseGate = defineQuery({
+  name: 'kernel.vy.routine.draft_parse_gate',
+  input: z.strictObject({}),
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext): Promise<VyRoutineDraftParseGate> => {
+    const userId = requireUser(ctx);
+    const { rows } = await sql<{ vy_use: boolean; stopped: boolean; spent: boolean }>`
+      WITH member_vy AS (
+        SELECT a.id
+        FROM ludy_kernel.agent a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.kind = 'member_vy'
+          AND a.member_user_id = ${userId}::uuid
+        LIMIT 1
+      ),
+      gm_targets AS (
+        SELECT 'gm'::text AS target
+        UNION
+        SELECT pg_catalog.lower(e.id::text)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+        UNION
+        SELECT pg_catalog.lower(e.external_agent_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_agent_id IS NOT NULL
+        UNION
+        SELECT pg_catalog.lower(e.external_grant_id)
+        FROM ludy_kernel.org_coworker_entitlement e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.coworker_key = 'gm'
+          AND e.external_grant_id IS NOT NULL
+      )
+      SELECT
+        ludy_kernel.ctx_vy_use() AS vy_use,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (
+                k.scope = 'org'
+                OR (k.scope = 'module' AND k.target = 'kernel')
+                OR (k.scope = 'agent' AND k.target = (SELECT mv.id::text FROM member_vy mv))
+                OR (k.scope = 'agent' AND pg_catalog.lower(k.target) IN (SELECT gt.target FROM gm_targets gt))
+              )
+          )
+        ) AS stopped,
+        ludy_kernel.ai_budget_exhausted(
+          ${ctx.orgId}::uuid,
+          'kernel',
+          (SELECT mv.id FROM member_vy mv)
+        ) AS spent
+    `.execute(ctx.trx);
+    const row = rows[0];
+    if (row?.vy_use !== true) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn chưa được cấp quyền sử dụng Vy');
+    }
+    return {
+      canUseVy: true,
+      canCreateRoutine: ctx.role !== 'viewer',
+      aiStopped: row.stopped === true,
+      aiBudgetSpent: row.spent === true,
+    };
+  },
+});
+
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() in commands.ts / queries.ts.
 export const vyRoutineCommands: CommandDef<any, any>[] = [
   vyRoutineCreate,
@@ -2850,4 +2927,5 @@ export const vyRoutineQueries: QueryDef<any, any>[] = [
   vyRoutineRunProposals,
   vyRoutineDomainRead,
   vyRoutineDomainReadSystem,
+  vyRoutineDraftParseGate,
 ];

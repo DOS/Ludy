@@ -45,6 +45,7 @@ import {
 } from '../../lib/vy-routines.ts';
 import { safeTodayHref } from '../../lib/vy-today.ts';
 import { Empty, ErrorText, PageHeader } from '../ui.tsx';
+import { VyRoutineDraftCard } from './vy-routine-draft-card.tsx';
 import { VyRoutineEditorDialog } from './vy-routine-editor-dialog.tsx';
 
 export interface VyRoutinesPanelProps {
@@ -567,6 +568,19 @@ export function VyRoutinesPanel({
             <ErrorText>{actionError}</ErrorText>
           </div>
         ) : null}
+
+        {/* Natural-language routine draft composer & preview confirmation card (#13556) */}
+        <VyRoutineDraftCard
+          slug={slug}
+          canUseVy={canUseVy}
+          canMutateRoutines={canMutateRoutines}
+          wholeOrgScope={wholeOrgScope}
+          canManageCoworkers={canManageCoworkers}
+          coworkerNames={coworkerNames}
+          entitlements={entitlements}
+          entitlementsLoaded={coworkersQuery.isSuccess}
+          provisioningEnabled={provisioningEnabled}
+        />
 
         {/* Section 1: Active / Paused / Halted Routines */}
         <section aria-labelledby="vy-routines-list-heading" data-testid="vy-routines-list-section" className="space-y-3">
