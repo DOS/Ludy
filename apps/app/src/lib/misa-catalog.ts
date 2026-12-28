@@ -112,9 +112,10 @@ export function formatCatalogDecimal(
   const groupSep = locale === 'vi' ? '.' : ',';
   const decimalSep = locale === 'vi' ? ',' : '.';
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, groupSep);
-  return fracPart && !/^0+$/.test(fracPart)
-    ? `${sign}${grouped}${decimalSep}${fracPart.replace(/0+$/, '')}`
-    : `${sign}${grouped}`;
+  const trimmedFrac = fracPart && !/^0+$/.test(fracPart) ? fracPart.replace(/0+$/, '') : '';
+  const isZero = /^0+$/.test(intPart) && !trimmedFrac;
+  if (isZero) return '0';
+  return trimmedFrac ? `${sign}${grouped}${decimalSep}${trimmedFrac}` : `${sign}${grouped}`;
 }
 
 export function buildPresetExportUrl(

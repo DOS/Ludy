@@ -60332,6 +60332,10 @@ export const vi = {
       INVALID_SUB_ACCOUNT_CODE: 'Mã tài khoản con phải bắt đầu bằng mã tài khoản cha, rồi thêm chữ số hoặc dấu chấm và ký hiệu',
       NOT_STOCK_ACCOUNT: 'Chỉ đặt mã MISA cho tài khoản hàng tồn kho: 152, 153, 156 hoặc tài khoản con của chúng',
       MISA_CODE_CONFLICT: 'Mã MISA của tài khoản này vừa được người khác lưu; hãy tải lại trang rồi thử lại',
+      MISA_CATALOG_FILE_MISSING: 'Không tìm thấy tệp Excel danh mục đã tải lên; hãy tải lên lại rồi thử lại',
+      MISA_CATALOG_INTEGRITY_ERROR: 'Dữ liệu tệp Excel đã thay đổi trước khi kiểm tra; hãy tải lên lại rồi thử lại',
+      MISA_CATALOG_INVALID_FILE: 'Tệp tải lên không phải tệp Excel (.xlsx) danh mục MISA hợp lệ',
+      MISA_CATALOG_PARSE_FAILED: 'Không đọc được tệp Excel (.xlsx) danh mục MISA; hãy kiểm tra tiêu đề cột rồi thử lại',
       MISA_CATALOG_SLOT_MISMATCH: 'Tệp tải lên không khớp danh mục MISA đang chọn; hãy chọn đúng loại danh mục rồi thử lại',
       MISA_CATALOG_TOO_LARGE: 'Danh mục MISA vượt quá số dòng hoặc dung lượng tối đa 8 MB; hãy chia nhỏ tệp rồi thử lại',
       MISA_CATALOG_TRUNCATED_REPLACE: 'Không thể thay thế toàn bộ danh mục MISA bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp',
@@ -76480,7 +76484,7 @@ export const vi = {
   },
   misaCatalog: {
     title: 'Đồng bộ 5 danh mục gốc MISA',
-    subtitle: 'Tải lên tệp Excel (.xlsx) danh mục từ MISA để tự động khớp mã khi xuất chứng từ. Mỗi danh mục lưu độc lập.',
+    subtitle: 'Tải lên tệp Excel (.xlsx) danh mục từ MISA để lưu mã dùng khi xuất tệp MISA SME. Mỗi danh mục lưu độc lập.',
     syncedSummary: '{count}/{total} danh mục',
     rowCount: '{count} dòng',
     notSynced: 'Chưa đồng bộ',
@@ -76512,9 +76516,11 @@ export const vi = {
     syncSuccessTitle: 'Đã đồng bộ danh mục: {slot}',
     syncSuccessMerge: 'Thêm mới {added}, cập nhật {updated}, giữ nguyên {unchanged}. Tổng {total} dòng (bỏ qua {skipped} dòng trống/lỗi).',
     syncSuccessReplace: 'Đã thay thế {replaced} dòng cũ bằng {total} dòng mới (bỏ qua {skipped} dòng trống/lỗi).',
-    syncTruncatedWarning: 'Tệp vượt quá giới hạn số dòng cho phép nên dữ liệu đã được cắt bớt. Vui lòng chia nhỏ tệp hoặc dùng chế độ gộp.',
+    syncTruncatedWarning: 'Tệp vượt quá giới hạn số dòng cho phép nên dữ liệu đã được cắt bớt. Vui lòng chia nhỏ tệp và gộp các dòng còn lại.',
     exportPresetsHeading: 'Xuất Excel theo mẫu phần mềm kế toán',
     exportPresetsHint: 'Tải nhanh bảng kê chứng từ theo chuẩn Smart Pro, EasyBooks, MISA SME, Fast Accounting hoặc Bravo.',
+    exportFromLabel: 'Từ ngày',
+    exportToLabel: 'Đến ngày',
     manageTemplates: 'Mẫu tùy chỉnh',
     validation: {
       missingFile: 'Vui lòng chọn một tệp Excel (.xlsx) trước khi đồng bộ.',
@@ -76525,12 +76531,12 @@ export const vi = {
     modes: {
       merge: {
         badge: 'Gộp',
-        title: 'Gộp dữ liệu (Merge)',
+        title: 'Gộp dữ liệu',
         desc: 'Thêm mã mới và cập nhật mã trùng, giữ nguyên các dòng hiện có khác.',
       },
       replace: {
         badge: 'Thay thế',
-        title: 'Thay thế toàn bộ (Replace)',
+        title: 'Thay thế toàn bộ',
         desc: 'Ghi đè toàn bộ danh mục đang chọn bằng tệp mới. Không ảnh hưởng 4 danh mục còn lại.',
       },
     },

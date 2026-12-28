@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
-import type { BlobStore, Runtime, UserActor } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobNotFoundError, BlobTooLargeError, type BlobStore, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
   misaCatalogSummaryOf,
   runMisaCatalogUploadAndSync,
@@ -164,6 +164,70 @@ describe('finance-misa-catalog bridge (#13538)', () => {
         input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
       }),
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', status: 503 });
+  });
+
+  it('maps real extractor failures ({ ok: false }) to MISA_CATALOG_PARSE_FAILED (422) and handles missing store/extract (503)', async () => {
+    const { runtime, execute } = makeRuntime();
+    const parseFailedExtract = makeExtract({
+      ok: false,
+      code: 'invalid',
+      message: 'Tệp tải lên không khớp danh mục: đang chọn NCC/KH (partners) nhưng tệp có cấu trúc Vật tư hàng hóa (items)',
+    });
+    await expect(
+      runMisaCatalogUploadAndSync({
+        runtime,
+        store: makeStore(FAKE_XLSX),
+        extract: parseFailedExtract,
+        orgId: ORG_ID,
+        actor: ACTOR,
+        input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+      }),
+    ).rejects.toMatchObject({ code: 'MISA_CATALOG_PARSE_FAILED', status: 422 });
+    expect(execute).not.toHaveBeenCalled();
+
+    await expect(
+      runMisaCatalogUploadAndSync({
+        runtime,
+        store: undefined,
+        extract: makeExtract({ ok: true }),
+        orgId: ORG_ID,
+        actor: ACTOR,
+        input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE', status: 503 });
+
+    await expect(
+      runMisaCatalogUploadAndSync({
+        runtime,
+        store: makeStore(FAKE_XLSX),
+        extract: undefined,
+        orgId: ORG_ID,
+        actor: ACTOR,
+        input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+      }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', status: 503 });
+  });
+
+  it('maps BlobStore errors to 404, 409, and 413', async () => {
+    const { runtime } = makeRuntime();
+    const cases = [
+      [new BlobNotFoundError('k'), 'MISA_CATALOG_FILE_MISSING', 404],
+      [new BlobIntegrityError({ key: 'k', generation: 'g', sha256: FAKE_XLSX_SHA }), 'MISA_CATALOG_INTEGRITY_ERROR', 409],
+      [new BlobTooLargeError('k', EXTRACT_LIMITS.maxMisaCatalogBytes), 'MISA_CATALOG_TOO_LARGE', 413],
+    ] as const;
+    for (const [err, code, status] of cases) {
+      const failingStore = { get: vi.fn(async () => { throw err; }) } as unknown as BlobStore;
+      await expect(
+        runMisaCatalogUploadAndSync({
+          runtime,
+          store: failingStore,
+          extract: makeExtract({ ok: true }),
+          orgId: ORG_ID,
+          actor: ACTOR,
+          input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+        }),
+      ).rejects.toMatchObject({ code, status });
+    }
   });
 
   it('refuses detected slot mismatches without calling Runtime.execute', async () => {

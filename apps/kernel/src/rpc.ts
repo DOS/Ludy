@@ -15734,7 +15734,7 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const rows = await runtime.query<StoredMisaCatalogSlotView[]>(
             'finance.misa_master_catalog.list',
-            input ?? {},
+            { ...input, includeEntries: false },
             { actor, orgId },
           );
           return rows.map(misaCatalogSummaryOf);

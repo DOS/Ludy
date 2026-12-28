@@ -55,6 +55,7 @@ import {
 } from '../../lib/misa-catalog.ts';
 
 export interface MisaCatalogSyncPanelProps {
+  slug: string;
   legalEntityId?: string | undefined;
   role?: string | undefined;
   ready?: boolean | undefined;
@@ -63,6 +64,7 @@ export interface MisaCatalogSyncPanelProps {
 const PREVIEW_LIMIT = 20;
 
 export function MisaCatalogSyncPanel({
+  slug,
   legalEntityId,
   role,
   ready = true,
@@ -82,9 +84,11 @@ export function MisaCatalogSyncPanel({
   const fileErrorId = useId();
   const previewTitleId = useId();
   const exportKindId = useId();
+  const exportFromId = useId();
+  const exportToId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const confirmedClearRef = useRef(false);
+  const clearButtonRefs = useRef<Partial<Record<MisaCatalogSlot, HTMLButtonElement | null>>>({});
 
   const [selectedSlot, setSelectedSlot] = useState<MisaCatalogSlot>('partners');
   const [syncMode, setSyncMode] = useState<MisaCatalogSyncMode>('merge');
@@ -93,6 +97,8 @@ export function MisaCatalogSyncPanel({
   const [lastSync, setLastSync] = useState<MisaCatalogUploadAndSyncResult | null>(null);
   const [previewSlot, setPreviewSlot] = useState<MisaCatalogSlot | null>(null);
   const [exportVoucherKind, setExportVoucherKind] = useState<ExportTemplateVoucherKind>('purchase');
+  const [exportFrom, setExportFrom] = useState('');
+  const [exportTo, setExportTo] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const listInput = legalEntityId ? { legalEntityId } : {};
@@ -120,12 +126,15 @@ export function MisaCatalogSyncPanel({
   };
 
   const uploadAndSync = useMutation({
+    onMutate: () => {
+      setLastSync(null);
+    },
     mutationFn: async (params: {
       file: File;
       expectedSlot: MisaCatalogSlot;
       mode: MisaCatalogSyncMode;
     }) => {
-      const { files } = await uploadFiles([params.file], 'import');
+      const { files } = await uploadFiles([params.file], 'import', slug);
       const uploaded = files[0];
       if (!uploaded) {
         throw new Error(t('uploadMissingResult'));
@@ -158,15 +167,18 @@ export function MisaCatalogSyncPanel({
 
   const downloadPreset = useMutation({
     mutationFn: async (presetId: ExportTemplateBuiltinId) => {
-      const url = buildPresetExportUrl(presetId, exportVoucherKind, legalEntityId);
-      const response = await apiFetch(url);
+      const url = buildPresetExportUrl(presetId, exportVoucherKind, legalEntityId, {
+        ...(exportFrom ? { from: exportFrom } : {}),
+        ...(exportTo ? { to: exportTo } : {}),
+      });
+      const response = await apiFetch(url, { orgSlug: slug });
       if (!response.ok) {
         throw new Error(t('exportFailed', { status: String(response.status) }));
       }
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = objectUrl;
-      link.download = `${getCurrentOrg() ?? 'org'}-${presetId}-${exportVoucherKind}.xlsx`;
+      link.download = `${slug || getCurrentOrg() || 'org'}-${presetId}-${exportVoucherKind}.xlsx`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     },
@@ -275,7 +287,7 @@ export function MisaCatalogSyncPanel({
                   <p className="text-xs text-muted-foreground">{t(`slots.${row.catalogSlot}.hint`)}</p>
                   <p className="text-xs text-subtle-foreground">
                     {row.updatedAt
-                      ? t('lastSyncedAt', { date: f.date(row.updatedAt) })
+                      ? t('lastSyncedAt', { date: f.dateTime(row.updatedAt) })
                       : t('neverSynced')}
                   </p>
                 </div>
@@ -300,10 +312,10 @@ export function MisaCatalogSyncPanel({
                     <ConfirmDialog
                       destructive
                       disabled={clearSlot.isPending}
-                      onOpenChange={(open) => {
-                        if (open) confirmedClearRef.current = false;
+                      finalFocus={() => {
+                        const btn = clearButtonRefs.current[row.catalogSlot];
+                        return btn?.isConnected ? btn : (headingRef.current ?? true);
                       }}
-                      finalFocus={() => (confirmedClearRef.current ? (headingRef.current ?? true) : true)}
                       title={t('clearConfirmTitle', { slot: t(`slots.${row.catalogSlot}.label`) })}
                       description={t('clearConfirmDesc', {
                         slot: t(`slots.${row.catalogSlot}.label`),
@@ -312,6 +324,9 @@ export function MisaCatalogSyncPanel({
                       confirm={t('clearConfirmBtn')}
                       render={
                         <Button
+                          ref={(node) => {
+                            clearButtonRefs.current[row.catalogSlot] = node;
+                          }}
                           type="button"
                           variant="ghost"
                           size="sm"
@@ -325,7 +340,6 @@ export function MisaCatalogSyncPanel({
                       }
                       onConfirm={() => {
                         if (!clearSlot.isPending) {
-                          confirmedClearRef.current = true;
                           clearSlot.mutate({
                             catalogSlot: row.catalogSlot,
                             ...(legalEntityId ? { legalEntityId } : {}),
@@ -460,7 +474,7 @@ export function MisaCatalogSyncPanel({
         </div>
 
         {!canManage ? (
-          <Alert>
+          <Alert role="note">
             <AlertDescription>{t('readOnlyNotice')}</AlertDescription>
           </Alert>
         ) : (
@@ -503,7 +517,7 @@ export function MisaCatalogSyncPanel({
                   aria-describedby={fileDescribedBy}
                   onChange={handleFileChange}
                 />
-                <p id={fileHintId} className="text-xs text-subtle-foreground">
+                <p id={fileHintId} className="break-all text-xs text-subtle-foreground">
                   {selectedFile
                     ? t('fileSelected', {
                         name: selectedFile.name,
@@ -534,7 +548,10 @@ export function MisaCatalogSyncPanel({
                         name={modeFieldsetName}
                         value={mode}
                         checked={checked}
-                        onChange={() => setSyncMode(mode)}
+                        onChange={() => {
+                          setSyncMode(mode);
+                          uploadAndSync.reset();
+                        }}
                         className="mt-1 size-4 shrink-0 accent-primary"
                         data-testid={`misa-catalog-mode-${mode}`}
                       />
@@ -604,30 +621,58 @@ export function MisaCatalogSyncPanel({
         aria-label={t('exportPresetsHeading')}
         data-testid="misa-catalog-export-presets"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div className="min-w-0 space-y-1">
             <h3 className="text-sm font-semibold text-foreground">{t('exportPresetsHeading')}</h3>
             <p className="text-xs text-muted-foreground">{t('exportPresetsHint')}</p>
           </div>
-          <div className="flex flex-col gap-1 sm:w-48">
-            <Label htmlFor={exportKindId} className="text-xs font-normal text-muted-foreground">
-              {tTemplates('voucherKindLabel')}
-            </Label>
-            <NativeSelect
-              id={exportKindId}
-              className="min-h-11 w-full"
-              value={exportVoucherKind}
-              onChange={(event) =>
-                setExportVoucherKind(event.target.value as ExportTemplateVoucherKind)
-              }
-              data-testid="misa-catalog-export-voucher-kind"
-            >
-              {EXPORT_TEMPLATE_VOUCHER_KINDS.map((kind) => (
-                <NativeSelectOption key={kind} value={kind}>
-                  {tTemplates(`voucherKinds.${kind}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:w-auto">
+            <div className="flex flex-col gap-1 sm:w-40">
+              <Label htmlFor={exportKindId} className="text-xs font-normal text-muted-foreground">
+                {tTemplates('voucherKindLabel')}
+              </Label>
+              <NativeSelect
+                id={exportKindId}
+                className="min-h-11 w-full"
+                value={exportVoucherKind}
+                onChange={(event) =>
+                  setExportVoucherKind(event.target.value as ExportTemplateVoucherKind)
+                }
+                data-testid="misa-catalog-export-voucher-kind"
+              >
+                {EXPORT_TEMPLATE_VOUCHER_KINDS.map((kind) => (
+                  <NativeSelectOption key={kind} value={kind}>
+                    {tTemplates(`voucherKinds.${kind}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="flex flex-col gap-1 sm:w-40">
+              <Label htmlFor={exportFromId} className="text-xs font-normal text-muted-foreground">
+                {t('exportFromLabel')}
+              </Label>
+              <Input
+                id={exportFromId}
+                type="date"
+                className="min-h-11 w-full"
+                value={exportFrom}
+                onChange={(event) => setExportFrom(event.target.value)}
+                data-testid="misa-catalog-export-from"
+              />
+            </div>
+            <div className="flex flex-col gap-1 sm:w-40">
+              <Label htmlFor={exportToId} className="text-xs font-normal text-muted-foreground">
+                {t('exportToLabel')}
+              </Label>
+              <Input
+                id={exportToId}
+                type="date"
+                className="min-h-11 w-full"
+                value={exportTo}
+                onChange={(event) => setExportTo(event.target.value)}
+                data-testid="misa-catalog-export-to"
+              />
+            </div>
           </div>
         </div>
 
@@ -672,6 +717,8 @@ export function MisaCatalogSyncPanel({
         voucherKind={exportVoucherKind}
         canManage={canManage}
         legalEntityId={legalEntityId}
+        from={exportFrom || undefined}
+        to={exportTo || undefined}
       />
     </Card>
   );

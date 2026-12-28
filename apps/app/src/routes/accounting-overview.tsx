@@ -641,8 +641,10 @@ export function AccountingOverviewPage() {
                   <FirstSteps slug={slug} />
                   {!isGlobalOrg && (
                     <MisaCatalogSyncPanel
+                      key={`misa-catalog:${slug}:${entity.legalEntityId ?? 'default'}`}
+                      slug={slug}
                       legalEntityId={entity.legalEntityId}
-                      role={org.data?.role}
+                      role={orgMatchesSlug ? org.data?.role : undefined}
                       ready={entity.ready}
                     />
                   )}
@@ -667,8 +669,10 @@ export function AccountingOverviewPage() {
                   {/* MISA 5-catalog master sync & Smart Pro / EasyBooks quick export presets (#13538). */}
                   {!isGlobalOrg && (
                     <MisaCatalogSyncPanel
+                      key={`misa-catalog:${slug}:${entity.legalEntityId ?? 'default'}`}
+                      slug={slug}
                       legalEntityId={entity.legalEntityId}
-                      role={org.data?.role}
+                      role={orgMatchesSlug ? org.data?.role : undefined}
                       ready={entity.ready}
                     />
                   )}

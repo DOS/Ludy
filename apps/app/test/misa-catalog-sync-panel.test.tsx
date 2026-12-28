@@ -22,6 +22,15 @@ import {
 
 const state = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: import('react').ReactNode }) => (open ? <div>{children}</div> : null),
+  SheetContent: ({ children }: { children?: import('react').ReactNode }) => <div>{children}</div>,
+  SheetHeader: ({ children }: { children?: import('react').ReactNode }) => <div>{children}</div>,
+  SheetTitle: ({ children }: { children?: import('react').ReactNode }) => <h2>{children}</h2>,
+  SheetDescription: ({ children }: { children?: import('react').ReactNode }) => <p>{children}</p>,
+  SheetBody: ({ children }: { children?: import('react').ReactNode }) => <div>{children}</div>,
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   state.current = new QC();
@@ -97,7 +106,7 @@ function renderPanel(role: string, locale: 'en' | 'vi' = 'vi', rows: MisaCatalog
   return renderToStaticMarkup(
     <QueryClientProvider client={state.current}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <MisaCatalogSyncPanel role={role} ready />
+        <MisaCatalogSyncPanel slug="demo-org" role={role} ready />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -128,6 +137,7 @@ describe('misa-catalog helpers (#13538)', () => {
     expect(formatCatalogDecimal('1234567890123456789.50', 'vi')).toBe('1.234.567.890.123.456.789,5');
     expect(formatCatalogDecimal('1234567890123456789.50', 'en')).toBe('1,234,567,890,123,456,789.5');
     expect(formatCatalogDecimal('-500000.00', 'vi')).toBe('-500.000');
+    expect(formatCatalogDecimal('-0.00', 'vi')).toBe('0');
     expect(formatCatalogDecimal(null, 'vi')).toBe('');
   });
 
@@ -138,6 +148,9 @@ describe('misa-catalog helpers (#13538)', () => {
     expect(buildPresetExportUrl('easybooks', 'sale', 'entity-1')).toBe(
       '/api/export/custom.xlsx?legalEntityId=entity-1&preset=easybooks&voucherKind=sale',
     );
+    expect(
+      buildPresetExportUrl('smart_pro', 'purchase', 'entity-1', { from: '2026-10-01', to: '2026-10-31' }),
+    ).toBe('/api/export/custom.xlsx?from=2026-10-01&to=2026-10-31&legalEntityId=entity-1&preset=smart_pro&voucherKind=purchase');
   });
 });
 
@@ -161,6 +174,8 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
       expect(html).not.toContain('data-testid="misa-catalog-clear-items"');
       expect(html).toContain('data-testid="misa-catalog-export-preset-smart_pro"');
       expect(html).toContain('data-testid="misa-catalog-export-preset-easybooks"');
+      expect(html).toContain('data-testid="misa-catalog-export-from"');
+      expect(html).toContain('data-testid="misa-catalog-export-to"');
       expect(html).toContain('Smart Pro');
       expect(html).toContain('EasyBooks');
       expect(html).toContain('min-h-11');
@@ -170,6 +185,7 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
 
   it('hides upload form and clear controls for read-only viewers while keeping export presets visible', () => {
     const html = renderPanel('viewer', 'vi');
+    expect(html).toContain('role="note"');
     expect(html).toContain(viMessages.misaCatalog.readOnlyNotice);
     expect(html).not.toContain('data-testid="misa-catalog-submit"');
     expect(html).not.toContain('data-testid="misa-catalog-clear-partners"');
