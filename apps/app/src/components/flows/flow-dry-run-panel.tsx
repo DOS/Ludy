@@ -40,7 +40,7 @@ export function FlowDryRunPanel({
       </div>
 
       <div className="space-y-2">
-        <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <h3 className="text-xs font-medium text-muted-foreground">
           {t('dryRun.plannedStepsTitle')}
         </h3>
         <div className="space-y-2">
@@ -107,7 +107,7 @@ export function FlowDryRunPanel({
       </div>
 
       <div className="space-y-2">
-        <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <h3 className="text-xs font-medium text-muted-foreground">
           {t('dryRun.samplesTitle')}
         </h3>
         {result.samples.length === 0 ? (

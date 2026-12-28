@@ -673,7 +673,7 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled) || (items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
             <div className="accounting-panel-reveal mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
@@ -706,7 +706,7 @@ export function InboxPage() {
                         )}
                       </div>
                     )}
-                    {((tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
+                    {((tab === 'pending' && financeInstalled) || (items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
                       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
                         {tab === 'pending' && financeInstalled && (
                           <>
@@ -766,7 +766,7 @@ export function InboxPage() {
                             </Button>
                           </>
                         )}
-                        {(flowCount > 0 || Boolean(search.flow) || flowOnly) && (
+                        {((items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
                           <Button
                             type="button"
                             variant={activeFlowFilter !== 'all' ? 'secondary' : 'outline'}
@@ -837,17 +837,21 @@ export function InboxPage() {
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
           {!listQuery.isLoading && !listQuery.error && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
-              {unclassifiedFilter && activeConfidenceFilter === 'all'
-                ? t('filter.unclassified', { count: listed.length })
-                : !unclassifiedFilter && activeConfidenceFilter === 'high'
-                  ? t('filter.confidenceHigh', { count: listed.length })
-                  : !unclassifiedFilter && activeConfidenceFilter === 'medium'
-                    ? t('filter.confidenceMedium', { count: listed.length })
-                    : !unclassifiedFilter && activeConfidenceFilter === 'low'
-                      ? t('filter.confidenceLow', { count: listed.length })
-                      : !unclassifiedFilter && activeConfidenceFilter === 'all'
-                        ? t('filter.all', { count: listed.length })
-                        : `${t(`tabs.${tab}`)}: ${listed.length}`}
+              {activeFlowFilter !== 'all' && !unclassifiedFilter && activeConfidenceFilter === 'all'
+                ? activeFlowLabel
+                  ? t('filter.fromFlowNamed', { name: activeFlowLabel, count: listed.length })
+                  : t('filter.fromFlow', { count: listed.length })
+                : unclassifiedFilter && activeConfidenceFilter === 'all'
+                  ? t('filter.unclassified', { count: listed.length })
+                  : !unclassifiedFilter && activeConfidenceFilter === 'high'
+                    ? t('filter.confidenceHigh', { count: listed.length })
+                    : !unclassifiedFilter && activeConfidenceFilter === 'medium'
+                      ? t('filter.confidenceMedium', { count: listed.length })
+                      : !unclassifiedFilter && activeConfidenceFilter === 'low'
+                        ? t('filter.confidenceLow', { count: listed.length })
+                        : !unclassifiedFilter && activeConfidenceFilter === 'all'
+                          ? t('filter.all', { count: listed.length })
+                          : `${t(`tabs.${tab}`)}: ${listed.length}`}
             </p>
           )}
           {listQuery.isLoading ? (

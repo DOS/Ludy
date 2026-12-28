@@ -174,6 +174,7 @@ export function FlowRunsDrawer({
       input: flow ? { flowId: flow.id, limit: 30 } : { limit: 30 },
     }),
     enabled: open && flow !== null,
+    refetchInterval: 15_000,
   });
 
   const batchProposals = pendingProposals.filter((p) => p.batchEligible);

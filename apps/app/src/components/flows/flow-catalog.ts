@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frontend metadata catalog, curated Vietnamese OPC/SME starter presets, and pure helpers for Ludy Flows UI (#13542, Refs #13365).
 import {
-  FLOW_AI_ACTIONS,
-  FLOW_AUTO_RUN_ACTIONS,
   FLOW_LIMITS,
-  FLOW_PROPOSAL_ACTIONS,
-  FLOW_SCHEDULE_TRIGGER_EVENTS,
-  type FlowAiAction,
   type FlowAllowedAction,
-  type FlowAutoRunAction,
   type FlowConditionLeaf,
   type FlowConditionOp,
   type FlowConditions,
@@ -921,10 +915,6 @@ export function computeFlowRiskSummary(steps: readonly Pick<FlowStep, 'actionTyp
   return { maxRisk, autoCount, proposalCount, aiCount, batchProposalCount, singleProposalCount };
 }
 
-export function isScheduleTriggerEvent(event: string): boolean {
-  return (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(event);
-}
-
 export function isConfidentialTrigger(triggerEvent: string): boolean {
   const meta = FLOW_TRIGGER_CATALOG[triggerEvent as FlowTriggerEvent];
   return meta?.confidential ?? false;
@@ -1005,7 +995,7 @@ export function buildStepDeepLink(slug: string, step: FlowStepRunView): FlowStep
   if (step.proposalId && UUID_RE.test(step.proposalId)) {
     return { kind: 'proposal', to: '/$slug/inbox/$id', params: { slug, id: step.proposalId } };
   }
-  const out = step.outputSummary;
+  const out = step.outputSummary ?? {};
   if (typeof out.taskId === 'string' && UUID_RE.test(out.taskId)) {
     return { kind: 'task', to: '/$slug/tasks/$id', params: { slug, id: out.taskId } };
   }
@@ -1018,24 +1008,13 @@ export function buildStepDeepLink(slug: string, step: FlowStepRunView): FlowStep
   return null;
 }
 
-export function isAutoRunAction(actionType: string): actionType is FlowAutoRunAction {
-  return (FLOW_AUTO_RUN_ACTIONS as readonly string[]).includes(actionType);
-}
-
-export function isProposalAction(actionType: string): actionType is FlowProposalAction {
-  return (FLOW_PROPOSAL_ACTIONS as readonly string[]).includes(actionType);
-}
-
-export function isAiAction(actionType: string): actionType is FlowAiAction {
-  return (FLOW_AI_ACTIONS as readonly string[]).includes(actionType);
-}
-
 export function flowI18nKey(dotted: string): string {
   return dotted.replaceAll('.', '_');
 }
 
-export function formatSummaryEntries(summary: Record<string, unknown>): Array<{ key: string; value: string }> {
+export function formatSummaryEntries(summary: Record<string, unknown> | null | undefined): Array<{ key: string; value: string }> {
   const entries: Array<{ key: string; value: string }> = [];
+  if (!summary) return entries;
   for (const [key, val] of Object.entries(summary)) {
     if (val === null || val === undefined) continue;
     if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {

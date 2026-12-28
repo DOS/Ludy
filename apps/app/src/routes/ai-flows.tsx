@@ -42,14 +42,19 @@ export function AiFlowsPage() {
   const isAdmin = org.data?.role === 'owner' || org.data?.role === 'admin';
   const legalEntities = useLegalEntity(slug);
 
-  const flowsQuery = useQuery(orpc.flows.list.queryOptions({ input: { includeArchived: false, limit: 100 } }));
+  const flowsQuery = useQuery({
+    ...orpc.flows.list.queryOptions({ input: { includeArchived: false, limit: 100 } }),
+    refetchInterval: 15_000,
+  });
   const runsQuery = useQuery({
     ...orpc.flows.runsList.queryOptions({ input: { limit: 60 } }),
     enabled: isAdmin,
+    refetchInterval: 15_000,
   });
   const pendingInboxQuery = useQuery({
     ...orpc.inbox.list.queryOptions({ input: { status: 'pending', fromFlowOnly: true } }),
     enabled: isAdmin,
+    refetchInterval: 15_000,
   });
 
   const [tab, setTab] = useState<'flows' | 'templates'>('flows');

@@ -532,7 +532,7 @@ function StepConfigFields({
                 className="w-full"
                 value={isValidBuiltinKey ? currentBuiltinKey : ''}
                 onChange={(e) => {
-                  const next = { ...step.config, builtinKey: e.target.value };
+                  const next: Record<string, unknown> = { ...step.config, builtinKey: e.target.value };
                   delete next.templateId;
                   onConfigChange(next);
                 }}
