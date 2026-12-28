@@ -5,6 +5,7 @@ import {
   EMPTY_MISA_CATALOG_STORE,
   MisaCatalogSlotMismatchError,
   applyMisaCatalogSync,
+  type MisaCatalogEntry,
   buildMisaCatalogCodeIndex,
   resolveCatalogItemCode,
   resolveCatalogPartnerCode,
@@ -12,7 +13,7 @@ import {
 } from '../src/domain/misa-catalog.ts';
 import { MISA_SME_PURCHASE_SERVICE, applyMisaCatalogToTemplate, purchaseRows, type PurchaseVoucher } from '../src/misa.ts';
 
-function blankEntry(code: string, overrides: Partial<Parameters<typeof applyMisaCatalogSync>[1]['entries'][number]> = {}) {
+function blankEntry(code: string, overrides: Partial<MisaCatalogEntry> = {}): MisaCatalogEntry {
   return {
     entryKey: code.toLowerCase(),
     code,
@@ -39,7 +40,7 @@ describe('MISA 5-catalog sync and per-slot isolation', () => {
       expectedSlot: 'partners',
       detectedSlot: 'partners',
       mode: 'merge',
-      entries: [blankEntry('NCC01', { name: 'Cong ty A', taxCode: '0311111111' })],
+      entries: [blankEntry('NCC01', { name: 'Cong ty A', taxCode: '0311111112' })],
     }).store;
     store = applyMisaCatalogSync(store, {
       expectedSlot: 'items',
@@ -70,7 +71,7 @@ describe('MISA 5-catalog sync and per-slot isolation', () => {
       expectedSlot: 'partners',
       detectedSlot: 'partners',
       mode: 'replace',
-      entries: [blankEntry('NCC02', { name: 'Cong ty B', taxCode: '0322222222' })],
+      entries: [blankEntry('NCC02', { name: 'Cong ty B', taxCode: '0322222223' })],
     });
     expect(replaced.replacedCount).toBe(1);
     expect(replaced.store.partners.map((p) => p.code)).toEqual(['NCC02']);
@@ -97,8 +98,8 @@ describe('MISA 5-catalog sync and per-slot isolation', () => {
       ...EMPTY_MISA_CATALOG_STORE,
       partners: [
         blankEntry('NCC01', { name: 'Công ty Á Châu', taxCode: '0312345678' }),
-        blankEntry('NCC_DUP1', { name: 'Trùng Tên', taxCode: '0311111111' }),
-        blankEntry('NCC_DUP2', { name: 'Trùng Tên', taxCode: '0322222222' }),
+        blankEntry('NCC_DUP1', { name: 'Trùng Tên', taxCode: '0311111112' }),
+        blankEntry('NCC_DUP2', { name: 'Trùng Tên', taxCode: '0322222223' }),
       ],
       items: [blankEntry('DV_CLOUD', { name: 'Dịch vụ máy chủ' })],
       units: [blankEntry('THANG', { name: 'Tháng' })],
@@ -107,7 +108,7 @@ describe('MISA 5-catalog sync and per-slot isolation', () => {
     expect(resolveCatalogPartnerCode(index, { taxCode: '0312345678', name: 'Any' })).toBe('NCC01');
     expect(resolveCatalogPartnerCode(index, { taxCode: null, name: 'cong ty a chau' })).toBe('NCC01');
     // Conflicting tax code must NOT fall back to name match.
-    expect(resolveCatalogPartnerCode(index, { taxCode: '0399999999', name: 'Công ty Á Châu' })).toBeNull();
+    expect(resolveCatalogPartnerCode(index, { taxCode: '0399999990', name: 'Công ty Á Châu' })).toBeNull();
     expect(resolveCatalogPartnerCode(index, { taxCode: null, name: 'Trùng Tên' })).toBeNull();
     expect(resolveCatalogItemCode(index, 'Dich vu may chu')).toBe('DV_CLOUD');
     expect(resolveCatalogUnitCode(index, 'Thang')).toBe('THANG');

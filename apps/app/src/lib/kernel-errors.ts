@@ -3067,6 +3067,10 @@ export const KERNEL_ERROR_CODES = [
   // MISA item and warehouse codes of stock accounts (#1398).
   'NOT_STOCK_ACCOUNT',
   'MISA_CODE_CONFLICT',
+  // MISA 5-catalog master sync (#13401).
+  'MISA_CATALOG_SLOT_MISMATCH',
+  'MISA_CATALOG_TOO_LARGE',
+  'MISA_CATALOG_TRUNCATED_REPLACE',
   // Learned account rules (#1399).
   'RULE_TEXT_TOO_SHORT',
   'RULE_EXISTS',

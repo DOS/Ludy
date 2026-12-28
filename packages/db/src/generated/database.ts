@@ -4873,7 +4873,7 @@ export interface FinanceMisaMasterCatalogTable {
   id: ColumnType<string, string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   catalog_slot: ColumnType<string, string, NotGranted>;
-  entries: ColumnType<unknown, string | undefined, string>;
+  catalog_entries: ColumnType<unknown, string | undefined, string>;
   entry_count: Generated<number>;
   source_sha256: string | null;
   sync_mode: Generated<string>;

@@ -111,7 +111,7 @@ export interface MisaMasterCatalogSyncResult {
 function toSlotView(row: {
   legal_entity_id: string;
   catalog_slot: MisaCatalogSlot;
-  entries: unknown;
+  catalog_entries: unknown;
   entry_count: number;
   sync_mode: MisaCatalogSyncMode;
   source_sha256: string | null;
@@ -123,7 +123,7 @@ function toSlotView(row: {
     entryCount: row.entry_count,
     syncMode: row.sync_mode,
     sourceSha256: row.source_sha256,
-    entries: parseStoredEntries(row.entries),
+    entries: parseStoredEntries(row.catalog_entries),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
 }
@@ -135,7 +135,7 @@ export async function loadMisaCatalogCodeIndex(
 ): Promise<MisaCatalogCodeIndex> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.misa_master_catalog')
-    .select(['catalog_slot', 'entries'])
+    .select(['catalog_slot', 'catalog_entries'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('catalog_slot', 'in', ['partners', 'items', 'units', 'accounts'])
@@ -149,7 +149,7 @@ export async function loadMisaCatalogCodeIndex(
     general_ledger: [],
   };
   for (const row of rows) {
-    store[row.catalog_slot] = parseStoredEntries(row.entries);
+    store[row.catalog_slot] = parseStoredEntries(row.catalog_entries);
   }
   return buildMisaCatalogCodeIndex(store as MisaCatalogStore);
 }
@@ -165,7 +165,7 @@ export const misaMasterCatalogList = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     let query = ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
-      .select(['legal_entity_id', 'catalog_slot', 'entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
+      .select(['legal_entity_id', 'catalog_slot', 'catalog_entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId);
     if (input.slots && input.slots.length > 0) {
@@ -184,7 +184,7 @@ export const misaMasterCatalogGet = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const row = await ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
-      .select(['legal_entity_id', 'catalog_slot', 'entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
+      .select(['legal_entity_id', 'catalog_slot', 'catalog_entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('catalog_slot', '=', input.catalogSlot)
@@ -233,7 +233,7 @@ export const misaMasterCatalogSync = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
-      .select(['id', 'entries'])
+      .select(['id', 'catalog_entries'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('catalog_slot', '=', input.expectedSlot)
@@ -242,7 +242,7 @@ export const misaMasterCatalogSync = defineCommand({
 
     const currentStore: MisaCatalogStore = {
       ...EMPTY_MISA_CATALOG_STORE,
-      [input.expectedSlot]: existing ? parseStoredEntries(existing.entries) : [],
+      [input.expectedSlot]: existing ? parseStoredEntries(existing.catalog_entries) : [],
     };
 
     let syncResult;
@@ -279,7 +279,7 @@ export const misaMasterCatalogSync = defineCommand({
       const updated = await ctx.trx
         .updateTable('ludy_finance.misa_master_catalog')
         .set({
-          entries: serialized,
+          catalog_entries: serialized,
           entry_count: syncResult.totalCount,
           sync_mode: input.mode,
           source_sha256: sourceSha256,
@@ -298,7 +298,7 @@ export const misaMasterCatalogSync = defineCommand({
           org_id: ctx.orgId,
           legal_entity_id: legalEntityId,
           catalog_slot: input.expectedSlot,
-          entries: serialized,
+          catalog_entries: serialized,
           entry_count: syncResult.totalCount,
           sync_mode: input.mode,
           source_sha256: sourceSha256,

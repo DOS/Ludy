@@ -1511,8 +1511,10 @@ export type ExportTemplateTable = Refine<
 >;
 
 // 1-row-per-slot MISA 5-catalog master store per legal entity (Wave 32-3, #13401).
-export type MisaCatalogSlotDb = 'partners' | 'items' | 'units' | 'accounts' | 'general_ledger';
-export type MisaCatalogSyncModeDb = 'merge' | 'replace';
+export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'general_ledger'] as const;
+export type MisaCatalogSlotDb = (typeof MISA_CATALOG_SLOTS)[number];
+export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
+export type MisaCatalogSyncModeDb = (typeof MISA_CATALOG_SYNC_MODES)[number];
 export type MisaMasterCatalogTable = Refine<
   G.FinanceMisaMasterCatalogTable,
   {
