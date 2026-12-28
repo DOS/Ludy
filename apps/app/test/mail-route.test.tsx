@@ -27,6 +27,7 @@ import {
   buildMailboxSignatures,
   canDisconnectMailbox,
   computePreviewTicketRefreshDelayMs,
+  computePreviewTicketRetryDelayMs,
   extractDraftConflict,
   mapAiDraftResultToComposer,
   mapFolderToUi,
@@ -37,6 +38,7 @@ import {
   mergeComposerFieldChange,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
+  shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
@@ -286,6 +288,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       draftVersion: 3,
       draftContentHash: 'c'.repeat(64),
       visibility: 'author_only' as const,
+      cautionNote: 'Kiem tra so tien truoc khi gui.',
       resetNonce: 1,
     };
     const staleChildFieldEdit = {
@@ -293,6 +296,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       draftVersion: 2,
       draftContentHash: 'b'.repeat(64),
       attachments: [],
+      cautionNote: undefined,
       bodyText: 'Ban goc + sua them',
     };
     const merged = mergeComposerFieldChange(serverUpdatedDraft, staleChildFieldEdit);
@@ -302,6 +306,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(merged.draftVersion).toBe(3);
     expect(merged.draftContentHash).toBe('c'.repeat(64));
     expect(merged.attachments).toHaveLength(1);
+    expect(merged.cautionNote).toBe('Kiem tra so tien truoc khi gui.');
 
     // 2. 409 DRAFT_CONFLICT reload uses the draft's own threadId (never falls back to unrelated Inbox thread on new compose).
     expect(
@@ -319,11 +324,42 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(viMessages.ludyMail.draftConflictNotFound).toBeTruthy();
     expect(en.ludyMail.draftConflictNotFound).toBeTruthy();
 
-    // 3. Proactive HTML preview ticket refresh schedules before expiry and clamps safely.
+    // 3. Proactive HTML preview ticket refresh schedules before expiry, clamps safely, and retries with bounded backoff.
     expect(computePreviewTicketRefreshDelayMs(600)).toBe(570_000);
     expect(computePreviewTicketRefreshDelayMs(60)).toBe(30_000);
     expect(computePreviewTicketRefreshDelayMs(15)).toBe(10_000);
     expect(computePreviewTicketRefreshDelayMs(Number.NaN)).toBe(10_000);
+    expect(computePreviewTicketRetryDelayMs(0)).toBe(15_000);
+    expect(computePreviewTicketRetryDelayMs(1)).toBe(30_000);
+    expect(computePreviewTicketRetryDelayMs(3)).toBe(120_000);
+    expect(computePreviewTicketRetryDelayMs(4)).toBe(120_000);
+    expect(computePreviewTicketRetryDelayMs(5)).toBeNull();
+
+    // 3b. Send aborts when an awaited attachment upload fails or when composer session changes.
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 3,
+        uploadFailuresBefore: 0,
+        uploadFailuresAfter: 1,
+      }),
+    ).toBe('upload_failed');
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 4,
+        uploadFailuresBefore: 0,
+        uploadFailuresAfter: 0,
+      }),
+    ).toBe('session_changed');
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 3,
+        uploadFailuresBefore: 1,
+        uploadFailuresAfter: 1,
+      }),
+    ).toBeNull();
 
     // 4. Shared-mailbox manager can disconnect even when org-level canManageShared is false,
     // while downgraded org viewers (canConnect = false) remain fail-closed.

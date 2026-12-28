@@ -456,11 +456,13 @@ export function mergeComposerFieldChange(
       draftContentHash: prev.draftContentHash,
       visibility: prev.visibility,
       attachments: prev.attachments,
+      cautionNote: nextDraft.cautionNote ?? prev.cautionNote ?? null,
     };
   }
   return {
     ...nextDraft,
     threadId: nextDraft.threadId ?? prev?.threadId ?? null,
+    cautionNote: nextDraft.cautionNote ?? prev?.cautionNote ?? null,
   };
 }
 
@@ -482,6 +484,22 @@ export function computePreviewTicketRefreshDelayMs(
   const ttlSeconds = Math.max(30, Number.isFinite(expiresInSeconds) ? expiresInSeconds : 30);
   const refreshSeconds = Math.max(10, ttlSeconds - Math.max(0, leadSeconds));
   return Math.round(refreshSeconds * 1000);
+}
+
+export function computePreviewTicketRetryDelayMs(attempt: number, maxRetries = 5): number | null {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt >= maxRetries) return null;
+  return Math.min(120_000, 15_000 * 2 ** attempt);
+}
+
+export function shouldAbortSendAfterUploadWait(input: {
+  expectedSessionId: number;
+  currentSessionId: number;
+  uploadFailuresBefore: number;
+  uploadFailuresAfter: number;
+}): 'session_changed' | 'upload_failed' | null {
+  if (input.expectedSessionId !== input.currentSessionId) return 'session_changed';
+  if (input.uploadFailuresAfter > input.uploadFailuresBefore) return 'upload_failed';
+  return null;
 }
 
 export function canDisconnectMailbox(

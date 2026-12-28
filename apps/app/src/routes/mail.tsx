@@ -40,6 +40,7 @@ import {
   buildAutoMarkReadKey,
   buildMailboxSignatures,
   computePreviewTicketRefreshDelayMs,
+  computePreviewTicketRetryDelayMs,
   extractDraftConflict,
   mapAiDraftResultToComposer,
   mapFolderToUi,
@@ -50,6 +51,7 @@ import {
   mergeComposerFieldChange,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
+  shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
@@ -144,7 +146,11 @@ export function MailPage() {
   const [remoteImagesMap, setRemoteImagesMap] = useState<Record<string, boolean>>({});
   const [composerDraft, setComposerDraft] = useState<MailComposerDraft | null>(null);
   const [composerConflict, setComposerConflict] = useState<MailDraftConflict | null>(null);
-  const [pendingSend, setPendingSend] = useState<MailComposerSendPayload | null>(null);
+  const [pendingSend, setPendingSend] = useState<{
+    payload: MailComposerSendPayload;
+    sessionId: number;
+    uploadFailuresBefore: number;
+  } | null>(null);
   const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
@@ -185,10 +191,13 @@ export function MailPage() {
   const activeAttachmentUploadsRef = useRef(0);
   const inFlightUploadRpcRef = useRef<Promise<unknown> | null>(null);
   const uploadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const uploadFailureCounterRef = useRef(0);
+  const lastUploadErrorRef = useRef<string | null>(null);
   const pendingAutosaveSessionAfterUploadRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
   const inFlightPreviewKeysRef = useRef<Set<string>>(new Set());
+  const previewRetryCountRef = useRef<Map<string, number>>(new Map());
   const previewRefreshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const activePreviewKeysRef = useRef<Set<string>>(new Set());
   const mintPreviewTicketRef = useRef<(messageId: string, allowRemoteImages: boolean) => Promise<void>>(
@@ -438,6 +447,7 @@ export function MailPage() {
         if (isSafePreviewUrl(res.previewUrl) && isTrustedMailPreviewUrl(res.previewUrl)) {
           const ttlMs = Math.max(30, res.expiresInSeconds) * 1000;
           requestedPreviewExpiryRef.current.set(key, Date.now() + ttlMs);
+          previewRetryCountRef.current.delete(key);
           setPreviewUrls((prev) => ({ ...prev, [key]: res.previewUrl }));
           if (activePreviewKeysRef.current.has(key)) {
             schedulePreviewRefresh(
@@ -452,6 +462,14 @@ export function MailPage() {
         }
       } catch {
         requestedPreviewExpiryRef.current.delete(key);
+        if (activePreviewKeysRef.current.has(key)) {
+          const attempt = previewRetryCountRef.current.get(key) ?? 0;
+          const retryDelayMs = computePreviewTicketRetryDelayMs(attempt);
+          if (retryDelayMs !== null) {
+            previewRetryCountRef.current.set(key, attempt + 1);
+            schedulePreviewRefresh(key, messageId, allowRemoteImages, retryDelayMs);
+          }
+        }
       } finally {
         inFlightPreviewKeysRef.current.delete(key);
       }
@@ -475,6 +493,12 @@ export function MailPage() {
       if (!nextActiveKeys.has(key)) {
         clearTimeout(timer);
         previewRefreshTimersRef.current.delete(key);
+        previewRetryCountRef.current.delete(key);
+      }
+    }
+    for (const key of previewRetryCountRef.current.keys()) {
+      if (!nextActiveKeys.has(key)) {
+        previewRetryCountRef.current.delete(key);
       }
     }
     for (const msg of messages) {
@@ -488,12 +512,14 @@ export function MailPage() {
 
   useEffect(() => {
     const timers = previewRefreshTimersRef.current;
+    const retryCounts = previewRetryCountRef.current;
     return () => {
       activePreviewKeysRef.current.clear();
       for (const timer of timers.values()) {
         clearTimeout(timer);
       }
       timers.clear();
+      retryCounts.clear();
     };
   }, []);
 
@@ -952,8 +978,19 @@ export function MailPage() {
   savePendingRef.current = saveDraftMutation.isPending;
 
   const sendMessageMutation = useMutation({
-    mutationFn: async (payload: MailComposerSendPayload) => {
+    mutationFn: async ({
+      payload,
+      sessionId,
+      uploadFailuresBefore,
+    }: {
+      payload: MailComposerSendPayload;
+      sessionId: number;
+      uploadFailuresBefore: number;
+    }) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
+      if (sessionId !== composerSessionIdRef.current) {
+        throw new Error('Composer session changed');
+      }
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
@@ -967,7 +1004,18 @@ export function MailPage() {
           await inFlightSavePromiseRef.current.catch(() => undefined);
         }
       }
-      const sessionId = composerSessionIdRef.current;
+      const abortReason = shouldAbortSendAfterUploadWait({
+        expectedSessionId: sessionId,
+        currentSessionId: composerSessionIdRef.current,
+        uploadFailuresBefore,
+        uploadFailuresAfter: uploadFailureCounterRef.current,
+      });
+      if (abortReason === 'session_changed') {
+        throw new Error('Composer session changed');
+      }
+      if (abortReason === 'upload_failed') {
+        throw new Error(lastUploadErrorRef.current || t('attachmentsUploadError'));
+      }
       const latest = latestDraftRef.current;
       const draftToSave: MailComposerDraft = {
         draftId: latest?.draftId ?? payload.draftId ?? null,
@@ -991,20 +1039,27 @@ export function MailPage() {
         ignoreExpectedVersion: false,
         applySignature: true,
       });
+      if (sessionId !== composerSessionIdRef.current) {
+        throw new Error('Composer session changed');
+      }
       return client.mail.messageSend({
         messageId: saved.message.id,
         expectedDraftVersion: saved.draftVersion,
         expectedContentHash: saved.draftContentHash,
       });
     },
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
+      setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
+      if (vars.sessionId !== composerSessionIdRef.current) {
+        invalidateMailQueries();
+        return;
+      }
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
       }
       pendingAutosaveSessionAfterUploadRef.current = null;
       composerSessionIdRef.current += 1;
-      setPendingSend(null);
       setComposerDraft(null);
       latestDraftRef.current = null;
       setComposerConflict(null);
@@ -1013,8 +1068,9 @@ export function MailPage() {
       invalidateMailQueries();
       setTimeout(() => invalidateMailQueries(), 1200);
     },
-    onError: (err) => {
-      setPendingSend(null);
+    onError: (err, vars) => {
+      setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
+      if (vars.sessionId !== composerSessionIdRef.current) return;
       const msg = errorMessage(err);
       const conflict = extractDraftConflict(err, msg);
       if (conflict) {
@@ -1052,7 +1108,11 @@ export function MailPage() {
     if (!latest) return;
     setComposerDraft((prev) => {
       if (!prev || prev === latest) return prev;
-      return latest;
+      return {
+        ...prev,
+        ...latest,
+        cautionNote: latest.cautionNote ?? prev.cautionNote ?? null,
+      };
     });
   }, []);
 
@@ -1172,12 +1232,23 @@ export function MailPage() {
           try {
             await inFlightSavePromiseRef.current;
           } catch {
+            if (sessionId === composerSessionIdRef.current) {
+              uploadFailureCounterRef.current += 1;
+              lastUploadErrorRef.current = t('attachmentsUploadError');
+              setActionError(t('attachmentsUploadError'));
+            }
             return;
           }
         }
         if (sessionId !== composerSessionIdRef.current) return;
         const currentDraft = latestDraftRef.current ?? composerDraft;
-        if (!currentDraft || composerConflictRef.current) return;
+        if (!currentDraft) return;
+        if (composerConflictRef.current) {
+          uploadFailureCounterRef.current += 1;
+          lastUploadErrorRef.current = t('attachmentsUploadError');
+          setActionError(t('attachmentsUploadError'));
+          return;
+        }
 
         let messageId = currentDraft.draftId ?? null;
         let draftVersion = currentDraft.draftVersion;
@@ -1273,7 +1344,9 @@ export function MailPage() {
         });
       } catch (err) {
         if (sessionId !== composerSessionIdRef.current) return;
+        uploadFailureCounterRef.current += 1;
         const msg = errorMessage(err);
+        lastUploadErrorRef.current = msg || t('attachmentsUploadError');
         const conflict = extractDraftConflict(err, msg);
         if (conflict) {
           setComposerConflict(conflict);
@@ -1501,7 +1574,8 @@ export function MailPage() {
             aiSummarizeMutation.isPending && aiSummarizeMutation.variables?.threadId === activeThreadId
           }
           aiDraftLoading={
-            aiDraftReplyMutation.isPending && aiDraftReplyMutation.variables?.threadId === activeThreadId
+            aiDraftReplyMutation.isPending &&
+            aiDraftReplyMutation.variables?.threadId === (composerDraft?.threadId ?? activeThreadId)
           }
           aiSummarizeLabel={t('aiSummarizeBtn')}
           aiSummarizeRefreshLabel={t('aiSummarizeRefreshBtn')}
@@ -1779,7 +1853,11 @@ export function MailPage() {
               clearTimeout(autosaveTimerRef.current);
               autosaveTimerRef.current = null;
             }
-            setPendingSend(payload);
+            setPendingSend({
+              payload,
+              sessionId: composerSessionIdRef.current,
+              uploadFailuresBefore: uploadFailureCounterRef.current,
+            });
           }}
           onResendAmbiguous={(messageId, sendAttempt) => {
             resendAmbiguousMutation.mutate({ messageId, expectedSendAttempt: sendAttempt });
@@ -1899,7 +1977,12 @@ export function MailPage() {
       />
 
       {/* Explicit human R2 outbound email confirmation dialog */}
-      <Dialog open={Boolean(pendingSend)} onOpenChange={(open) => !open && setPendingSend(null)}>
+      <Dialog
+        open={Boolean(pendingSend)}
+        onOpenChange={(open) => {
+          if (!open && !sendMessageMutation.isPending) setPendingSend(null);
+        }}
+      >
         <DialogContent
           closeLabel={t('sendConfirmCancel')}
           data-testid="mail-send-confirm-dialog"
@@ -1913,11 +1996,18 @@ export function MailPage() {
               <div className="space-y-1">
                 <div className="font-medium text-muted-foreground">
                   {t('sendConfirmRecipients', {
-                    count: pendingSend.to.length + pendingSend.cc.length + pendingSend.bcc.length,
+                    count:
+                      pendingSend.payload.to.length +
+                      pendingSend.payload.cc.length +
+                      pendingSend.payload.bcc.length,
                   })}
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {[...pendingSend.to, ...pendingSend.cc, ...pendingSend.bcc].map((addr, idx) => (
+                  {[
+                    ...pendingSend.payload.to,
+                    ...pendingSend.payload.cc,
+                    ...pendingSend.payload.bcc,
+                  ].map((addr, idx) => (
                     <Badge key={`${addr}-${idx}`} variant="secondary">
                       {addr}
                     </Badge>
@@ -1927,12 +2017,12 @@ export function MailPage() {
               <div>
                 <span className="font-medium text-muted-foreground">{t('sendConfirmSubject')}: </span>
                 <span className="text-foreground">
-                  {pendingSend.subject.trim() || t('sendConfirmNoSubject')}
+                  {pendingSend.payload.subject.trim() || t('sendConfirmNoSubject')}
                 </span>
               </div>
-              {pendingSend.attachments.length > 0 && (
+              {pendingSend.payload.attachments.length > 0 && (
                 <div className="text-muted-foreground">
-                  {t('sendConfirmAttachments', { count: pendingSend.attachments.length })}
+                  {t('sendConfirmAttachments', { count: pendingSend.payload.attachments.length })}
                 </div>
               )}
             </div>

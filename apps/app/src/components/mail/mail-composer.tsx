@@ -222,6 +222,7 @@ export function MailComposer({
     draftContentHash: initialDraft.draftContentHash,
     visibility: initialDraft.visibility,
     tainted: initialDraft.tainted,
+    cautionNote: initialDraft.cautionNote,
     resetNonce: initialDraft.resetNonce,
   });
 
@@ -245,6 +246,7 @@ export function MailComposer({
       draftContentHash: initialDraft.draftContentHash,
       visibility: initialDraft.visibility,
       tainted: initialDraft.tainted,
+      cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,
     });
   }, [toList, ccList, bccList, subject, bodyText, signatureId]);
