@@ -82200,5 +82200,82 @@ export const vi = {
       },
     },
   },
+  financeCfoFlash: {
+    title: 'Báo cáo nhanh CFO 5 dòng',
+    subtitle: 'Bản chụp nhanh số liệu sổ kế toán theo đơn vị tiền tệ {currency}.',
+    draftBadge: 'Bản nháp · Cần duyệt',
+    periodLabel: 'Kỳ báo cáo',
+    missingData: 'Chưa có dữ liệu',
+    approvalNotice: 'Không tự động gửi. Cần người duyệt trước khi chia sẻ.',
+    lines: {
+      revenue: 'Doanh thu kỳ {period}',
+      estimatedProfit: 'Lợi nhuận ước tính',
+      cashBalance: 'Tiền mặt & ngân hàng',
+      debt: 'Công nợ',
+      receivablesShort: 'Phải thu',
+      payablesShort: 'Phải trả',
+      netShort: 'Ròng',
+      taxAndAudit: 'Thuế phải nộp & đối chiếu',
+    },
+    risk: {
+      low_risk: 'Rủi ro thấp',
+      needs_review: 'Cần rà soát',
+      high_risk: 'Rủi ro cao',
+      hardBlockers: '{count} cảnh báo chặn',
+    },
+    ai: {
+      badgeUsed: 'Ghi chú AI',
+      badgeFallback: 'Ghi chú hệ thống (AI tắt)',
+    },
+    copy: {
+      button: 'Sao chép báo cáo',
+      copied: 'Đã sao chép',
+      failed: 'Sao chép thất bại',
+      ariaLabel: 'Sao chép báo cáo nhanh CFO kỳ {period}',
+    },
+  },
+  financeClosingDossier: {
+    title: 'Hồ sơ khóa sổ PDF',
+    subtitle: 'Tải gói báo cáo khóa sổ kế toán kỳ {period} kèm mã kiểm tra SHA-256.',
+    periodLabel: 'Kỳ khóa sổ',
+    status: {
+      ready: 'Sẵn sàng tải PDF',
+      hasBlockers: 'Còn cảnh báo chặn',
+      unlocked: 'Chưa khóa sổ',
+      ownerOnly: 'Chỉ chủ sở hữu',
+    },
+    metrics: {
+      hardBlockers: 'Cảnh báo chặn',
+      warnings: 'Cảnh báo cần lưu ý',
+      explanations: 'Giải trình đã ghi nhận',
+    },
+    meta: {
+      riskScore: 'Điểm đối chiếu: {score}/100 ({band})',
+      lockedThrough: 'Khóa sổ đến: {date}',
+      receipts: '{count} biên nhận thuế',
+      archiveHashes: '{count} mã băm lưu trữ',
+      payloadSha: 'Mã dữ liệu: {sha}',
+    },
+    risk: {
+      low_risk: 'Rủi ro thấp',
+      needs_review: 'Cần rà soát',
+      high_risk: 'Rủi ro cao',
+    },
+    unlocked: {
+      title: 'Kỳ {period} chưa được khóa sổ',
+      body: 'Hãy hoàn tất rà soát và khóa sổ tháng trước khi xem tóm tắt sẵn sàng và tải hồ sơ khóa sổ PDF.',
+      openMonthEnd: 'Mở trang Khóa sổ cuối tháng',
+    },
+    forbidden: {
+      title: 'Chỉ chủ sở hữu mới tải được hồ sơ khóa sổ',
+      body: 'Hồ sơ khóa sổ PDF chứa dữ liệu kiểm toán nội bộ và giới hạn quyền truy cập cho chủ sở hữu doanh nghiệp.',
+    },
+    download: {
+      button: 'Tải hồ sơ khóa sổ PDF',
+      pending: 'Đang tạo tệp PDF...',
+      hint: 'Tệp PDF chỉ tạo được khi kỳ kế toán đã khóa sổ.',
+      success: 'Đã tải {filename} ({pages} trang, {size}).',
+    },
+  },
 } as const;
 export type Messages = typeof vi;

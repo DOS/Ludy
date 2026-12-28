@@ -82194,6 +82194,83 @@ export const en = {
       },
     },
   },
+  financeCfoFlash: {
+    title: '5-Line CFO Flash Report',
+    subtitle: 'Deterministic ledger snapshot in org book currency ({currency}).',
+    draftBadge: 'Draft · Approval required',
+    periodLabel: 'Period',
+    missingData: 'Chưa có dữ liệu',
+    approvalNotice: 'Never sent automatically. Human approval is required before sharing.',
+    lines: {
+      revenue: 'Revenue for {period}',
+      estimatedProfit: 'Estimated profit',
+      cashBalance: 'Cash & bank balance',
+      debt: 'Working debt',
+      receivablesShort: 'AR',
+      payablesShort: 'AP',
+      netShort: 'Net',
+      taxAndAudit: 'Tax payable & cross-audit',
+    },
+    risk: {
+      low_risk: 'Low risk',
+      needs_review: 'Needs review',
+      high_risk: 'High risk',
+      hardBlockers: '{count} hard blockers',
+    },
+    ai: {
+      badgeUsed: 'AI note',
+      badgeFallback: 'Deterministic note (AI off)',
+    },
+    copy: {
+      button: 'Copy report',
+      copied: 'Copied',
+      failed: 'Copy failed',
+      ariaLabel: 'Copy 5-line CFO flash report for {period}',
+    },
+  },
+  financeClosingDossier: {
+    title: 'Closing Dossier PDF',
+    subtitle: 'Download the locked-period closing dossier PDF for {period} with SHA-256 verification.',
+    periodLabel: 'Locked period',
+    status: {
+      ready: 'Ready for PDF',
+      hasBlockers: 'Hard blockers present',
+      unlocked: 'Period unlocked',
+      ownerOnly: 'Owner only',
+    },
+    metrics: {
+      hardBlockers: 'Hard blockers',
+      warnings: 'Warnings',
+      explanations: 'Recorded explanations',
+    },
+    meta: {
+      riskScore: 'Cross-audit score: {score}/100 ({band})',
+      lockedThrough: 'Locked through: {date}',
+      receipts: '{count} tax receipts',
+      archiveHashes: '{count} archive hashes',
+      payloadSha: 'Payload hash: {sha}',
+    },
+    risk: {
+      low_risk: 'Low risk',
+      needs_review: 'Needs review',
+      high_risk: 'High risk',
+    },
+    unlocked: {
+      title: 'Period {period} is not locked yet',
+      body: 'Complete month-end review and lock the period before previewing readiness and downloading the closing dossier PDF.',
+      openMonthEnd: 'Open Month-End Hub',
+    },
+    forbidden: {
+      title: 'Only the owner can download the closing dossier',
+      body: 'The closing dossier PDF contains audit-ready closing records restricted to business owners.',
+    },
+    download: {
+      button: 'Download closing dossier PDF',
+      pending: 'Generating PDF...',
+      hint: 'PDF export is available only for locked periods.',
+      success: 'Downloaded {filename} ({pages} pages, {size}).',
+    },
+  },
 } as const satisfies CatalogShape<Messages>;
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
 // catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups

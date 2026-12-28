@@ -14,6 +14,13 @@ import {
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
+  zFinanceCfoFlashDraftInput,
+  zFinanceCfoFlashDraftOut,
+  zFinanceClosingDossierInput,
+  zFinanceClosingDossierPreviewOut,
+  zFinanceClosingDossierRenderPdfOut,
+} from './finance-cfo-dossier.ts';
+import {
   zCloseAutopilotBriefOut,
   zFinanceCloseAutopilotPrepareInput,
   zFinanceCloseAutopilotPrepareResult,
@@ -1772,6 +1779,14 @@ export const financeContractParts = {
   financeMonthClose: {
     get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
     explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
+  },
+  // Wave 33-2 (Refs #13539, #13401): CFO Flash Report 5-line snapshot & Closing Dossier PDF export.
+  financeCfoFlash: {
+    draft: oc.input(zFinanceCfoFlashDraftInput).output(zFinanceCfoFlashDraftOut),
+  },
+  financeClosingDossier: {
+    preview: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierPreviewOut),
+    renderPdf: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierRenderPdfOut),
   },
   // Wave 31-1 / 31-4 (Refs #13374, #13377): Ly Auto-Close Autopilot preview, idempotent R1 draft pack, and metered zero-PII brief.
   financeCloseAutopilot: {

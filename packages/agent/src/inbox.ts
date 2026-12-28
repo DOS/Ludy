@@ -174,6 +174,11 @@ import {
   type TaxRiskExplanationDraftResult,
 } from './tax-risk-explanation-draft.ts';
 import {
+  CfoFlashReportCoworker,
+  draftCfoFlashNoteSafe,
+  type CfoFlashPolishFacts,
+} from './cfo-flash-report.ts';
+import {
   OwnerTaxBriefCoworker,
   type OwnerTaxBriefNoteFacts,
   type OwnerTaxBriefNoteResult,
@@ -2037,6 +2042,7 @@ export class InboxReader {
   private readonly capitalizationGuardClassifyCoworker: CapitalizationGuardClassifyCoworker;
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
+  private readonly cfoFlashReportCoworker: CfoFlashReportCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly citEvidenceSummaryCoworker: CitEvidenceSummaryCoworker;
   private readonly taxDossierReadinessCoworker: TaxDossierReadinessCoworker;
@@ -2064,6 +2070,7 @@ export class InboxReader {
     this.capitalizationGuardClassifyCoworker = new CapitalizationGuardClassifyCoworker(config);
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
+    this.cfoFlashReportCoworker = new CfoFlashReportCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.citEvidenceSummaryCoworker = new CitEvidenceSummaryCoworker(config);
     this.taxDossierReadinessCoworker = new TaxDossierReadinessCoworker(config);
@@ -4067,6 +4074,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<OwnerTaxBriefNoteResult> {
     return this.ownerTaxBriefCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered zero-PII advisory note for the 5-line CFO Flash Report draft (#13539, #13401). */
+  cfoFlashNote(
+    facts: CfoFlashPolishFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<{ note: string; fallback: boolean }> {
+    return draftCfoFlashNoteSafe(this.cfoFlashReportCoworker, facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814). */

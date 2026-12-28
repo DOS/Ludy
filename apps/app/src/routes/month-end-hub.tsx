@@ -72,6 +72,7 @@ import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-
 import { ExternalAccountantReviewHub } from '../components/finance/external-accountant-review-hub.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
+import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
@@ -3324,6 +3325,15 @@ export function MonthEndHubView({
         ready={entity.ready}
         isOwner={isOwner}
         isPeriodUnlocked={isPeriodUnlocked}
+      />
+
+      <ClosingDossierPdfCard
+        slug={slug}
+        period={month}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready && orgMatchesSlug}
+        isOwner={isOwner}
+        className="mb-4"
       />
 
       <Tabs

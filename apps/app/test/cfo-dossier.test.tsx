@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Focused SSR and pure-helper tests for Wave 33-2 CFO Flash Report 5-line UI & Closing Dossier PDF
+// download card (Refs #13539). Verifies AI-off/AI-on states, non-VND currency formatting, copy live
+// region, PDF download success/error/unlocked/forbidden states, DESIGN.md 1.1 zero chat buttons,
+// and EN/VI copy parity.
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import type {
+  FinanceCfoFlashDraftOut,
+  FinanceClosingDossierPreviewOut,
+} from '@ludy/kernel-contract';
+import { CfoFlashReportCardContent } from '../src/components/finance/cfo-flash-report-card.tsx';
+import { ClosingDossierPdfCardContent } from '../src/components/finance/closing-dossier-pdf-card.tsx';
+import {
+  buildCfoFlashCopyText,
+  cfoHardBlockerCountFromLine5,
+  closingDossierWarningCount,
+  isClosingDossierForbiddenError,
+  isClosingDossierPeriodOpenError,
+  nextAnnouncementMessage,
+} from '../src/lib/cfo-dossier.ts';
+import { catalog } from '../src/i18n/catalog.ts';
+
+const SAMPLE_SHA = 'a'.repeat(64);
+const ENTITY_ID = '00000000-0000-4000-8000-000000000002';
+
+function makeDraft(overrides: Partial<FinanceCfoFlashDraftOut> = {}): FinanceCfoFlashDraftOut {
+  return {
+    period: '2026-11',
+    legalEntityId: ENTITY_ID,
+    currency: 'VND',
+    status: 'draft',
+    requiresHumanApproval: true,
+    autoSent: false,
+    lines: [
+      '1. Doanh thu kỳ 2026-11: 120.000.000 VND.',
+      '2. Lợi nhuận ước tính: 35.000.000 VND.',
+      '3. Tiền mặt & ngân hàng: 80.000.000 VND.',
+      '4. Công nợ: Phải thu 15.000.000 VND / Phải trả 10.000.000 VND (ròng 5.000.000 VND).',
+      '5. Thuế phải nộp & đối chiếu: 4.500.000 VND; trạng thái cần rà soát (2 cảnh báo chặn).',
+    ],
+    text: [
+      '1. Doanh thu kỳ 2026-11: 120.000.000 VND.',
+      '2. Lợi nhuận ước tính: 35.000.000 VND.',
+      '3. Tiền mặt & ngân hàng: 80.000.000 VND.',
+      '4. Công nợ: Phải thu 15.000.000 VND / Phải trả 10.000.000 VND (ròng 5.000.000 VND).',
+      '5. Thuế phải nộp & đối chiếu: 4.500.000 VND; trạng thái cần rà soát (2 cảnh báo chặn).',
+    ].join('\n'),
+    missingSources: [],
+    normalizedAmounts: {
+      revenue: '120000000',
+      estimatedProfit: '35000000',
+      cashBalance: '80000000',
+      receivables: '15000000',
+      payables: '10000000',
+      netWorkingDebt: '5000000',
+      taxPayable: '4500000',
+    },
+    aiNote: 'Các nguồn số liệu chính đã đầy đủ để chủ doanh nghiệp rà soát.',
+    aiState: 'off',
+    aiFallback: true,
+    payloadSha256: SAMPLE_SHA,
+    ...overrides,
+  };
+}
+
+function makePreview(
+  overrides: Partial<FinanceClosingDossierPreviewOut> = {},
+): FinanceClosingDossierPreviewOut {
+  return {
+    period: '2026-11',
+    periodFrom: '2026-11-01',
+    periodTo: '2026-11-30',
+    lockedThrough: '2026-11-30',
+    orgSlug: 'acme-vn',
+    legalEntityName: 'Công ty TNHH ACME',
+    legalEntityTaxCode: '0312345678',
+    crossAudit: {
+      score: 92,
+      riskBand: 'low_risk',
+      hardBlockers: 0,
+      highCount: 1,
+      mediumCount: 2,
+      lowCount: 3,
+    },
+    explanationCount: 4,
+    receiptCount: 2,
+    archiveHashCount: 3,
+    payloadSha256: SAMPLE_SHA,
+    ready: true,
+    ...overrides,
+  };
+}
+
+function renderWithIntl(locale: 'vi' | 'en', node: React.ReactNode): string {
+  return renderToStaticMarkup(
+    <IntlProvider locale={locale} messages={catalog(locale)}>
+      {node}
+    </IntlProvider>,
+  );
+}
+
+function collectLeafKeys(obj: unknown, prefix = ''): string[] {
+  if (!obj || typeof obj !== 'object') return [prefix];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const next = prefix ? `${prefix}.${k}` : k;
+    out.push(...collectLeafKeys(v, next));
+  }
+  return out.sort();
+}
+
+describe('CFO Flash Report & Closing Dossier PDF UI', () => {
+  it('renders 5-line CFO Flash Report with AI-off fallback, copy button, and zero chat triggers', () => {
+    const html = renderWithIntl(
+      'vi',
+      <CfoFlashReportCardContent
+        draft={makeDraft()}
+        period="2026-11"
+        periods={['2026-11', '2026-10']}
+        onPeriodChange={() => {}}
+        copyStatus="copied"
+        copyAnnouncement="Đã sao chép"
+      />,
+    );
+
+    expect(html).toContain('Báo cáo nhanh CFO 5 dòng');
+    expect(html).toContain('Ghi chú hệ thống (AI tắt)');
+    expect(html).toContain('cfo-flash-copy-btn');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Đã sao chép');
+    expect(html).toContain('min-h-11');
+    expect(html).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
+  });
+
+  it('renders AI-on badge and formats non-VND currency with decimal precision', () => {
+    const usdDraft = makeDraft({
+      currency: 'USD',
+      aiState: 'used',
+      aiFallback: false,
+      aiNote: 'Gợi ý rà soát công nợ phải thu trước khi duyệt gửi báo cáo.',
+      normalizedAmounts: {
+        revenue: '12345.67',
+        estimatedProfit: '4321.50',
+        cashBalance: '9876.54',
+        receivables: null,
+        payables: null,
+        netWorkingDebt: null,
+        taxPayable: null,
+      },
+    });
+    const html = renderWithIntl(
+      'en',
+      <CfoFlashReportCardContent
+        draft={usdDraft}
+        period="2026-11"
+        periods={['2026-11']}
+        onPeriodChange={() => {}}
+      />,
+    );
+
+    expect(html).toContain('AI note');
+    expect(html).toContain('12,345.67');
+    expect(html).toContain('Chưa có dữ liệu');
+    expect(html).not.toContain('VND');
+  });
+
+  it('renders Closing Dossier PDF readiness, 1-click download button, success, and error states', () => {
+    const readyHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent
+        period="2026-11"
+        preview={makePreview()}
+        state="ready"
+        downloaded={{
+          filename: 'bao-cao-khoa-ky-2026-11.pdf',
+          sha256: SAMPLE_SHA,
+          pageCount: 3,
+          bytes: 20480,
+        }}
+      />,
+    );
+
+    expect(readyHtml).toContain('Tải hồ sơ khóa sổ PDF');
+    expect(readyHtml).toContain('bao-cao-khoa-ky-2026-11.pdf');
+    expect(readyHtml).toContain(SAMPLE_SHA);
+    expect(readyHtml).toContain('closing-dossier-hard-blockers');
+    expect(readyHtml).toContain('closing-dossier-warnings');
+    expect(readyHtml).toContain('closing-dossier-explanations');
+    expect(readyHtml).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
+
+    const errHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent
+        period="2026-11"
+        preview={makePreview()}
+        state="ready"
+        downloadError="Dịch vụ PDF tạm bận"
+      />,
+    );
+    expect(errHtml).toContain('role="alert"');
+    expect(errHtml).toContain('Dịch vụ PDF tạm bận');
+
+    const unlockedHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent period="2026-11" state="unlocked" />,
+    );
+    expect(unlockedHtml).toContain('chưa được khóa sổ');
+    expect(unlockedHtml).toContain('disabled=""');
+
+    const forbiddenHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent period="2026-11" state="forbidden" />,
+    );
+    expect(forbiddenHtml).toContain('Chỉ chủ sở hữu');
+  });
+
+  it('checks pure helpers and EN/VI copy parity', () => {
+    expect(closingDossierWarningCount(makePreview().crossAudit)).toBe(6);
+    expect(isClosingDossierPeriodOpenError({ data: { code: 'ARCHIVE_PERIOD_OPEN' } })).toBe(true);
+    expect(isClosingDossierForbiddenError({ code: 'FORBIDDEN' })).toBe(true);
+    expect(cfoHardBlockerCountFromLine5('5. ... (3 cảnh báo chặn).')).toBe(3);
+    expect(buildCfoFlashCopyText(makeDraft())).toContain('1. Doanh thu kỳ 2026-11');
+    expect(nextAnnouncementMessage('Đã sao chép', 'Đã sao chép')).toBe('Đã sao chép\u00a0');
+
+    const viCatalog = catalog('vi');
+    const enCatalog = catalog('en');
+    expect(collectLeafKeys(enCatalog.financeCfoFlash)).toEqual(
+      collectLeafKeys(viCatalog.financeCfoFlash),
+    );
+    expect(collectLeafKeys(enCatalog.financeClosingDossier)).toEqual(
+      collectLeafKeys(viCatalog.financeClosingDossier),
+    );
+  });
+});
