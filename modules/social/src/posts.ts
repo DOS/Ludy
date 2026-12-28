@@ -59,6 +59,7 @@ import { landingPageCommands, landingPageQueries } from './landing-pages.ts';
 import { feedCommands, feedQueries } from './feeds.ts';
 import { listeningCommands, listeningQueries } from './listening.ts';
 import { listeningMonitorCommands, listeningMonitorQueries } from './listening-monitors.ts';
+import { socialApiKeyCommands, socialApiKeyQueries } from './api-keys.ts';
 import { reportScheduleCommands, reportScheduleQueries } from './report-schedules.ts';
 import { brandVoiceCommands, brandVoiceQueries } from './brand-voice.ts';
 import { watermarkCommands, watermarkQueries } from './watermark.ts';
@@ -2400,6 +2401,7 @@ export const socialCommands = [
   ...occasionCommands,
   ...listeningCommands,
   ...listeningMonitorCommands,
+  ...socialApiKeyCommands,
 ];
 // Where an image of a post is stored, for the publish job (system actor): only a file that a post or a variant of the
 // org shows, or a variant's video cover or link card image, so the job never reads another kind of file through it.
@@ -2443,4 +2445,4 @@ export const mediaFile = defineQuery({
   },
 });
 
-export const socialQueries = [postGet, postReviewDiff, postPreReview, postList, queueGet, queueOpenSlots, mediaFile, ...metricsQueries, ...externalPostQueries, ...lateIdQueries, ...libraryQueries, ...mediaTagQueries, ...policyQueries, ...snippetQueries, ...savedViewQueries,...labelQueries, ...ideaQueries, ...feedQueries, ...reportScheduleQueries, ...brandVoiceQueries, ...watermarkQueries, ...reportBrandingQueries, ...chatAlertQueries, ...channelSetQueries, ...calendarNoteQueries, ...calendarFeedQueries, ...bioQueries, ...campaignQrQueries, ...marketingCampaignQueries, ...landingPageQueries, ...activityQueries, ...reviewLinkQueries, ...reviewInboxQueries, ...attentionInboxQueries, ...socialWakeQueries, ...occasionQueries, ...socialTodayQueries, ...clientOverviewQueries, ...reportLinkQueries, ...notificationQueries, ...pushQueries, ...linkPreviewQueries, ...channelOptionQueries, ...channelAvatarQueries, ...accountQueries, ...publishHoldQueries, ...versionQueries, ...teamReportQueries, ...goalQueries, ...periodSummaryQueries, ...publishedCountQueries, ...bannedWordQueries, ...channelAccessQueries, ...reviewChecklistQueries, ...bulkEditQueries, ...mcpSocialQueries, ...autoboostCandidateQueries, ...listeningQueries, ...listeningMonitorQueries];
+export const socialQueries = [postGet, postReviewDiff, postPreReview, postList, queueGet, queueOpenSlots, mediaFile, ...metricsQueries, ...externalPostQueries, ...lateIdQueries, ...libraryQueries, ...mediaTagQueries, ...policyQueries, ...snippetQueries, ...savedViewQueries,...labelQueries, ...ideaQueries, ...feedQueries, ...reportScheduleQueries, ...brandVoiceQueries, ...watermarkQueries, ...reportBrandingQueries, ...chatAlertQueries, ...channelSetQueries, ...calendarNoteQueries, ...calendarFeedQueries, ...bioQueries, ...campaignQrQueries, ...marketingCampaignQueries, ...landingPageQueries, ...activityQueries, ...reviewLinkQueries, ...reviewInboxQueries, ...attentionInboxQueries, ...socialWakeQueries, ...occasionQueries, ...socialTodayQueries, ...clientOverviewQueries, ...reportLinkQueries, ...notificationQueries, ...pushQueries, ...linkPreviewQueries, ...channelOptionQueries, ...channelAvatarQueries, ...accountQueries, ...publishHoldQueries, ...versionQueries, ...teamReportQueries, ...goalQueries, ...periodSummaryQueries, ...publishedCountQueries, ...bannedWordQueries, ...channelAccessQueries, ...reviewChecklistQueries, ...bulkEditQueries, ...mcpSocialQueries, ...autoboostCandidateQueries, ...listeningQueries, ...listeningMonitorQueries, ...socialApiKeyQueries];

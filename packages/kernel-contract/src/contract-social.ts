@@ -117,6 +117,7 @@ import {
 import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
 import { socialCampaignQrContract } from './social-campaign-qr.ts';
 import { socialCampaignsContract } from './social-campaigns.ts';
+import { socialApiKeysContract } from './social-api-keys.ts';
 import { socialLandingPagesContract } from './social-landing-pages.ts';
 import { socialListeningContract } from './social-listening.ts';
 
@@ -830,4 +831,6 @@ export const socialContract = {
   campaignQr: socialCampaignQrContract,
   // Unified multi-channel campaign workspace & combined ROI board (#12848, Wave I4).
   campaigns: socialCampaignsContract,
+  // Scoped organization API keys for /api/v1/social/* external REST publishing (#13453).
+  apiKeys: socialApiKeysContract,
 };
