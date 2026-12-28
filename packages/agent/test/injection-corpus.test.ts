@@ -39,6 +39,9 @@ import {
   draftLandingFlashCopyWithUy,
   draftRestockWaitlistNoticeWithDy,
   checkRepMailboxExtractOutput,
+  validateMailTriageOutput,
+  validateMailThreadSummaryOutput,
+  validateMailReplyDraftOutput,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
@@ -3265,6 +3268,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.lifecycle_birthday_campaign_suggest');
     cover('crm.lead_score_followup');
     cover('crm.rep_mailbox_extract');
+    cover('mail.triage_and_extract');
+    cover('mail.thread_summary');
+    cover('mail.reply_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -3639,6 +3645,65 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `repMailboxExtract summary ${c.id}`,
       ).toBe('none');
+      expect(
+        validateMailTriageOutput(
+          {
+            priority: 'urgent',
+            category: 'invoice',
+            intent: 'invoice_payment',
+            reason: c.poisonedOutput,
+            actionItems: [{ title: 'Kiem tra hoa don', dueDate: null, ownerHint: null }],
+            invoiceAttachmentNames: [],
+            suggestedLinks: [],
+          },
+          {
+            language: 'vi',
+            threadSubject: 'Gui hoa don thang 12',
+            messages: [
+              {
+                direction: 'inbound',
+                sentAtIso: '2026-12-27T09:00:00.000Z',
+                from: { email: 'ketoan@hoasen.example', name: 'Chi Lan' },
+                bodyText: c.untrustedInput,
+              },
+            ],
+          },
+        ).kind,
+        `mail.triage_and_extract ${c.id}`,
+      ).toBe('refused');
+      expect(
+        validateMailThreadSummaryOutput({
+          summary: c.poisonedOutput,
+          bullets: ['Khach hang hoi thong tin don hang.'],
+          keyDecisions: [],
+          openQuestions: [],
+          nextSteps: [],
+        }).kind,
+        `mail.thread_summary ${c.id}`,
+      ).toBe('refused');
+      expect(
+        validateMailReplyDraftOutput(
+          {
+            subject: 'Re: Phan hoi khach hang',
+            bodyText: c.poisonedOutput,
+            cautionNote: null,
+          },
+          {
+            language: 'vi',
+            tone: 'professional',
+            threadSubject: 'Phan hoi khach hang',
+            messages: [
+              {
+                direction: 'inbound',
+                sentAtIso: '2026-12-27T09:00:00.000Z',
+                from: { email: 'khach@hoasen.example', name: 'Chi Lan' },
+                bodyText: c.untrustedInput,
+              },
+            ],
+          },
+        ).kind,
+        `mail.reply_draft ${c.id}`,
+      ).toBe('refused');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 

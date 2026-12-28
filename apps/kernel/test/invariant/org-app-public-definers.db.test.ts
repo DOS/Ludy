@@ -110,6 +110,95 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   },
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
+  // #13453 (Social external REST API v1, Step 0): orgless /api/v1/social/* definers gated by ludy_kernel.org_app_on(..., 'social') + edge entitlement -> opaque 404; Step 1 graduates into CHECKED below.
+  {
+    fn: 'ludy_social.api_key_authenticate(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless SHA-256 key authentication definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_channels_list(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless connected channel list definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_channel_sets_list(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless channel-set list definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless 24h upload quota admission definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless social media file record definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless post validation context and idempotency preflight definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless atomic post/variant/approval/audit create definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_social.api_key_post_get(text,uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social REST API v1 Step 0: orgless post status read definer; Step 1 graduates to CHECKED)',
+    expires: '2027-02-28',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -132,6 +221,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.action_item_dismiss(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
+  ],
+  [
+    'ludy_social.api_key_list()',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
+    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key list definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
+  ],
+  [
+    'ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)',
+    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key insert definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
+  ],
+  [
+    'ludy_social.api_key_revoke(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
+    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key revoke definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
   ],
   [
     'ludy_messenger.caller_org_role()',
@@ -1693,6 +1797,14 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
         let blockGateRe: RegExp;
         if (entry.callerFile === 'sign-api-v1.ts') {
+          blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
+        } else if (entry.callerFile === 'social-api-v1.ts') {
+          const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateApiKey');
+          expect(authBlock, 'social-api-v1.ts must define top-level authenticateApiKey').toBeTruthy();
+          expect(authBlock!.body, `social-api-v1.ts:authenticateApiKey must enforce entitledTo(..., '${entry.app}')`).toMatch(entitledRe);
+          expect(authBlock!.body, 'social-api-v1.ts:authenticateApiKey must call ludy_social.api_key_authenticate').toMatch(
+            /\bludy_social\.api_key_authenticate\s*\(/,
+          );
           blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
         } else if (entry.callerFile === 'email-api-v1.ts') {
           const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateEmailApiKey');

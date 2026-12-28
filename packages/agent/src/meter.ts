@@ -679,6 +679,11 @@ export const AI_FEATURES = {
   'email.journey_step_copy': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
+  // Ludy Mail Slice 4a (#13451, Epic #13355, docs/plan/ludy-mail.md section 6): tool-less, ADR-0018 cryptographic-nonce-fenced
+  // inbound email triage & action extraction, multi-message thread summary, and author-private reply draft.
+  'mail.triage_and_extract': 'mail',
+  'mail.thread_summary': 'mail',
+  'mail.reply_draft': 'mail',
   // Vy's metered Client Portal payment-nudge, CSAT recovery & testimonial drafter (#10913, Wave 35A Slice 3): zero tools, <<< >>> fenced untrusted text, decimal.js money/bank/memo grounding, 100% deterministic VI/EN fallback; zero DB writes or auto-sends.
   'projects.portal_cash_csat_draft': 'projects',
 } as const satisfies Record<string, string>;

@@ -58,6 +58,7 @@ import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check
 import { negativeCashDays } from './domain/cash-balance.ts';
 import {
   accountCodesForCloseStep,
+  bankReconciliationTotalByAccount,
   buildCloseAutopilotPreview,
   isPositiveDecimal,
   normalizeCloseDecimal,
@@ -186,6 +187,7 @@ interface InternalAutopilotState {
     toBook: string;
     blockedReason: string | null;
   };
+  stockClosePending: boolean;
 }
 
 async function readFilingPeriod(ctx: QueryContext): Promise<VatFilingPeriod | null> {
@@ -204,9 +206,10 @@ async function readBankStep(
   regime: AccountingRegime,
   currency: string,
 ): Promise<CloseAutopilotStep> {
-  const row = await ctx.trx
+  const openRows = await ctx.trx
     .selectFrom('ludy_finance.bank_line as l')
     .select([
+      'l.bank_account',
       sql<string>`pg_catalog.count(*)::text`.as('n'),
       sql<string>`COALESCE(pg_catalog.sum(pg_catalog.abs(l.amount)), 0)::text`.as('total'),
     ])
@@ -215,15 +218,20 @@ async function readBankStep(
     .where('l.value_date', '>=', bounds.from)
     .where('l.value_date', '<', bounds.next)
     .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
-    .executeTakeFirst();
+    .groupBy('l.bank_account')
+    .execute();
 
-  const count = Number(row?.n ?? 0);
-  const openLineTotal = normalizeCloseDecimal(row?.total);
-  const mismatch = summarizeMonthBankBalanceMismatches(
-    await bankBalanceChecks(ctx, entity, bounds.month, { diagnose: false }),
-  );
-  const totalAmount =
-    count === 0 && mismatch ? normalizeCloseDecimal(mismatch.difference) : openLineTotal;
+  const count = openRows.reduce((sum, r) => sum + Number(r.n ?? 0), 0);
+  const openLineTotal = sumDecimalAmounts(openRows.map((r) => r.total));
+  const checks = await bankBalanceChecks(ctx, entity, bounds.month, { diagnose: false });
+  const mismatch = summarizeMonthBankBalanceMismatches(checks);
+  const mismatchDiff = mismatch ? normalizeCloseDecimal(mismatch.difference) : null;
+  const totalAmount = mismatchDiff
+    ? bankReconciliationTotalByAccount(
+        openRows.map((r) => ({ bankAccount: r.bank_account, total: r.total })),
+        checks,
+      )
+    : openLineTotal;
   return {
     key: 'bank_reconciliation',
     status: mismatch ? 'blocked' : count > 0 ? 'action_needed' : 'ready',
@@ -237,17 +245,18 @@ async function readBankStep(
     blockerCode: mismatch ? 'BANK_BALANCE_MISMATCH' : null,
     details: mismatch
       ? count > 0
-        ? `Unbooked bank lines and ${mismatch.count} account balance mismatch(es) (${mismatch.difference} ${currency}) require reconciliation.`
-        : `${mismatch.count} bank account balance mismatch(es) vs statement (${mismatch.difference} ${currency}) require reconciliation.`
+        ? `Open bank lines (${openLineTotal} ${currency}) and ${mismatch.count} account balance mismatch(es) (${mismatchDiff} ${currency}) require reconciliation.`
+        : `${mismatch.count} bank account balance mismatch(es) vs statement (${mismatchDiff} ${currency}) require reconciliation.`
       : count > 0
         ? 'Unbooked bank statement lines require reconciliation or voucher proposal.'
         : 'All bank statement lines in the month are booked and balances match.',
   };
 }
 
-// Mirrors packages/kernel/src/queries.ts classification detection: unclassified lines live in pending
-// PURCHASE_KIND proposals (accountRule.source = 'unclassified' or account/debitAccount = '000'), because
-// recordPurchase() refuses unclassified lines before posting. Only book-currency amounts are summed.
+// Mirrors packages/kernel/src/queries.ts classification and currency resolution: unclassified lines live in
+// pending PURCHASE_KIND proposals (accountRule.source = 'unclassified' or account/debitAccount = '000'), because
+// recordPurchase() refuses unclassified lines before posting. Book-currency and converted foreign-currency
+// invoices (invoice.foreign object present) are summed; unconverted foreign invoices are excluded.
 async function readUncategorizedBillsStep(
   ctx: QueryContext,
   entity: string,
@@ -260,8 +269,11 @@ async function readUncategorizedBillsStep(
       pg_catalog.count(*)::text AS n,
       COALESCE(pg_catalog.sum(
         CASE
-          WHEN UPPER(COALESCE(p.payload #>> '{invoice,currency}', ${currency})) = ${currency}
-            AND (p.payload #>> '{invoice,total}') ~ ${DECIMAL_RE}
+          WHEN (p.payload #>> '{invoice,total}') ~ ${DECIMAL_RE}
+            AND (
+              pg_catalog.jsonb_typeof(p.payload #> '{invoice,foreign}') = 'object'
+              OR UPPER(pg_catalog.btrim(COALESCE(p.payload #>> '{invoice,currency}', ${currency}))) = ${currency}
+            )
           THEN (p.payload #>> '{invoice,total}')::numeric
           ELSE 0
         END
@@ -898,6 +910,7 @@ async function readCitProposalStep(
   isOver: boolean,
   periodLocked: boolean,
   yearClosed: boolean,
+  stockClosePending: boolean,
   regime: AccountingRegime,
   currency: string,
 ): Promise<{
@@ -999,8 +1012,17 @@ async function readCitProposalStep(
   if (pendingId) status = 'draft_prepared';
   else if (yearClosed) status = 'blocked';
   else if (periodLocked && hasAmount) status = 'blocked';
+  else if (stockClosePending && hasAmount) status = 'blocked';
   else if (hasAmount) status = 'action_needed';
   else if (blockedReason && blockedReason !== 'CIT_YEAR_NOT_ENDED') status = 'not_applicable';
+
+  const blockerCode = yearClosed
+    ? 'CIT_YEAR_CLOSED'
+    : periodLocked && hasAmount
+      ? 'PERIOD_LOCKED'
+      : !pendingId && stockClosePending && hasAmount
+        ? 'STOCK_CLOSE_OPEN'
+        : null;
 
   return {
     step: {
@@ -1010,17 +1032,26 @@ async function readCitProposalStep(
       totalAmount: toBook,
       currency,
       accountCodes,
-      eligibleForDraft: isOver && !periodLocked && !yearClosed && hasAmount && !pendingId && !blockedReason,
+      eligibleForDraft:
+        isOver &&
+        !periodLocked &&
+        !yearClosed &&
+        !stockClosePending &&
+        hasAmount &&
+        !pendingId &&
+        !blockedReason,
       alreadyPreparedCount: pendingId ? 1 : 0,
       pendingProposalIds: pendingId ? [pendingId] : [],
-      blockerCode: yearClosed ? 'CIT_YEAR_CLOSED' : periodLocked && hasAmount ? 'PERIOD_LOCKED' : null,
+      blockerCode,
       details: pendingId
         ? 'Year-end CIT accrual draft proposal is awaiting human R3 approval.'
-        : hasAmount
-          ? 'Eligible for unposted year-end CIT accrual draft proposal.'
-          : blockedReason === 'CIT_YEAR_NOT_ENDED'
-            ? 'Year has not ended yet; CIT proposal unlocks after 31 December.'
-            : 'No additional CIT accrual required.',
+        : stockClosePending && hasAmount
+          ? 'Run the stock close to post COGS (632) before preparing the year-end CIT accrual proposal.'
+          : hasAmount
+            ? 'Eligible for unposted year-end CIT accrual draft proposal.'
+            : blockedReason === 'CIT_YEAR_NOT_ENDED'
+              ? 'Year has not ended yet; CIT proposal unlocks after 31 December.'
+              : 'No additional CIT accrual required.',
     },
     applicable: true,
     year,
@@ -1032,7 +1063,8 @@ async function readCitProposalStep(
 }
 
 // Reads pending/approved finance.% proposals in the month. Supports both voucher payload.total and
-// purchase/sales invoice payload.invoice.total, excluding foreign-currency invoices from the book total.
+// purchase/sales invoice payload.invoice.total; includes converted foreign purchase invoices (invoice.foreign
+// object present, matching resolveProposalConfidenceCurrency) and excludes unconverted foreign invoices.
 async function readPendingProposalsStep(
   ctx: QueryContext,
   entity: string,
@@ -1046,10 +1078,13 @@ async function readPendingProposalsStep(
       COALESCE(pg_catalog.sum(
         CASE
           WHEN (p.payload->>'total') ~ ${DECIMAL_RE}
-            AND UPPER(COALESCE(p.payload->>'currency', ${currency})) = ${currency}
+            AND UPPER(pg_catalog.btrim(COALESCE(p.payload->>'currency', ${currency}))) = ${currency}
           THEN (p.payload->>'total')::numeric
           WHEN (p.payload #>> '{invoice,total}') ~ ${DECIMAL_RE}
-            AND UPPER(COALESCE(p.payload #>> '{invoice,currency}', ${currency})) = ${currency}
+            AND (
+              (p.kind = ${PURCHASE_KIND} AND pg_catalog.jsonb_typeof(p.payload #> '{invoice,foreign}') = 'object')
+              OR UPPER(pg_catalog.btrim(COALESCE(p.payload #>> '{invoice,currency}', ${currency}))) = ${currency}
+            )
           THEN (p.payload #>> '{invoice,total}')::numeric
           ELSE 0
         END
@@ -1225,12 +1260,13 @@ async function computeAutopilotState(
   const depreciationState = await readDepreciationStep(ctx, legalEntityId, bounds, isOver, periodLocked, regime, currency);
   const recurringState = await readRecurringExpensesStep(ctx, legalEntityId, bounds.month, periodLocked, regime, currency);
   const vatOffsetState = await readVatOffsetStep(ctx, legalEntityId, bounds.month, filingPeriod, isOver, periodLocked, regime, currency);
-  const citState = await readCitProposalStep(ctx, legalEntityId, bounds.month, entityKind, fyEndMonth, isOver, periodLocked, yearClosed, regime, currency);
+  const stockOpen = await stockCloseOpen(ctx, legalEntityId, bounds, today);
+  const stockClosePending = stockOpen === true;
+  const citState = await readCitProposalStep(ctx, legalEntityId, bounds.month, entityKind, fyEndMonth, isOver, periodLocked, yearClosed, stockClosePending, regime, currency);
   const accrualsStep = await readPendingProposalsStep(ctx, legalEntityId, bounds, regime, currency);
   const cashNets = await dailyCashNets(ctx, legalEntityId, { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo });
   const openAdvances = await readOpenStaffAdvancesCount(ctx, legalEntityId, bounds, regime);
   const openingDep = await openingDepreciationFor(ctx, legalEntityId);
-  const stockOpen = await stockCloseOpen(ctx, legalEntityId, bounds, today);
   const marketplaceOpenCount = isOver ? await openMarketplace(ctx, legalEntityId, bounds) : 0;
   const vatReturnPending =
     isOver && vatOffsetState.applicable && vatOffsetState.period !== null
@@ -1261,7 +1297,6 @@ async function computeAutopilotState(
 
   const negCashCount = negativeCashDays(cashNets, bounds.from, cashUpTo).length;
   const openingDepCount = openingDep?.open ?? 0;
-  const stockClosePending = stockOpen === true;
   const marketplacePending = marketplaceOpenCount > 0;
   const bankBalanceMismatch = bankStep.blockerCode === 'BANK_BALANCE_MISMATCH';
   const blockerCount =
@@ -1416,6 +1451,7 @@ async function computeAutopilotState(
       toBook: citState.toBook,
       blockedReason: citState.blockedReason,
     },
+    stockClosePending,
   };
 }
 
@@ -1759,6 +1795,14 @@ export async function runCloseAutopilotPrepare(
       reason: 'prerequisite_missing',
       proposalId: null,
       code: state.cit.blockedReason,
+    });
+  } else if (state.stockClosePending) {
+    // Defer CIT draft until stock close posts COGS (632), avoiding CIT_STALE or under-costed tax accrual.
+    skipped.push({
+      stepKey: 'cit_proposal',
+      reason: 'prerequisite_missing',
+      proposalId: null,
+      code: 'STOCK_CLOSE_OPEN',
     });
   } else if (
     created.length > 0 ||
