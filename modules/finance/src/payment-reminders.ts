@@ -1621,7 +1621,7 @@ export const flowOverdueCandidates = defineCommand({
       const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
       const customers = await loadCustomers(ctx, entity, today, undefined, {
         accountPrefix,
-        customers: Math.min(200, input.limit * 4 + excluded.size),
+        customers: 200,
       });
       for (const customer of customers) {
         if (results.length >= input.limit) break;

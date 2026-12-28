@@ -22,11 +22,15 @@ SELECT ludy_jobs.create_queue('automation-flow-schedule', '{"policy":"standard",
 SELECT ludy_jobs.create_queue('automation-flow-retention', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ============================================================================
--- 2. Fair sweep cursor column + worker-only SECURITY DEFINER scheduled flow listing
+-- 2. Fair sweep cursor column + worker-only SECURITY DEFINER scheduled flow listing & stale-run recovery
 -- ============================================================================
 ALTER TABLE ludy_kernel.automation_flow
   ADD COLUMN IF NOT EXISTS last_swept_at TIMESTAMPTZ;
 
+-- Read-only fair listing of enabled scheduled flows: prioritizes hourly schedule.cron flows
+-- first (so cron ticks are never starved out of their matching hour) and then round-robins
+-- across orgs by last_swept_at ASC. Each flow's last_swept_at is stamped ONLY after
+-- kernel.flow.schedule_candidates actually evaluates it with available org capacity.
 CREATE OR REPLACE FUNCTION ludy_kernel.automation_scheduled_flows_list(p_limit integer DEFAULT 200)
 RETURNS TABLE(org_id uuid, flow_id uuid)
 LANGUAGE plpgsql
@@ -45,32 +49,23 @@ BEGIN
       SELECT
         f.org_id,
         f.id AS flow_id,
+        CASE WHEN f.trigger_event = 'schedule.cron' THEN 0 ELSE 1 END AS cron_priority,
         pg_catalog.row_number() OVER (
           PARTITION BY f.org_id
-          ORDER BY COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
+          ORDER BY
+            CASE WHEN f.trigger_event = 'schedule.cron' THEN 0 ELSE 1 END ASC,
+            COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC,
+            f.id
         ) AS org_rank,
         COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_swept
       FROM ludy_kernel.automation_flow f
       WHERE f.status = 'enabled'
         AND f.trigger_type = 'schedule'
-    ),
-    picked AS (
-      SELECT r.org_id, r.flow_id, r.org_rank, r.last_swept
-      FROM ranked r
-      ORDER BY r.org_rank, r.last_swept ASC, r.org_id, r.flow_id
-      LIMIT p_limit
-    ),
-    stamped AS (
-      UPDATE ludy_kernel.automation_flow f
-      SET last_swept_at = pg_catalog.clock_timestamp()
-      FROM picked p
-      WHERE f.org_id = p.org_id
-        AND f.id = p.flow_id
-      RETURNING p.org_id, p.flow_id, p.org_rank, p.last_swept
     )
-    SELECT s.org_id, s.flow_id
-    FROM stamped s
-    ORDER BY s.org_rank, s.last_swept ASC, s.org_id, s.flow_id;
+    SELECT r.org_id, r.flow_id
+    FROM ranked r
+    ORDER BY r.cron_priority ASC, r.org_rank ASC, r.last_swept ASC, r.org_id, r.flow_id
+    LIMIT p_limit;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_kernel.automation_scheduled_flows_list(integer) FROM PUBLIC;
@@ -86,6 +81,67 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.automation_scheduled_flows_list(integer) TO ludy_worker;
+
+-- Extend worker-only retention sweep to also finalize orphaned non-terminal runs
+-- (queued, running, waiting_ai) whose lease/update is stale by > 1 hour so abandoned
+-- runs never remain non-terminal permanently or escape 90-day retention.
+CREATE OR REPLACE FUNCTION ludy_kernel.automation_flow_run_prune(p_older_than_days integer DEFAULT 90, p_limit integer DEFAULT 500)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_deleted integer;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'AUTOMATION_FLOW_RUN_PRUNE_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_older_than_days IS NULL OR p_older_than_days NOT BETWEEN 30 AND 3650
+     OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 10000 THEN
+    RAISE EXCEPTION 'AUTOMATION_FLOW_RUN_PRUNE_INVALID' USING ERRCODE = '22023';
+  END IF;
+  UPDATE ludy_kernel.automation_flow_run t
+  SET status = 'failed',
+      reason_code = 'LEASE_EXPIRED',
+      lease_expires_at = NULL,
+      updated_at = pg_catalog.now(),
+      finished_at = pg_catalog.now()
+  WHERE t.ctid = ANY (ARRAY(
+    SELECT o.ctid
+    FROM ludy_kernel.automation_flow_run o
+    WHERE o.status IN ('queued', 'running', 'waiting_ai')
+      AND (
+        (o.lease_expires_at IS NOT NULL AND o.lease_expires_at < pg_catalog.now() - interval '1 hour')
+        OR (o.lease_expires_at IS NULL AND o.updated_at < pg_catalog.now() - interval '1 hour')
+      )
+    LIMIT p_limit
+  ));
+  DELETE FROM ludy_kernel.automation_flow_run t
+  WHERE t.ctid = ANY (ARRAY(
+    SELECT o.ctid
+    FROM ludy_kernel.automation_flow_run o
+    WHERE o.status IN ('succeeded', 'partial', 'waiting_approval', 'skipped', 'failed', 'blocked')
+      AND COALESCE(o.finished_at, o.started_at) < pg_catalog.now() - pg_catalog.make_interval(days => p_older_than_days)
+    LIMIT p_limit
+  ));
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.automation_flow_run_prune(integer, integer) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_flow_run_prune(integer, integer) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_flow_run_prune(integer, integer) TO ludy_worker;
 
 -- ============================================================================
 -- 3. Restate approval_command_policy and approval_command_live (APPROVAL_POLICY_VERSION = 56)

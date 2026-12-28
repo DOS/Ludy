@@ -1153,22 +1153,29 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     const openingInvoiceId = randomUUID();
 
     await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2025-01-01', 'Opening balance test', 'finance.opening_balance', $3, $4)`,
-        [orgId, openingEntryId, randomUUID(), defaultEntityId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
-         VALUES ($1, $2, 1, '131', '4500000', '0', $3),
-                ($1, $2, 2, '331', '0', '4500000', NULL)`,
-        [orgId, openingEntryId, partyId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.opening_invoice (org_id, id, entry_id, line_no, invoice_number, issue_date, due_date, amount)
-         VALUES ($1, $2, $3, 1, 'OB-2025-001', '2024-12-01', '2025-01-15', '4500000')`,
-        [orgId, openingInvoiceId, openingEntryId],
-      );
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2025-01-01', 'Opening balance test', 'finance.opening_balance', $3, $4)`,
+          [orgId, openingEntryId, randomUUID(), defaultEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', '4500000', '0', $3, $4),
+                  ($1, $2, 2, '421', '0', '4500000', NULL, $4)`,
+          [orgId, openingEntryId, partyId, defaultEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.opening_invoice (org_id, id, legal_entity_id, entry_id, line_no, invoice_number, issue_date, due_date, amount)
+           VALUES ($1, $2, $3, $4, 1, 'OB-2025-001', '2024-12-01', '2025-01-15', '4500000')`,
+          [orgId, openingInvoiceId, defaultEntityId, openingEntryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     const overdueFlow = await app.execute<FlowView>(
@@ -1222,6 +1229,116 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         )
       ).rows[0];
       expect(taskRow?.title).toBe('Overdue 4500000 VND (45d)');
+    });
+  });
+
+  it('preserves deterministic AI fallback outputs for downstream actions on confidential triggers while keeping DB trace redacted', async () => {
+    const confidentialEnvId = randomUUID();
+    const confidentialSha = 'c'.repeat(64);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, status, source_kind, source_sha256, created_by
+         )
+         VALUES ($1, $2, 'Hop dong lao dong bao mat', 'completed', 'hr_contract', $3, $4)`,
+        [orgId, confidentialEnvId, confidentialSha, owner],
+      );
+    });
+
+    const confFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Confidential envelope AI fallback -> task',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        steps: [
+          {
+            id: 'ai_sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              fallbackText: 'Ho so bao mat da ky xong, vui long luu tru HR',
+            },
+          },
+          {
+            id: 'create_hr_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: '{{steps.ai_sum.summary}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: confFlow.id }, { orgId, actor: asUser(owner) });
+
+    const eventId = randomUUID();
+    const parked = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: confFlow.id,
+        triggerEventId: eventId,
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: confidentialEnvId, sourceKind: 'hr_contract' },
+      },
+    );
+    expect(parked.status).toBe('waiting_ai');
+    expect(parked.pendingAiStep).toBeDefined();
+
+    // AI worker degrades deterministically due to confidential trigger (zero LLM call).
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: worker,
+        flowAiRunner: {
+          executeStep: async () => {
+            throw new Error('LLM must not be called on confidential trigger');
+          },
+        },
+        aiMeter: makeAiMeter(worker),
+      },
+      {
+        orgId,
+        flowId: confFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: eventId,
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: confidentialEnvId, sourceKind: 'hr_contract' },
+      },
+    );
+    expect(aiRes.resume).toBe(true);
+    expect(aiRes.executionMode).toBe('ai_fallback');
+    expect(aiRes.reasonCode).toBe('CONFIDENTIAL_AI_BLOCKED');
+
+    // Resume dispatch must succeed and populate the task title with the deterministic fallback
+    // while keeping the persisted step_run.output_summary redacted to { redacted: true }.
+    const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
+    expect(resumed.status).toBe('succeeded');
+
+    await admin(async (c) => {
+      const stepTrace = (
+        await c.query<{ output_summary: Record<string, unknown> }>(
+          `SELECT output_summary FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_id = 'ai_sum'`,
+          [orgId, parked.pendingAiStep!.runId],
+        )
+      ).rows[0]!;
+      expect(stepTrace.output_summary).toEqual({ redacted: true });
+
+      const hrTask = (
+        await c.query<{ title: string }>(
+          `SELECT title FROM ludy_kernel.task
+           WHERE org_id = $1 AND title = 'Ho so bao mat da ky xong, vui long luu tru HR'
+           ORDER BY created_at DESC LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0];
+      expect(hrTask?.title).toBe('Ho so bao mat da ky xong, vui long luu tru HR');
     });
   });
 });

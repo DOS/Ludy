@@ -3379,6 +3379,53 @@ export const flowDispatch = defineCommand({
     }
     const steps = parsedSteps.data;
 
+    // On resume of a confidential trigger run, prior AI steps that completed via deterministic fallback
+    // had their persisted output_summary redacted to { redacted: true } for trace confidentiality.
+    // Recompute their safe, non-confidential deterministic fallback output in memory so downstream
+    // {{steps.<ai>.*}} templates resolve cleanly without writing unredacted text to step traces.
+    if (startStepIndex > 0 && hydrated.confidential) {
+      const resumeSnapshot: FlowTemplateSnapshot = { trigger: triggerMap, steps: stepOutputs };
+      for (let i = 0; i < Math.min(startStepIndex, steps.length); i += 1) {
+        const priorStep = steps[i]!;
+        if (priorStep.kind !== 'ai') continue;
+        const stored = stepOutputs.get(priorStep.id);
+        if (!stored || stored.get('redacted') !== true) continue;
+        const rawFallback =
+          typeof priorStep.config.fallbackBody === 'string' && priorStep.config.fallbackBody.trim().length > 0
+            ? priorStep.config.fallbackBody
+            : typeof priorStep.config.fallbackText === 'string' && priorStep.config.fallbackText.trim().length > 0
+              ? priorStep.config.fallbackText
+              : '';
+        const fallbackText =
+          rawFallback.length > 0
+            ? truncateUtf8Bytes(
+                resolveStepString(rawFallback, resumeSnapshot, taintedStepIds, 1500).value,
+                1500,
+              )
+            : 'Ludy Flow deterministic fallback';
+        const fallbackSubject =
+          typeof priorStep.config.fallbackSubject === 'string' && priorStep.config.fallbackSubject.trim().length > 0
+            ? truncateUtf8Bytes(
+                resolveStepString(priorStep.config.fallbackSubject, resumeSnapshot, taintedStepIds, 140).value,
+                140,
+              )
+            : 'Ludy Flow';
+        const defaultLabel =
+          typeof priorStep.config.defaultLabel === 'string' && priorStep.config.defaultLabel.trim().length > 0
+            ? priorStep.config.defaultLabel.trim()
+            : 'other';
+        const recomputed: Record<string, unknown> =
+          priorStep.actionType === 'ai.classify'
+            ? { label: defaultLabel, urgency: 'normal', reason: fallbackText }
+            : priorStep.actionType === 'ai.summarize'
+              ? { summary: fallbackText, keyPoints: [] }
+              : priorStep.actionType === 'ai.draft'
+                ? { subject: fallbackSubject, body: fallbackText }
+                : { extracted: {}, missingFields: [] };
+        stepOutputs.set(priorStep.id, new Map(Object.entries(recomputed)));
+      }
+    }
+
     // Pre-flight Messenger channel membership check for static channelId steps (auto-pause if acting user lacks access).
     for (let idx = startStepIndex; idx < steps.length; idx += 1) {
       const step = steps[idx]!;
@@ -5282,17 +5329,40 @@ export const flowRecordAiStep = defineCommand({
     if (!run || run.status !== 'waiting_ai' || run.next_step_index !== input.stepIndex) {
       return { resume: false };
     }
+    const finalizeInvalidWaitingRun = async (): Promise<FlowRecordAiStepResult> => {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow_run')
+        .set({
+          status: 'skipped',
+          reason_code: 'FLOW_STATE_CHANGED',
+          lease_expires_at: null,
+          updated_at: ctx.now,
+          finished_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .execute();
+      ctx.audit({
+        flow_id: run.flow_id,
+        run_id: run.id,
+        step_index: input.stepIndex,
+        status: 'skipped',
+        reason_code: 'FLOW_STATE_CHANGED',
+      });
+      return { resume: false };
+    };
+
     const flow = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow')
       .select(['id', 'steps', 'trigger_event'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', run.flow_id)
       .executeTakeFirst();
-    if (!flow) return { resume: false };
+    if (!flow) return finalizeInvalidWaitingRun();
     const parsedSteps = zFlowSteps.safeParse(flow.steps);
-    if (!parsedSteps.success) return { resume: false };
+    if (!parsedSteps.success) return finalizeInvalidWaitingRun();
     const step = parsedSteps.data[input.stepIndex];
-    if (!step) return { resume: false };
+    if (!step) return finalizeInvalidWaitingRun();
 
     const triggerSpec = FLOW_TRIGGER_SPECS[run.trigger_event_type as FlowTriggerEvent];
     const confidential = input.confidential ?? (triggerSpec?.confidential === true);
@@ -5403,8 +5473,8 @@ export const flowScheduleCandidates = defineCommand({
     flowId: zId,
     limit: z.number().int().min(1).max(25).default(25),
   }),
-  risk: 'R0',
-  sideEffect: 'none',
+  risk: 'R1',
+  sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
   handler: async (ctx, input): Promise<FlowScheduleCandidatesResult> => {
@@ -5434,7 +5504,7 @@ export const flowScheduleCandidates = defineCommand({
 
     // Bound candidates to remaining free concurrent active-run slots for the org so runs parked
     // in waiting_ai never cause excess scheduled candidates to be written as terminal RATE_LIMITED
-    // under today's idempotency key and silently dropped for the rest of the day.
+    // under the bucket idempotency key and silently dropped.
     const { rows: activeRows } = await sql<{ org_active: number }>`
       SELECT count(*)::int AS org_active
       FROM ludy_kernel.automation_flow_run
@@ -5445,8 +5515,17 @@ export const flowScheduleCandidates = defineCommand({
     const availableSlots = Math.max(0, FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgActive);
     const effectiveLimit = Math.min(input.limit, availableSlots);
     if (effectiveLimit === 0) {
+      // Do NOT stamp last_swept_at when skipped for org capacity so this flow stays ahead next tick.
       return { candidates: [] };
     }
+
+    // Advance the fair-rotation sweep cursor ONLY now that this flow is actually evaluated.
+    await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({ last_swept_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', flow.id)
+      .execute();
 
     const cfg = asRecord(flow.trigger_config);
     const clock = vietnamClock(ctx.now);
@@ -5471,24 +5550,28 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.minOverdueDays === 'number' && Number.isFinite(cfg.minOverdueDays) && cfg.minOverdueDays >= 1
             ? Math.min(Math.floor(cfg.minOverdueDays), 365)
             : 7;
-        // Collect today's already-dispatched party+entity pairs in one query so overdue sweeps never starve
-        // past the first batch and never duplicate reminders for multi-invoice customers.
+        // Skip parties that already have a pending proposal from this flow, and key dedupe by
+        // overdue notice bucket (d7 / d15 / d30) per docs/plan/ludy-flows.md §3.2 so unchanged
+        // overdue customers never fire duplicate AI drafts or approval cards every day.
         const keyPrefix = `sched:${flow.id}:overdue:`;
-        const keySuffix = `:${clock.date}`;
-        const existingRuns = await ctx.trx
-          .selectFrom('ludy_kernel.automation_flow_run')
-          .select('idempotency_key')
-          .where('org_id', '=', ctx.orgId)
-          .where('flow_id', '=', flow.id)
-          .where('idempotency_key', 'like', `${keyPrefix}%${keySuffix}`)
-          .limit(500)
-          .execute();
+        const { rows: pendingParties } = await sql<{ party_id: string; legal_entity_id: string | null }>`
+          SELECT DISTINCT
+            p.payload ->> 'partyId' AS party_id,
+            p.payload ->> 'legalEntityId' AS legal_entity_id
+          FROM ludy_kernel.proposal p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.source_flow_id = ${flow.id}::uuid
+            AND p.status = 'pending'
+            AND p.payload ? 'partyId'
+          LIMIT 500`.execute(ctx.trx);
+        const pendingPartySet = new Set<string>();
         const excludePartyEntityKeys: string[] = [];
-        for (const r of existingRuns) {
-          if (r.idempotency_key.startsWith(keyPrefix) && r.idempotency_key.endsWith(keySuffix)) {
-            excludePartyEntityKeys.push(
-              r.idempotency_key.slice(keyPrefix.length, r.idempotency_key.length - keySuffix.length),
-            );
+        for (const row of pendingParties) {
+          if (!row.party_id) continue;
+          const pid = row.party_id.toLowerCase();
+          pendingPartySet.add(pid);
+          if (row.legal_entity_id) {
+            excludePartyEntityKeys.push(`${pid}:${row.legal_entity_id.toLowerCase()}`);
           }
         }
         const overdue = await ctx.run<
@@ -5504,11 +5587,16 @@ export const flowScheduleCandidates = defineCommand({
         >('finance.flow.overdue_candidates', {
           legalEntityId: flow.legal_entity_id,
           minOverdueDays,
-          limit: effectiveLimit,
+          limit: Math.min(25, effectiveLimit * 5),
           excludePartyEntityKeys,
         });
         for (const row of overdue) {
-          const idempotencyKey = `${keyPrefix}${row.partyId}:${row.legalEntityId}${keySuffix}`;
+          if (candidates.length >= effectiveLimit) break;
+          if (pendingPartySet.has(row.partyId.toLowerCase())) continue;
+          const overdueBucket =
+            row.overdueDays >= 30 ? 'd30' : row.overdueDays >= 15 ? 'd15' : 'd7';
+          const idempotencyKey = `${keyPrefix}${row.partyId}:${row.legalEntityId}:${overdueBucket}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'finance.invoice.overdue',
@@ -5533,29 +5621,50 @@ export const flowScheduleCandidates = defineCommand({
             ? Math.min(Math.floor(cfg.minStaleDays), 365)
             : 14;
         const cutoff = new Date(ctx.now.getTime() - minStaleDays * 86_400_000);
-        const keyPrefix = `sched:${flow.id}:`;
-        const keySuffix = `:${clock.date}`;
-        // Filter already-dispatched deals in SQL BEFORE LIMIT so deal #51+ is never starved and no N+1 queries run.
-        const { rows: deals } = await sql<{ id: string; updated_at: Date }>`
-          SELECT d.id, d.updated_at
-          FROM ludy_crm.deal d
-          WHERE d.org_id = ${ctx.orgId}::uuid
-            AND d.closed_at IS NULL
-            AND d.updated_at <= ${cutoff}
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_kernel.automation_flow_run r
-              WHERE r.org_id = ${ctx.orgId}::uuid
-                AND r.flow_id = ${flow.id}::uuid
-                AND r.idempotency_key = ${keyPrefix} || d.id::text || ${keySuffix}
-            )
-          ORDER BY d.updated_at ASC, d.id ASC
+        const keyPrefix = `sched:${flow.id}:stale:`;
+        // Key dedupe by stale episode (deal updated_at) + staleDaysBucket (d14 / d30 / d60) per
+        // docs/plan/ludy-flows.md §3.2 and skip deals that already have a pending proposal from this
+        // flow, filtered in SQL BEFORE LIMIT so unchanged stale deals fire once per bucket without
+        // spamming daily or starving deals past #50.
+        const { rows: deals } = await sql<{ id: string; updated_at: Date; episode_key: string; bucket: string }>`
+          WITH eligible AS (
+            SELECT
+              d.id,
+              d.updated_at,
+              pg_catalog.to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS') AS episode_key,
+              CASE
+                WHEN EXTRACT(EPOCH FROM (${ctx.now}::timestamptz - d.updated_at)) / 86400 >= 60 THEN 'd60'
+                WHEN EXTRACT(EPOCH FROM (${ctx.now}::timestamptz - d.updated_at)) / 86400 >= 30 THEN 'd30'
+                ELSE 'd14'
+              END AS bucket
+            FROM ludy_crm.deal d
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND d.closed_at IS NULL
+              AND d.updated_at <= ${cutoff}
+          )
+          SELECT e.id, e.updated_at, e.episode_key, e.bucket
+          FROM eligible e
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || e.id::text || ':' || e.episode_key || ':' || e.bucket
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.source_flow_id = ${flow.id}::uuid
+              AND p.status = 'pending'
+              AND p.payload ->> 'dealId' = e.id::text
+          )
+          ORDER BY e.updated_at ASC, e.id ASC
           LIMIT ${effectiveLimit}`.execute(ctx.trx);
         for (const deal of deals) {
           const staleDays = Math.max(
             minStaleDays,
             Math.floor((ctx.now.getTime() - new Date(deal.updated_at).getTime()) / 86_400_000),
           );
-          const idempotencyKey = `${keyPrefix}${deal.id}${keySuffix}`;
+          const idempotencyKey = `${keyPrefix}${deal.id}:${deal.episode_key}:${deal.bucket}`;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'crm.deal.stale',
@@ -5572,22 +5681,34 @@ export const flowScheduleCandidates = defineCommand({
             ? Math.min(Math.floor(cfg.withinDays), 30)
             : 3;
         const horizon = new Date(ctx.now.getTime() + withinDays * 86_400_000);
-        const keyPrefix = `sched:${flow.id}:`;
-        const keySuffix = `:${clock.date}`;
-        const { rows: envelopes } = await sql<{ id: string; expires_at: Date }>`
-          SELECT e.id, e.expires_at
-          FROM ludy_sign.envelope e
-          WHERE e.org_id = ${ctx.orgId}::uuid
-            AND e.status IN ('sent', 'in_progress')
-            AND e.expires_at IS NOT NULL
-            AND e.expires_at > ${ctx.now}
-            AND e.expires_at <= ${horizon}
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_kernel.automation_flow_run r
-              WHERE r.org_id = ${ctx.orgId}::uuid
-                AND r.flow_id = ${flow.id}::uuid
-                AND r.idempotency_key = ${keyPrefix} || e.id::text || ${keySuffix}
-            )
+        const keyPrefix = `sched:${flow.id}:expiring:`;
+        // Key dedupe by expiry date + daysLeftBucket (d3 / d1) per docs/plan/ludy-flows.md §3.2 so
+        // an expiring envelope fires once per urgency bucket instead of repeating daily.
+        const { rows: envelopes } = await sql<{ id: string; expires_at: Date; exp_key: string; bucket: string }>`
+          WITH eligible AS (
+            SELECT
+              e.id,
+              e.expires_at,
+              pg_catalog.to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS exp_key,
+              CASE
+                WHEN EXTRACT(EPOCH FROM (e.expires_at - ${ctx.now}::timestamptz)) / 86400 <= 1 THEN 'd1'
+                ELSE 'd3'
+              END AS bucket
+            FROM ludy_sign.envelope e
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.status IN ('sent', 'in_progress')
+              AND e.expires_at IS NOT NULL
+              AND e.expires_at > ${ctx.now}
+              AND e.expires_at <= ${horizon}
+          )
+          SELECT e.id, e.expires_at, e.exp_key, e.bucket
+          FROM eligible e
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || e.id::text || ':' || e.exp_key || ':' || e.bucket
+          )
           ORDER BY e.expires_at ASC, e.id ASC
           LIMIT ${effectiveLimit}`.execute(ctx.trx);
         for (const env of envelopes) {
@@ -5595,7 +5716,7 @@ export const flowScheduleCandidates = defineCommand({
             0,
             Math.ceil((new Date(env.expires_at).getTime() - ctx.now.getTime()) / 86_400_000),
           );
-          const idempotencyKey = `${keyPrefix}${env.id}${keySuffix}`;
+          const idempotencyKey = `${keyPrefix}${env.id}:${env.exp_key}:${env.bucket}`;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'sign.envelope.expiring_soon',
