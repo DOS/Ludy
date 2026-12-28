@@ -42,6 +42,7 @@ import {
   type CoworkerAttachmentForTurn,
   type CoworkerAttachmentView,
   type CoworkerBillingSnapshotPort,
+  type CoworkerCachedEvent,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
   type CoworkerMcpStatusView,
@@ -76,6 +77,11 @@ import {
   validateCoworkerAttachmentUpload,
   withVisionCopy,
 } from './coworker-chat-attachments.ts';
+import {
+  appendFirstPartyOrgContext,
+  buildFirstPartyVyOrgContext,
+  stripFirstPartyOrgContext,
+} from './coworker-chat-org-context.ts';
 import {
   analyzeCompanyDossier,
   getSharedTaxLookupLimiter,
@@ -147,6 +153,9 @@ const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
 const DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE = 15;
 const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL = 16;
 const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER = 2;
+const EVENT_CACHE_BG_REFRESH_MIN_AGE_MS = 15_000;
+const EVENT_CACHE_BG_REFRESH_TIMEOUT_MS = 25_000;
+const EVENT_CACHE_BG_REFRESH_MAX_ENTRIES = 2_048;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -504,6 +513,25 @@ function coworkerChatError(
   return { domainError: error };
 }
 
+function sanitizeUsage(
+  usage: { inputTokens?: number | undefined; outputTokens?: number | undefined } | undefined,
+): { inputTokens?: number | undefined; outputTokens?: number | undefined } | undefined {
+  if (!usage) return undefined;
+  const inputTokens =
+    typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0
+      ? Math.floor(usage.inputTokens)
+      : undefined;
+  const outputTokens =
+    typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0
+      ? Math.floor(usage.outputTokens)
+      : undefined;
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  };
+}
+
 function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId: string): ExternalAgentStreamEvent {
   const sessionId = expectedSessionId;
   switch (event.type) {
@@ -532,26 +560,31 @@ function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId:
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
       };
-    case 'agent.message':
+    case 'agent.message': {
+      const cleanedText = stripSseStealthControls(event.text);
+      const usage = sanitizeUsage(event.usage);
       return {
         type: 'agent.message',
         sessionId,
         messageId: stripSseStealthControls(event.messageId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
         role: event.role,
-        text: stripSseStealthControls(event.text),
+        text: event.role === 'user' ? stripFirstPartyOrgContext(cleanedText) : cleanedText,
         ...(event.createdAt !== undefined ? { createdAt: stripSseStealthControls(event.createdAt).slice(0, 64) } : {}),
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
-        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       };
-    case 'session.status_idle':
+    }
+    case 'session.status_idle': {
+      const usage = sanitizeUsage(event.usage);
       return {
         type: 'session.status_idle',
         sessionId,
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
-        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       };
+    }
     case 'session.error':
       return {
         type: 'session.error',
@@ -650,6 +683,71 @@ export function mountCoworkerChatRoutes(
     }
   };
   const encoder = new TextEncoder();
+  const bgRefreshInFlight = new Map<string, number>();
+
+  const scheduleBackgroundEventCacheRefresh = (params: {
+    orgId: string;
+    userId: string;
+    actor: UserActor;
+    thread: CoworkerThreadView;
+    scope: ExternalAgentScope;
+    cachedEventsAt: string | null;
+  }) => {
+    const now = Date.now();
+    const cachedAtMs = params.cachedEventsAt ? Date.parse(params.cachedEventsAt) : Number.NaN;
+    if (Number.isFinite(cachedAtMs) && now - cachedAtMs < EVENT_CACHE_BG_REFRESH_MIN_AGE_MS) {
+      return;
+    }
+    const refreshKey = `${params.orgId}:${params.userId}:${params.thread.id}`;
+    const existingStartedAt = bgRefreshInFlight.get(refreshKey);
+    if (existingStartedAt !== undefined && now - existingStartedAt < EVENT_CACHE_BG_REFRESH_TIMEOUT_MS) {
+      return;
+    }
+    if (bgRefreshInFlight.size >= EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) {
+      for (const [key, startedAt] of bgRefreshInFlight) {
+        if (now - startedAt >= EVENT_CACHE_BG_REFRESH_TIMEOUT_MS || bgRefreshInFlight.size >= EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) {
+          bgRefreshInFlight.delete(key);
+        }
+        if (bgRefreshInFlight.size < EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) break;
+      }
+    }
+    bgRefreshInFlight.set(refreshKey, now);
+
+    void (async () => {
+      const bgAbort = new AbortController();
+      const timer = setTimeout(() => bgAbort.abort(), EVENT_CACHE_BG_REFRESH_TIMEOUT_MS);
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+        timer.unref();
+      }
+      try {
+        const page = await externalAgentChat.listEvents({
+          agentId: params.thread.externalAgentId,
+          sessionId: params.thread.externalSessionId,
+          scope: params.scope,
+          limit: 200,
+          signal: bgAbort.signal,
+        });
+        const sanitized = page.events.map((event) => sanitizeStreamEvent(event, params.thread.externalSessionId));
+        if (sanitized.length > 0) {
+          await runtime.execute(
+            'kernel.coworker.thread.cache_events',
+            {
+              threadId: params.thread.id,
+              mode: 'replace',
+              events: sanitized,
+              expectedCachedEventsAt: params.cachedEventsAt,
+            },
+            { actor: params.actor, orgId: params.orgId },
+          );
+        }
+      } catch {
+        // Non-fatal: cached events were already served and a later request can refresh cleanly.
+      } finally {
+        clearTimeout(timer);
+        bgRefreshInFlight.delete(refreshKey);
+      }
+    })();
+  };
 
   app.get('/api/orgs/:orgId/coworkers', async (c) => {
     c.header('cache-control', 'no-store');
@@ -1184,10 +1282,28 @@ export function mountCoworkerChatRoutes(
         };
 
         const idempotencyKey = parsed.data.idempotencyKey ?? randomUUID();
+        const turnStartedAt = new Date().toISOString();
+        const cleanUserTextForCache =
+          turnAttachments.length > 0 ? messageText : stripSseStealthControls(parsed.data.text ?? '');
 
         try {
+          // First-party Vy (`gm`) automatically grounds each turn in a compact, caller-RLS-scoped live org
+          // snapshot without requiring third-party MCP setup (#13553). Internal framing is never stored in
+          // Ludy's event cache and is stripped if echoed back in gateway events.
+          const firstPartyOrgContext =
+            coworkerKey === 'gm'
+              ? await buildFirstPartyVyOrgContext({ runtime, actor, orgId }).catch(() => null)
+              : null;
+
           // The images themselves, only where the operator turned vision on; the plain text is kept for a gateway that refuses them.
           const images = externalAgentChat.visionEnabled === true ? await loadTurnImages(deps.store, orgId, turnAttachments) : [];
+          const textWithImages =
+            images.length > 0
+              ? buildFramedTurnMessage(parsed.data.text, turnAttachments, images.map((image) => image.attachmentId))
+              : messageText;
+          const outboundText = appendFirstPartyOrgContext(textWithImages, firstPartyOrgContext);
+          const outboundTextWithoutImages = appendFirstPartyOrgContext(messageText, firstPartyOrgContext);
+
           const iterator = externalAgentChat
             .sendMessage({
               agentId: thread.externalAgentId,
@@ -1198,11 +1314,11 @@ export function mountCoworkerChatRoutes(
               ),
               ...(images.length > 0
                 ? {
-                    text: buildFramedTurnMessage(parsed.data.text, turnAttachments, images.map((image) => image.attachmentId)),
-                    textWithoutImages: messageText,
+                    text: outboundText,
+                    textWithoutImages: outboundTextWithoutImages,
                     attachments: images,
                   }
-                : { text: messageText }),
+                : { text: outboundText }),
               idempotencyKey,
               signal: turnAbort.signal,
             })[Symbol.asyncIterator]();
@@ -1210,6 +1326,54 @@ export function mountCoworkerChatRoutes(
           const first = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
           let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
           let observedMessageId: string | null = null;
+          const streamedMessages: CoworkerCachedEvent[] = [];
+          let accumulatedAssistantText = '';
+          let accumulatedAssistantMessageId: string | undefined;
+          let hadStreamError = false;
+          const upsertStreamedMessage = (msg: Extract<CoworkerCachedEvent, { type: 'agent.message' }>) => {
+            const existingIdx = streamedMessages.findIndex(
+              (ev) => ev.type === 'agent.message' && ev.messageId === msg.messageId,
+            );
+            if (existingIdx >= 0) {
+              streamedMessages[existingIdx] = msg;
+            } else {
+              streamedMessages.push(msg);
+            }
+          };
+          const recordSanitizedEvent = (sanitized: ExternalAgentStreamEvent) => {
+            if (sanitized.type === 'agent.message_delta') {
+              accumulatedAssistantText += sanitized.delta;
+              accumulatedAssistantMessageId ??= sanitized.messageId;
+            } else if (sanitized.type === 'agent.message_snapshot') {
+              accumulatedAssistantText = sanitized.text;
+              accumulatedAssistantMessageId = sanitized.messageId ?? accumulatedAssistantMessageId;
+            } else if (sanitized.type === 'agent.message') {
+              upsertStreamedMessage(sanitized);
+              if (sanitized.role !== 'user') {
+                accumulatedAssistantText = '';
+                accumulatedAssistantMessageId = undefined;
+              }
+            } else if (sanitized.type === 'session.error') {
+              hadStreamError = true;
+            } else if (sanitized.type === 'session.status_idle' && accumulatedAssistantText.length > 0) {
+              const fallbackId =
+                accumulatedAssistantMessageId ??
+                sanitized.eventId ??
+                sanitized.runId ??
+                `msg-${idempotencyKey}`.slice(0, COWORKER_EXTERNAL_ID_MAX_LEN);
+              upsertStreamedMessage({
+                type: 'agent.message',
+                sessionId: thread.externalSessionId,
+                messageId: fallbackId,
+                role: 'assistant',
+                text: accumulatedAssistantText,
+                createdAt: new Date().toISOString(),
+                ...(sanitized.runId !== undefined ? { runId: sanitized.runId } : {}),
+              });
+              accumulatedAssistantText = '';
+              accumulatedAssistantMessageId = undefined;
+            }
+          };
           const trackUsage = (event: ExternalAgentStreamEvent) => {
             if (event.type === 'agent.message' && event.messageId) {
               observedMessageId = event.messageId;
@@ -1246,7 +1410,9 @@ export function mountCoworkerChatRoutes(
             async start(controller) {
               try {
                 if (firstPending !== null) {
-                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(firstPending, thread.externalSessionId)));
+                  const sanitizedFirst = sanitizeStreamEvent(firstPending, thread.externalSessionId);
+                  recordSanitizedEvent(sanitizedFirst);
+                  controller.enqueue(encodeSseFrame(encoder, sanitizedFirst));
                   firstPending = null;
                 }
                 while (!streamFinished) {
@@ -1256,7 +1422,9 @@ export function mountCoworkerChatRoutes(
                     break;
                   }
                   trackUsage(step.value);
-                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(step.value, thread.externalSessionId)));
+                  const sanitizedStep = sanitizeStreamEvent(step.value, thread.externalSessionId);
+                  recordSanitizedEvent(sanitizedStep);
+                  controller.enqueue(encodeSseFrame(encoder, sanitizedStep));
                 }
                 if (!meterAdmitted && !meterRecorded && observedUsage) {
                   const call = {
@@ -1268,6 +1436,37 @@ export function mountCoworkerChatRoutes(
                   };
                   const reservationId = await trackedMeter.admit(call);
                   await trackedMeter.record(call, observedUsage, typeof reservationId === 'string' ? reservationId : undefined);
+                }
+                if (!hadStreamError && !turnAbort.signal.aborted && streamedMessages.length > 0) {
+                  const gatewayEchoedUser = streamedMessages.some(
+                    (ev) => ev.type === 'agent.message' && ev.role === 'user',
+                  );
+                  const eventsToAppend: CoworkerCachedEvent[] =
+                    !gatewayEchoedUser && cleanUserTextForCache.trim().length > 0
+                      ? [
+                          {
+                            type: 'agent.message',
+                            sessionId: thread.externalSessionId,
+                            messageId: `user-${idempotencyKey}`.slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
+                            role: 'user',
+                            text: cleanUserTextForCache,
+                            createdAt: turnStartedAt,
+                          },
+                          ...streamedMessages,
+                        ]
+                      : streamedMessages;
+                  await runtime
+                    .execute(
+                      'kernel.coworker.thread.cache_events',
+                      {
+                        threadId: thread.id,
+                        mode: 'append',
+                        events: eventsToAppend,
+                        requireInitialized: !gatewayEchoedUser,
+                      },
+                      { actor, orgId },
+                    )
+                    .catch(() => {});
                 }
                 await runtime
                   .execute('kernel.coworker.thread.update', { threadId: thread.id, touch: true }, { actor, orgId })
@@ -1364,19 +1563,59 @@ export function mountCoworkerChatRoutes(
       if (!entitlement?.externalGrantId || !thread) {
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
       }
+      const fresh = c.req.query('fresh') === '1';
+      const scope = buildExternalAgentScope(
+        { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+        verified,
+      );
+      const cachedEvents = preflight.cachedEvents ?? [];
+      if (cursor === undefined && !fresh && cachedEvents.length > 0) {
+        const sanitizedCached = cachedEvents.map((event) =>
+          sanitizeStreamEvent(event as ExternalAgentStreamEvent, thread.externalSessionId),
+        );
+        const limitedEvents =
+          limit !== undefined && sanitizedCached.length > limit
+            ? sanitizedCached.slice(-limit)
+            : sanitizedCached;
+        scheduleBackgroundEventCacheRefresh({
+          orgId,
+          userId: user.userId,
+          actor,
+          thread,
+          scope,
+          cachedEventsAt: preflight.cachedEventsAt ?? null,
+        });
+        return c.json({
+          events: limitedEvents,
+          nextCursor: null,
+          cached: true,
+        });
+      }
+
       const page = await externalAgentChat.listEvents({
         agentId: thread.externalAgentId,
         sessionId: thread.externalSessionId,
-        scope: buildExternalAgentScope(
-          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
-          verified,
-        ),
+        scope,
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         signal: c.req.raw.signal,
       });
+      const sanitized = page.events.map((event) => sanitizeStreamEvent(event, thread.externalSessionId));
+      if (cursor === undefined && sanitized.length > 0) {
+        await runtime
+          .execute(
+            'kernel.coworker.thread.cache_events',
+            {
+              threadId: thread.id,
+              mode: 'replace',
+              events: sanitized,
+            },
+            { actor, orgId },
+          )
+          .catch(() => {});
+      }
       return c.json({
-        events: page.events.map((event) => sanitizeStreamEvent(event, thread.externalSessionId)),
+        events: sanitized,
         nextCursor: page.nextCursor,
       });
     } catch (error) {

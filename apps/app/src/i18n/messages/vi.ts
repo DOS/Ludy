@@ -779,7 +779,7 @@ export const vi = {
     systemLabel: 'Hệ thống',
     streamingLabel: '{name} đang trả lời...',
     inputLabel: 'Tin nhắn gửi {name}',
-    inputPlaceholder: 'Nhập câu hỏi cho {name}... (Enter để gửi, Shift+Enter để xuống dòng)',
+    inputPlaceholder: 'Hỏi {name} bất cứ điều gì...',
     send: 'Gửi',
     sending: 'Đang gửi...',
     interrupt: 'Dừng',
@@ -795,9 +795,6 @@ export const vi = {
       coworkerInactive: 'Đồng nghiệp AI {name} chưa được kích hoạt cho tổ chức này. Hãy nhờ quản trị viên bật trong phần Đội ngũ AI.',
     },
     errorFallback: 'Chưa thể kết nối với đồng nghiệp AI lúc này. Hãy thử lại sau.',
-    mcpDisconnectedTitle: '{name} chưa kết nối dữ liệu tổ chức qua MCP',
-    mcpDisconnectedHint: '{name} chưa xem được số liệu, công việc hay khách hàng cho đến khi tổ chức kết nối MCP.',
-    mcpDisconnectedAction: 'Kết nối & MCP',
     startNewThreadRecovery: 'Bắt đầu cuộc trò chuyện mới',
     attachments: {
       attachButton: 'Đính kèm tệp hoặc ảnh',

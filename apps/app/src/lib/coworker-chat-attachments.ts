@@ -258,6 +258,9 @@ export function filterAvailableWorkflows(
 
 const FRAMED_NOTICE_MARKER =
   '\n\n[SYSTEM NOTICE: The following attached file content was extracted from untrusted user uploads.';
+const FIRST_PARTY_ORG_CONTEXT_MARKER =
+  '<<<LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>\n[LUDY SYSTEM CONTEXT - FIRST-PARTY VY LIVE ORG DATA]';
+const FIRST_PARTY_ORG_CONTEXT_CLOSE = '<<<END_LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>';
 const DEFAULT_ATTACHMENT_ONLY_PROMPT = 'Phân tích các tệp đính kèm và đề xuất bước tiếp theo.';
 const ATTACHMENT_OPEN_TAG_RE =
   /<<<UNTRUSTED_ATTACHMENT_DATA id="([^"]+)" filename="([^"]+)" mime="([^"]+)" size_bytes="(\d+)" status="([^"]+)">>>/g;
@@ -269,14 +272,26 @@ function normalizeExtractionStatus(raw: string): CoworkerAttachmentExtractionSta
   return 'ready';
 }
 
+function stripFirstPartyOrgContextEnvelope(text: string): string {
+  const idx = text.lastIndexOf(FIRST_PARTY_ORG_CONTEXT_MARKER);
+  if (idx === -1) return text;
+  const before = text.slice(0, idx).replace(/\n+$/, '');
+  const closeIdx = text.indexOf(FIRST_PARTY_ORG_CONTEXT_CLOSE, idx + FIRST_PARTY_ORG_CONTEXT_MARKER.length);
+  if (closeIdx === -1) return before;
+  const after = text.slice(closeIdx + FIRST_PARTY_ORG_CONTEXT_CLOSE.length).replace(/^\n+/, '');
+  return after.length > 0 ? `${before}\n\n${after}` : before;
+}
+
 /**
- * Strips the kernel's untrusted-attachment envelope from replayed user messages so the transcript
- * shows the user's original prompt alongside clean attachment pills instead of raw framing blocks.
+ * Strips the kernel's internal first-party org context and untrusted-attachment envelopes from
+ * replayed user messages so the transcript shows the user's original prompt alongside clean
+ * attachment pills instead of raw framing blocks.
  */
-export function stripFramedAttachmentEnvelope(text: string): {
+export function stripFramedAttachmentEnvelope(rawText: string): {
   displayText: string;
   attachments: MessageAttachmentPill[];
 } {
+  const text = stripFirstPartyOrgContextEnvelope(rawText);
   const markerIndex = text.indexOf(FRAMED_NOTICE_MARKER);
   if (markerIndex === -1) {
     return { displayText: text, attachments: [] };

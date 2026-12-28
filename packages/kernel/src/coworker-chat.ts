@@ -29,7 +29,7 @@ import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './noti
 const COWORKER_TABLES = {
   ludy_kernel: {
     org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
-    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id'], { title: 'pii' }),
+    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id', 'cached_events_at'], { title: 'pii', cached_events: 'pii' }),
     member_coworker_attachment: columns(
       [
         'org_id',
@@ -117,6 +117,10 @@ export type CoworkerExternalGrantMode = (typeof COWORKER_EXTERNAL_GRANT_MODES)[n
 
 export const COWORKER_EXTERNAL_ID_MAX_LEN = 128;
 export const COWORKER_THREAD_TITLE_MAX_LEN = 200;
+export const COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT = 200;
+// Keep compact JSON strictly below Postgres CHECK octet_length(cached_events::text) <= 524288
+// with comfortable margin for PostgreSQL jsonb::text whitespace formatting.
+export const COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES = 480_000;
 export const COWORKER_ATTACHMENT_MAX_BYTES = 15 * 1024 * 1024;
 export const COWORKER_ATTACHMENT_MAX_PER_TURN = 3;
 export const COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD = 10;
@@ -282,10 +286,128 @@ function mapThreadSubjectWriteError(error: unknown, hasSubjectLink: boolean): ne
   throw error;
 }
 
+const zCachedEventUsage = z.strictObject({
+  inputTokens: z.number().int().min(0).optional(),
+  outputTokens: z.number().int().min(0).optional(),
+});
+
+export const zCoworkerCachedEvent = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('session.status_running'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('agent.message_delta'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    delta: z.string().max(65_536),
+    messageId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('agent.message_snapshot'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    text: z.string().max(131_072),
+    messageId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('agent.message'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    messageId: z.string().min(1).max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    role: z.enum(['assistant', 'user', 'system']),
+    text: z.string().max(131_072),
+    createdAt: z.string().max(64).optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    usage: zCachedEventUsage.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('session.status_idle'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    usage: zCachedEventUsage.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('session.error'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    code: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    message: z.string().max(500),
+    retryable: z.boolean().optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
+]);
+export type CoworkerCachedEvent = z.infer<typeof zCoworkerCachedEvent>;
+
+function parseStoredCachedEvents(raw: unknown): CoworkerCachedEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CoworkerCachedEvent[] = [];
+  for (const item of raw) {
+    const parsed = zCoworkerCachedEvent.safeParse(item);
+    if (parsed.success) {
+      out.push(parsed.data);
+    }
+    if (out.length >= COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT) break;
+  }
+  return out;
+}
+
+function mergeCachedEvents(
+  existing: readonly CoworkerCachedEvent[],
+  incoming: readonly CoworkerCachedEvent[],
+): CoworkerCachedEvent[] {
+  const merged = [...existing];
+  const messageIndexById = new Map<string, number>();
+  for (let i = 0; i < merged.length; i += 1) {
+    const ev = merged[i];
+    if (ev?.type === 'agent.message') {
+      messageIndexById.set(ev.messageId, i);
+    }
+  }
+  for (const ev of incoming) {
+    if (ev.type === 'agent.message') {
+      const existingIdx = messageIndexById.get(ev.messageId);
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = ev;
+      } else {
+        messageIndexById.set(ev.messageId, merged.length);
+        merged.push(ev);
+      }
+    } else {
+      merged.push(ev);
+    }
+  }
+  return merged;
+}
+
+function trimCachedEventsToBudget(events: readonly CoworkerCachedEvent[]): {
+  events: CoworkerCachedEvent[];
+  serialized: string;
+} {
+  let slice =
+    events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
+      ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
+      : [...events];
+  let serialized = JSON.stringify(slice);
+  while (slice.length > 0 && Buffer.byteLength(serialized, 'utf8') > COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES) {
+    // Drop oldest events first so the most recent turns stay cached.
+    slice = slice.slice(1);
+    serialized = JSON.stringify(slice);
+  }
+  return { events: slice, serialized };
+}
+
 export interface CoworkerChatPreflightResult {
   entitlement: CoworkerEntitlementView | null;
   thread: CoworkerThreadView | null;
   killSwitchTargets: readonly string[];
+  cachedEvents?: readonly CoworkerCachedEvent[] | undefined;
+  cachedEventsAt?: string | null | undefined;
 }
 
 function requireUser(ctx: Pick<CommandContext | QueryContext, 'actor'>): string {
@@ -1536,6 +1658,78 @@ export const coworkerThreadArchive = defineCommand({
   },
 });
 
+export const coworkerThreadCacheEvents = defineCommand({
+  name: 'kernel.coworker.thread.cache_events',
+  input: z.strictObject({
+    threadId: zId,
+    mode: z.enum(['replace', 'append']),
+    events: z.array(zCoworkerCachedEvent).max(COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT),
+    requireInitialized: z.boolean().optional(),
+    expectedCachedEventsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL_ROLES,
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_thread', [
+      'cached_events',
+      'cached_events_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ saved: boolean; eventCount: number }> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const current = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_thread')
+      .select(['id', 'coworker_key', 'cached_events', 'cached_events_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('member_user_id', '=', userId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const existingEvents = parseStoredCachedEvents(current.cached_events);
+    if (input.expectedCachedEventsAt !== undefined) {
+      const currentAtIso = current.cached_events_at ? current.cached_events_at.toISOString() : null;
+      if (currentAtIso !== input.expectedCachedEventsAt) {
+        return { saved: false, eventCount: existingEvents.length };
+      }
+    }
+    if (input.mode === 'append' && input.requireInitialized === true && existingEvents.length === 0) {
+      return { saved: false, eventCount: 0 };
+    }
+
+    const combined =
+      input.mode === 'append'
+        ? mergeCachedEvents(existingEvents, input.events)
+        : input.events;
+    const bounded = trimCachedEventsToBudget(combined);
+
+    await ctx.trx
+      .updateTable('ludy_kernel.member_coworker_thread')
+      .set({
+        cached_events: bounded.serialized,
+        cached_events_at: sql<Date>`pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp())`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('member_user_id', '=', userId)
+      .where('id', '=', input.threadId)
+      .execute();
+
+    // Privacy invariant: audit ONLY IDs and counts, never cached event text or payloads.
+    ctx.audit({
+      thread_id: current.id,
+      coworker_key: current.coworker_key,
+      mode: input.mode,
+      event_count: bounded.events.length,
+    });
+    return { saved: true, eventCount: bounded.events.length };
+  },
+});
+
 export const coworkerKillSwitchCheck = defineQuery({
   name: 'kernel.coworker.kill_switch.check',
   input: z.object({
@@ -1588,6 +1782,8 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       proposal_id: string | null;
       created_at: Date;
       updated_at: Date;
+      cached_events?: unknown;
+      cached_events_at?: Date | null;
     } | undefined;
 
     if (input.mode === 'create_thread') {
@@ -1619,14 +1815,18 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
     }
 
     if (input.threadId !== undefined) {
-      threadRow = await ctx.trx
+      const threadQuery = ctx.trx
         .selectFrom('ludy_kernel.member_coworker_thread')
-        .select(THREAD_SELECT_COLUMNS)
         .where('org_id', '=', ctx.orgId)
         .where('member_user_id', '=', userId)
         .where('coworker_key', '=', input.coworkerKey)
-        .where('id', '=', input.threadId)
-        .executeTakeFirst();
+        .where('id', '=', input.threadId);
+      threadRow =
+        input.mode === 'list_events'
+          ? await threadQuery
+              .select([...THREAD_SELECT_COLUMNS, 'cached_events', 'cached_events_at'])
+              .executeTakeFirst()
+          : await threadQuery.select(THREAD_SELECT_COLUMNS).executeTakeFirst();
       if (!threadRow) {
         throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
       }
@@ -1669,6 +1869,12 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       entitlement: entitlementRow ? toEntitlementView(entitlementRow) : null,
       thread: threadRow ? toThreadView(threadRow) : null,
       killSwitchTargets,
+      ...(input.mode === 'list_events' && threadRow
+        ? {
+            cachedEvents: parseStoredCachedEvents(threadRow.cached_events),
+            cachedEventsAt: threadRow.cached_events_at ? threadRow.cached_events_at.toISOString() : null,
+          }
+        : {}),
     };
   },
   });
@@ -2261,6 +2467,7 @@ export function buildCoworkerChatCommands(options?: {
     coworkerThreadCreate,
     coworkerThreadUpdate,
     coworkerThreadArchive,
+    coworkerThreadCacheEvents,
     coworkerAttachmentCreate,
     coworkerAttachmentLink,
     coworkerAttachmentDelete,

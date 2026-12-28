@@ -749,7 +749,7 @@ export const en = {
     systemLabel: 'System',
     streamingLabel: '{name} is replying...',
     inputLabel: 'Message for {name}',
-    inputPlaceholder: 'Ask {name} anything... (Enter to send, Shift+Enter for new line)',
+    inputPlaceholder: 'Ask {name} anything...',
     send: 'Send',
     sending: 'Sending...',
     interrupt: 'Stop',
@@ -765,9 +765,6 @@ export const en = {
       coworkerInactive: 'AI coworker {name} is not active for this organization yet. Ask an admin to enable it in AI team settings.',
     },
     errorFallback: 'Could not reach the AI coworker right now. Please try again.',
-    mcpDisconnectedTitle: '{name} is not connected to organization data via MCP',
-    mcpDisconnectedHint: '{name} cannot inspect business figures, tasks, or CRM records until the organization connects MCP.',
-    mcpDisconnectedAction: 'Connections & MCP',
     startNewThreadRecovery: 'Start new conversation',
     attachments: {
       attachButton: 'Attach file or image',
