@@ -142,6 +142,43 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
     expect(result.blockingFindings).toHaveLength(0);
   });
 
+  it('merges documentId-linked and key-matched lifecycle records monotonically', () => {
+    const result = evaluateLifecycleExportGate(
+      [
+        {
+          documentId: 'doc-stale',
+          voucherNo: 'MH00099',
+          legalEntityId: ENTITY_A,
+          direction: 'purchase',
+          sellerTaxCode: '0100109106',
+          invoiceSeries: '1C26TAA',
+          invoiceNumber: '0000099',
+          amount: '3000000',
+          approvedOrPosted: true,
+        },
+      ],
+      [
+        {
+          documentId: 'doc-stale',
+          legalEntityId: ENTITY_A,
+          sellerTaxCode: '0100109106',
+          invoiceSeries: 'C26TAA',
+          invoiceNumber: '99',
+          status: 'active',
+        },
+        {
+          legalEntityId: ENTITY_A,
+          sellerTaxCode: '0100109106',
+          invoiceSeries: 'C26TAA',
+          invoiceNumber: '0000099',
+          status: 'cancelled',
+        },
+      ],
+    );
+    expect(result.blocked).toBe(true);
+    expect(result.blockingFindings[0]?.lifecycleStatus).toBe('cancelled');
+  });
+
   it('merges lifecycle batches monotonically without mutating retained raw XML bytes', () => {
     const originalXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon></HDon>');
     const replacementXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon><New>true</New></HDon>');

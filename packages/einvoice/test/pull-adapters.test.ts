@@ -13,6 +13,7 @@ import {
   createViettelSInvoicePullProvider,
   createVnptInvoicePullProvider,
   mapProviderLifecycleStatus,
+  mapVietnameseLifecycleLabel,
   mergeLifecycleStatus,
   openPullCredential,
   sealPullCredential,
@@ -191,8 +192,8 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
     ).rejects.toMatchObject({ code: 'pagination_exceeded' });
   });
 
-  it('rejects non-integer JS float money amounts from provider responses', async () => {
-    const provider = createBkavEInvoicePullProvider({
+  it('rejects JS number amounts and missing totals, and rejects error payloads missing list arrays', async () => {
+    const floatProvider = createBkavEInvoicePullProvider({
       transport: async () =>
         jsonResponse({
           list: [
@@ -202,9 +203,9 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
               invoiceSerial: 'C26TBK',
               invoiceNo: '1',
               invoiceDate: '2026-12-10',
-              subtotal: 100.25,
+              subtotal: 4503599627370496,
               vatAmount: '10',
-              total: '110.25',
+              total: '4503599627370506',
               status: '1',
             },
           ],
@@ -212,8 +213,102 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
         }),
     });
     await expect(
-      provider.listInvoices(credFor('bkav_ehoadon'), { fromDate: '2026-12-01', toDate: '2026-12-31' }),
+      floatProvider.listInvoices(credFor('bkav_ehoadon'), { fromDate: '2026-12-01', toDate: '2026-12-31' }),
     ).rejects.toMatchObject({ code: 'invalid_amount' });
+
+    const missingTotalProvider = createVnptInvoicePullProvider({
+      transport: async () =>
+        jsonResponse({
+          items: [
+            {
+              fkey: 'vn-1',
+              sellerTaxCode: '0100109106',
+              serial: 'C26TVN',
+              no: '1',
+              arisingDate: '2026-12-10',
+              subtotal: '100',
+              vatAmount: '10',
+              status: '1',
+            },
+          ],
+          hasMore: false,
+        }),
+    });
+    await expect(
+      missingTotalProvider.listInvoices(credFor('vnpt_invoice'), { fromDate: '2026-12-01', toDate: '2026-12-31' }),
+    ).rejects.toMatchObject({ code: 'invalid_amount' });
+
+    const badShapeProvider = createViettelSInvoicePullProvider({
+      transport: async () => jsonResponse({ success: false, errorCode: 'ERR_AUTH' }),
+    });
+    await expect(
+      badShapeProvider.listInvoices(credFor('viettel_sinvoice'), { fromDate: '2026-12-01', toDate: '2026-12-31' }),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+
+    const oversizedPageProvider = createEasyInvoicePullProvider({
+      transport: async () =>
+        jsonResponse({
+          Data: {
+            Invoices: [
+              { Ikey: '1', ComTaxCode: '0100109106', Serial: 'C26TEI', No: '1', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
+              { Ikey: '2', ComTaxCode: '0100109106', Serial: 'C26TEI', No: '2', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
+            ],
+            HasMore: false,
+          },
+        }),
+    });
+    const oversized = await oversizedPageProvider.listInvoices(credFor('easyinvoice'), {
+      fromDate: '2026-12-01',
+      toDate: '2026-12-31',
+      pageSize: 1,
+    });
+    expect(oversized.items).toHaveLength(1);
+    expect(oversized.truncated).toBe(true);
+  });
+
+  it('rejects HTML/truncated XML, preserves raw BOM and trailing newline bytes, and rejects baseUrl with query/path', async () => {
+    expect(() =>
+      createViettelSInvoicePullProvider({
+        baseUrl: 'https://api-vinvoice.viettel.vn/api?foo=bar',
+        transport: async () => jsonResponse({ invoices: [] }),
+      }),
+    ).toThrowError(EInvoicePullSecurityError);
+
+    const htmlProvider = createVnptInvoicePullProvider({
+      transport: async () => ({
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+        body: new TextEncoder().encode('<html><body>Login</body></html>'),
+      }),
+    });
+    await expect(
+      htmlProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' }),
+    ).rejects.toMatchObject({ code: 'xml_rejected' });
+
+    const truncatedProvider = createVnptInvoicePullProvider({
+      transport: async () => ({
+        status: 200,
+        headers: { 'content-type': 'application/xml' },
+        body: new TextEncoder().encode('<HDon><SHDon>1</SHDon>'),
+      }),
+    });
+    await expect(
+      truncatedProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' }),
+    ).rejects.toMatchObject({ code: 'xml_rejected' });
+
+    const rawWithBom = `\uFEFF${SAMPLE_XML}\n`;
+    const bomProvider = createVnptInvoicePullProvider({
+      transport: async () => jsonResponse({ xml: rawWithBom }),
+    });
+    const xmlRes = await bomProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' });
+    expect(new TextDecoder('utf-8', { fatal: true }).decode(xmlRes.xmlBytes)).toBe(rawWithBom);
+  });
+
+  it('maps Vietnamese labels safely without applying Viettel numeric codes and ignores negated cancellation phrases', () => {
+    expect(mapVietnameseLifecycleLabel('Chưa hủy')).toBe('active');
+    expect(mapVietnameseLifecycleLabel('Không bị hủy')).toBe('active');
+    expect(mapVietnameseLifecycleLabel('0')).toBe('active');
+    expect(mapVietnameseLifecycleLabel('Hóa đơn đã bị hủy')).toBe('cancelled');
   });
 
   it('maps provider statuses and updates lifecycle monotonically without overwriting retained XML', () => {

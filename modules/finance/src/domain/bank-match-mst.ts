@@ -101,6 +101,19 @@ function skip(
   };
 }
 
+function extractTaxCodesForConflictCheck(text: string): string[] {
+  const found = new Set<string>();
+  for (const code of taxCodesIn(text)) {
+    found.add(normalizeEnterpriseOrBranchMst(code) ?? code);
+  }
+  // Also catch contiguous 13-digit branch MSTs (e.g. "0100109106002") without a hyphen.
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{13})(?![0-9])/g)) {
+    const normalized = normalizeEnterpriseOrBranchMst(m[1]);
+    if (normalized) found.add(normalized);
+  }
+  return [...found];
+}
+
 export function propagateBankMatchMstToDraft(
   input: BankMatchPropagationInput,
 ): BankMatchPropagationResult {
@@ -114,12 +127,15 @@ export function propagateBankMatchMstToDraft(
     return skip(draft, 'ambiguous_candidates');
   }
 
-  // Refuse propagation if bank description mentions more than one distinct tax code.
-  const descCodes = [...new Set(taxCodesIn(bankLine.description).map((c) => normalizeEnterpriseOrBranchMst(c) ?? c))];
+  // Refuse propagation if bank description mentions more than one distinct tax code (including contiguous 13-digit branch MSTs).
+  const descCodes = extractTaxCodesForConflictCheck(bankLine.description);
   if (descCodes.length > 1) return skip(draft, 'multi_mst_detected');
 
   const invoice = match.matchedInvoices[0]!;
-  if (invoice.orgId !== draft.orgId || invoice.legalEntityId !== draft.legalEntityId) {
+  if (
+    invoice.orgId.toLowerCase() !== draft.orgId.toLowerCase() ||
+    invoice.legalEntityId.toLowerCase() !== draft.legalEntityId.toLowerCase()
+  ) {
     return skip(draft, 'scope_mismatch');
   }
   if (invoice.partyId !== match.suggestedPartyId) {
@@ -146,11 +162,21 @@ export function propagateBankMatchMstToDraft(
 
   const prevTaxCode = normalizeEnterpriseOrBranchMst(draft.partnerTaxCode);
   const prevName = normalizeName(draft.partnerName);
-  const changedFields: ('partyId' | 'partnerTaxCode' | 'partnerName')[] = [];
-  if (draft.partyId !== invoice.partyId) changedFields.push('partyId');
-  if (prevTaxCode !== nextTaxCode) changedFields.push('partnerTaxCode');
-  if (prevName !== nextName) changedFields.push('partnerName');
+  const changedFieldSet = new Set<'partyId' | 'partnerTaxCode' | 'partnerName'>();
+  if (draft.partyId !== invoice.partyId) changedFieldSet.add('partyId');
+  if (prevTaxCode !== nextTaxCode) changedFieldSet.add('partnerTaxCode');
+  if (prevName !== nextName) changedFieldSet.add('partnerName');
 
+  // Include line-level partner identity changes so an approved draft can never keep its approval
+  // when a line's MST or name is overwritten.
+  for (const line of draft.lines) {
+    const lineTax = normalizeEnterpriseOrBranchMst(line.partnerTaxCode);
+    const lineName = normalizeName(line.partnerName);
+    if (lineTax !== nextTaxCode) changedFieldSet.add('partnerTaxCode');
+    if (lineName !== nextName) changedFieldSet.add('partnerName');
+  }
+
+  const changedFields = [...changedFieldSet];
   const identityChanged = changedFields.length > 0;
   const wasApproved =
     draft.approvalStatus === 'approved' || draft.approvedBy !== null || draft.approvedAt !== null;

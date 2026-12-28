@@ -34,16 +34,23 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 
 const DECIMAL_STR = /^-?(?:0|[1-9]\d{0,18})(?:\.\d{1,6})?$/;
 
-function toExactDecimalString(raw: unknown, fallback = '0'): string {
-  if (raw === null || raw === undefined || raw === '') return fallback;
-  const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'bigint' ? raw.toString() : null;
-  if (text === null) {
-    // Reject JS floating-point numbers rather than silently introducing rounding errors.
-    if (typeof raw === 'number' && Number.isInteger(raw) && Number.isSafeInteger(raw)) {
-      return String(raw);
+function toExactDecimalString(raw: unknown, required = true): string {
+  if (raw === null || raw === undefined || raw === '') {
+    if (!required) return '0';
+    throw new EInvoicePullSecurityError('invalid_amount', 'Missing required monetary amount');
+  }
+  if (typeof raw === 'bigint') {
+    const text = raw.toString();
+    if (!DECIMAL_STR.test(text)) {
+      throw new EInvoicePullSecurityError('invalid_amount', 'Invalid monetary decimal string');
     }
+    return text;
+  }
+  if (typeof raw !== 'string') {
+    // Strictly reject JS numbers because JSON.parse may already have lost precision before this function runs.
     throw new EInvoicePullSecurityError('invalid_amount', 'Monetary amount must be an exact decimal string');
   }
+  const text = raw.trim();
   if (!DECIMAL_STR.test(text)) {
     throw new EInvoicePullSecurityError('invalid_amount', 'Invalid monetary decimal string');
   }
@@ -124,7 +131,12 @@ function validateXmlBytes(bytes: Uint8Array, maxBytes: number): Uint8Array {
   if (bytes.byteLength > maxBytes) {
     throw new EInvoicePullSecurityError('response_too_large', 'XML payload exceeds byte limit');
   }
-  const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '').trimStart();
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '').trim();
+  } catch {
+    throw new EInvoicePullSecurityError('xml_rejected', 'XML payload is not valid UTF-8');
+  }
   if (!text.startsWith('<')) {
     throw new EInvoicePullSecurityError('xml_rejected', 'Payload is not XML');
   }
@@ -132,16 +144,32 @@ function validateXmlBytes(bytes: Uint8Array, maxBytes: number): Uint8Array {
   if (/<!(?:DOCTYPE|ENTITY)\b/i.test(text)) {
     throw new EInvoicePullSecurityError('xml_rejected', 'XML DTD and entity declarations are forbidden');
   }
+  // Strip optional XML declaration and verify a matching root element (rejects HTML error pages and truncated XML).
+  const body = text.replace(/^<\?xml[^?]*\?>\s*/i, '');
+  const rootMatch = /^<([A-Za-z_][A-Za-z0-9_.:-]*)[\s/>]/.exec(body);
+  if (!rootMatch || !rootMatch[1]) {
+    throw new EInvoicePullSecurityError('xml_rejected', 'Missing XML root element');
+  }
+  const rootTag = rootMatch[1];
+  if (rootTag.toLowerCase() === 'html') {
+    throw new EInvoicePullSecurityError('xml_rejected', 'HTML response rejected as XML');
+  }
+  const escapedTag = rootTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const closedRoot = new RegExp(`</${escapedTag}\\s*>$`).test(body) || /^<[A-Za-z_][A-Za-z0-9_.:-]*\b[^>]*\/>$/.test(body);
+  if (!closedRoot) {
+    throw new EInvoicePullSecurityError('xml_rejected', 'Truncated or mismatched XML root element');
+  }
   return new Uint8Array(bytes);
 }
 
 function decodeXmlContent(raw: string, maxBytes: number): Uint8Array {
-  const trimmed = raw.trim();
+  const trimmed = raw.trimStart();
   if (trimmed.startsWith('<') || trimmed.startsWith('\uFEFF<')) {
-    return validateXmlBytes(new TextEncoder().encode(trimmed), maxBytes);
+    // Encode original string untouched so BOM and trailing whitespace stay intact for SHA-256 verification.
+    return validateXmlBytes(new TextEncoder().encode(raw), maxBytes);
   }
   // Base64-encoded XML payload returned by several VN provider APIs.
-  const decoded = new Uint8Array(Buffer.from(trimmed, 'base64'));
+  const decoded = new Uint8Array(Buffer.from(raw.trim(), 'base64'));
   return validateXmlBytes(decoded, maxBytes);
 }
 
@@ -277,9 +305,9 @@ function parseNormalizedItem(provider: EInvoicePullProviderId, raw: Obj, map: {
     number,
     issueDate,
     currency: (asText(first(map.currency)) ?? 'VND').toUpperCase(),
-    subtotal: toExactDecimalString(first(map.subtotal)),
-    vatAmount: toExactDecimalString(first(map.vatAmount)),
-    total: toExactDecimalString(first(map.total)),
+    subtotal: toExactDecimalString(first(map.subtotal), false),
+    vatAmount: toExactDecimalString(first(map.vatAmount), false),
+    total: toExactDecimalString(first(map.total), true),
     status: mapProviderLifecycleStatus(provider, rawStatusVal as string | number | null | undefined),
     rawStatus,
   };
@@ -346,8 +374,14 @@ const VIETTEL_SPEC: ProviderSpec = {
   },
   parseListPage(provider, json) {
     if (!isObj(json)) throw new EInvoicePullSecurityError('unavailable', 'Unexpected Viettel response shape');
-    const rows = Array.isArray(json.invoices) ? json.invoices : Array.isArray(json.data) ? json.data : [];
-    const items = rows.filter(isObj).map((r) =>
+    if (json.success === false || (typeof json.errorCode === 'string' && json.errorCode.trim() !== '')) {
+      throw new EInvoicePullSecurityError('unavailable', 'Viettel returned an error response');
+    }
+    const rawRows = Array.isArray(json.invoices) ? json.invoices : Array.isArray(json.data) ? json.data : null;
+    if (rawRows === null) {
+      throw new EInvoicePullSecurityError('unavailable', 'Viettel response missing invoices array');
+    }
+    const items = rawRows.filter(isObj).map((r) =>
       parseNormalizedItem(provider, r, {
         ref: ['invoiceId', 'transactionUuid', 'id'],
         sellerTaxCode: ['supplierTaxCode', 'sellerTaxCode'],
@@ -413,8 +447,14 @@ const VNPT_SPEC: ProviderSpec = {
   },
   parseListPage(provider, json) {
     if (!isObj(json)) throw new EInvoicePullSecurityError('unavailable', 'Unexpected VNPT response shape');
-    const rows = Array.isArray(json.items) ? json.items : Array.isArray(json.invoices) ? json.invoices : [];
-    const items = rows.filter(isObj).map((r) =>
+    if (json.success === false || (typeof json.errorCode === 'string' && json.errorCode.trim() !== '')) {
+      throw new EInvoicePullSecurityError('unavailable', 'VNPT returned an error response');
+    }
+    const rawRows = Array.isArray(json.items) ? json.items : Array.isArray(json.invoices) ? json.invoices : null;
+    if (rawRows === null) {
+      throw new EInvoicePullSecurityError('unavailable', 'VNPT response missing items array');
+    }
+    const items = rawRows.filter(isObj).map((r) =>
       parseNormalizedItem(provider, r, {
         ref: ['fkey', 'id', 'providerRef'],
         sellerTaxCode: ['sellerTaxCode', 'comTaxCode'],
@@ -476,8 +516,14 @@ const BKAV_SPEC: ProviderSpec = {
   },
   parseListPage(provider, json) {
     if (!isObj(json)) throw new EInvoicePullSecurityError('unavailable', 'Unexpected Bkav response shape');
-    const rows = Array.isArray(json.list) ? json.list : Array.isArray(json.items) ? json.items : [];
-    const items = rows.filter(isObj).map((r) =>
+    if (json.isOk === false || (typeof json.errorCode === 'string' && json.errorCode.trim() !== '')) {
+      throw new EInvoicePullSecurityError('unavailable', 'Bkav returned an error response');
+    }
+    const rawRows = Array.isArray(json.list) ? json.list : Array.isArray(json.items) ? json.items : null;
+    if (rawRows === null) {
+      throw new EInvoicePullSecurityError('unavailable', 'Bkav response missing list array');
+    }
+    const items = rawRows.filter(isObj).map((r) =>
       parseNormalizedItem(provider, r, {
         ref: ['invoiceGuid', 'providerRef', 'id'],
         sellerTaxCode: ['sellerTaxCode', 'taxCode'],
@@ -542,13 +588,19 @@ const EASYINVOICE_SPEC: ProviderSpec = {
   },
   parseListPage(provider, json) {
     if (!isObj(json)) throw new EInvoicePullSecurityError('unavailable', 'Unexpected EasyInvoice response shape');
+    if (json.Success === false || json.success === false || (typeof json.ErrorCode === 'string' && json.ErrorCode.trim() !== '')) {
+      throw new EInvoicePullSecurityError('unavailable', 'EasyInvoice returned an error response');
+    }
     const dataObj = isObj(json.Data) ? json.Data : json;
-    const rows = Array.isArray(dataObj.Invoices)
+    const rawRows = Array.isArray(dataObj.Invoices)
       ? dataObj.Invoices
       : Array.isArray(dataObj.items)
         ? dataObj.items
-        : [];
-    const items = rows.filter(isObj).map((r) =>
+        : null;
+    if (rawRows === null) {
+      throw new EInvoicePullSecurityError('unavailable', 'EasyInvoice response missing Invoices array');
+    }
+    const items = rawRows.filter(isObj).map((r) =>
       parseNormalizedItem(provider, r, {
         ref: ['Ikey', 'ikey', 'providerRef', 'id'],
         sellerTaxCode: ['ComTaxCode', 'sellerTaxCode'],
@@ -596,8 +648,13 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
 
   const maxBytes = Math.min(Math.max(1024, options.maxBytes ?? DEFAULT_PULL_MAX_BYTES), DEFAULT_PULL_MAX_BYTES);
   const baseUrlRaw = (options.baseUrl ?? spec.defaultBaseUrl).replace(/\/+$/, '');
+  let baseOrigin = baseUrlRaw;
   if (mode === 'live') {
-    assertAllowedPullUrl(spec.id, baseUrlRaw);
+    const parsedBase = assertAllowedPullUrl(spec.id, baseUrlRaw);
+    if ((parsedBase.pathname !== '' && parsedBase.pathname !== '/') || parsedBase.search !== '' || parsedBase.hash !== '') {
+      throw new EInvoicePullSecurityError('ssrf_blocked', 'Provider baseUrl must be an origin without path, query, or hash');
+    }
+    baseOrigin = parsedBase.origin;
     if (!options.transport) {
       throw new EInvoicePullSecurityError('unavailable', 'Live pull adapter requires a guarded transport');
     }
@@ -646,7 +703,7 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
 
       for (let page = 1; page <= maxPages; page += 1) {
         const req = spec.buildListRequest({
-          baseUrl: baseUrlRaw,
+          baseUrl: baseOrigin,
           creds,
           query: { ...query, fromDate, toDate },
           page,
@@ -661,6 +718,9 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
         const parsedJson = parseJsonBody(res.body, maxBytes);
         const pageResult = spec.parseListPage(spec.id, parsedJson);
         pagesFetched += 1;
+        if (pageResult.items.length > pageSize) {
+          truncated = true;
+        }
         collected.push(...pageResult.items.slice(0, pageSize));
 
         if (!pageResult.hasMore) {
@@ -706,7 +766,7 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
       }
 
       const creds = resolveCredentialJson(spec.id, credential);
-      const req = spec.buildXmlRequest({ baseUrl: baseUrlRaw, creds, query });
+      const req = spec.buildXmlRequest({ baseUrl: baseOrigin, creds, query });
       const res = await performGuardedCall(spec.id, options.transport!, {
         ...req,
         timeoutMs: boundedTimeout(query.timeoutMs),

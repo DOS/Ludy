@@ -91,6 +91,41 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
     expect(changed.draft.approvedBy).toBeNull();
     expect(changed.draft.approvedAt).toBeNull();
 
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft({
+          partyId: 'party-a',
+          partnerTaxCode: '0100109106-001',
+          partnerName: 'Cong ty TNHH Mau ABC',
+          approvalStatus: 'approved',
+          approvedBy: 'user-approver',
+          approvedAt: '2026-12-01T10:00:00Z',
+          lines: [
+            {
+              lineNo: 1,
+              account: '331',
+              amount: '5500000.50',
+              partnerTaxCode: '0309999999',
+              partnerName: 'Cong ty Khac',
+            },
+          ],
+        }),
+        bankLine: { amount: '-5500000.50', description: 'TT HD 12', ambiguous: false },
+        match: {
+          group: 'clean',
+          why: null,
+          candidateCount: 1,
+          suggestedPartyId: 'party-a',
+          matchedInvoices: [makeInvoice()],
+        },
+      }),
+    ).toMatchObject({
+      propagated: true,
+      identityChanged: true,
+      approvalInvalidated: true,
+      draft: { approvalStatus: 'pending', approvedBy: null, approvedAt: null },
+    });
+
     const unchanged = propagateBankMatchMstToDraft({
       draft: makeDraft({
         partyId: 'party-a',
@@ -99,6 +134,15 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
         approvalStatus: 'approved',
         approvedBy: 'user-approver',
         approvedAt: '2026-12-01T10:00:00Z',
+        lines: [
+          {
+            lineNo: 1,
+            account: '331',
+            amount: '5500000.50',
+            partnerTaxCode: '0100109106-001',
+            partnerName: 'Cong ty TNHH Mau ABC',
+          },
+        ],
       }),
       bankLine: { amount: '-5500000.50', description: 'TT HD 12', ambiguous: false },
       match: {
@@ -142,6 +186,13 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
       propagateBankMatchMstToDraft({
         draft: makeDraft(),
         bankLine: { ...cleanLine, description: 'TT MST 0301234567' },
+        match: cleanMatch,
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 0100109106002' },
         match: cleanMatch,
       }).reason,
     ).toBe('multi_mst_detected');

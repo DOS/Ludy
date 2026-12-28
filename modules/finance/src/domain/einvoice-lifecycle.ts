@@ -10,8 +10,9 @@ import {
   type LifecycleUpdateResult,
   type RetainedLifecycleRecord,
 } from '@ludy/einvoice';
-import { money, normalizeNumber, normalizeSeries, parseTaxCode, type Money } from '@ludy/l10n-vn';
+import { money, normalizeNumber, parseTaxCode, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
+import { invoiceSymbol } from './portal-reconcile.ts';
 
 export const EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE = 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED';
 
@@ -73,10 +74,11 @@ export function lifecycleMatchKey(
   series: string,
   number: string,
 ): string {
+  const sym = invoiceSymbol(null, series);
   return JSON.stringify([
     legalEntityId.toLowerCase(),
     normalizeTaxKey(sellerTaxCode),
-    normalizeSeries(series),
+    sym.series,
     normalizeNumber(number),
   ]);
 }
@@ -86,9 +88,10 @@ export function looseLifecycleMatchKey(
   series: string,
   number: string,
 ): string {
+  const sym = invoiceSymbol(null, series);
   return JSON.stringify([
     legalEntityId.toLowerCase(),
-    normalizeSeries(series),
+    sym.series,
     normalizeNumber(number),
   ]);
 }
@@ -143,7 +146,12 @@ export function evaluateLifecycleExportGate(
     );
     const looseKey = looseLifecycleMatchKey(voucher.legalEntityId, voucher.invoiceSeries, voucher.invoiceNumber);
 
-    let status: EInvoiceLifecycleStatus | undefined = byDocId.get(idKey) ?? byExactKey.get(exactKey);
+    const byId = byDocId.get(idKey);
+    const byKey = byExactKey.get(exactKey);
+    // Merge monotonically when both documentId-linked and key-matched records exist so a stale
+    // active documentId record can never mask a terminal cancelled/replaced portal record.
+    let status: EInvoiceLifecycleStatus | undefined =
+      byId && byKey ? mergeLifecycleStatus(byId, byKey) : (byId ?? byKey);
     if (status === undefined && !normalizeTaxKey(voucher.sellerTaxCode)) {
       const sellers = looseKeySellerCount.get(looseKey);
       if (sellers && sellers.size === 1) {

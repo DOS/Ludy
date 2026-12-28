@@ -67,6 +67,29 @@ function foldVietnameseLower(text: string): string {
     .trim();
 }
 
+export function mapVietnameseLifecycleLabel(rawStatus: string | null | undefined): EInvoiceLifecycleStatus {
+  if (rawStatus === null || rawStatus === undefined) return 'active';
+  const raw = rawStatus.trim();
+  if (raw === '') return 'active';
+
+  const folded = foldVietnameseLower(raw);
+  if (folded === 'cancelled' || folded === 'canceled' || folded === 'void' || folded === 'deleted') return 'cancelled';
+  if (folded === 'replaced') return 'replaced';
+  if (folded === 'adjusted_original' || folded === 'adjusted original') return 'adjusted_original';
+  if (folded === 'adjusted') return 'adjusted';
+  if (folded === 'active' || folded === 'valid' || folded === 'issued' || folded === 'original') return 'active';
+
+  // Ignore negated phrases such as "chua huy" or "khong bi huy" so they never false-positive as cancelled.
+  if (/\b(?:chua|khong)(?: bi)? (?:huy|xoa)\b/.test(folded)) return 'active';
+
+  // Order matters: check voided/original phrases before standalone adjustment/replacement words.
+  if (/\b(da bi huy|bi huy|huy bo|huy|xoa bo|xoa)\b/.test(folded)) return 'cancelled';
+  if (/\bbi thay the\b/.test(folded)) return 'replaced';
+  if (/\bbi dieu chinh\b/.test(folded)) return 'adjusted_original';
+  if (/\bdieu chinh\b/.test(folded)) return 'adjusted';
+  return 'active';
+}
+
 // Maps Vietnamese provider labels and common numeric codes into canonical monotonic lifecycle statuses.
 // Distinguishes "da bi dieu chinh" (adjusted_original) from "dieu chinh" (adjusted), and "da bi thay the" (replaced)
 // from a newly issued replacement invoice (active). Unknown strings default safely to `active` without forcing void.
@@ -105,19 +128,7 @@ export function mapProviderLifecycleStatus(
     if (raw === '1') return 'active';
   }
 
-  const folded = foldVietnameseLower(raw);
-  if (folded === 'cancelled' || folded === 'canceled' || folded === 'void' || folded === 'deleted') return 'cancelled';
-  if (folded === 'replaced') return 'replaced';
-  if (folded === 'adjusted_original' || folded === 'adjusted original') return 'adjusted_original';
-  if (folded === 'adjusted') return 'adjusted';
-  if (folded === 'active' || folded === 'valid' || folded === 'issued' || folded === 'original') return 'active';
-
-  // Order matters: check voided/original phrases before standalone adjustment/replacement words.
-  if (/\b(da bi huy|bi huy|huy bo|huy|xoa bo|xoa)\b/.test(folded)) return 'cancelled';
-  if (/\bbi thay the\b/.test(folded)) return 'replaced';
-  if (/\bbi dieu chinh\b/.test(folded)) return 'adjusted_original';
-  if (/\bdieu chinh\b/.test(folded)) return 'adjusted';
-  return 'active';
+  return mapVietnameseLifecycleLabel(raw);
 }
 
 export interface RetainedLifecycleRecord {
@@ -240,8 +251,12 @@ export class EInvoicePullSecurityError extends Error {
 }
 
 export function isProductionEnv(explicit?: boolean): boolean {
-  if (explicit !== undefined) return explicit;
-  return typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
+  // Never allow caller `explicit: false` to override a real production environment signal.
+  if (explicit === true) return true;
+  if (typeof process === 'undefined' || !process.env) return false;
+  if (process.env.NODE_ENV === 'production') return true;
+  const publicUrl = process.env.PUBLIC_URL?.trim().toLowerCase() ?? '';
+  return publicUrl.startsWith('https://');
 }
 
 export function assertFixtureAllowed(mode: 'live' | 'fixture', isProduction?: boolean): void {

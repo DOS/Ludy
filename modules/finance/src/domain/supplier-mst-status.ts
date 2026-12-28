@@ -126,8 +126,8 @@ export class SupplierMstStatusCache {
     const existing = this.entries.get(key);
     const nowMs = this.now();
 
-    // Never cache `missing_source` over an existing entry; preserve risky status during outages.
-    if (data.status === 'missing_source') {
+    // Never cache `missing_source` or `unknown` over an existing risky entry; preserve risky status during outages.
+    if (data.status === 'missing_source' || data.status === 'unknown') {
       if (existing && isRiskySupplierMstStatus(existing.status)) {
         const preserved: SupplierMstStatusRecord = {
           ...existing,

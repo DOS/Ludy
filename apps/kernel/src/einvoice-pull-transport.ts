@@ -28,8 +28,10 @@ export function createGuardedEInvoicePullTransport(
 
   return async (req) => {
     const validatedUrl = assertAllowedPullUrl(provider, req.url);
-    const timeoutMs = Math.min(Math.max(1, req.timeoutMs), MAX_PULL_TIMEOUT_MS);
-    const maxBytes = Math.min(Math.max(1, req.maxBytes), DEFAULT_PULL_MAX_BYTES);
+    const rawTimeout = Number.isFinite(req.timeoutMs) ? req.timeoutMs : MAX_PULL_TIMEOUT_MS;
+    const rawMaxBytes = Number.isFinite(req.maxBytes) ? req.maxBytes : DEFAULT_PULL_MAX_BYTES;
+    const timeoutMs = Math.min(Math.max(1, rawTimeout), MAX_PULL_TIMEOUT_MS);
+    const maxBytes = Math.min(Math.max(1, rawMaxBytes), DEFAULT_PULL_MAX_BYTES);
 
     const egressOptions: EgressOptions = {
       httpsOnly: true,

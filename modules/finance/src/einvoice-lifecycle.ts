@@ -4,10 +4,11 @@
 // `ludy_finance.purchase_document`, and `ludy_finance.purchase_document_void` tables (zero new tables).
 // Blocks PMKT exports when a cancelled or replaced invoice still carries an approved/posted voucher.
 import {
-  mapProviderLifecycleStatus,
+  mapVietnameseLifecycleLabel,
   mergeLifecycleStatus,
   type EInvoiceLifecycleStatus,
 } from '@ludy/einvoice';
+import { normalizeNumber } from '@ludy/l10n-vn';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import {
   EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
@@ -19,6 +20,8 @@ import {
 } from './domain/einvoice-lifecycle.ts';
 import { latestRevision } from './source-entry.ts';
 
+const LIFECYCLE_PORTAL_ROW_LIMIT = 10_000;
+
 function portalRowToLifecycleStatus(status: string, statusLabel: string | null): EInvoiceLifecycleStatus {
   const normalized = status.trim().toLowerCase();
   if (normalized === 'cancelled') return 'cancelled';
@@ -27,7 +30,8 @@ function portalRowToLifecycleStatus(status: string, statusLabel: string | null):
   if (normalized === 'adjustment') return 'adjusted';
   if (normalized === 'original' || normalized === 'replacement') return 'active';
   if (statusLabel) {
-    return mapProviderLifecycleStatus('viettel_sinvoice', statusLabel);
+    // Text-only Vietnamese label mapper: never apply provider-specific numeric codes to generic GDT portal rows.
+    return mapVietnameseLifecycleLabel(statusLabel);
   }
   return 'active';
 }
@@ -35,16 +39,24 @@ function portalRowToLifecycleStatus(status: string, statusLabel: string | null):
 export interface LoadLifecycleStatusesInput {
   readonly legalEntityId: string;
   readonly direction: 'purchase' | 'sale';
+  readonly invoiceNumbers?: readonly string[] | undefined;
+  readonly limit?: number | undefined;
   readonly extraRecords?: readonly LifecycleStatusRecordInput[] | undefined;
 }
 
-// Loads monotonic lifecycle statuses for one legal entity and direction from recorded portal invoice rows,
-// merged monotonically with any caller-supplied live pull snapshots.
+// Loads monotonic lifecycle statuses for one legal entity and direction from completed (`status = 'done'`) portal lists,
+// bounded by row limit and optional normalized invoice numbers, merged monotonically with caller-supplied snapshots.
 export async function loadLifecycleStatusesForEntity(
   ctx: QueryContext,
   input: LoadLifecycleStatusesInput,
 ): Promise<LifecycleStatusRecordInput[]> {
-  const rows = await ctx.trx
+  const rowLimit = Math.min(Math.max(1, input.limit ?? LIFECYCLE_PORTAL_ROW_LIMIT), LIFECYCLE_PORTAL_ROW_LIMIT);
+  const numberFilter =
+    input.invoiceNumbers && input.invoiceNumbers.length > 0
+      ? [...new Set(input.invoiceNumbers.map((n) => normalizeNumber(n)).filter((n) => n !== ''))]
+      : null;
+
+  let query = ctx.trx
     .selectFrom('ludy_finance.portal_invoice_row as r')
     .innerJoin('ludy_finance.portal_invoice_list as l', (join) =>
       join
@@ -63,9 +75,30 @@ export async function loadLifecycleStatusesForEntity(
     .where('r.org_id', '=', ctx.orgId)
     .where('r.legal_entity_id', '=', input.legalEntityId)
     .where('l.direction', '=', input.direction)
-    .where('l.status', '=', 'recorded')
+    .where('l.status', '=', 'done')
     .where('l.removed_at', 'is', null)
-    .execute();
+    .orderBy('l.recorded_at', 'desc')
+    .limit(rowLimit);
+
+  if (numberFilter && numberFilter.length > 0) {
+    // Match exact raw strings as well as leading-zero-stripped variants via exact equality on normalized candidate set.
+    const candidates = new Set<string>();
+    for (const raw of input.invoiceNumbers ?? []) {
+      const trimmed = raw.trim();
+      if (trimmed) candidates.add(trimmed);
+      const norm = normalizeNumber(trimmed);
+      if (norm) {
+        candidates.add(norm);
+        if (/^\d+$/.test(norm) && norm.length < 8) {
+          candidates.add(norm.padStart(7, '0'));
+          candidates.add(norm.padStart(8, '0'));
+        }
+      }
+    }
+    query = query.where('r.number', 'in', [...candidates]);
+  }
+
+  const rows = await query.execute();
 
   const merged = new Map<string, LifecycleStatusRecordInput>();
   const add = (rec: LifecycleStatusRecordInput): void => {
@@ -125,6 +158,8 @@ export async function checkLifecycleExportGate(
     };
   }
 
+  // Both purchase and sale documents live in ludy_finance.purchase_document (direction = 'purchase' | 'sale'),
+  // share purchase_document_void, and post under source_type = 'finance.purchase_document'.
   const docIds = [...new Set(scopedVouchers.map((v) => v.documentId))];
   const voidedRows = await ctx.trx
     .selectFrom('ludy_finance.purchase_document_void')
@@ -138,7 +173,10 @@ export async function checkLifecycleExportGate(
   const reversedRows = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
     .innerJoin('ludy_finance.journal_entry as r', (join) =>
-      join.onRef('r.org_id', '=', 'e.org_id').onRef('r.reverses_entry_id', '=', 'e.id'),
+      join
+        .onRef('r.org_id', '=', 'e.org_id')
+        .onRef('r.legal_entity_id', '=', 'e.legal_entity_id')
+        .onRef('r.reverses_entry_id', '=', 'e.id'),
     )
     .select('e.source_id')
     .where('e.org_id', '=', ctx.orgId)
@@ -153,6 +191,7 @@ export async function checkLifecycleExportGate(
   const lifecycleRecords = await loadLifecycleStatusesForEntity(ctx, {
     legalEntityId: input.legalEntityId,
     direction: input.direction,
+    invoiceNumbers: scopedVouchers.map((v) => v.invoiceNumber),
     extraRecords: input.extraRecords,
   });
 
