@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Deterministic unit tests for sweepVyRoutines bounded cross-org concurrency,
+// per-org fairness, and wall-clock time budgeting (#13533).
+import { describe, expect, it, vi } from 'vitest';
+import type { VyRoutineSynthesisInput, VyRoutineSynthesisOutput, VyRoutineWriter } from '@ludy/agent';
+import type { Db } from '@ludy/db';
+import type { VyRoutineRunRuntimeContext } from '@ludy/kernel';
+import type { VyRoutineRunView, VyRoutineView } from '@ludy/kernel-contract';
+import type { Runtime } from '@ludy/kernel-runtime';
+import {
+  VY_ROUTINE_SWEEP_DEFAULT_CONCURRENCY,
+  VY_ROUTINE_SWEEP_DEFAULT_PER_ORG_CONCURRENCY,
+  VY_ROUTINE_SWEEP_DEFAULT_TIME_BUDGET_MS,
+  VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  sweepVyRoutines,
+} from '../src/vy-routines-worker.ts';
+
+interface Deferred<T = void> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeUuid(prefix: string, index: number): string {
+  const suffix = index.toString(16).padStart(12, '0');
+  return `${prefix}-0000-4000-8000-${suffix}`;
+}
+
+function makeRoutine(routineId: string, name: string, ownerUserId: string): VyRoutineView {
+  const iso = '2026-12-28T01:00:00.000Z';
+  return {
+    id: routineId,
+    ownerUserId,
+    legalEntityId: null,
+    name,
+    description: '',
+    instruction: 'Morning summary',
+    starterKind: 'morning_executive_brief',
+    scheduleKind: 'daily',
+    scheduleCron: '0 8 * * *',
+    timezone: 'Asia/Ho_Chi_Minh',
+    coworkerPlan: [{ stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' }],
+    unhiredPolicy: 'deterministic_fallback',
+    maxProposalsPerRun: 5,
+    status: 'active',
+    haltReason: null,
+    nextRunAt: iso,
+    lastRunAt: null,
+    lastRunStatus: null,
+    createdBy: ownerUserId,
+    createdAt: iso,
+    updatedAt: iso,
+  };
+}
+
+function makeRun(runId: string, routineId: string, routineName: string, ownerUserId: string): VyRoutineRunView {
+  const iso = '2026-12-28T01:00:00.000Z';
+  return {
+    id: runId,
+    routineId,
+    routineName,
+    ownerUserId,
+    triggerKind: 'scheduled',
+    triggeredByUserId: null,
+    scheduledFor: iso,
+    executionMode: 'open_core_deterministic',
+    executionOwner: 'worker',
+    sourceScope: 'org',
+    privateRead: false,
+    status: 'running',
+    attemptCount: 1,
+    leaseExpiresAt: iso,
+    startedAt: iso,
+    finishedAt: null,
+    wakeDeadlineAt: null,
+    tainted: false,
+    summary: null,
+    deterministicCounts: {},
+    aiRunId: null,
+    aiTokensUsed: 0,
+    aiCostMicrousd: '0',
+    linkedTaskId: null,
+    externalGrantId: null,
+    externalWakeDeliveryId: null,
+    errorCode: null,
+    createdAt: iso,
+    updatedAt: iso,
+  };
+}
+
+const DEFAULT_RUNTIME_CONTEXT: VyRoutineRunRuntimeContext = {
+  modeBGrantId: null,
+  globalAiKilled: false,
+  killedModules: [],
+  hiredCoworkers: ['gm'],
+};
+
+interface FakeSweepHarnessOptions {
+  reclaimRows?: Array<{ org_id: string; run_id: string; routine_id: string; execution_owner: 'worker' | 'external_mcp' }>;
+  dueRows?: Array<{ org_id: string; routine_id: string }>;
+  onClaim?: (orgId: string, routineId: string) => void | Promise<void>;
+  onReclaim?: (orgId: string, runId: string) => void | Promise<void>;
+  onFinishRun?: (orgId: string, runId: string) => void;
+  synthesize?: (input: VyRoutineSynthesisInput) => Promise<VyRoutineSynthesisOutput>;
+}
+
+function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
+  const reclaimRows = options.reclaimRows ?? [];
+  const dueRows = options.dueRows ?? [];
+  const claimedRoutineIds: string[] = [];
+  const reclaimedRunIds: string[] = [];
+  const finishedRunIds: string[] = [];
+  const runToMeta = new Map<string, { orgId: string; routineId: string }>();
+
+  let runCounter = 0;
+
+  const workerDb = {
+    getExecutor: () => ({
+      transformQuery: (node: unknown) => node,
+      compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [], query: node }),
+      executeQuery: async (compiled: { sql: string }) => {
+        if (compiled.sql.includes('vy_routine_runs_reclaimable')) {
+          return { rows: reclaimRows };
+        }
+        if (compiled.sql.includes('vy_routines_due')) {
+          return { rows: dueRows };
+        }
+        throw new Error(`Unexpected SQL in vy-routines-worker test: ${compiled.sql}`);
+      },
+      withPlugins: () => workerDb.getExecutor(),
+    }),
+  } as unknown as Db;
+
+  const execute = vi.fn(async (name: string, input: Record<string, unknown>, ctx: { orgId: string }) => {
+    const orgId = ctx.orgId;
+    if (name === 'kernel.vy.routine.claim_tick') {
+      const routineId = String(input.routineId);
+      claimedRoutineIds.push(routineId);
+      if (options.onClaim) await options.onClaim(orgId, routineId);
+      runCounter += 1;
+      const runId = makeUuid('00000001', runCounter);
+      const ownerId = makeUuid('00000002', runCounter);
+      const routineName = `${orgId}:${routineId}`;
+      runToMeta.set(runId, { orgId, routineId });
+      return {
+        claimed: true,
+        routine: makeRoutine(routineId, routineName, ownerId),
+        routineRun: makeRun(runId, routineId, routineName, ownerId),
+        runtimeContext: DEFAULT_RUNTIME_CONTEXT,
+      };
+    }
+
+    if (name === 'kernel.vy.routine.reclaim_stale') {
+      const runId = String(input.runId);
+      reclaimedRunIds.push(runId);
+      if (options.onReclaim) await options.onReclaim(orgId, runId);
+      const row = reclaimRows.find((r) => r.run_id === runId);
+      const routineId = row?.routine_id ?? makeUuid('00000003', 1);
+      const ownerId = makeUuid('00000002', 999);
+      const routineName = `${orgId}:reclaim:${runId}`;
+      runToMeta.set(runId, { orgId, routineId });
+      return {
+        action: 'execute_worker',
+        fallbackFromMcp: false,
+        routine: makeRoutine(routineId, routineName, ownerId),
+        routineRun: makeRun(runId, routineId, routineName, ownerId),
+        runtimeContext: DEFAULT_RUNTIME_CONTEXT,
+      };
+    }
+
+    if (name === 'kernel.vy.routine.record_step') {
+      return { stepId: makeUuid('00000004', 1), stepOrder: 1 };
+    }
+
+    if (name === 'kernel.member_vy.run.start_daily') {
+      const subjectId = String(input.subjectId);
+      return {
+        agentId: makeUuid('00000005', 1),
+        runId: subjectId,
+        resultId: makeUuid('00000006', 1),
+        expiresAt: '2026-12-28T02:00:00.000Z',
+      };
+    }
+
+    if (name === 'kernel.member_vy.result.store') {
+      return { stored: true, status: 'ready' };
+    }
+
+    if (name === 'kernel.vy.routine.finish_run') {
+      const runId = String(input.runId);
+      finishedRunIds.push(runId);
+      options.onFinishRun?.(orgId, runId);
+      return { ok: true };
+    }
+
+    if (name === 'kernel.member_vy.run.finish') {
+      return { ok: true };
+    }
+
+    throw new Error(`Unexpected execute call in vy-routines-worker test: ${name}`);
+  });
+
+  const query = vi.fn(async (name: string) => {
+    if (name === 'kernel.vy.routine.domain_read' || name === 'kernel.vy.routine.domain_read_system') {
+      return {
+        recordsReadCount: 1,
+        counts: { open_tasks: 1 },
+        summary: '1 open task',
+        privateRead: false,
+      };
+    }
+    if (name === 'kernel.member_vy.run.check') {
+      return { ok: true };
+    }
+    throw new Error(`Unexpected query call in vy-routines-worker test: ${name}`);
+  });
+
+  const appOn = vi.fn(async () => true);
+
+  const runtime = { execute, query, appOn } as unknown as Runtime;
+
+  const writer: VyRoutineWriter | null = options.synthesize
+    ? { synthesize: options.synthesize }
+    : null;
+
+  return {
+    runtime,
+    workerDb,
+    writer,
+    claimedRoutineIds,
+    reclaimedRunIds,
+    finishedRunIds,
+    runToMeta,
+  };
+}
+
+describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
+  it('defaults leave generous headroom well before pg-boss expireInSeconds', () => {
+    expect(VY_ROUTINE_SWEEP_DEFAULT_CONCURRENCY).toBeGreaterThanOrEqual(2);
+    expect(VY_ROUTINE_SWEEP_DEFAULT_PER_ORG_CONCURRENCY).toBe(1);
+    expect(VY_ROUTINE_SWEEP_DEFAULT_TIME_BUDGET_MS).toBeLessThanOrEqual((VY_ROUTINE_SWEEP_EXPIRE_SECONDS - 60) * 1000);
+  });
+
+  it('stops claiming well before expireInSeconds when many routines are due', async () => {
+    const dueRows = Array.from({ length: 100 }, (_, i) => ({
+      org_id: makeUuid('10000000', i + 1),
+      routine_id: makeUuid('20000000', i + 1),
+    }));
+
+    let clockMs = 1_700_000_000_000;
+    const harness = createFakeSweepHarness({
+      dueRows,
+      synthesize: async () => {
+        // Each run consumes 15 s of virtual time (under the 20 s model timeout).
+        clockMs += 15_000;
+        return {
+          summary: 'Tóm tắt sáng: có 1 việc đang mở.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 50,
+          costMicrousd: '100',
+        };
+      },
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: harness.writer,
+      now: () => new Date(clockMs),
+      concurrency: 4,
+      timeBudgetMs: VY_ROUTINE_SWEEP_DEFAULT_TIME_BUDGET_MS,
+    });
+
+    expect(result.dueFound).toBe(100);
+    expect(result.budgetExhausted).toBe(true);
+    // With 4 concurrent slots and 90 s budget (15 s/run), at most 6-9 runs claim before budget trips;
+    // the rest stay unclaimed for the next minute sweep well before 180 s expiry.
+    expect(result.claimed).toBeGreaterThanOrEqual(4);
+    expect(result.claimed).toBeLessThan(15);
+    expect(result.claimed + result.deferredByBudget).toBe(100);
+    expect(result.executedModeA).toBe(result.claimed);
+    expect(harness.claimedRoutineIds).toHaveLength(result.claimed);
+    expect(clockMs - 1_700_000_000_000).toBeLessThan(VY_ROUTINE_SWEEP_EXPIRE_SECONDS * 1000);
+  });
+
+  it('claims nothing and defers all discovered items when timeBudgetMs is 0', async () => {
+    const dueRows = [
+      { org_id: makeUuid('10000000', 1), routine_id: makeUuid('20000000', 1) },
+      { org_id: makeUuid('10000000', 2), routine_id: makeUuid('20000000', 2) },
+    ];
+    const harness = createFakeSweepHarness({ dueRows });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: null,
+      now: () => new Date(1_700_000_000_000),
+      timeBudgetMs: 0,
+    });
+
+    expect(result.dueFound).toBe(2);
+    expect(result.claimed).toBe(0);
+    expect(result.budgetExhausted).toBe(true);
+    expect(result.deferredByBudget).toBe(2);
+    expect(harness.claimedRoutineIds).toEqual([]);
+  });
+
+  it('does not let one org with slow runs hold back another org due run', async () => {
+    const slowOrg = makeUuid('aaaaaaaa', 1);
+    const fastOrgB = makeUuid('bbbbbbbb', 1);
+    const fastOrgC = makeUuid('cccccccc', 1);
+
+    // Worst-case SQL order: slowOrg dominates the front of dueRows before fastOrgB and fastOrgC.
+    const dueRows = [
+      { org_id: slowOrg, routine_id: makeUuid('20000001', 1) },
+      { org_id: slowOrg, routine_id: makeUuid('20000001', 2) },
+      { org_id: slowOrg, routine_id: makeUuid('20000001', 3) },
+      { org_id: fastOrgB, routine_id: makeUuid('20000002', 1) },
+      { org_id: fastOrgB, routine_id: makeUuid('20000002', 2) },
+      { org_id: fastOrgC, routine_id: makeUuid('20000003', 1) },
+    ];
+
+    const slowGates = [deferred<void>(), deferred<void>(), deferred<void>()];
+    const slowStarted = [deferred<void>(), deferred<void>(), deferred<void>()];
+    let slowInFlight = 0;
+    let slowPeakInFlight = 0;
+    let slowCallIdx = 0;
+
+    const fastDone = deferred<void>();
+    const finishedOrgs: string[] = [];
+
+    const harness = createFakeSweepHarness({
+      dueRows,
+      onFinishRun: (orgId) => {
+        finishedOrgs.push(orgId);
+        const fastCount = finishedOrgs.filter((id) => id === fastOrgB || id === fastOrgC).length;
+        if (fastCount === 3) fastDone.resolve();
+      },
+      synthesize: async (input) => {
+        if (input.routineName.startsWith(`${slowOrg}:`)) {
+          const idx = slowCallIdx;
+          slowCallIdx += 1;
+          slowInFlight += 1;
+          slowPeakInFlight = Math.max(slowPeakInFlight, slowInFlight);
+          slowStarted[idx]!.resolve();
+          await slowGates[idx]!.promise;
+          slowInFlight -= 1;
+        }
+        return {
+          summary: 'Tóm tắt sáng: có 1 việc đang mở.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 40,
+          costMicrousd: '80',
+        };
+      },
+    });
+
+    const sweepPromise = sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: harness.writer,
+      concurrency: 3,
+      perOrgConcurrency: 1,
+      timeBudgetMs: 90_000,
+    });
+
+    // Wait until slowOrg's first run is blocked inside the slow writer AND all fast org runs finish.
+    await slowStarted[0]!.promise;
+    await fastDone.promise;
+
+    // Every fast org run completed while slowOrg's first run is still blocked,
+    // and slowOrg never exceeded its per-org concurrency cap of 1.
+    expect(finishedOrgs.filter((id) => id === fastOrgB)).toHaveLength(2);
+    expect(finishedOrgs.filter((id) => id === fastOrgC)).toHaveLength(1);
+    expect(finishedOrgs.filter((id) => id === slowOrg)).toHaveLength(0);
+    expect(slowCallIdx).toBe(1);
+    expect(slowPeakInFlight).toBe(1);
+
+    // Release slowOrg runs sequentially and verify full pass completes cleanly.
+    slowGates[0]!.resolve();
+    await slowStarted[1]!.promise;
+    expect(slowPeakInFlight).toBe(1);
+    slowGates[1]!.resolve();
+    await slowStarted[2]!.promise;
+    expect(slowPeakInFlight).toBe(1);
+    slowGates[2]!.resolve();
+
+    const result = await sweepPromise;
+    expect(result.claimed).toBe(6);
+    expect(result.executedModeA).toBe(6);
+    expect(result.failures).toBe(0);
+    expect(result.budgetExhausted).toBe(false);
+    expect(result.deferredByBudget).toBe(0);
+  });
+
+  it('does not let a slow reclaimable run in one org block another org due run', async () => {
+    const slowOrg = makeUuid('dddddddd', 1);
+    const fastOrg = makeUuid('eeeeeeee', 1);
+
+    const reclaimRows = [
+      {
+        org_id: slowOrg,
+        run_id: makeUuid('30000001', 1),
+        routine_id: makeUuid('20000010', 1),
+        execution_owner: 'worker' as const,
+      },
+    ];
+    const dueRows = [
+      { org_id: fastOrg, routine_id: makeUuid('20000020', 1) },
+    ];
+
+    const slowStarted = deferred<void>();
+    const slowGate = deferred<void>();
+    const fastFinished = deferred<void>();
+    const finishedOrgs: string[] = [];
+
+    const harness = createFakeSweepHarness({
+      reclaimRows,
+      dueRows,
+      onFinishRun: (orgId) => {
+        finishedOrgs.push(orgId);
+        if (orgId === fastOrg) fastFinished.resolve();
+      },
+      synthesize: async (input) => {
+        if (input.routineName.startsWith(`${slowOrg}:`)) {
+          slowStarted.resolve();
+          await slowGate.promise;
+        }
+        return {
+          summary: 'Tóm tắt sáng: có 1 việc đang mở.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 30,
+          costMicrousd: '60',
+        };
+      },
+    });
+
+    const sweepPromise = sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: harness.writer,
+      concurrency: 2,
+      timeBudgetMs: 90_000,
+    });
+
+    await slowStarted.promise;
+    await fastFinished.promise;
+
+    expect(finishedOrgs).toEqual([fastOrg]);
+
+    slowGate.resolve();
+    const result = await sweepPromise;
+    expect(result.reclaimFound).toBe(1);
+    expect(result.dueFound).toBe(1);
+    expect(result.claimed).toBe(1);
+    expect(result.executedModeA).toBe(2);
+    expect(result.failures).toBe(0);
+  });
+
+  it('enforces global concurrency cap and runs reclaim before due within the same org', async () => {
+    const sharedOrg = makeUuid('ffffffff', 1);
+    const otherOrgs = Array.from({ length: 6 }, (_, i) => makeUuid('90000000', i + 1));
+
+    const reclaimRows = [
+      {
+        org_id: sharedOrg,
+        run_id: makeUuid('30000099', 1),
+        routine_id: makeUuid('20000099', 1),
+        execution_owner: 'worker' as const,
+      },
+    ];
+    const dueRows = [
+      { org_id: sharedOrg, routine_id: makeUuid('20000099', 2) },
+      ...otherOrgs.map((orgId, i) => ({ org_id: orgId, routine_id: makeUuid('20000100', i + 1) })),
+    ];
+
+    const sharedOrgEvents: string[] = [];
+    let globalInFlight = 0;
+    let peakGlobalInFlight = 0;
+
+    const harness = createFakeSweepHarness({
+      reclaimRows,
+      dueRows,
+      onReclaim: (orgId) => {
+        if (orgId === sharedOrg) sharedOrgEvents.push('reclaim:start');
+      },
+      onClaim: (orgId) => {
+        if (orgId === sharedOrg) sharedOrgEvents.push('due:start');
+      },
+      onFinishRun: (orgId, runId) => {
+        if (orgId === sharedOrg) {
+          sharedOrgEvents.push(runId === reclaimRows[0]!.run_id ? 'reclaim:finish' : 'due:finish');
+        }
+      },
+      synthesize: async () => {
+        globalInFlight += 1;
+        peakGlobalInFlight = Math.max(peakGlobalInFlight, globalInFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        globalInFlight -= 1;
+        return {
+          summary: 'Tóm tắt sáng: có 1 việc đang mở.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 20,
+          costMicrousd: '40',
+        };
+      },
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: harness.writer,
+      concurrency: 3,
+      perOrgConcurrency: 1,
+      timeBudgetMs: 90_000,
+    });
+
+    expect(result.executedModeA).toBe(8);
+    expect(result.failures).toBe(0);
+    expect(peakGlobalInFlight).toBe(3);
+    expect(sharedOrgEvents).toEqual(['reclaim:start', 'reclaim:finish', 'due:start', 'due:finish']);
+  });
+
+  it('isolates per-org errors so failing claims do not abort or stall other orgs', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const badOrg = makeUuid('70000000', 1);
+      const goodOrg = makeUuid('70000000', 2);
+      const dueRows = [
+        { org_id: badOrg, routine_id: makeUuid('20000200', 1) },
+        { org_id: goodOrg, routine_id: makeUuid('20000200', 2) },
+      ];
+
+      const harness = createFakeSweepHarness({
+        dueRows,
+        onClaim: (orgId) => {
+          if (orgId === badOrg) throw new Error('simulated transient claim error');
+        },
+      });
+
+      const result = await sweepVyRoutines({
+        runtime: harness.runtime,
+        workerDb: harness.workerDb,
+        writer: null,
+        concurrency: 2,
+      });
+
+      expect(result.dueFound).toBe(2);
+      expect(result.failures).toBe(1);
+      expect(result.claimed).toBe(1);
+      expect(result.executedModeA).toBe(1);
+      expect(result.deferredByBudget).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

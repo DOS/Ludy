@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vy Routines & Multi-Agent Orchestration sweep worker (#13418, Refs #13366; docs/plan/vy-routines.md).
-// Runs every minute on QUEUES.vyRoutineSweep:
-//   1. Reclaims orphaned worker runs, freshly queued manual runs, and timed-out external_mcp Mode B runs via atomic CAS.
-//   2. Claims due active routines via kernel.vy.routine.claim_tick (single-flight FOR UPDATE + unique schedule slot).
+// Vy Routines & Multi-Agent Orchestration sweep worker (#13418, #13533, Refs #13366; docs/plan/vy-routines.md).
+// Runs every minute on QUEUES.vyRoutineSweep with bounded cross-org concurrency, round-robin per-org fairness,
+// and a hard wall-clock budget well below VY_ROUTINE_SWEEP_EXPIRE_SECONDS so slow orgs never block other orgs
+// and a sweep pass never outlives pg-boss job expiration:
+//   1. Discovers reclaimable runs (orphaned leases, queued manual runs, timed-out Mode B runs) and due routines.
+//   2. Schedules per-org FIFO queues (reclaim items ahead of due items per org) round-robin across orgs with
+//      bounded global and per-org concurrency, stopping claims once the sweep time budget elapses.
 //   3. Mode B (eligible org-wide owner/admin routines with active gm company wake grant): enqueues zero-PII vy.routine_due wake.
 //   4. Mode A (standalone open-core, legal-entity-scoped, member-owned, or Mode B fallback): executes owner-RLS deterministic
 //      reads via memberVyRuntime (enter_member_vy_context), optionally synthesizes a grounded Vietnamese digest through
@@ -40,6 +43,11 @@ import type { WakeJob } from './mcp-wake.ts';
 
 export const VY_ROUTINE_SWEEP_CRON = '* * * * *';
 export const VY_ROUTINE_SWEEP_EXPIRE_SECONDS = 180;
+export const VY_ROUTINE_SWEEP_DEFAULT_CONCURRENCY = 4;
+export const VY_ROUTINE_SWEEP_DEFAULT_PER_ORG_CONCURRENCY = 1;
+// Stop claiming new runs well before pg-boss's 180 s expiry so already in-flight AI calls
+// (20 s timeout) and command writes settle cleanly without job expiration or overlapping retries.
+export const VY_ROUTINE_SWEEP_DEFAULT_TIME_BUDGET_MS = 90_000;
 
 const DUE_PER_PASS = 100;
 const RECLAIM_PER_PASS = 50;
@@ -75,6 +83,9 @@ export interface VyRoutineSweepDeps {
   now?: (() => Date) | undefined;
   dueLimit?: number | undefined;
   reclaimLimit?: number | undefined;
+  concurrency?: number | undefined;
+  perOrgConcurrency?: number | undefined;
+  timeBudgetMs?: number | undefined;
 }
 
 export interface VyRoutineSweepResult {
@@ -87,6 +98,8 @@ export interface VyRoutineSweepResult {
   halted: number;
   skipped: number;
   failures: number;
+  deferredByBudget: number;
+  budgetExhausted: boolean;
 }
 
 interface DueRoutineRow {
@@ -883,12 +896,158 @@ async function dispatchModeBWake(
   return true;
 }
 
+type SweepWorkItem =
+  | { kind: 'reclaim'; orgId: string; row: ReclaimableRunRow }
+  | { kind: 'due'; orgId: string; row: DueRoutineRow };
+
+function normalizePositiveInt(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
+function normalizeNonNegativeMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.floor(value));
+}
+
+function recordModeAOutcome(
+  result: VyRoutineSweepResult,
+  outcome: { status: 'completed' | 'partial' | 'halted' | 'failed' | 'deferred' },
+): void {
+  if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
+  else if (outcome.status === 'halted') result.halted += 1;
+  else if (outcome.status === 'deferred') result.skipped += 1;
+  else result.failures += 1;
+}
+
+async function processReclaimRow(
+  deps: VyRoutineSweepDeps,
+  row: ReclaimableRunRow,
+  result: VyRoutineSweepResult,
+): Promise<void> {
+  try {
+    const reclaimed = await deps.runtime.execute<ReclaimStaleResult>(
+      'kernel.vy.routine.reclaim_stale',
+      { runId: row.run_id },
+      { actor: ACTOR, orgId: row.org_id },
+    );
+    if (reclaimed.action === 'skip') {
+      result.skipped += 1;
+      return;
+    }
+    if (reclaimed.action === 'halted') {
+      result.halted += 1;
+      return;
+    }
+    if (reclaimed.action === 'failed_max_attempts') {
+      result.failures += 1;
+      return;
+    }
+    if (reclaimed.fallbackFromMcp) {
+      result.fallbackFromMcp += 1;
+    }
+    const outcome = await executeVyRoutineRunModeA(
+      deps,
+      row.org_id,
+      reclaimed.routine,
+      reclaimed.routineRun,
+      reclaimed.runtimeContext,
+    );
+    recordModeAOutcome(result, outcome);
+  } catch (error: unknown) {
+    result.failures += 1;
+    console.warn(
+      `[vy-routines] reclaim org ${row.org_id.slice(0, 8)} run ${row.run_id.slice(0, 8)}`,
+      failureCodeOf(error),
+    );
+  }
+}
+
+async function processDueRow(
+  deps: VyRoutineSweepDeps,
+  row: DueRoutineRow,
+  modeBEligible: boolean,
+  result: VyRoutineSweepResult,
+): Promise<void> {
+  try {
+    const claimed = await deps.runtime.execute<ClaimTickResult>(
+      'kernel.vy.routine.claim_tick',
+      { routineId: row.routine_id, modeBEligible },
+      { actor: ACTOR, orgId: row.org_id },
+    );
+    if (!claimed.claimed) {
+      if (claimed.reason === 'halted_permission' || claimed.reason === 'halted_kill_switch') {
+        result.halted += 1;
+      } else {
+        result.skipped += 1;
+      }
+      return;
+    }
+
+    result.claimed += 1;
+
+    if (claimed.routineRun.executionOwner === 'external_mcp' && claimed.runtimeContext.modeBGrantId) {
+      const dispatched = await dispatchModeBWake(
+        deps,
+        row.org_id,
+        claimed.routine,
+        claimed.routineRun,
+        claimed.runtimeContext.modeBGrantId,
+      ).catch(() => false);
+      if (dispatched) {
+        result.dispatchedModeB += 1;
+        return;
+      }
+      // Wake enqueue failed or was rejected: immediately CAS-transfer to Mode A so the run never stalls.
+      const fallback = await deps.runtime.execute<ReclaimStaleResult>(
+        'kernel.vy.routine.reclaim_stale',
+        { runId: claimed.routineRun.id, forceFallbackFromMcp: true },
+        { actor: ACTOR, orgId: row.org_id },
+      );
+      if (fallback.action === 'execute_worker') {
+        result.fallbackFromMcp += 1;
+        const outcome = await executeVyRoutineRunModeA(
+          deps,
+          row.org_id,
+          fallback.routine,
+          fallback.routineRun,
+          fallback.runtimeContext,
+        );
+        recordModeAOutcome(result, outcome);
+      }
+      return;
+    }
+
+    const outcome = await executeVyRoutineRunModeA(
+      deps,
+      row.org_id,
+      claimed.routine,
+      claimed.routineRun,
+      claimed.runtimeContext,
+    );
+    recordModeAOutcome(result, outcome);
+  } catch (error: unknown) {
+    result.failures += 1;
+    console.warn(
+      `[vy-routines] due org ${row.org_id.slice(0, 8)} routine ${row.routine_id.slice(0, 8)}`,
+      failureCodeOf(error),
+    );
+  }
+}
+
 /**
  * Runs one 1-minute sweep pass:
- *   1. Reclaims orphaned runs, freshly queued manual runs, and timed-out Mode B runs.
- *   2. Claims and dispatches due scheduled routines.
+ *   1. Discovers reclaimable runs (orphaned leases, queued manual runs, timed-out Mode B runs) and due routines.
+ *   2. Schedules per-org queues round-robin across orgs with bounded cross-org concurrency and a hard wall-clock
+ *      budget that stops claiming well before VY_ROUTINE_SWEEP_EXPIRE_SECONDS.
  */
 export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRoutineSweepResult> {
+  const nowFn = deps.now ?? (() => new Date());
+  const startedAtMs = nowFn().getTime();
+  const concurrency = normalizePositiveInt(deps.concurrency, VY_ROUTINE_SWEEP_DEFAULT_CONCURRENCY);
+  const perOrgConcurrency = normalizePositiveInt(deps.perOrgConcurrency, VY_ROUTINE_SWEEP_DEFAULT_PER_ORG_CONCURRENCY);
+  const timeBudgetMs = normalizeNonNegativeMs(deps.timeBudgetMs, VY_ROUTINE_SWEEP_DEFAULT_TIME_BUDGET_MS);
+
   const result: VyRoutineSweepResult = {
     dueFound: 0,
     reclaimFound: 0,
@@ -899,9 +1058,12 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
     halted: 0,
     skipped: 0,
     failures: 0,
+    deferredByBudget: 0,
+    budgetExhausted: false,
   };
 
-  // Phase 1: Reclaim stale leases, freshly queued manual runs, and expired external_mcp deadlines.
+  // Discover both reclaimable runs and due routines up front so a slow org in either set
+  // never starves another org's runs inside the same sweep pass.
   const { rows: reclaimRows } = await sql<ReclaimableRunRow>`
     SELECT org_id, run_id, routine_id, execution_owner
       FROM ludy_kernel.vy_routine_runs_reclaimable(${deps.reclaimLimit ?? RECLAIM_PER_PASS}::int)`.execute(
@@ -909,128 +1071,94 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
   );
   result.reclaimFound = reclaimRows.length;
 
-  for (const row of reclaimRows) {
-    try {
-      const reclaimed = await deps.runtime.execute<ReclaimStaleResult>(
-        'kernel.vy.routine.reclaim_stale',
-        { runId: row.run_id },
-        { actor: ACTOR, orgId: row.org_id },
-      );
-      if (reclaimed.action === 'skip') {
-        result.skipped += 1;
-        continue;
-      }
-      if (reclaimed.action === 'halted') {
-        result.halted += 1;
-        continue;
-      }
-      if (reclaimed.action === 'failed_max_attempts') {
-        result.failures += 1;
-        continue;
-      }
-      if (reclaimed.fallbackFromMcp) {
-        result.fallbackFromMcp += 1;
-      }
-      const outcome = await executeVyRoutineRunModeA(
-        deps,
-        row.org_id,
-        reclaimed.routine,
-        reclaimed.routineRun,
-        reclaimed.runtimeContext,
-      );
-      if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
-      else if (outcome.status === 'halted') result.halted += 1;
-      else if (outcome.status === 'deferred') result.skipped += 1;
-      else result.failures += 1;
-    } catch (error: unknown) {
-      result.failures += 1;
-      console.warn(
-        `[vy-routines] reclaim org ${row.org_id.slice(0, 8)} run ${row.run_id.slice(0, 8)}`,
-        failureCodeOf(error),
-      );
-    }
-  }
-
-  // Phase 2: Claim due active scheduled routines.
   const { rows: dueRows } = await sql<DueRoutineRow>`
     SELECT org_id, routine_id
       FROM ludy_kernel.vy_routines_due(${deps.dueLimit ?? DUE_PER_PASS}::int)`.execute(deps.workerDb);
   result.dueFound = dueRows.length;
 
-  const modeBEligible = Boolean(deps.wakeEnabled && deps.sendWake);
+  const totalFound = reclaimRows.length + dueRows.length;
+  if (totalFound === 0) return result;
 
-  for (const row of dueRows) {
-    try {
-      const claimed = await deps.runtime.execute<ClaimTickResult>(
-        'kernel.vy.routine.claim_tick',
-        { routineId: row.routine_id, modeBEligible },
-        { actor: ACTOR, orgId: row.org_id },
-      );
-      if (!claimed.claimed) {
-        if (claimed.reason === 'halted_permission' || claimed.reason === 'halted_kill_switch') {
-          result.halted += 1;
-        } else {
-          result.skipped += 1;
-        }
-        continue;
-      }
-
-      result.claimed += 1;
-
-      if (claimed.routineRun.executionOwner === 'external_mcp' && claimed.runtimeContext.modeBGrantId) {
-        const dispatched = await dispatchModeBWake(
-          deps,
-          row.org_id,
-          claimed.routine,
-          claimed.routineRun,
-          claimed.runtimeContext.modeBGrantId,
-        ).catch(() => false);
-        if (dispatched) {
-          result.dispatchedModeB += 1;
-          continue;
-        }
-        // Wake enqueue failed or was rejected: immediately CAS-transfer to Mode A so the run never stalls.
-        const fallback = await deps.runtime.execute<ReclaimStaleResult>(
-          'kernel.vy.routine.reclaim_stale',
-          { runId: claimed.routineRun.id, forceFallbackFromMcp: true },
-          { actor: ACTOR, orgId: row.org_id },
-        );
-        if (fallback.action === 'execute_worker') {
-          result.fallbackFromMcp += 1;
-          const outcome = await executeVyRoutineRunModeA(
-            deps,
-            row.org_id,
-            fallback.routine,
-            fallback.routineRun,
-            fallback.runtimeContext,
-          );
-          if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
-          else if (outcome.status === 'halted') result.halted += 1;
-          else if (outcome.status === 'deferred') result.skipped += 1;
-          else result.failures += 1;
-        }
-        continue;
-      }
-
-      const outcome = await executeVyRoutineRunModeA(
-        deps,
-        row.org_id,
-        claimed.routine,
-        claimed.routineRun,
-        claimed.runtimeContext,
-      );
-      if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
-      else if (outcome.status === 'halted') result.halted += 1;
-      else if (outcome.status === 'deferred') result.skipped += 1;
-      else result.failures += 1;
-    } catch (error: unknown) {
-      result.failures += 1;
-      console.warn(
-        `[vy-routines] due org ${row.org_id.slice(0, 8)} routine ${row.routine_id.slice(0, 8)}`,
-        failureCodeOf(error),
-      );
+  // Group work per org (reclaim items ahead of due items within each org) so round-robin
+  // scheduling gives every org fair turns while capping in-flight runs per org.
+  const orgQueues = new Map<string, { items: SweepWorkItem[]; head: number }>();
+  const enqueue = (item: SweepWorkItem) => {
+    let queue = orgQueues.get(item.orgId);
+    if (!queue) {
+      queue = { items: [], head: 0 };
+      orgQueues.set(item.orgId, queue);
     }
-  }
+    queue.items.push(item);
+  };
+  for (const row of reclaimRows) enqueue({ kind: 'reclaim', orgId: row.org_id, row });
+  for (const row of dueRows) enqueue({ kind: 'due', orgId: row.org_id, row });
 
+  const orgOrder = [...orgQueues.keys()];
+  const activeByOrg = new Map<string, number>();
+  const modeBEligible = Boolean(deps.wakeEnabled && deps.sendWake);
+  const hasBudget = (): boolean => nowFn().getTime() - startedAtMs < timeBudgetMs;
+
+  let cursor = 0;
+  let totalPending = totalFound;
+
+  const takeNextEligible = (): SweepWorkItem | null => {
+    const orgCount = orgOrder.length;
+    for (let offset = 0; offset < orgCount; offset += 1) {
+      const idx = (cursor + offset) % orgCount;
+      const orgId = orgOrder[idx]!;
+      const queue = orgQueues.get(orgId);
+      if (!queue || queue.head >= queue.items.length) continue;
+      if ((activeByOrg.get(orgId) ?? 0) >= perOrgConcurrency) continue;
+      const item = queue.items[queue.head]!;
+      queue.head += 1;
+      totalPending -= 1;
+      cursor = (idx + 1) % orgCount;
+      return item;
+    }
+    return null;
+  };
+
+  await new Promise<void>((resolve) => {
+    let inFlight = 0;
+    let settled = false;
+
+    const finishIfIdle = () => {
+      if (!settled && inFlight === 0) {
+        settled = true;
+        resolve();
+      }
+    };
+
+    const dispatch = () => {
+      while (inFlight < concurrency) {
+        if (totalPending === 0 || result.budgetExhausted) break;
+        if (!hasBudget()) {
+          result.budgetExhausted = true;
+          break;
+        }
+        const next = takeNextEligible();
+        if (!next) break;
+        inFlight += 1;
+        activeByOrg.set(next.orgId, (activeByOrg.get(next.orgId) ?? 0) + 1);
+        const task =
+          next.kind === 'reclaim'
+            ? processReclaimRow(deps, next.row, result)
+            : processDueRow(deps, next.row, modeBEligible, result);
+        void task.finally(() => {
+          inFlight -= 1;
+          const remaining = (activeByOrg.get(next.orgId) ?? 1) - 1;
+          if (remaining <= 0) activeByOrg.delete(next.orgId);
+          else activeByOrg.set(next.orgId, remaining);
+          dispatch();
+          finishIfIdle();
+        });
+      }
+      finishIfIdle();
+    };
+
+    dispatch();
+  });
+
+  result.deferredByBudget = totalPending;
   return result;
 }

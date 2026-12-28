@@ -3921,9 +3921,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       wakeEnabled: wakeActive,
       ...(wakeActive ? { sendWake } : {}),
     });
-    if (done.claimed + done.executedModeA + done.dispatchedModeB + done.halted + done.failures > 0) {
+    if (done.claimed + done.executedModeA + done.dispatchedModeB + done.halted + done.failures + done.deferredByBudget > 0) {
       console.log(
-        `[vy-routines] claimed ${done.claimed}, modeA ${done.executedModeA}, modeB ${done.dispatchedModeB}, fallback ${done.fallbackFromMcp}, halted ${done.halted}, failures ${done.failures}`,
+        `[vy-routines] claimed ${done.claimed}, modeA ${done.executedModeA}, modeB ${done.dispatchedModeB}, fallback ${done.fallbackFromMcp}, halted ${done.halted}, failures ${done.failures}${done.deferredByBudget > 0 ? `, deferredBudget ${done.deferredByBudget}` : ''}`,
       );
     }
   });
