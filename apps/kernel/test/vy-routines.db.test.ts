@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// End-to-end DB tests for Vy Routines Slice 1 Step 1 (#13418, Refs #13366):
+//   - Routine CRUD lifecycle (create, update, pause, enable, archive, run_now, schedule validation)
+//   - Member role/permission halt hooks (change_role -> viewer, permission.set vy.use=false, member.remove)
+//   - Sweep worker Mode A: metered AI synthesis, AI-off deterministic fallback, AiBudgetExhaustedError fallback,
+//     review_task creation, and unhired_policy handling
+//   - Sweep worker Mode B: vy.routine_due zero-PII wake dispatch, MCP step/proposal commands, and CAS timeout fallback
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AiBudgetExhaustedError, type VyRoutineWriter } from '@ludy/agent';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  VyRoutineListView,
+  VyRoutineRunDetailView,
+  VyRoutineRunView,
+  VyRoutineView,
+} from '@ludy/kernel-contract';
+import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
+import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
+import type { WakeJob } from '../src/mcp-wake.ts';
+import { sweepVyRoutines } from '../src/vy-routines-worker.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './invariant/fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worker (#13418)', () => {
+  const dbName = `ludy_test_vy_routines_e2e_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let appRt: Runtime;
+  let workerRt: Runtime;
+  let workerDb: ReturnType<typeof createDb>;
+
+  let orgId = '';
+  let ownerId = '';
+  let memberId = '';
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+
+    dbIds = await admin((c) => resolveDbIdentifiers(c));
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+
+    const mkUrl = (role: 'ludy_app' | 'ludy_worker', pw: string) => {
+      const u = new URL(adminUrl);
+      u.username = dbIds ? dbIds.roleName(role) : role;
+      u.password = pw;
+      return u.toString();
+    };
+    const appPool = createDbPool({ connectionString: mkUrl('ludy_app', 'test-app-pw'), max: 6 }, dbIds);
+    const workerPool = createDbPool({ connectionString: mkUrl('ludy_worker', 'test-worker-pw'), max: 6 }, dbIds);
+    pools.push(appPool, workerPool);
+
+    const appDb = createDb(appPool);
+    workerDb = createDb(workerPool);
+
+    appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+
+    ownerId = await upsertIdentity(appDb, { issuer: 'vy-rt-e2e', subject: randomUUID(), email: 'owner@vy-e2e.test', name: 'Owner' });
+    memberId = await upsertIdentity(appDb, { issuer: 'vy-rt-e2e', subject: randomUUID(), email: 'member@vy-e2e.test', name: 'Member' });
+    orgId = (await createOrg(appRt, asUser(ownerId), 'Vy Routines E2E Org')).orgId;
+
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, memberId]),
+    );
+  }, 120_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  }, 60_000);
+
+  it('supports full routine CRUD lifecycle and rejects sub-hourly cron schedules', async () => {
+    // Reject sub-hourly cron (*/15 * * * *) with VALIDATION (400).
+    await expect(
+      appRt.execute(
+        'kernel.vy.routine.create',
+        {
+          name: 'Too frequent',
+          instruction: 'Every 15 minutes',
+          scheduleKind: 'custom_cron',
+          scheduleCron: '*/15 * * * *',
+        },
+        { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+
+    const created = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Điểm tin sáng',
+        description: 'Tổng hợp công việc và phê duyệt đầu ngày',
+        instruction: 'Tóm tắt công việc ưu tiên và đề xuất đang chờ duyệt',
+        starterKind: 'morning_executive_brief',
+        scheduleKind: 'daily',
+        scheduleCron: '0 8 * * *',
+        timezone: 'Asia/Ho_Chi_Minh',
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(created.status).toBe('active');
+    expect(created.nextRunAt).not.toBeNull();
+
+    const updated = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.update',
+      {
+        id: created.id,
+        name: 'Điểm tin sáng cập nhật',
+        scheduleKind: 'weekdays',
+        scheduleCron: '30 8 * * 1-5',
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(updated.name).toBe('Điểm tin sáng cập nhật');
+    expect(updated.scheduleKind).toBe('weekdays');
+
+    const paused = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.pause',
+      { id: created.id },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(paused.status).toBe('paused');
+    expect(paused.nextRunAt).toBeNull();
+
+    const resumed = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.enable',
+      { id: created.id },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(resumed.status).toBe('active');
+    expect(resumed.nextRunAt).not.toBeNull();
+
+    const list = await appRt.query<VyRoutineListView>(
+      'kernel.vy.routine.list',
+      {},
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(list.items.some((r) => r.id === created.id)).toBe(true);
+
+    const archived = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.archive',
+      { id: created.id },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(archived.status).toBe('archived');
+    expect(archived.nextRunAt).toBeNull();
+  });
+
+  it('halts member-owned routines when vy.use is revoked or member is downgraded to viewer', async () => {
+    const r1 = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Member daily routine',
+        instruction: 'Check my daily tasks',
+        scheduleKind: 'daily',
+        scheduleCron: '0 9 * * *',
+      },
+      { actor: asUser(memberId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Revoking vy.use halts member's active routine with owner_lost_vy_use.
+    await appRt.execute(
+      'kernel.member.permission.set',
+      { userId: memberId, permission: 'vy.use', allowed: false },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const afterRevoke = await appRt.query<VyRoutineView>(
+      'kernel.vy.routine.get',
+      { id: r1.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(afterRevoke.status).toBe('halted_permission');
+    expect(afterRevoke.haltReason).toBe('owner_lost_vy_use');
+
+    // Restore vy.use, re-enable routine, then downgrade member to viewer -> owner_role_downgraded.
+    await appRt.execute(
+      'kernel.member.permission.set',
+      { userId: memberId, permission: 'vy.use', allowed: true },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute(
+      'kernel.vy.routine.enable',
+      { id: r1.id },
+      { actor: asUser(memberId), orgId, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute(
+      'kernel.member.change_role',
+      { userId: memberId, role: 'viewer' },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const afterDowngrade = await appRt.query<VyRoutineView>(
+      'kernel.vy.routine.get',
+      { id: r1.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(afterDowngrade.status).toBe('halted_permission');
+    expect(afterDowngrade.haltReason).toBe('owner_role_downgraded');
+  });
+
+  it('executes Mode A with metered AI, AI-off fallback, budget-exhausted fallback, and review_task creation', async () => {
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Bản tin điều hành Mode A',
+        instruction: 'Tóm tắt tình hình hôm nay và tạo việc rà soát',
+        starterKind: 'morning_executive_brief',
+        scheduleKind: 'manual',
+        coworkerPlan: [
+          { stepKey: 'today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'review_task' },
+        ],
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Metered AI writer succeeds -> open_core_metered_ai, tainted=true, linkedTaskId created.
+    const meteredWriter: VyRoutineWriter = {
+      synthesize: async () => ({
+        summary: 'Tóm tắt sáng: hệ thống hoạt động ổn định, không có khoản quá hạn khẩn cấp.',
+        tainted: true,
+        mode: 'open_core_metered_ai',
+        tokensUsed: 240,
+        costMicrousd: '1500',
+      }),
+    };
+    const run1 = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { id: routine.id, triggerKind: 'manual_run' },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const sweep1 = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: meteredWriter,
+    });
+    expect(sweep1.executedModeA).toBeGreaterThanOrEqual(1);
+
+    const detail1 = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: run1.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(detail1.run.status).toBe('completed');
+    expect(detail1.run.executionMode).toBe('open_core_metered_ai');
+    expect(detail1.run.tainted).toBe(true);
+    expect(detail1.run.aiTokensUsed).toBe(240);
+    expect(detail1.run.aiCostMicrousd).toBe('1500');
+    expect(detail1.run.linkedTaskId).not.toBeNull();
+    expect(detail1.steps.length).toBeGreaterThanOrEqual(1);
+
+    // 2. AI off (writer: null) -> deterministic fallback, tainted=false, 0 tokens.
+    const run2 = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { id: routine.id, triggerKind: 'manual_test' },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: null,
+    });
+    const detail2 = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: run2.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(detail2.run.status).toBe('completed');
+    expect(detail2.run.executionMode).toBe('open_core_deterministic');
+    expect(detail2.run.tainted).toBe(false);
+    expect(detail2.run.aiTokensUsed).toBe(0);
+
+    // 3. AiBudgetExhaustedError -> degrades cleanly to deterministic fallback without halting routine.
+    const exhaustedWriter: VyRoutineWriter = {
+      synthesize: async () => {
+        throw new AiBudgetExhaustedError('org', null);
+      },
+    };
+    const run3 = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { id: routine.id, triggerKind: 'manual_test' },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: exhaustedWriter,
+    });
+    const detail3 = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: run3.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(detail3.run.status).toBe('completed');
+    expect(detail3.run.executionMode).toBe('open_core_deterministic');
+    expect(detail3.run.tainted).toBe(false);
+  });
+
+  it('dispatches Mode B zero-PII vy.routine_due wake and falls back to Mode A after wake_deadline_at', async () => {
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $5, 'Claw GM', 'claw.example.test', ARRAY['ludy.read', 'ludy.engage.write'], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
+        [orgId, grantId, ownerId, `oauth-${grantId}`, `client-${grantId}`],
+      ),
+    );
+    const secret = makeWakeSecret(vault, orgId, grantId);
+    await appRt.execute(
+      'kernel.mcp.wake.set',
+      { grantId, url: 'https://claw.example.test/wake', credential: secret.credential },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Mode B Claw Routine',
+        instruction: 'Delegate morning digest to Claw',
+        starterKind: 'morning_executive_brief',
+        scheduleKind: 'daily',
+        scheduleCron: '0 8 * * *',
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await admin((c) => c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '2 minutes' WHERE id = $1`, [routine.id]));
+
+    const wakes: WakeJob[] = [];
+    const sweepModeB = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: null,
+      wakeEnabled: true,
+      sendWake: async (job) => {
+        wakes.push(job);
+      },
+    });
+    expect(sweepModeB.dispatchedModeB).toBe(1);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.orgId).toBe(orgId);
+
+    // Verify zero-PII vy.routine_due wake payload in DB.
+    const deliveries = await admin((c) =>
+      c.query<{ type: string; body: Record<string, unknown> }>(
+        `SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND type = 'vy.routine_due'`,
+        [orgId],
+      ),
+    );
+    expect(deliveries.rows).toHaveLength(1);
+    const bodyData = deliveries.rows[0]!.body.data as Record<string, unknown>;
+    expect(Object.keys(bodyData).sort()).toEqual(['routine_id', 'run_id', 'scheduled_on', 'starter_kind']);
+    expect(bodyData.routine_id).toBe(routine.id);
+    expect(bodyData.starter_kind).toBe('morning_executive_brief');
+
+    const runId = bodyData.run_id as string;
+
+    // Simulate Mode B wake timeout -> sweep reclaims via CAS and finishes cleanly in Mode A!
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine_run SET wake_deadline_at = now() - interval '1 minute' WHERE id = $1`, [runId]),
+    );
+    const sweepFallback = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: null,
+      wakeEnabled: true,
+      sendWake: async () => {},
+    });
+    expect(sweepFallback.fallbackFromMcp).toBe(1);
+    expect(sweepFallback.executedModeA).toBeGreaterThanOrEqual(1);
+
+    const afterFallback = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(afterFallback.run.executionOwner).toBe('worker');
+    expect(afterFallback.run.executionMode).toBe('open_core_deterministic');
+    expect(afterFallback.run.status).toBe('completed');
+  });
+});

@@ -80,6 +80,8 @@ export const AI_FEATURES = {
   'kernel.external_mcp_tool': 'kernel',
   // Unified Calendar Slice 3 (#13333): metered Vy scheduling proposals (optimal shared slots, conflict reschedules, pre-meeting briefs) grounded strictly on deterministic candidates; always tainted, human approval required.
   'vy.calendar_schedule': 'kernel',
+  // Vy Routines Slice 1 (#13418, Refs #13366): metered Vietnamese executive synthesis over deterministic routine reads with deterministic AI-off fallback; always tainted, human approval required for R2/R3 actions.
+  'vy.routine_synthesize': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.

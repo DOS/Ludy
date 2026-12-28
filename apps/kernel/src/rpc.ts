@@ -10854,6 +10854,38 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.detail', input, { actor, orgId })),
         ),
       },
+      routines: {
+        list: os.vy.routines.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.list', input ?? {}, { actor, orgId })),
+        ),
+        get: os.vy.routines.get.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.get', input, { actor, orgId })),
+        ),
+        create: os.vy.routines.create.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.create', input, { actor, orgId })),
+        ),
+        update: os.vy.routines.update.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.update', input, { actor, orgId })),
+        ),
+        enable: os.vy.routines.enable.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.enable', input, { actor, orgId })),
+        ),
+        pause: os.vy.routines.pause.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.pause', input, { actor, orgId })),
+        ),
+        archive: os.vy.routines.archive.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.archive', input, { actor, orgId })),
+        ),
+        runNow: os.vy.routines.runNow.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.run_now', input, { actor, orgId })),
+        ),
+        runsList: os.vy.routines.runsList.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.runs.list', input ?? {}, { actor, orgId })),
+        ),
+        runDetail: os.vy.routines.runDetail.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.run_detail', input, { actor, orgId })),
+        ),
+      },
     },
     // The org's legal entities (#1278): owners and admins.
     legalEntities: {

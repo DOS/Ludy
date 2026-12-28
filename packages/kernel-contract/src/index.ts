@@ -1,5 +1,6 @@
 export * from './schemas.ts';
 export * from './vy-activity.ts';
+export * from './vy-routines.ts';
 export * from './ads-creative.ts';
 export * from './viettel-post-provinces.ts';
 export * from './localization-pack.ts';

@@ -1208,6 +1208,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A Vy workspace activity timeline step's summary, which may quote a person's email or phone; the value is replaced inside it (#13278)",
   },
+  // Recurring Vy routines (#13418): free-text name, description, instruction, and non-private run summaries may quote a person's email or phone and are redacted in place; member email erasure also halts routines owned by that member and clears triggered_by_user_id.
+  'ludy_kernel.vy_routine.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A Vy routine's name, which may quote a person's email or phone; the value is replaced inside it (#13418)",
+  },
+  'ludy_kernel.vy_routine.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A Vy routine's description, which may quote a person's email or phone; the value is replaced inside it (#13418)",
+  },
+  'ludy_kernel.vy_routine.instruction': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A Vy routine's instruction prompt, which may quote a person's email or phone; the value is replaced inside it (#13418)",
+  },
+  'ludy_kernel.vy_routine_run.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A Vy routine run's executive summary, which may quote a person's email or phone; the value is replaced inside it (#13418)",
+  },
   'ludy_finance.bank_line.description': {
     kind: 'free_text',
     handling: 'keep_legal',
@@ -6691,6 +6712,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
   'ludy_kernel.vy_activity_step.summary',
+  'ludy_kernel.vy_routine.name',
+  'ludy_kernel.vy_routine.description',
+  'ludy_kernel.vy_routine.instruction',
+  'ludy_kernel.vy_routine_run.summary',
   'ludy_crm.dy_action_bundle.items',
   'ludy_projects.project.name',
   'ludy_projects.project.description',
@@ -10271,6 +10296,50 @@ export const personalDataErase = defineCommand({
            AND ${vyStepSummary}
          RETURNING s.id`.execute(ctx.trx);
       add('ludy_kernel.vy_activity_step.summary', vySteps.length);
+
+      const routineNameMatch = freeTextMatch(probe, sql.ref('r.name'));
+      const routineDescMatch = freeTextMatch(probe, sql.ref('r.description'));
+      const routineInstrMatch = freeTextMatch(probe, sql.ref('r.instruction'));
+      const routineNameRedact = sql`coalesce(
+        nullif(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.name'), REDACTED_MARK)}, 120)), ''),
+        ${REDACTED_MARK}
+      )`;
+      const routineDescRedact = sql`pg_catalog.left(${freeTextRedact(probe, sql.ref('r.description'), REDACTED_MARK)}, 500)`;
+      const routineInstrRedact = sql`coalesce(
+        nullif(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.instruction'), REDACTED_MARK)}, 4000)), ''),
+        ${REDACTED_MARK}
+      )`;
+      const { rows: vyRoutinesErased } = await sql<{ name: boolean; description: boolean; instruction: boolean }>`
+        UPDATE ludy_kernel.vy_routine r
+           SET name = CASE WHEN ${routineNameMatch} THEN ${routineNameRedact} ELSE r.name END,
+               description = CASE WHEN ${routineDescMatch} THEN ${routineDescRedact} ELSE r.description END,
+               instruction = CASE WHEN ${routineInstrMatch} THEN ${routineInstrRedact} ELSE r.instruction END,
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.vy_routine o
+         WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid
+           AND (${routineNameMatch} OR ${routineDescMatch} OR ${routineInstrMatch})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   ${freeTextMatch(probe, sql.ref('o.description'))} AS description,
+                   ${freeTextMatch(probe, sql.ref('o.instruction'))} AS instruction`.execute(ctx.trx);
+      add('ludy_kernel.vy_routine.name', vyRoutinesErased.filter((r) => r.name).length);
+      add('ludy_kernel.vy_routine.description', vyRoutinesErased.filter((r) => r.description).length);
+      add('ludy_kernel.vy_routine.instruction', vyRoutinesErased.filter((r) => r.instruction).length);
+
+      const routineRunSummaryMatch = freeTextMatch(probe, sql.ref('rr.summary'));
+      const routineRunSummaryRedact = sql`pg_catalog.left(${freeTextRedact(probe, sql.ref('rr.summary'), REDACTED_MARK)}, 4000)`;
+      const { rows: vyRoutineRunsErased } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.vy_routine_run rr
+           SET summary = ${routineRunSummaryRedact},
+               updated_at = ${ctx.now}
+         WHERE rr.org_id = ${ctx.orgId}::uuid
+           AND rr.summary IS NOT NULL
+           AND ${routineRunSummaryMatch}
+         RETURNING rr.id`.execute(ctx.trx);
+      add('ludy_kernel.vy_routine_run.summary', vyRoutineRunsErased.length);
+
+      if (probe.kind === 'email') {
+        await sql`SELECT ludy_kernel.vy_routine_personal_erase_member(${probeValue(probe)})`.execute(ctx.trx);
+      }
 
       // Take the exclusive advisory lock paired with projects.weekly_status.send_mail's shared lock before dropping weekly mails and redacting projects:
       // a concurrent send_mail either committed before this lock or sees redacted project text after it; if one is mid-flight, fail fast with PERSONAL_DATA_BUSY.

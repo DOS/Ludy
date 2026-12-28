@@ -5640,14 +5640,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Step 0 (#13385, Refs #13366; #13450, Epic #13392, ADR-0049 2026-12-28 amendment): allow vy.routine_run and
-      // recorder-initiated post-call meetings.transcribe / meetings.summary once their Step 1 PRs register them in both
-      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
-      const requiredSystemFeatures = [{ feature: "meetings.brief_daily", module: "meetings" }];
+      // Graduated in #13418 Step 1 (from Step 0 #13385 / #13397, Refs #13366): vy.routine_run is now required in both
+      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature with exact DB-to-code parity.
+      // Step 0 (#13450, Epic #13392, ADR-0049 2026-12-28 amendment): allow recorder-initiated post-call
+      // meetings.transcribe / meetings.summary once their Step 1 PR registers them in both MEMBER_VY_FEATURES and
+      // ludy_kernel.member_vy_system_feature, while blocking any unlisted feature.
+      const requiredSystemFeatures = [
+        { feature: "meetings.brief_daily", module: "meetings" },
+        { feature: "vy.routine_run", module: "kernel" },
+      ];
       const pendingSystemFeatures = [
         { feature: "meetings.summary", module: "meetings" },
         { feature: "meetings.transcribe", module: "meetings" },
-        { feature: "vy.routine_run", module: "kernel" },
       ];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));

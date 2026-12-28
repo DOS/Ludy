@@ -15,6 +15,7 @@ export const VY_ACTIVITY_SUBJECT_TYPES = [
   'task',
   'proposal',
   'external_mcp_action',
+  'routine_run',
   'today_signal',
   'hr_watch',
 ] as const;
@@ -24,6 +25,7 @@ export const VY_ACTIVITY_DETAIL_SUBJECT_TYPES = [
   'task',
   'proposal',
   'external_mcp_action',
+  'routine_run',
 ] as const;
 export type VyActivityDetailSubjectType = (typeof VY_ACTIVITY_DETAIL_SUBJECT_TYPES)[number];
 
@@ -125,6 +127,12 @@ export const zVyTimelineStep = z.object({
   summary: z.string().min(1).max(300),
   occurredAt: z.string(),
   source: z.enum(['step', 'task', 'comment', 'ai_run', 'proposal_activity', 'external_mcp']),
+  delegatedFromCoworker: zActivityCoworkerKey.nullable().optional(),
+  delegatedToCoworker: zActivityCoworkerKey.nullable().optional(),
+  delegationStatus: z.enum(['running', 'waiting_approval', 'completed', 'skipped_unhired', 'failed']).nullable().optional(),
+  recordsReadCount: z.number().int().nonnegative().nullable().optional(),
+  tokenCost: z.number().int().nonnegative().nullable().optional(),
+  deepLink: z.string().max(300).nullable().optional(),
 });
 export type VyTimelineStep = z.infer<typeof zVyTimelineStep>;
 

@@ -70,9 +70,19 @@ export const EXPORT_TABLES = {
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
-  // Structured Vy timeline steps for exported tasks and proposals (#13278); external_mcp_action rows stay out because external_mcp_action_proposal is not exported.
+  // Structured Vy timeline steps for exported tasks, proposals, and non-private routine runs (#13278, #13418); external_mcp_action rows and private_read routine runs stay out.
   'kernel.vy_activity_step': {
-    from: "(SELECT s.* FROM ludy_kernel.vy_activity_step s WHERE s.subject_type <> 'external_mcp_action')",
+    from: "(SELECT s.* FROM ludy_kernel.vy_activity_step s WHERE s.subject_type <> 'external_mcp_action' AND (s.subject_type <> 'routine_run' OR EXISTS (SELECT 1 FROM ludy_kernel.vy_routine_run r WHERE r.org_id = s.org_id AND r.id = s.subject_id AND r.private_read = false)))",
+    omit: [],
+  },
+  // Recurring Vy routine definitions and non-private execution history (#13418); private_read runs and their proposal links stay out of org exports.
+  'kernel.vy_routine': { from: 'ludy_kernel.vy_routine', omit: [] },
+  'kernel.vy_routine_run': {
+    from: '(SELECT r.* FROM ludy_kernel.vy_routine_run r WHERE r.private_read = false)',
+    omit: [],
+  },
+  'kernel.vy_routine_run_proposal': {
+    from: '(SELECT p.* FROM ludy_kernel.vy_routine_run_proposal p WHERE EXISTS (SELECT 1 FROM ludy_kernel.vy_routine_run r WHERE r.org_id = p.org_id AND r.id = p.routine_run_id AND r.private_read = false))',
     omit: [],
   },
   // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.

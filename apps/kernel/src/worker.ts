@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -135,6 +135,11 @@ import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type Nativ
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import {
+  VY_ROUTINE_SWEEP_CRON,
+  VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  sweepVyRoutines,
+} from './vy-routines-worker.ts';
 import {
   FINANCE_RECURRING_SALES_CRON,
   FINANCE_RECURRING_SALES_TZ,
@@ -1674,6 +1679,8 @@ export interface WorkerDeps {
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
+  // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero AI calls.
+  vyRoutineWriter?: VyRoutineWriter | null;
   // crove-extract (plan §7.6): every PDF, XML and MIME parse happens there, never in this process.
   extract: ExtractClient;
   inboundDomain: string | null;
@@ -3895,6 +3902,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
+  // Vy Routines 1-minute sweep (#13418, Refs #13366): runs always (100% deterministic Mode A even when AI is off; Mode B wake when wake broker is configured and org has an active gm company wake grant).
+  await boss.work(QUEUES.vyRoutineSweep, { batchSize: 1 }, async () => {
+    const wakeActive = Boolean(wakeBroker && wakeBroker.id !== 'none');
+    const done = await sweepVyRoutines({
+      runtime: deps.runtime,
+      workerDb: deps.workerDb,
+      writer: deps.vyRoutineWriter ?? null,
+      price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+      billingSnapshot,
+      wakeEnabled: wakeActive,
+      ...(wakeActive ? { sendWake } : {}),
+    });
+    if (done.claimed + done.executedModeA + done.dispatchedModeB + done.halted + done.failures > 0) {
+      console.log(
+        `[vy-routines] claimed ${done.claimed}, modeA ${done.executedModeA}, modeB ${done.dispatchedModeB}, fallback ${done.fallbackFromMcp}, halted ${done.halted}, failures ${done.failures}`,
+      );
+    }
+  });
+  await boss.schedule(QUEUES.vyRoutineSweep, VY_ROUTINE_SWEEP_CRON, null, {
+    tz: MEMBER_VY_SWEEP_TZ,
+    missed: 'once',
+    expireInSeconds: VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  });
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.
   if (deps.runtime.installed('meetings') && wakeBroker && wakeBroker.id !== 'none') {
