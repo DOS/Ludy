@@ -707,32 +707,35 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         [orgId, partyId],
       );
       await c.query(
-        `WITH gen AS MATERIALIZED (
-           SELECT g, pg_catalog.gen_random_uuid() AS doc_id, pg_catalog.gen_random_uuid() AS entry_id
-           FROM pg_catalog.generate_series(1, 2001) AS g
-         ),
-         ins_docs AS (
-           INSERT INTO ludy_finance.purchase_document (
-             org_id, id, party_id, invoice_series, invoice_number, invoice_date,
-             currency, subtotal, vat_amount, total, direction, legal_entity_id
-           )
-           SELECT $1, doc_id, $2, 'C26TLIM', 'LIM-' || g::text, '2026-08-01',
-                  'VND', 1000::numeric, 0, 1000::numeric, 'sale', $3
-           FROM gen
-         ),
-         ins_entries AS (
-           INSERT INTO ludy_finance.journal_entry (
-             org_id, id, legal_entity_id, entry_date, description, source_type, source_id
-           )
-           SELECT $1, entry_id, $3, '2026-08-01', 'AR limit invoice seed', 'finance.purchase_document', doc_id
-           FROM gen
+        `CREATE TEMP TABLE _ar_limit_gen ON COMMIT DROP AS
+         SELECT g, pg_catalog.gen_random_uuid() AS doc_id, pg_catalog.gen_random_uuid() AS entry_id
+         FROM pg_catalog.generate_series(1, 2001) AS g`,
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (
+           org_id, id, party_id, invoice_series, invoice_number, invoice_date,
+           currency, subtotal, vat_amount, total, direction, legal_entity_id
          )
-         INSERT INTO ludy_finance.journal_line (
+         SELECT $1, doc_id, $2, 'C26TLIM', 'LIM-' || g::text, '2026-08-01',
+                'VND', 1000::numeric, 0, 1000::numeric, 'sale', $3
+         FROM _ar_limit_gen`,
+        [orgId, partyId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (
+           org_id, id, legal_entity_id, entry_date, description, source_type, source_id
+         )
+         SELECT $1, entry_id, $2, '2026-08-01', 'AR limit invoice seed', 'finance.purchase_document', doc_id
+         FROM _ar_limit_gen`,
+        [orgId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (
            org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
          )
-         SELECT $1, entry_id, 1, '131', 1000::numeric, 0, $2, $3 FROM gen
+         SELECT $1, entry_id, 1, '131', 1000::numeric, 0, $2, $3 FROM _ar_limit_gen
          UNION ALL
-         SELECT $1, entry_id, 2, '511', 0, 1000::numeric, NULL, $3 FROM gen`,
+         SELECT $1, entry_id, 2, '511', 0, 1000::numeric, NULL, $3 FROM _ar_limit_gen`,
         [orgId, partyId, entityId],
       );
       await c.query('COMMIT');
