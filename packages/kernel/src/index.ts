@@ -157,6 +157,7 @@ export { MCP_PROPOSAL_NOTICE_SWEEP_MS, sweepMcpProposalNotices } from './mcp-pro
 export { MCP_ENGAGE_READS_NOTICE_SWEEP_MS, sweepMcpEngageReadsNotices } from './mcp-engage-reads-notice.ts';
 export {
   MCP_WAKE_PROVIDER,
+  coworkerProvisionBindWake,
   type McpWakeCredential,
   type McpWakeDeliveryRow,
   type McpWakeLinePlan,
@@ -214,6 +215,7 @@ export {
   coworkerMcpStatus,
   coworkerProvisionNotify,
   coworkerProvisionRecord,
+  coworkerReadinessList,
   coworkerThreadArchive,
   coworkerThreadCacheEvents,
   coworkerThreadCreate,
@@ -314,6 +316,7 @@ export {
 export {
   createTaskFromRoutineRun,
   haltMemberVyRoutines,
+  settleRoutineRunForProposal,
   vyRoutineArchive,
   vyRoutineClaimTick,
   vyRoutineCommands,
@@ -323,6 +326,7 @@ export {
   vyRoutineEnable,
   vyRoutineFinishRun,
   vyRoutineGet,
+  vyRoutineHaltForCoworker,
   vyRoutineHaltSystem,
   vyRoutineLinkProposalSystem,
   vyRoutineList,
@@ -333,6 +337,7 @@ export {
   vyRoutineRecordStep,
   vyRoutineRunDetail,
   vyRoutineRunNow,
+  vyRoutineRunProposals,
   vyRoutineRunsList,
   vyRoutineUpdate,
   zMcpRoutineLinkProposalInput,

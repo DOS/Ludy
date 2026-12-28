@@ -39,6 +39,7 @@ import { mcpSignals } from './mcp-signals.ts';
 import { mcpTaskQueries } from './mcp-tasks.ts';
 import { mcpTodayQueries } from './mcp-today.ts';
 import { mcpWakeCommands, mcpWakeQueries } from './mcp-wake.ts';
+import { settleRoutineRunForProposal } from './vy-routines.ts';
 import { preflightZaloBroadcastSendProposal } from './zalo-broadcast.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -711,7 +712,15 @@ async function supersedeOlderReplies(
     .execute();
   // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
   const why = proposal.command === 'kernel.conversation.reply_approved' ? 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI' : 'Thay bằng đề xuất mới hơn của cùng ứng dụng AI cho cùng một việc';
-  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', why);
+  for (const id of ids) {
+    await ctx.activity('kernel.proposal', id, 'proposal.superseded', why);
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: id,
+      outcome: 'expired',
+      actorType: 'system',
+      actorId: null,
+    });
+  }
   return ids;
 }
 

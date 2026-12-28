@@ -23,6 +23,7 @@ import {
   AD_WRITE_PROVIDERS,
   zProposalSignature,
   zPurchaseProposal,
+  zRejectRunBatchItems,
   zRole,
   zSessionRevoke,
 } from '@ludy/kernel-contract';
@@ -58,7 +59,7 @@ import { conversationProposalCommands, requireApprover } from './engage-proposal
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
-import { haltMemberVyRoutines, vyRoutineCommands } from './vy-routines.ts';
+import { haltMemberVyRoutines, settleRoutineRunForProposal, vyRoutineCommands } from './vy-routines.ts';
 import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
@@ -1333,6 +1334,12 @@ export const approveProposal = defineCommand({
       detail: { decision: 'approved', revision: proposal.revision },
     });
     await emitProposalDecided(ctx, proposal, 'approved');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'approved',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+    });
     return result;
   },
 });
@@ -1507,6 +1514,27 @@ export const approveProposals = defineCommand({
               WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.execute(ctx.trx)
       ).rows.map((p) => p.id),
     );
+    // Pre-lock all non-refused proposal rows in canonical id ASC order BEFORE running nested approvals so item 1's
+    // vy_routine_run settlement lock (vy_routine -> vy_routine_run) can never AB-BA deadlock with concurrent single
+    // approvals/rejections locking item 2's proposal row first.
+    const lockableIds = [
+      ...new Set(
+        input.items
+          .map((i) => i.id.toLowerCase())
+          .filter((id) => !singleOnly.has(id) && !flagged.has(id)),
+      ),
+    ].sort();
+    if (lockableIds.length > 0) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', lockableIds)
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    }
+
     const outcomes = new Map<string, BulkApproveResult>();
     for (const item of bulkApproveOrder(input.items, voucherTypes)) {
       // Postgres hands ids back in lower case and zod's uuid accepts upper case: compare in lower case.
@@ -1543,6 +1571,249 @@ export const approveProposals = defineCommand({
   },
 });
 
+export type RejectRunBatchItemResult =
+  | { id: string; outcome: 'rejected' }
+  | { id: string; outcome: 'refused'; code: string; rule: string | null };
+
+// 1-click Routine Batch Approval (#13531, Refs #13366): R3 step-up once, verifies every item belongs to the target
+// routine run under caller RLS (preventing cross-run or unauthorized proposal injection), refuses SINGLE_APPROVAL_COMMANDS
+// and anomaly-flagged proposals (BULK_NOT_ALLOWED), and delegates each remaining item via nested ctx.tryRun to
+// kernel.proposal.approve in deterministic bulkApproveOrder (preserving P10 four-eyes, P12 role/permission, savepoint
+// partial refusal, per-item audit linkage via parentCommandId, and unified run settlement).
+export const approveRunBatch = defineCommand({
+  name: 'kernel.proposal.approve_run_batch',
+  input: z.object({ runId: zId, items: zBulkApproveItems }),
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: APPROVERS,
+  permission: LEDGER_APPROVE_PERMISSION,
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ runId: string; results: BulkApproveResult[] }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới duyệt được');
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+
+    const requestedIds = input.items.map((i) => i.id.toLowerCase());
+    const linked = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal')
+      .select('proposal_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_run_id', '=', input.runId)
+      .where('proposal_id', 'in', requestedIds)
+      .execute();
+    const linkedSet = new Set(linked.map((r) => r.proposal_id.toLowerCase()));
+    if (linkedSet.size !== requestedIds.length) {
+      throw new DomainError(
+        'PROPOSAL_NOT_IN_RUN',
+        404,
+        'Có đề xuất không thuộc lượt chạy định kỳ này hoặc bạn không có quyền xem',
+      );
+    }
+
+    const vouchers = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', sql<string | null>`payload ->> 'type'`.as('voucher_type')])
+      .where('org_id', '=', ctx.orgId)
+      .where('command', 'in', VOUCHER_BULK_COMMANDS)
+      .where('id', 'in', requestedIds)
+      .execute();
+    const voucherTypes = new Map(vouchers.map((v) => [v.id, v.voucher_type ?? '']));
+    const singleOnly = new Set(
+      (
+        await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('command', 'in', SINGLE_APPROVAL_COMMANDS)
+          .where('id', 'in', requestedIds)
+          .execute()
+      ).map((p) => p.id.toLowerCase()),
+    );
+    const flagged = new Set(
+      (
+        await sql<{ id: string }>`
+          SELECT p.id FROM ludy_kernel.proposal p
+          WHERE p.org_id = ${ctx.orgId} AND p.id = ANY(${requestedIds}::uuid[])
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.payload -> 'checks') = 'array' THEN p.payload -> 'checks' ELSE '[]'::jsonb END) c
+              WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.execute(ctx.trx)
+      ).rows.map((p) => p.id.toLowerCase()),
+    );
+
+    // Pre-lock all non-refused proposal rows in canonical id ASC order BEFORE running nested approvals so item 1's
+    // vy_routine_run settlement lock (vy_routine -> vy_routine_run) can never AB-BA deadlock with concurrent single
+    // approvals/rejections locking item 2's proposal row first.
+    const lockableIds = [
+      ...new Set(requestedIds.filter((id) => !singleOnly.has(id) && !flagged.has(id))),
+    ].sort();
+    if (lockableIds.length > 0) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', lockableIds)
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    }
+
+    const outcomes = new Map<string, BulkApproveResult>();
+    for (const item of bulkApproveOrder(input.items, voucherTypes)) {
+      const key = item.id.toLowerCase();
+      if (singleOnly.has(key) || flagged.has(key)) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'BULK_NOT_ALLOWED', rule: null });
+        continue;
+      }
+      const confirm = item.acceptUnverifiedSignature === true ? { acceptUnverifiedSignature: true } : {};
+      const attempt = await ctx.tryRun<Record<string, unknown>>(
+        'kernel.proposal.approve',
+        { id: item.id, revision: item.revision, ...confirm },
+        { recover: isBulkItemRefusal },
+      );
+      if (attempt.status === 'ok') {
+        outcomes.set(item.id, { id: item.id, outcome: 'approved', result: attempt.value });
+      } else {
+        const { refusal } = attempt;
+        const rule = typeof refusal.details?.rule === 'string' ? refusal.details.rule : null;
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: refusal.code, rule });
+      }
+    }
+
+    const results = input.items.map((item) => outcomes.get(item.id) as BulkApproveResult);
+    ctx.audit({
+      run_id: input.runId,
+      approved: results.filter((r) => r.outcome === 'approved').length,
+      refused: results.filter((r) => r.outcome === 'refused').length,
+      items: results.map((r, i) => {
+        const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true;
+        return r.outcome === 'approved'
+          ? { id: r.id, outcome: r.outcome, accept_unverified_signature }
+          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature };
+      }),
+    });
+    return { runId: input.runId, results };
+  },
+});
+
+// 1-click Routine Batch Rejection (#13531, Refs #13366): verifies every item belongs to the target routine run under
+// caller RLS, locks each pending proposal FOR UPDATE in canonical id order, explicitly verifies proposal.revision === item.revision
+// (refusing concurrent edits with STALE_REVISION without aborting valid siblings), and delegates via ctx.tryRun to
+// kernel.proposal.reject (preserving audit linkage via parentCommandId and unified run settlement).
+export const rejectRunBatch = defineCommand({
+  name: 'kernel.proposal.reject_run_batch',
+  input: z.object({
+    runId: zId,
+    items: zRejectRunBatchItems,
+    reason: z.string().max(500).optional(),
+  }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: APPROVERS,
+  permission: LEDGER_APPROVE_PERMISSION,
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ runId: string; results: RejectRunBatchItemResult[] }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới từ chối được');
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+
+    const requestedIds = input.items.map((i) => i.id.toLowerCase());
+    const linked = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal')
+      .select('proposal_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_run_id', '=', input.runId)
+      .where('proposal_id', 'in', requestedIds)
+      .execute();
+    const linkedSet = new Set(linked.map((r) => r.proposal_id.toLowerCase()));
+    if (linkedSet.size !== requestedIds.length) {
+      throw new DomainError(
+        'PROPOSAL_NOT_IN_RUN',
+        404,
+        'Có đề xuất không thuộc lượt chạy định kỳ này hoặc bạn không có quyền xem',
+      );
+    }
+
+    const ordered = [...input.items].sort((a, b) => {
+      const la = a.id.toLowerCase();
+      const lb = b.id.toLowerCase();
+      return la < lb ? -1 : la > lb ? 1 : 0;
+    });
+
+    // Pre-lock all target proposals in canonical id ASC order upfront BEFORE running nested rejections so item 1's
+    // vy_routine_run settlement lock cannot AB-BA deadlock with concurrent single operations locking item 2 first.
+    const sortedUniqueIds = [...new Set(ordered.map((item) => item.id.toLowerCase()))];
+    const lockedRows = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', 'status', 'revision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', sortedUniqueIds)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+    const lockedById = new Map(lockedRows.map((row) => [row.id.toLowerCase(), row]));
+
+    const outcomes = new Map<string, RejectRunBatchItemResult>();
+    for (const item of ordered) {
+      const locked = lockedById.get(item.id.toLowerCase());
+      if (!locked) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'NOT_FOUND', rule: null });
+        continue;
+      }
+      if (locked.status === 'expired') {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'PROPOSAL_EXPIRED', rule: null });
+        continue;
+      }
+      if (locked.status !== 'pending') {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'PROPOSAL_DECIDED', rule: null });
+        continue;
+      }
+      if (locked.revision !== item.revision) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'STALE_REVISION', rule: null });
+        continue;
+      }
+
+      const attempt = await ctx.tryRun<{ ok: true }>(
+        'kernel.proposal.reject',
+        { id: item.id, ...(input.reason !== undefined ? { reason: input.reason } : {}) },
+        { recover: isBulkItemRefusal },
+      );
+      if (attempt.status === 'ok') {
+        outcomes.set(item.id, { id: item.id, outcome: 'rejected' });
+      } else {
+        const { refusal } = attempt;
+        const rule = typeof refusal.details?.rule === 'string' ? refusal.details.rule : null;
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: refusal.code, rule });
+      }
+    }
+
+    const results = input.items.map((item) => outcomes.get(item.id) as RejectRunBatchItemResult);
+    ctx.audit({
+      run_id: input.runId,
+      rejected: results.filter((r) => r.outcome === 'rejected').length,
+      refused: results.filter((r) => r.outcome === 'refused').length,
+      items: results.map((r) =>
+        r.outcome === 'rejected'
+          ? { id: r.id, outcome: r.outcome }
+          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule }),
+    });
+    return { runId: input.runId, results };
+  },
+});
+
 export const rejectProposal = defineCommand({
   name: 'kernel.proposal.reject',
   input: z.object({ id: zId, reason: z.string().max(500).optional() }),
@@ -1573,6 +1844,12 @@ export const rejectProposal = defineCommand({
       detail: { decision: 'rejected' },
     });
     await emitProposalDecided(ctx, proposal, 'rejected');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'rejected',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+    });
     return { ok: true as const };
   },
 });
@@ -1695,7 +1972,9 @@ const otherKernelCommands = [
   editProposal,
   approveProposal,
   approveProposals,
+  approveRunBatch,
   rejectProposal,
+  rejectRunBatch,
   resubmitProposal,
   revokeSession,
   ...offboardingCommands,
