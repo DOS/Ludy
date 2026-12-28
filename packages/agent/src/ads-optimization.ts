@@ -158,6 +158,8 @@ export interface AdsOptimizationEvalInput {
   orgMonthlyCaps: readonly string[];
   /** False when account result_kind is unset and no conversion key appears across the window. */
   hasConversionTracking?: boolean | undefined;
+  /** True when ad_account.synced_through is older than yesterday, suppressing stale proposals. */
+  syncStale?: boolean | undefined;
   campaigns: readonly AdsOptimizationCampaignInput[];
 }
 
@@ -463,11 +465,17 @@ function buildDeterministicSummary(params: {
   currency: string | null;
   windowDays: 7 | 14;
   summary: AdsOptimizationSummaryResult;
+  syncStale?: boolean;
 }): string {
-  const { language, currency, windowDays, summary } = params;
+  const { language, currency, windowDays, summary, syncStale } = params;
   const cur = currency ?? 'VND';
   const isVnd = cur.trim().toUpperCase() === 'VND';
   const hasRoas = summary.totalWindowRevenue !== null;
+  if (syncStale) {
+    return language === 'en'
+      ? `Spend data for the last ${windowDays} days is more than 1 day stale, so optimization proposals are paused. Sync your ad account first to get fresh recommendations.`
+      : `Dữ liệu chi tiêu trong ${windowDays} ngày qua đã cũ hơn 1 ngày nên Uy tạm dừng tạo đề xuất tối ưu. Hãy đồng bộ lại tài khoản quảng cáo để nhận đề xuất mới nhất.`;
+  }
   if (summary.campaignsEvaluated === 0) {
     return language === 'en'
       ? `No active campaign spend data found in the last ${windowDays} days. Sync your ad account to run optimization checks.`
@@ -536,6 +544,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   const isVndCurrency = currencyCode === 'VND';
   const currencyScale = CURRENCY_OPTIMIZATION_SCALES[currencyCode] ?? null;
   const hasConversionTracking = input.hasConversionTracking !== false;
+  const syncStale = input.syncStale === true;
   const windowKey = `${input.windowFrom}_${input.windowTo}`;
   const targetCpa = parseNonNegDecimal(input.guardrails.targetCpaVnd);
   const cpaAlertMultiplier = parseNonNegDecimal(input.guardrails.cpaAlertMultiplier);
@@ -769,9 +778,9 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     const hasQueuedBudgetChange = camp.hasQueuedBudgetChange === true;
     const campHasConversionTracking = camp.hasConversionTracking ?? hasConversionTracking;
 
-    // Skip all optimization proposals and savings/reinvest math for campaigns whose live delivery
-    // objects are already paused, archived, ended, or have a pause change queued.
-    if (isDeliveryActive) {
+    // Skip all optimization proposals and savings/reinvest math when sync data is stale or
+    // live delivery objects are already paused, archived, ended, or have a pause change queued.
+    if (isDeliveryActive && !syncStale) {
       // Rule 1: Zero-result bleeder (requires VND currency + active conversion tracking)
       if (isVndCurrency && campHasConversionTracking && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
         isZeroResultBleeder = true;
@@ -992,6 +1001,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       currency: input.currency,
       windowDays: input.windowDays,
       summary,
+      syncStale,
     }),
     summary,
     campaigns: evaluatedCampaigns,
@@ -1231,7 +1241,7 @@ export function verifyAdsOptimizationOutput(
             return { kind: 'refused', code: 'INVALID' };
           }
         }
-        if (platform === 'x_ads' && v.headline.length + v.primaryText.length + 1 > 280) {
+        if (platform === 'x_ads' && [...v.headline].length + [...v.primaryText].length + 25 > 280) {
           return { kind: 'refused', code: 'INVALID' };
         }
         if (lintAutopilotCopyPolicy(`${v.headline}\n${v.primaryText}`).includes('policy_prohibited_claim')) {

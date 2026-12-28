@@ -622,6 +622,30 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       reasonCode: 'zero_result_bleeder',
     });
 
+    // result_kind = NULL on messenger launch when Meta also emits 1 purchase alongside 40 messages:
+    // MUST prioritize launch objective ('message' -> CPA 12,500 VND) instead of 'purchase' (CPA 500,000 VND pause!).
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign messenger multi-key',
+      day: addDays(today, -1),
+      spend: '500000',
+      impressions: 6000,
+      clicks: 120,
+      reach: 4500,
+      results: { purchase: '1', message: '40' },
+    });
+    const msgMultiKeyEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const msgMetric = msgMultiKeyEval.campaigns.find((c) => c.launchId === msgLaunch.launchId);
+    expect(msgMetric?.metrics.results).toBe('40');
+    expect(msgMetric?.metrics.cpa).toBe('12500');
+    expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
+    expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
+
     // Clean up msgLaunch spend before explicit clicks test
     await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
     await seedSpendDay(o, {
@@ -873,7 +897,54 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     );
     expect(activeRefreshEval.proposals.find((p) => p.launchId === v7A.launchId && p.actionKind === 'rotate_creative')).toBeUndefined();
 
-    // 11. Reset guardrails back to defaults
+    // 11. Stale synced_through (> 1 day old) blocks submit_proposal (ADS_OPTIMIZATION_STALE_SYNC) and suppresses proposals on evaluation
+    const freshSnap = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign stale sync check',
+      day: addDays(today, -3),
+      spend: '400000',
+      impressions: 4000,
+      clicks: 20,
+      reach: 3000,
+      results: { purchase: '0' },
+    });
+    const preStaleEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const preStaleProp = preStaleEval.proposals.find((p) => p.launchId === msgLaunch.launchId);
+    expect(preStaleProp).toBeDefined();
+    expect(freshSnap).toBeDefined();
+    await rows(
+      `UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2`,
+      [o.orgId, o.accountId, addDays(today, -3)],
+    );
+    await expect(
+      rt.execute(
+        'ads.optimization.submit_proposal',
+        { adAccountId: o.accountId, proposalKey: preStaleProp!.proposalKey },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_OPTIMIZATION_STALE_SYNC' });
+    const staleEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(staleEval.proposals).toHaveLength(0);
+    await rows(
+      `UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2`,
+      [o.orgId, o.accountId, today],
+    );
+
+    // 12. Reset guardrails back to defaults
     const reset = await rt.execute<AdsOptimizationStateView>(
       'ads.optimization.guardrails_set',
       { adAccountId: o.accountId },

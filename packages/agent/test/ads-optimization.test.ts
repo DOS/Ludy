@@ -629,6 +629,28 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       }),
     );
     expect(chfRes.proposals).toHaveLength(0);
+
+    // 5. Stale sync data suppresses proposals and surfaces stale-data summary.
+    const staleSyncRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        syncStale: true,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_stale_sync',
+            campaignName: 'Stale Sync Bleeder',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-20', spend: '350000', results: '0', impressions: '2500', clicks: '15', reach: '1800' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(staleSyncRes.proposals).toHaveLength(0);
+    expect(staleSyncRes.uySummary).toContain('stale');
   });
 });
 
@@ -813,6 +835,31 @@ describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
         input,
       ),
     ).toEqual({ kind: 'refused', code: 'POLICY' });
+
+    // X Ads length check reserves 25 chars for link (headline + primaryText + 25 <= 280)
+    const xInput = { ...input, provider: 'x_ads' };
+    expect(
+      verifyAdsOptimizationOutput(
+        {
+          uySummary: 'Tong chi 500000VND trong 7 ngay.',
+          proposals: [
+            {
+              proposalKey: rotate.proposalKey,
+              rationale: 'CTR giam 60.00% can lam moi noi dung.',
+              creativeRefreshVariants: [
+                {
+                  headline: 'A'.repeat(100),
+                  primaryText: 'B'.repeat(160),
+                  callToAction: 'no_button',
+                  hook: 'Hook',
+                },
+              ],
+            },
+          ],
+        },
+        xInput,
+      ),
+    ).toEqual({ kind: 'refused', code: 'INVALID' });
 
     // Em dash in rationale
     expect(

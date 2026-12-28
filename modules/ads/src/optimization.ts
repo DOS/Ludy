@@ -146,6 +146,7 @@ export interface AdsOptimizationSource {
   orgMonthlyCaps: string[];
   aiPaused: boolean;
   hasConversionTracking: boolean;
+  syncStale: boolean;
   existingSnapshot: AdsOptimizationEvaluationView | null;
   guardrails: AdsOptimizationGuardrails;
   guardrailsUpdatedAt: string | null;
@@ -226,10 +227,10 @@ function resolveCampaignResultKind(params: {
     const normalized = params.preferredResultKind.trim().toLowerCase();
     return CONVERSION_RESULT_KEY_SET.has(normalized) ? params.preferredResultKind : null;
   }
+  if (params.launchObjective === 'messenger') return 'message';
   const campaignKey = findPrecedenceConversionKey(params.campaignRows);
   if (campaignKey) return campaignKey;
   if (params.accountFallbackKey) return params.accountFallbackKey;
-  if (params.launchObjective === 'messenger') return 'message';
   if (params.provider === 'google_ads') return 'conversion';
   return null;
 }
@@ -484,6 +485,7 @@ export const adsOptimizationSource = defineQuery({
             orgMonthlyCaps: [],
             aiPaused: false,
             hasConversionTracking: true,
+            syncStale: false,
             existingSnapshot: replaySnapshot,
             guardrails: replaySnapshot.guardrails,
             guardrailsUpdatedAt: null,
@@ -499,11 +501,13 @@ export const adsOptimizationSource = defineQuery({
       isAiPausedForAds(ctx),
       ctx.trx
         .selectFrom('ludy_ads.ad_account')
-        .select(['optimization_snapshot'])
+        .select(['optimization_snapshot', sql<string | null>`synced_through::text`.as('synced_through')])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', account.id)
         .executeTakeFirst(),
     ]);
+    const minFreshDay = addDays(today, -1);
+    const syncStale = !acctSnapshotRow?.synced_through || acctSnapshotRow.synced_through < minFreshDay;
 
     const windowDays: 7 | 14 = input.windowDays ?? guardrailsState.effective.evaluationWindowDays;
     const windowTo = today;
@@ -881,6 +885,7 @@ export const adsOptimizationSource = defineQuery({
       orgMonthlyCaps,
       aiPaused,
       hasConversionTracking: anyCampaignHasConversionTracking,
+      syncStale,
       existingSnapshot: null,
       guardrails: guardrailsState.effective,
       guardrailsUpdatedAt: guardrailsState.updatedAt,
@@ -1144,7 +1149,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
     const setting = await lockedSetting(ctx);
     const acctRow = await ctx.trx
       .selectFrom('ludy_ads.ad_account')
-      .select(['id', 'optimization_snapshot', 'synced_through'])
+      .select(['id', 'optimization_snapshot', sql<string | null>`synced_through::text`.as('synced_through')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', adAccountId)
       .forUpdate()
@@ -1161,6 +1166,15 @@ export const adsOptimizationSubmitProposal = defineCommand({
     const snapshotAgeMs = ctx.now.getTime() - Date.parse(rawSnapshot.evaluatedAt);
     if (!Number.isFinite(snapshotAgeMs) || snapshotAgeMs > SNAPSHOT_MAX_AGE_MS) {
       throw new DomainError('ADS_OPTIMIZATION_STALE_SNAPSHOT', 409, 'Bản đánh giá tối ưu đã quá 24 giờ; hãy chạy đánh giá lại trước khi gửi duyệt');
+    }
+    const submitToday = todayIn(account.timeZone ?? 'Asia/Ho_Chi_Minh', ctx.now);
+    const submitMinFreshDay = addDays(submitToday, -1);
+    if (!acctRow.synced_through || acctRow.synced_through < submitMinFreshDay) {
+      throw new DomainError(
+        'ADS_OPTIMIZATION_STALE_SYNC',
+        409,
+        'Dữ liệu chi tiêu quảng cáo đã cũ hơn 1 ngày; hãy đồng bộ lại tài khoản trước khi gửi duyệt',
+      );
     }
     if (!guardrailsEqual(guardrailsState.effective, rawSnapshot.guardrails)) {
       throw new DomainError('ADS_OPTIMIZATION_STALE_SNAPSHOT', 409, 'Ngưỡng tối ưu vừa thay đổi; hãy chạy đánh giá lại trước khi gửi duyệt');
@@ -1454,6 +1468,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
           .execute();
         for (const r of activeRows) activeAssetIds.add(r.id.toLowerCase());
       }
+      const forceSendMessageCta = objective === 'messenger' && adProviderRequiresFacebookPage(account.provider);
       const plan: AdsCampaignPlanDraft = {
         name: refreshDraftName,
         objective,
@@ -1478,7 +1493,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
           return {
             headline: v.headline,
             primaryText: v.primaryText,
-            callToAction: v.callToAction,
+            callToAction: forceSendMessageCta ? 'send_message' : v.callToAction,
             ...(srcVariant?.mediaFileId !== undefined ? { mediaFileId: srcVariant.mediaFileId } : {}),
             ...(keepAssetId !== undefined ? { creativeAssetId: keepAssetId } : {}),
           };

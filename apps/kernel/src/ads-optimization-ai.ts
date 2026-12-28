@@ -74,6 +74,7 @@ export async function runAdsOptimizationEvaluation(
     orgDailyCaps: source.orgDailyCaps,
     orgMonthlyCaps: source.orgMonthlyCaps,
     hasConversionTracking: source.hasConversionTracking,
+    syncStale: source.syncStale,
     campaigns: source.campaigns,
   });
 
