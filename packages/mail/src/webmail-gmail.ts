@@ -114,18 +114,17 @@ export class LudyMailGmailConnector {
       throw new DomainError('OAUTH_EXCHANGE_FAILED', 503, 'Failed to exchange Google Gmail OAuth authorization code');
     }
 
-    if (typeof tokenRes.data.scope === 'string') {
-      const granted = new Set(tokenRes.data.scope.trim().split(/\s+/).filter(Boolean));
-      const hasFull = granted.has('https://mail.google.com/');
-      const hasModify = hasFull || granted.has('https://www.googleapis.com/auth/gmail.modify');
-      const hasSend = hasFull || granted.has('https://www.googleapis.com/auth/gmail.send');
-      if (!hasModify || !hasSend) {
-        throw new DomainError(
-          'MAILBOX_SCOPE_MISSING',
-          422,
-          'Gmail mailbox requires gmail.modify and gmail.send permissions',
-        );
-      }
+    const rawScope = typeof tokenRes.data.scope === 'string' ? tokenRes.data.scope.trim() : '';
+    const granted = new Set(rawScope ? rawScope.split(/\s+/).filter(Boolean) : []);
+    const hasFull = granted.has('https://mail.google.com/');
+    const hasModify = hasFull || granted.has('https://www.googleapis.com/auth/gmail.modify');
+    const hasSend = hasFull || granted.has('https://www.googleapis.com/auth/gmail.send');
+    if (!hasModify || !hasSend) {
+      throw new DomainError(
+        'MAILBOX_SCOPE_MISSING',
+        422,
+        'Gmail mailbox requires gmail.modify and gmail.send permissions',
+      );
     }
 
     const profileRes = await providerOAuthJsonRequest<{ emailAddress?: string }>(

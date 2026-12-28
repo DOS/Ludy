@@ -39,7 +39,7 @@ describe('mailKey BlobStore prefix', () => {
     expect(isListedKey('mail/', key)).toBe(true);
     expect(isListedKey('org/', key)).toBe(false);
 
-    const generation = await store.put(key, payload, 'text/html; charset=utf-8');
+    const generation = await store.put(key, payload);
     const verified = await readVerified(store, { key, generation, sha256: digest });
     expect(Buffer.from(verified).toString('utf8')).toBe('<p>Sanitized mail body</p>');
 

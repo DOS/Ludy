@@ -3,6 +3,7 @@
 // All outbound calls go strictly through @ludy/kernel-runtime guardedRequest on official Microsoft hosts.
 import { DomainError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
 import {
+  assertAllowedOAuthMailboxUrl,
   extractBareEmail,
   providerOAuthJsonRequest,
   type MailboxRequestFn,
@@ -125,15 +126,14 @@ export class LudyMailOutlookConnector {
       throw new DomainError('OAUTH_EXCHANGE_FAILED', 503, 'Failed to exchange Microsoft Outlook OAuth authorization code');
     }
 
-    if (typeof tokenRes.data.scope === 'string') {
-      const granted = new Set(tokenRes.data.scope.trim().split(/\s+/).map((s) => s.toLowerCase()));
-      if (!granted.has('mail.readwrite') || !granted.has('mail.send')) {
-        throw new DomainError(
-          'MAILBOX_SCOPE_MISSING',
-          422,
-          'Microsoft Outlook mailbox requires Mail.ReadWrite and Mail.Send permissions',
-        );
-      }
+    const rawScope = typeof tokenRes.data.scope === 'string' ? tokenRes.data.scope.trim() : '';
+    const granted = new Set(rawScope ? rawScope.split(/\s+/).map((s) => s.toLowerCase()) : []);
+    if (!granted.has('mail.readwrite') || !granted.has('mail.send')) {
+      throw new DomainError(
+        'MAILBOX_SCOPE_MISSING',
+        422,
+        'Microsoft Outlook mailbox requires Mail.ReadWrite and Mail.Send permissions',
+      );
     }
 
     const meRes = await providerOAuthJsonRequest<{
@@ -232,35 +232,73 @@ export class LudyMailOutlookConnector {
   }
 
   async listFolders(accessToken: string): Promise<WebmailFolderSummary[]> {
-    const res = await providerOAuthJsonRequest<{
-      value?: Array<{ id?: string; displayName?: string; wellKnownName?: string }>;
-    }>(
-      'outlook',
-      'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$select=id,displayName,wellKnownName',
-      {
-        method: 'GET',
-        headers: { authorization: `Bearer ${accessToken}` },
-      },
-      this.requestFn,
-      this.egressOverrides,
-      'Ludy-Mail/1',
-    );
-    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
-    if (res.status < 200 || res.status >= 300) {
-      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph folder list failed (HTTP ${res.status})`);
-    }
+    const MAX_GRAPH_PAGES = 20;
+    const MAX_FOLDERS = 500;
     const folders: WebmailFolderSummary[] = [];
+    const seenIds = new Set<string>();
+    const queue: Array<{ url: string; prefix: string }> = [
+      {
+        url: 'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$select=id,displayName,wellKnownName,childFolderCount',
+        prefix: '',
+      },
+    ];
+    let pagesFetched = 0;
     let customSort = 100;
-    for (const item of res.data?.value ?? []) {
-      if (!item.id || !item.displayName) continue;
-      const cls = classifyOutlookFolder(item.wellKnownName, item.displayName);
-      folders.push({
-        providerFolderId: item.id.slice(0, 256),
-        name: item.displayName.slice(0, 200),
-        kind: cls.kind,
-        sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
-      });
+
+    while (queue.length > 0 && pagesFetched < MAX_GRAPH_PAGES && folders.length < MAX_FOLDERS) {
+      const next = queue.shift()!;
+      const validated = assertAllowedOAuthMailboxUrl('outlook', next.url);
+      if (validated.hostname.toLowerCase() !== 'graph.microsoft.com') {
+        throw new DomainError('MAILBOX_HOST_BLOCKED', 400, 'Microsoft Graph pagination link must target graph.microsoft.com');
+      }
+      pagesFetched += 1;
+      const res = await providerOAuthJsonRequest<{
+        value?: Array<{ id?: string; displayName?: string; wellKnownName?: string; childFolderCount?: number }>;
+        '@odata.nextLink'?: string;
+      }>(
+        'outlook',
+        validated.toString(),
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${accessToken}` },
+        },
+        this.requestFn,
+        this.egressOverrides,
+        'Ludy-Mail/1',
+      );
+      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+      if (res.status < 200 || res.status >= 300) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph folder list failed (HTTP ${res.status})`);
+      }
+
+      for (const item of res.data?.value ?? []) {
+        if (folders.length >= MAX_FOLDERS) break;
+        if (!item.id || !item.displayName || seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        const fullName = next.prefix ? `${next.prefix}/${item.displayName}` : item.displayName;
+        const cls = next.prefix
+          ? { kind: 'custom' as const, sortOrder: 100 }
+          : classifyOutlookFolder(item.wellKnownName, item.displayName);
+        folders.push({
+          providerFolderId: item.id.slice(0, 256),
+          name: fullName.slice(0, 200),
+          kind: cls.kind,
+          sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
+        });
+        if ((item.childFolderCount ?? 0) > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+          queue.push({
+            url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,wellKnownName,childFolderCount`,
+            prefix: fullName,
+          });
+        }
+      }
+
+      const nextLink = res.data?.['@odata.nextLink'];
+      if (typeof nextLink === 'string' && nextLink.length > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+        queue.unshift({ url: nextLink, prefix: next.prefix });
+      }
     }
+
     return folders.sort((a, b) => a.sortOrder - b.sortOrder);
   }
 

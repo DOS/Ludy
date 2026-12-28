@@ -13,6 +13,7 @@ import type { MailMailboxDisconnectResult, MailMailboxView, MailMailboxWorkerCon
 import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
 import { mailCredentialBinding } from '@ludy/mail';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
+import { resealCredentials } from '../src/credential-reseal.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './invariant/fixtures/context-token.ts';
 
@@ -28,6 +29,7 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let appDb: Db;
+  let workerDb: Db;
   let api: Runtime;
   let worker: Runtime;
 
@@ -92,12 +94,13 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
     appPool = createPool({ connectionString: appUrl, max: 4 });
     workerPool = createPool({ connectionString: workerUrl, max: 4 });
     appDb = createDb(appPool);
+    workerDb = createDb(workerPool);
     const defs = {
       commands: [...kernelCommands, ...mailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...mailQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
   });
 
   afterAll(async () => {
@@ -118,7 +121,7 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
                  OR has_table_privilege(r, 'ludy_mail.mailbox_credential', 'INSERT')
                  OR has_table_privilege(r, 'ludy_mail.mailbox_credential', 'UPDATE')
                  OR has_table_privilege(r, 'ludy_mail.mailbox_credential', 'DELETE')) AS has_any
-         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'PUBLIC']) AS r`,
+         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'public']) AS r`,
       );
       return rows;
     });
@@ -127,9 +130,13 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
     const openRoles = await withAdmin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
         `SELECT r AS role
-         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'PUBLIC']) AS r
+         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'public']) AS r
          WHERE has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_sync(uuid)', 'EXECUTE')
-            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_revoke(uuid)', 'EXECUTE')`,
+            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_revoke(uuid)', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_reseal_due(text, integer, timestamptz, uuid)', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_key_counts()', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_reseal_get(uuid, uuid)', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
@@ -350,5 +357,65 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
       async (c) => (await c.query('SELECT 1 FROM ludy_mail.mailbox_credential WHERE mailbox_id = $1', [memberGmailId])).rowCount ?? 0,
     );
     expect(memberGmailCredLeft).toBe(0);
+  });
+
+  it('rotates ludy_mail.mailbox_credential envelopes during resealCredentials and lets downgraded org viewers disconnect own private mailboxes', async () => {
+    const owner = await newUser('owner-rot');
+    const member = await newUser('member-rot');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Rotation Org');
+    await addMember(orgId, owner.id, member, 'member');
+
+    const mailboxId = randomUUID();
+    const plaintext = JSON.stringify({ username: 'rot@example.com', password: 'rot-password' });
+    const aad = mailCredentialBinding(orgId, mailboxId, 'imap_smtp');
+    const oldSealed = vault.seal(plaintext, aad);
+
+    await api.execute(
+      'mail.mailbox.connect',
+      {
+        mailboxId,
+        provider: 'imap_smtp',
+        emailAddress: 'rot@example.com',
+        displayName: 'Rotated IMAP',
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 587,
+        credential: { keyId: oldSealed.keyId, envelope: oldSealed.envelope.toString('base64') },
+      },
+      { actor: asUser(member.id), orgId },
+    );
+
+    const nextKey = parseVaultKey(randomBytes(32).toString('base64'));
+    const rotatedVault = new CredentialVault([nextKey, vaultKey]);
+    const reseal = await resealCredentials({ runtime: worker, broker: rotatedVault, workerDb });
+    expect(reseal.skipped).toBe(false);
+    expect(reseal.resealed).toBeGreaterThanOrEqual(1);
+    expect(reseal.leftActive).toBe(0);
+
+    const ctx = await worker.query<MailMailboxWorkerContextView | null>(
+      'mail.mailbox.worker_context',
+      { mailboxId, purpose: 'sync' },
+      { actor: system, orgId },
+    );
+    expect(ctx?.credential?.keyId).toBe(nextKey.id);
+    const opened = rotatedVault.open(
+      { keyId: ctx!.credential!.keyId, envelope: Buffer.from(ctx!.credential!.envelope, 'base64') },
+      aad,
+    );
+    expect(opened).toBe(plaintext);
+
+    // Downgrade member to org viewer; they can still disconnect their own private mailbox and drop its credential.
+    await api.execute('kernel.member.change_role', { userId: member.id, role: 'viewer' }, { actor: asMfa(owner.id), orgId });
+    const disc = await api.execute<MailMailboxDisconnectResult>(
+      'mail.mailbox.disconnect',
+      { mailboxId },
+      { actor: asUser(member.id), orgId },
+    );
+    expect(disc).toEqual({ mailboxId, status: 'disconnected' });
+    const credLeft = await withAdmin(
+      async (c) => (await c.query('SELECT 1 FROM ludy_mail.mailbox_credential WHERE mailbox_id = $1', [mailboxId])).rowCount ?? 0,
+    );
+    expect(credLeft).toBe(0);
   });
 });

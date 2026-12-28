@@ -7,6 +7,7 @@
 //   and ports restricted to {993, 465, 587} (cleartext IMAP 143 and unencrypted SMTP 25 are refused).
 // - All protocol inputs (usernames, addresses, folder names) reject CR/LF/NUL control characters.
 // - Every socket read enforces a single bounded deadline and line-buffer byte cap.
+import { StringDecoder } from 'node:string_decoder';
 import type tls from 'node:tls';
 import { DomainError, EgressError, guardedTlsConnect, type GuardedTlsOptions } from '@ludy/kernel-runtime';
 import type {
@@ -31,10 +32,39 @@ export interface ImapSmtpConnectorOptions {
   tlsTestOverrides?: Pick<GuardedTlsOptions, 'resolve' | 'allowed' | 'anyPort' | 'tlsOptions'>;
 }
 
+const SMTP_LOCAL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const SMTP_DOMAIN_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
 function assertNoControlChars(value: string, label: string): void {
-  if (/[\r\n\0]/.test(value)) {
-    throw new DomainError('MAILBOX_PROTOCOL_INVALID', 400, `${label} contains forbidden control characters`);
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new DomainError('MAILBOX_PROTOCOL_INVALID', 400, `${label} contains forbidden control characters`);
+    }
   }
+}
+
+function assertSmtpEnvelopeAddress(value: string, label: string): string {
+  assertNoControlChars(value, label);
+  const trimmed = value.trim();
+  if (
+    trimmed.length < 3 ||
+    trimmed.length > 254 ||
+    trimmed !== value ||
+    /[<>\s]/.test(trimmed)
+  ) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  const at = trimmed.indexOf('@');
+  if (at <= 0 || at !== trimmed.lastIndexOf('@') || at >= trimmed.length - 1) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  if (!SMTP_LOCAL_RE.test(local) || !SMTP_DOMAIN_RE.test(domain)) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  return trimmed;
 }
 
 function escapeImapQuoted(value: string): string {
@@ -45,6 +75,7 @@ function escapeImapQuoted(value: string): string {
 class LineSocketReader {
   private readonly socket: tls.TLSSocket;
   private readonly deadline: number;
+  private readonly decoder = new StringDecoder('utf8');
   private buffer = '';
   private closed = false;
   private error: Error | null = null;
@@ -65,9 +96,9 @@ class LineSocketReader {
   }
 
   private readonly onData = (chunk: Buffer) => {
-    this.buffer += chunk.toString('utf8');
+    this.buffer += this.decoder.write(chunk);
     if (Buffer.byteLength(this.buffer, 'utf8') > MAX_LINE_BYTES * 4) {
-      this.error = new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 502, 'Mail server response exceeded buffer limit');
+      this.error = new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server response exceeded buffer limit');
       this.socket.destroy();
     }
     this.wake();
@@ -79,6 +110,7 @@ class LineSocketReader {
   };
 
   private readonly onClose = () => {
+    this.buffer += this.decoder.end();
     this.closed = true;
     this.wake();
   };
@@ -96,7 +128,7 @@ class LineSocketReader {
         const line = this.buffer.slice(0, nl).replace(/\r$/, '');
         this.buffer = this.buffer.slice(nl + 1);
         if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
-          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 502, 'Mail server line exceeded size limit');
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server line exceeded size limit');
         }
         return line;
       }
@@ -133,7 +165,7 @@ async function readImapTagged(reader: LineSocketReader, tag: string): Promise<{ 
     }
     untagged.push(line);
   }
-  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 502, 'IMAP server sent too many untagged lines');
+  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
 }
 
 async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: number; lines: string[] }> {
@@ -142,14 +174,14 @@ async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: numbe
     const line = await reader.nextLine();
     const match = /^(\d{3})([ -])(.*)$/.exec(line);
     if (!match) {
-      throw new DomainError('MAILBOX_PROTOCOL_INVALID', 502, 'Malformed SMTP server response');
+      throw new DomainError('MAILBOX_PROTOCOL_INVALID', 503, 'Malformed SMTP server response');
     }
     lines.push(line);
     if (match[2] === ' ') {
       return { code: Number(match[1]), lines };
     }
   }
-  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 502, 'SMTP response exceeded max line count');
+  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'SMTP response exceeded max line count');
 }
 
 function classifyImapFolder(flags: string, name: string): { kind: WebmailFolderKind; sortOrder: number } {
@@ -174,11 +206,23 @@ function parseImapListLine(line: string): { flags: string; name: string } | null
 }
 
 function dotStuffSmtpBody(rawRfc822: string): string {
-  const normalized = rawRfc822.replace(/\r?\n/g, '\r\n');
+  if (rawRfc822.includes('\0')) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, 'SMTP message body contains NUL byte');
+  }
+  // Normalize all CR, LF, and CRLF sequences to canonical CRLF before dot-stuffing to prevent SMTP smuggling.
+  const normalized = rawRfc822.replace(/\r\n|\r|\n/g, '\r\n');
   return normalized
     .split('\r\n')
     .map((line) => (line.startsWith('.') ? `.${line}` : line))
     .join('\r\n');
+}
+
+function extractHeaderMessageId(rawRfc822: string): string | null {
+  const normalized = rawRfc822.replace(/\r\n|\r|\n/g, '\r\n');
+  const splitIdx = normalized.indexOf('\r\n\r\n');
+  const headerBlock = splitIdx === -1 ? normalized : normalized.slice(0, splitIdx);
+  const match = /(?:^|\r\n)Message-ID:\s*<([^>\r\n]+)>/i.exec(headerBlock);
+  return match?.[1] ?? null;
 }
 
 export class LudyMailImapSmtpConnector {
@@ -227,7 +271,7 @@ export class LudyMailImapSmtpConnector {
     try {
       const greeting = await reader.nextLine();
       if (!greeting.toUpperCase().startsWith('* OK')) {
-        throw new DomainError('MAILBOX_AUTH_FAILED', 502, 'Unexpected IMAP server greeting');
+        throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
       }
       socket.write(`A001 LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
       const login = await readImapTagged(reader, 'A001');
@@ -237,7 +281,7 @@ export class LudyMailImapSmtpConnector {
       socket.write('A002 LIST "" "*"\r\n');
       const list = await readImapTagged(reader, 'A002');
       if (list.status !== 'OK') {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, 'IMAP LIST command failed');
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
       }
       socket.write('A003 LOGOUT\r\n');
 
@@ -284,13 +328,13 @@ export class LudyMailImapSmtpConnector {
       if (mode === 'implicit') {
         const greet = await readSmtpResponse(reader);
         if (greet.code !== 220) {
-          throw new DomainError('MAILBOX_AUTH_FAILED', 502, `Unexpected SMTPS greeting ${greet.code}`);
+          throw new DomainError('MAILBOX_AUTH_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`);
         }
       }
       socket.write('EHLO ludy.local\r\n');
       const ehlo = await readSmtpResponse(reader);
       if (ehlo.code !== 250) {
-        throw new DomainError('MAILBOX_AUTH_FAILED', 502, `SMTP EHLO failed (${ehlo.code})`);
+        throw new DomainError('MAILBOX_AUTH_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`);
       }
       const authPlain = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
       socket.write(`AUTH PLAIN ${authPlain}\r\n`);
@@ -316,13 +360,12 @@ export class LudyMailImapSmtpConnector {
     const pass = secret.smtpPassword ?? secret.password;
     assertNoControlChars(user, 'SMTP username');
     assertNoControlChars(pass, 'SMTP password');
-    assertNoControlChars(input.fromAddress, 'fromAddress');
+    const fromAddress = assertSmtpEnvelopeAddress(input.fromAddress, 'fromAddress');
     if (input.recipients.length === 0) {
       throw new DomainError('MAILBOX_SEND_INVALID', 400, 'At least one recipient is required');
     }
-    for (const rcpt of input.recipients) {
-      assertNoControlChars(rcpt, 'recipient');
-    }
+    const recipients = input.recipients.map((rcpt) => assertSmtpEnvelopeAddress(rcpt, 'recipient'));
+    const stuffed = dotStuffSmtpBody(input.rawRfc822);
 
     const deadline = Date.now() + this.timeoutMs;
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
@@ -338,13 +381,13 @@ export class LudyMailImapSmtpConnector {
       if (mode === 'implicit') {
         const greet = await readSmtpResponse(reader);
         if (greet.code !== 220) {
-          throw new DomainError('MAILBOX_SEND_FAILED', 502, `Unexpected SMTPS greeting ${greet.code}`);
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`);
         }
       }
       socket.write('EHLO ludy.local\r\n');
       const ehlo = await readSmtpResponse(reader);
       if (ehlo.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 502, `SMTP EHLO failed (${ehlo.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`);
       }
       const authPlain = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
       socket.write(`AUTH PLAIN ${authPlain}\r\n`);
@@ -352,33 +395,31 @@ export class LudyMailImapSmtpConnector {
       if (authRes.code !== 235) {
         throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'SMTP authentication rejected by server');
       }
-      socket.write(`MAIL FROM:<${input.fromAddress}>\r\n`);
+      socket.write(`MAIL FROM:<${fromAddress}>\r\n`);
       const mailFrom = await readSmtpResponse(reader);
       if (mailFrom.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 502, `SMTP MAIL FROM rejected (${mailFrom.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP MAIL FROM rejected (${mailFrom.code})`);
       }
-      for (const rcpt of input.recipients) {
+      for (const rcpt of recipients) {
         socket.write(`RCPT TO:<${rcpt}>\r\n`);
         const rcptRes = await readSmtpResponse(reader);
         if (rcptRes.code !== 250 && rcptRes.code !== 251) {
-          throw new DomainError('MAILBOX_SEND_FAILED', 502, `SMTP RCPT TO rejected (${rcptRes.code})`);
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP RCPT TO rejected (${rcptRes.code})`);
         }
       }
       socket.write('DATA\r\n');
       const dataStart = await readSmtpResponse(reader);
       if (dataStart.code !== 354) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 502, `SMTP DATA rejected (${dataStart.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP DATA rejected (${dataStart.code})`);
       }
-      const stuffed = dotStuffSmtpBody(input.rawRfc822);
       socket.write(`${stuffed}\r\n.\r\n`);
       const dataDone = await readSmtpResponse(reader);
       if (dataDone.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 502, `SMTP message delivery failed (${dataDone.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP message delivery failed (${dataDone.code})`);
       }
       socket.write('QUIT\r\n');
-      const idMatch = /Message-ID:\s*<([^>\r\n]+)>/i.exec(input.rawRfc822);
       return {
-        providerMessageId: idMatch?.[1] ?? `smtp-${Date.now()}`,
+        providerMessageId: extractHeaderMessageId(input.rawRfc822) ?? `smtp-${Date.now()}`,
         providerThreadId: input.providerThreadId ?? null,
       };
     } finally {

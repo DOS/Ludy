@@ -67,7 +67,7 @@ function requireSystem(ctx: Pick<CommandContext | QueryContext, 'actor'>): void 
 
 function mapCredentialDbError(error: unknown): never {
   const msg = error instanceof Error ? error.message : String(error);
-  if (msg.includes('MAILBOX_CREDENTIAL_FORBIDDEN') || msg.includes('NO_CONTEXT')) {
+  if (msg.includes('MAILBOX_CREDENTIAL_FORBIDDEN') || msg.includes('MAILBOX_WORKER_ONLY') || msg.includes('NO_CONTEXT')) {
     throw new DomainError('FORBIDDEN', 403, 'Không có quyền truy cập thông tin xác thực hộp thư');
   }
   if (msg.includes('MAILBOX_NOT_FOUND')) {
@@ -442,7 +442,7 @@ export const mailMailboxDisconnect = defineCommand({
   input: zMailMailboxDisconnectInput,
   risk: 'R2',
   sideEffect: 'external',
-  access: MEMBERS,
+  access: READERS,
   runsWhenOff: 'Revoking a connected mailbox and wiping its credentials must succeed while Mail is off.',
   handler: async (ctx, input): Promise<MailMailboxDisconnectResult> => {
     const { userId, orgRole } = requireHumanUser(ctx);
@@ -667,13 +667,16 @@ export const mailMailboxMemberSet = defineCommand({
 
     const targetMember = await ctx.trx
       .selectFrom('ludy_kernel.tenant_member')
-      .select('user_id')
+      .select(['user_id', 'role'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', input.userId)
       .forKeyShare()
       .executeTakeFirst();
     if (!targetMember) {
       throw new DomainError('MEMBER_NOT_FOUND', 404, 'Thành viên không thuộc tổ chức này');
+    }
+    if (targetMember.role === 'viewer' && input.role !== 'viewer') {
+      throw new DomainError('MAILBOX_ROLE_EXCEEDS_ORG_ROLE', 422, 'Thành viên chỉ có quyền xem trong tổ chức không thể làm quản lý hoặc người gửi hộp thư chung');
     }
 
     if (input.role !== 'manager' && !priv.isOrgAdmin) {
@@ -721,7 +724,7 @@ export const mailMailboxMemberSet = defineCommand({
       .catch(mapCredentialDbError);
 
     const { rows: profiles } = await sql<{ user_id: string; name: string | null; email: string | null }>`
-      SELECT user_id, name, email FROM ludy_kernel.member_profiles(${[saved.user_id]}::uuid[])`.execute(ctx.trx);
+      SELECT user_id, display_name AS name, email FROM ludy_kernel.member_profiles(${[saved.user_id]}::uuid[])`.execute(ctx.trx);
     const profile = profiles[0];
 
     ctx.audit({ mailboxId: mailbox.id, targetUserId: saved.user_id, role: saved.role });
@@ -830,7 +833,7 @@ export const mailMailboxList = defineQuery({
       query = query.where('status', '<>', 'disconnected');
     }
 
-    const rows = await query.execute();
+    const rows = await query.limit(200).execute();
     const sharedIds = rows.filter((r) => r.scope === 'shared').map((r) => r.id);
     const membershipMap = new Map<string, MailMemberRole>();
     if (sharedIds.length > 0) {
@@ -916,13 +919,14 @@ export const mailMailboxMembers = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .orderBy('created_at', 'asc')
+      .limit(500)
       .execute();
 
     if (rows.length === 0) return { members: [] };
 
     const userIds = rows.map((r) => r.user_id);
     const { rows: profiles } = await sql<{ user_id: string; name: string | null; email: string | null }>`
-      SELECT user_id, name, email FROM ludy_kernel.member_profiles(${userIds}::uuid[])`.execute(ctx.trx);
+      SELECT user_id, display_name AS name, email FROM ludy_kernel.member_profiles(${userIds}::uuid[])`.execute(ctx.trx);
     const profileMap = new Map(profiles.map((p) => [p.user_id, p]));
 
     return {

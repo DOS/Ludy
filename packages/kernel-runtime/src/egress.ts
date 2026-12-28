@@ -559,10 +559,19 @@ export interface GuardedTlsOptions {
 
 const EHLO_HOST_RE = /^[A-Za-z0-9.-]{1,253}$/;
 const MAX_STARTTLS_RESPONSE_BYTES = 16_384;
+const MAX_STARTTLS_LINES = 64;
+
+function hasForbiddenHostChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 
 function normalizeTlsHost(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 255 || /[\s\0-\x1f\x7f]/.test(trimmed)) {
+  if (!trimmed || trimmed.length > 255 || hasForbiddenHostChar(trimmed)) {
     throw new EgressError('invalid_url', 'invalid host');
   }
   const unbracketed = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
@@ -654,6 +663,7 @@ function readSmtpReply(
   return new Promise((resolve, reject) => {
     let settled = false;
     let buf = '';
+    let totalBytes = 0;
     const lines: string[] = [];
     const finish = (fn: () => void) => {
       if (settled) return;
@@ -669,11 +679,12 @@ function readSmtpReply(
       finish(() => reject(error));
     };
     const onData = (chunk: Buffer) => {
-      buf += chunk.toString('utf8');
-      if (Buffer.byteLength(buf, 'utf8') > MAX_STARTTLS_RESPONSE_BYTES) {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_STARTTLS_RESPONSE_BYTES) {
         fail(new EgressError('too_large', 'SMTP greeting exceeded limit'));
         return;
       }
+      buf += chunk.toString('utf8');
       for (;;) {
         const nl = buf.indexOf('\n');
         if (nl === -1) break;
@@ -682,6 +693,10 @@ function readSmtpReply(
         const match = /^(\d{3})([ -])(.*)$/.exec(rawLine);
         if (!match) {
           fail(new EgressError('network', 'malformed SMTP response'));
+          return;
+        }
+        if (lines.length >= MAX_STARTTLS_LINES) {
+          fail(new EgressError('too_large', 'SMTP greeting exceeded line limit'));
           return;
         }
         lines.push(rawLine);
@@ -741,10 +756,18 @@ function upgradeToTls(
   const ms = remaining(deadline);
   return new Promise<tls.TLSSocket>((resolve, reject) => {
     let settled = false;
-    const servername = options.tlsOptions?.servername ?? (isIP(host) === 0 ? host : undefined);
+    const isIpHost = isIP(host) !== 0;
+    const servername = options.tlsOptions?.servername ?? (!isIpHost ? host : undefined);
+    const identityTarget = options.tlsOptions?.servername ?? host;
     const tlsSocket = tls.connect({
       socket: tcpSocket,
       ...(servername ? { servername } : {}),
+      ...(isIpHost
+        ? {
+            checkServerIdentity: (_host: string, cert: tls.PeerCertificate) =>
+              tls.checkServerIdentity(identityTarget, cert),
+          }
+        : {}),
       ...(options.tlsOptions?.ca ? { ca: options.tlsOptions.ca } : {}),
       rejectUnauthorized: true,
       minVersion: 'TLSv1.2',

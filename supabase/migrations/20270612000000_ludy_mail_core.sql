@@ -68,6 +68,39 @@ CREATE INDEX IF NOT EXISTS mailbox_account_owner_idx
   ON ludy_mail.mailbox_account (org_id, owner_user_id, status)
   WHERE owner_user_id IS NOT NULL;
 
+-- Prevent changing a mailbox's scope or owner_user_id after creation (guards against scope-hijack UPDATEs).
+CREATE OR REPLACE FUNCTION ludy_mail.mailbox_account_immutable_scope()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.scope IS DISTINCT FROM OLD.scope OR NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id THEN
+    RAISE EXCEPTION 'MAILBOX_SCOPE_IMMUTABLE' USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_mail.mailbox_account_immutable_scope() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_mail.mailbox_account_immutable_scope() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS a_mailbox_account_immutable_scope ON ludy_mail.mailbox_account;
+CREATE TRIGGER a_mailbox_account_immutable_scope
+  BEFORE UPDATE ON ludy_mail.mailbox_account
+  FOR EACH ROW EXECUTE FUNCTION ludy_mail.mailbox_account_immutable_scope();
+
 -- ============================================================================
 -- 2. ludy_mail.mailbox_member
 -- ============================================================================
@@ -178,6 +211,7 @@ CREATE TABLE IF NOT EXISTS ludy_mail.folder (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
+  CONSTRAINT folder_mailbox_id_uq UNIQUE (org_id, mailbox_id, id),
   CONSTRAINT folder_provider_uq UNIQUE (org_id, mailbox_id, provider_folder_id),
   CONSTRAINT folder_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE
@@ -215,6 +249,7 @@ CREATE TABLE IF NOT EXISTS ludy_mail.thread (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
+  CONSTRAINT thread_mailbox_id_uq UNIQUE (org_id, mailbox_id, id),
   CONSTRAINT thread_provider_uq UNIQUE (org_id, mailbox_id, provider_thread_id),
   CONSTRAINT thread_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE
@@ -239,9 +274,9 @@ CREATE TABLE IF NOT EXISTS ludy_mail.thread_folder (
   CONSTRAINT thread_folder_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE,
   CONSTRAINT thread_folder_folder_fk
-    FOREIGN KEY (org_id, folder_id) REFERENCES ludy_mail.folder (org_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id, mailbox_id, folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE,
   CONSTRAINT thread_folder_thread_fk
-    FOREIGN KEY (org_id, thread_id) REFERENCES ludy_mail.thread (org_id, id) ON DELETE CASCADE
+    FOREIGN KEY (org_id, mailbox_id, thread_id) REFERENCES ludy_mail.thread (org_id, mailbox_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS thread_folder_list_idx
@@ -293,12 +328,13 @@ CREATE TABLE IF NOT EXISTS ludy_mail.message (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
+  CONSTRAINT message_mailbox_id_uq UNIQUE (org_id, mailbox_id, id),
   CONSTRAINT message_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE,
   CONSTRAINT message_thread_fk
-    FOREIGN KEY (org_id, thread_id) REFERENCES ludy_mail.thread (org_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id, mailbox_id, thread_id) REFERENCES ludy_mail.thread (org_id, mailbox_id, id) ON DELETE CASCADE,
   CONSTRAINT message_folder_fk
-    FOREIGN KEY (org_id, folder_id) REFERENCES ludy_mail.folder (org_id, id) ON DELETE CASCADE
+    FOREIGN KEY (org_id, mailbox_id, folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS message_provider_uq
@@ -338,7 +374,7 @@ CREATE TABLE IF NOT EXISTS ludy_mail.message_attachment (
   CONSTRAINT message_attachment_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE,
   CONSTRAINT message_attachment_message_fk
-    FOREIGN KEY (org_id, message_id) REFERENCES ludy_mail.message (org_id, id) ON DELETE CASCADE
+    FOREIGN KEY (org_id, mailbox_id, message_id) REFERENCES ludy_mail.message (org_id, mailbox_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS message_attachment_message_idx
@@ -362,7 +398,7 @@ CREATE TABLE IF NOT EXISTS ludy_mail.thread_link (
   CONSTRAINT thread_link_mailbox_fk
     FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE,
   CONSTRAINT thread_link_thread_fk
-    FOREIGN KEY (org_id, thread_id) REFERENCES ludy_mail.thread (org_id, id) ON DELETE CASCADE
+    FOREIGN KEY (org_id, mailbox_id, thread_id) REFERENCES ludy_mail.thread (org_id, mailbox_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS thread_link_target_idx
@@ -519,13 +555,35 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.mailbox_account AS RESTRICTIV
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.mailbox_account;
-CREATE POLICY mailbox_visibility ON ludy_mail.mailbox_account AS RESTRICTIVE FOR ALL TO ludy_tenant
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.mailbox_account;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.mailbox_account AS RESTRICTIVE FOR SELECT TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (scope = 'private' AND ludy_kernel.ctx_actor_type() = 'user' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
     OR (scope = 'shared' AND (ludy_mail.can_read_mailbox(org_id, id) OR ludy_mail.can_manage_shared_mailbox(org_id, id)))
+  );
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.mailbox_account;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.mailbox_account AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (scope = 'private' AND ludy_kernel.ctx_actor_type() = 'user' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
+    OR (scope = 'shared' AND ludy_mail.can_manage_shared_mailbox(org_id, id))
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.mailbox_account;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.mailbox_account AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (scope = 'private' AND ludy_kernel.ctx_actor_type() = 'user' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
+    OR (scope = 'shared' AND ludy_mail.can_manage_shared_mailbox(org_id, id))
   )
   WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (scope = 'private' AND ludy_kernel.ctx_actor_type() = 'user' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
+    OR (scope = 'shared' AND ludy_mail.can_manage_shared_mailbox(org_id, id))
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.mailbox_account;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.mailbox_account AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (scope = 'private' AND ludy_kernel.ctx_actor_type() = 'user' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
     OR (scope = 'shared' AND ludy_mail.can_manage_shared_mailbox(org_id, id))
@@ -543,9 +601,19 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.mailbox_member AS RESTRICTIVE
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.mailbox_member;
-CREATE POLICY mailbox_visibility ON ludy_mail.mailbox_member AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id) OR ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id))
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.mailbox_member;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.mailbox_member AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id) OR ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.mailbox_member;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.mailbox_member AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.mailbox_member;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.mailbox_member AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id))
+  WITH CHECK (ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.mailbox_member;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.mailbox_member AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (ludy_mail.can_manage_shared_mailbox(org_id, mailbox_id));
 
 -- folder
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.folder
@@ -559,9 +627,91 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.folder AS RESTRICTIVE FOR ALL
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.folder;
-CREATE POLICY mailbox_visibility ON ludy_mail.folder AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id))
-  WITH CHECK (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.folder;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.folder AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.folder;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.folder AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = folder.org_id AND a.id = folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = folder.org_id AND mm.mailbox_id = folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.folder;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.folder AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = folder.org_id AND a.id = folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = folder.org_id AND mm.mailbox_id = folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  )
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = folder.org_id AND a.id = folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = folder.org_id AND mm.mailbox_id = folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.folder;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.folder AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = folder.org_id AND a.id = folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = folder.org_id AND mm.mailbox_id = folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
 
 -- thread
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.thread
@@ -575,9 +725,91 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.thread AS RESTRICTIVE FOR ALL
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.thread;
-CREATE POLICY mailbox_visibility ON ludy_mail.thread AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id))
-  WITH CHECK (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.thread;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.thread AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread.org_id AND a.id = thread.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread.org_id AND mm.mailbox_id = thread.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.thread AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread.org_id AND a.id = thread.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread.org_id AND mm.mailbox_id = thread.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  )
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread.org_id AND a.id = thread.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread.org_id AND mm.mailbox_id = thread.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread.org_id AND a.id = thread.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread.org_id AND mm.mailbox_id = thread.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
 
 -- thread_folder
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.thread_folder
@@ -591,11 +823,93 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.thread_folder AS RESTRICTIVE 
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.thread_folder;
-CREATE POLICY mailbox_visibility ON ludy_mail.thread_folder AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id))
-  WITH CHECK (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.thread_folder;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.thread_folder AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread_folder;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_folder AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_folder.org_id AND a.id = thread_folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_folder.org_id AND mm.mailbox_id = thread_folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread_folder;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_folder AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_folder.org_id AND a.id = thread_folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_folder.org_id AND mm.mailbox_id = thread_folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  )
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_folder.org_id AND a.id = thread_folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_folder.org_id AND mm.mailbox_id = thread_folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread_folder;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread_folder AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_folder.org_id AND a.id = thread_folder.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_folder.org_id AND mm.mailbox_id = thread_folder.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
 
--- message (with author_only draft isolation for shared mailboxes)
+-- message (with author_only draft isolation for shared mailboxes and viewer read-only enforcement)
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.message
 SELECT ludy_kernel.apply_tenant_rls('ludy_mail.message');
 DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_mail.message;
@@ -607,7 +921,8 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.message AS RESTRICTIVE FOR AL
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.message;
-CREATE POLICY mailbox_visibility ON ludy_mail.message AS RESTRICTIVE FOR ALL TO ludy_tenant
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.message;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.message AS RESTRICTIVE FOR SELECT TO ludy_tenant
   USING (
     ludy_mail.can_read_mailbox(org_id, mailbox_id)
     AND (
@@ -616,18 +931,111 @@ CREATE POLICY mailbox_visibility ON ludy_mail.message AS RESTRICTIVE FOR ALL TO 
       OR draft_visibility = 'shared'
       OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
     )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.message;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.message AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message.org_id AND a.id = message.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message.org_id AND mm.mailbox_id = message.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND (
+        status <> 'draft'
+        OR draft_visibility = 'shared'
+        OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.message;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.message AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message.org_id AND a.id = message.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message.org_id AND mm.mailbox_id = message.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND (
+        status <> 'draft'
+        OR draft_visibility = 'shared'
+        OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
+      )
+    )
   )
   WITH CHECK (
-    ludy_mail.can_read_mailbox(org_id, mailbox_id)
-    AND (
-      (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
-      OR status <> 'draft'
-      OR draft_visibility = 'shared'
-      OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message.org_id AND a.id = message.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message.org_id AND mm.mailbox_id = message.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND (
+        status <> 'draft'
+        OR draft_visibility = 'shared'
+        OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.message;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.message AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message.org_id AND a.id = message.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message.org_id AND mm.mailbox_id = message.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND (
+        status <> 'draft'
+        OR draft_visibility = 'shared'
+        OR draft_author_user_id = (SELECT ludy_kernel.ctx_user_id())
+      )
     )
   );
 
--- message_attachment
+-- message_attachment (inherits parent message draft privacy via ludy_mail.message RLS)
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.message_attachment
 SELECT ludy_kernel.apply_tenant_rls('ludy_mail.message_attachment');
 DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_mail.message_attachment;
@@ -639,9 +1047,123 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.message_attachment AS RESTRIC
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.message_attachment;
-CREATE POLICY mailbox_visibility ON ludy_mail.message_attachment AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id))
-  WITH CHECK (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.message_attachment;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.message_attachment AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+    AND EXISTS (
+      SELECT 1 FROM ludy_mail.message m
+      WHERE m.org_id = message_attachment.org_id
+        AND m.mailbox_id = message_attachment.mailbox_id
+        AND m.id = message_attachment.message_id
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.message_attachment;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.message_attachment AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message_attachment.org_id AND a.id = message_attachment.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message_attachment.org_id AND mm.mailbox_id = message_attachment.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = message_attachment.org_id
+          AND m.mailbox_id = message_attachment.mailbox_id
+          AND m.id = message_attachment.message_id
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.message_attachment;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.message_attachment AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message_attachment.org_id AND a.id = message_attachment.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message_attachment.org_id AND mm.mailbox_id = message_attachment.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = message_attachment.org_id
+          AND m.mailbox_id = message_attachment.mailbox_id
+          AND m.id = message_attachment.message_id
+      )
+    )
+  )
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message_attachment.org_id AND a.id = message_attachment.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message_attachment.org_id AND mm.mailbox_id = message_attachment.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = message_attachment.org_id
+          AND m.mailbox_id = message_attachment.mailbox_id
+          AND m.id = message_attachment.message_id
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.message_attachment;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.message_attachment AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = message_attachment.org_id AND a.id = message_attachment.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = message_attachment.org_id AND mm.mailbox_id = message_attachment.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = message_attachment.org_id
+          AND m.mailbox_id = message_attachment.mailbox_id
+          AND m.id = message_attachment.message_id
+      )
+    )
+  );
 
 -- thread_link
 -- migration-lint: cross-module #13414 apply tenant RLS to ludy_mail.thread_link
@@ -655,9 +1177,91 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.thread_link AS RESTRICTIVE FO
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 DROP POLICY IF EXISTS mailbox_visibility ON ludy_mail.thread_link;
-CREATE POLICY mailbox_visibility ON ludy_mail.thread_link AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id))
-  WITH CHECK (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_select ON ludy_mail.thread_link;
+CREATE POLICY mailbox_visibility_select ON ludy_mail.thread_link AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (ludy_mail.can_read_mailbox(org_id, mailbox_id));
+DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread_link;
+CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_link AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_link.org_id AND a.id = thread_link.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_link.org_id AND mm.mailbox_id = thread_link.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread_link;
+CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_link AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_link.org_id AND a.id = thread_link.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_link.org_id AND mm.mailbox_id = thread_link.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  )
+  WITH CHECK (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_link.org_id AND a.id = thread_link.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_link.org_id AND mm.mailbox_id = thread_link.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
+DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread_link;
+CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread_link AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
+    OR (
+      ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
+      AND (
+        ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_account a
+          WHERE a.org_id = thread_link.org_id AND a.id = thread_link.mailbox_id
+            AND a.scope = 'private' AND a.owner_user_id = (SELECT ludy_kernel.ctx_user_id())
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.mailbox_member mm
+          WHERE mm.org_id = thread_link.org_id AND mm.mailbox_id = thread_link.mailbox_id
+            AND mm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND mm.role IN ('manager', 'sender')
+        )
+      )
+    )
+  );
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   ludy_mail.mailbox_account,
@@ -722,7 +1326,7 @@ BEGIN
         FROM ludy_kernel.tenant_member tm
         JOIN ludy_kernel.user_account u ON u.id = tm.user_id
         WHERE tm.org_id = v_org AND tm.user_id = v_user
-          AND tm.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
+          AND tm.role IN ('owner', 'admin', 'member', 'viewer') AND u.disabled_at IS NULL
       ) THEN
         RAISE EXCEPTION 'MAILBOX_CREDENTIAL_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
@@ -801,7 +1405,7 @@ BEGIN
         FROM ludy_kernel.tenant_member tm
         JOIN ludy_kernel.user_account u ON u.id = tm.user_id
         WHERE tm.org_id = v_org AND tm.user_id = v_user
-          AND tm.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
+          AND tm.role IN ('owner', 'admin', 'member', 'viewer') AND u.disabled_at IS NULL
       ) THEN
         RAISE EXCEPTION 'MAILBOX_CREDENTIAL_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
@@ -1002,8 +1606,184 @@ GRANT EXECUTE ON FUNCTION
   ludy_mail.mailbox_credential_open_for_revoke(uuid)
 TO ludy_worker;
 
+-- Worker-only credential-reseal helpers for CREDENTIAL_KEY rotation (#776, #13414).
+-- Never granted to ludy_app or tenant roles; callable solely by ludy_worker inside worker reseal passes.
+-- migration-lint: cross-module #13414 mailbox_credential_reseal_due joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_mail.mailbox_credential_reseal_due(
+  p_key_id text,
+  p_limit integer,
+  p_after_sealed timestamptz,
+  p_after_id uuid
+)
+RETURNS TABLE (org_id uuid, mailbox_id uuid, key_id text, sealed_at timestamptz)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.org_id, k.mailbox_id, k.key_id, k.updated_at AS sealed_at
+  FROM ludy_mail.mailbox_credential k
+  JOIN ludy_mail.mailbox_account a
+    ON a.org_id = k.org_id
+   AND a.id = k.mailbox_id
+   AND a.provider <> 'sandbox'
+   AND a.status IN ('active', 'paused', 'needs_reauth', 'disconnecting')
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id
+   AND t.status IN ('active', 'offboarding')
+  WHERE k.key_id <> p_key_id
+    AND (p_after_sealed IS NULL OR (k.updated_at, k.mailbox_id) > (p_after_sealed, p_after_id))
+  ORDER BY k.updated_at, k.mailbox_id
+  LIMIT LEAST(GREATEST(p_limit, 1), 1000);
+END $$;
+
+-- migration-lint: cross-module #13414 mailbox_credential_key_counts joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_mail.mailbox_credential_key_counts()
+RETURNS TABLE (key_id text, active bigint, inactive bigint)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.key_id,
+    pg_catalog.count(*) FILTER (
+      WHERE a.id IS NOT NULL
+        AND a.provider <> 'sandbox'
+        AND a.status IN ('active', 'paused', 'needs_reauth', 'disconnecting')
+        AND t.status IN ('active', 'offboarding')
+    ),
+    pg_catalog.count(*) FILTER (
+      WHERE a.id IS NULL
+        OR a.provider = 'sandbox'
+        OR a.status NOT IN ('active', 'paused', 'needs_reauth', 'disconnecting')
+        OR t.status IS NULL
+        OR t.status NOT IN ('active', 'offboarding')
+    )
+  FROM ludy_mail.mailbox_credential k
+  LEFT JOIN ludy_mail.mailbox_account a ON a.org_id = k.org_id AND a.id = k.mailbox_id
+  LEFT JOIN ludy_kernel.tenant t ON t.org_id = k.org_id
+  GROUP BY k.key_id;
+END $$;
+
+-- migration-lint: cross-module #13414 mailbox_credential_reseal_get joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_mail.mailbox_credential_reseal_get(
+  p_org uuid,
+  p_mailbox_id uuid
+)
+RETURNS TABLE (mailbox_id uuid, provider text, key_id text, envelope bytea)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.mailbox_id, a.provider, k.key_id, k.envelope
+  FROM ludy_mail.mailbox_credential k
+  JOIN ludy_mail.mailbox_account a
+    ON a.org_id = k.org_id
+   AND a.id = k.mailbox_id
+   AND a.provider <> 'sandbox'
+   AND a.status IN ('active', 'paused', 'needs_reauth', 'disconnecting')
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id
+   AND t.status IN ('active', 'offboarding')
+  WHERE k.org_id = p_org AND k.mailbox_id = p_mailbox_id;
+END $$;
+
+-- migration-lint: cross-module #13414 mailbox_credential_reseal checks ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_mail.mailbox_credential_reseal(
+  p_org uuid,
+  p_mailbox_id uuid,
+  p_from_key_id text,
+  p_from_sha256 text,
+  p_key_id text,
+  p_envelope bytea
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_cred ludy_mail.mailbox_credential%ROWTYPE;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_cred
+  FROM ludy_mail.mailbox_credential k
+  WHERE k.org_id = p_org AND k.mailbox_id = p_mailbox_id
+  FOR UPDATE;
+  IF NOT FOUND
+     OR v_cred.key_id IS DISTINCT FROM p_from_key_id
+     OR p_from_key_id = p_key_id
+     OR pg_catalog.encode(pg_catalog.sha256(v_cred.envelope), 'hex') IS DISTINCT FROM p_from_sha256
+     OR NOT EXISTS (
+       SELECT 1
+       FROM ludy_mail.mailbox_account a
+       JOIN ludy_kernel.tenant t ON t.org_id = a.org_id
+       WHERE a.org_id = p_org
+         AND a.id = p_mailbox_id
+         AND a.provider <> 'sandbox'
+         AND a.status IN ('active', 'paused', 'needs_reauth', 'disconnecting')
+         AND t.status IN ('active', 'offboarding')
+     ) THEN
+    RETURN false;
+  END IF;
+  UPDATE ludy_mail.mailbox_credential k
+  SET key_id = p_key_id,
+      envelope = p_envelope,
+      updated_at = pg_catalog.now()
+  WHERE k.org_id = p_org AND k.mailbox_id = p_mailbox_id;
+  RETURN true;
+END $$;
+
+REVOKE ALL ON FUNCTION
+  ludy_mail.mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
+  ludy_mail.mailbox_credential_key_counts(),
+  ludy_mail.mailbox_credential_reseal_get(uuid, uuid),
+  ludy_mail.mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+FROM PUBLIC;
+
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION ludy_mail.mailbox_credential_reseal_due(text, integer, timestamptz, uuid), ludy_mail.mailbox_credential_key_counts(), ludy_mail.mailbox_credential_reseal_get(uuid, uuid), ludy_mail.mailbox_credential_reseal(uuid, uuid, text, text, text, bytea) FROM %I',
+      v_role
+    );
+  END LOOP;
+END $$;
+
+GRANT EXECUTE ON FUNCTION
+  ludy_mail.mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
+  ludy_mail.mailbox_credential_key_counts(),
+  ludy_mail.mailbox_credential_reseal_get(uuid, uuid),
+  ludy_mail.mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+TO ludy_worker;
+
 -- ============================================================================
--- 13. Org offboarding export helpers (shared mailboxes + private mailbox counts)
+-- 13. Org offboarding export helpers (shared mailboxes + child tables + private counts)
 -- ============================================================================
 -- migration-lint: cross-module #13414 shared-only mail export helper in ludy_kernel for org offboarding
 CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_export_rows()
@@ -1048,9 +1828,301 @@ BEGIN
     ORDER BY a.id;
 END $$;
 
+-- migration-lint: cross-module #13414 shared-only mailbox_member export helper in ludy_kernel for org offboarding
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_member_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  user_id uuid,
+  role text,
+  added_by uuid,
+  created_at timestamptz,
+  updated_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT m.org_id, m.id, m.mailbox_id, m.user_id, m.role, m.added_by, m.created_at, m.updated_at
+    FROM ludy_mail.mailbox_member m
+    JOIN ludy_mail.mailbox_account a ON a.org_id = m.org_id AND a.id = m.mailbox_id AND a.scope = 'shared'
+    WHERE m.org_id = v_org
+    ORDER BY m.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only folder export helper in ludy_kernel for org offboarding
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_folder_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  kind text,
+  name text,
+  provider_folder_id text,
+  unread_count integer,
+  sort_order integer,
+  created_at timestamptz,
+  updated_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT f.org_id, f.id, f.mailbox_id, f.kind, f.name, f.provider_folder_id,
+           f.unread_count, f.sort_order, f.created_at, f.updated_at
+    FROM ludy_mail.folder f
+    JOIN ludy_mail.mailbox_account a ON a.org_id = f.org_id AND a.id = f.mailbox_id AND a.scope = 'shared'
+    WHERE f.org_id = v_org
+    ORDER BY f.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only thread export helper in ludy_kernel for org offboarding
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_thread_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  provider_thread_id text,
+  subject text,
+  snippet text,
+  participants jsonb,
+  last_message_at timestamptz,
+  message_count integer,
+  unread_count integer,
+  is_flagged boolean,
+  is_important boolean,
+  has_attachments boolean,
+  has_invoice_candidate boolean,
+  labels text[],
+  ai_summary text,
+  ai_action_items jsonb,
+  ai_category text,
+  ai_tainted boolean,
+  ai_updated_at timestamptz,
+  created_at timestamptz,
+  updated_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT t.org_id, t.id, t.mailbox_id, t.provider_thread_id, t.subject, t.snippet,
+           t.participants, t.last_message_at, t.message_count, t.unread_count,
+           t.is_flagged, t.is_important, t.has_attachments, t.has_invoice_candidate,
+           t.labels, t.ai_summary, t.ai_action_items, t.ai_category, t.ai_tainted,
+           t.ai_updated_at, t.created_at, t.updated_at
+    FROM ludy_mail.thread t
+    JOIN ludy_mail.mailbox_account a ON a.org_id = t.org_id AND a.id = t.mailbox_id AND a.scope = 'shared'
+    WHERE t.org_id = v_org
+    ORDER BY t.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only thread_folder export helper in ludy_kernel for org offboarding
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_thread_folder_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  folder_id uuid,
+  thread_id uuid,
+  last_message_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT tf.org_id, tf.id, tf.mailbox_id, tf.folder_id, tf.thread_id, tf.last_message_at
+    FROM ludy_mail.thread_folder tf
+    JOIN ludy_mail.mailbox_account a ON a.org_id = tf.org_id AND a.id = tf.mailbox_id AND a.scope = 'shared'
+    WHERE tf.org_id = v_org
+    ORDER BY tf.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only message export helper in ludy_kernel (excludes private mailboxes and author_only drafts)
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_message_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  thread_id uuid,
+  folder_id uuid,
+  provider_message_id text,
+  rfc_message_id text,
+  in_reply_to text,
+  references_ids text[],
+  direction text,
+  status text,
+  draft_author_user_id uuid,
+  draft_visibility text,
+  from_address text,
+  from_name text,
+  to_addresses jsonb,
+  cc_addresses jsonb,
+  bcc_addresses jsonb,
+  subject text,
+  body_text text,
+  sanitized_html_key text,
+  has_remote_images boolean,
+  sent_at timestamptz,
+  tainted boolean,
+  created_at timestamptz,
+  updated_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT m.org_id, m.id, m.mailbox_id, m.thread_id, m.folder_id, m.provider_message_id,
+           m.rfc_message_id, m.in_reply_to, m.references_ids, m.direction, m.status,
+           m.draft_author_user_id, m.draft_visibility, m.from_address, m.from_name,
+           m.to_addresses, m.cc_addresses, m.bcc_addresses, m.subject, m.body_text,
+           m.sanitized_html_key, m.has_remote_images, m.sent_at, m.tainted,
+           m.created_at, m.updated_at
+    FROM ludy_mail.message m
+    JOIN ludy_mail.mailbox_account a ON a.org_id = m.org_id AND a.id = m.mailbox_id AND a.scope = 'shared'
+    WHERE m.org_id = v_org
+      AND (m.status <> 'draft' OR m.draft_visibility = 'shared')
+    ORDER BY m.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only message_attachment export helper in ludy_kernel (excludes private mailboxes and author_only draft attachments)
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_attachment_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  message_id uuid,
+  filename text,
+  content_type text,
+  size_bytes bigint,
+  sha256 text,
+  storage_key text,
+  is_inline boolean,
+  content_id text,
+  invoice_candidate boolean,
+  finance_file_id uuid,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT att.org_id, att.id, att.mailbox_id, att.message_id, att.filename, att.content_type,
+           att.size_bytes, att.sha256, att.storage_key, att.is_inline, att.content_id,
+           att.invoice_candidate, att.finance_file_id, att.created_at
+    FROM ludy_mail.message_attachment att
+    JOIN ludy_mail.message m ON m.org_id = att.org_id AND m.mailbox_id = att.mailbox_id AND m.id = att.message_id
+    JOIN ludy_mail.mailbox_account a ON a.org_id = att.org_id AND a.id = att.mailbox_id AND a.scope = 'shared'
+    WHERE att.org_id = v_org
+      AND (m.status <> 'draft' OR m.draft_visibility = 'shared')
+    ORDER BY att.id;
+END $$;
+
+-- migration-lint: cross-module #13414 shared-only thread_link export helper in ludy_kernel for org offboarding
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_shared_thread_link_export_rows()
+RETURNS TABLE (
+  org_id uuid,
+  id uuid,
+  mailbox_id uuid,
+  thread_id uuid,
+  target_kind text,
+  target_id uuid,
+  created_by uuid,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'ORG_EXPORT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT tl.org_id, tl.id, tl.mailbox_id, tl.thread_id, tl.target_kind, tl.target_id, tl.created_by, tl.created_at
+    FROM ludy_mail.thread_link tl
+    JOIN ludy_mail.mailbox_account a ON a.org_id = tl.org_id AND a.id = tl.mailbox_id AND a.scope = 'shared'
+    WHERE tl.org_id = v_org
+    ORDER BY tl.id;
+END $$;
+
 -- migration-lint: cross-module #13414 private mailbox count-only export helper in ludy_kernel for org offboarding
 CREATE OR REPLACE FUNCTION ludy_kernel.mail_private_counts()
 RETURNS TABLE (
+  org_id uuid,
   owner_user_id uuid,
   private_mailbox_count bigint
 )
@@ -1069,16 +2141,23 @@ BEGIN
     RAISE EXCEPTION 'ORG_EXPORT_SYSTEM_CONTEXT' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-    SELECT a.owner_user_id, pg_catalog.count(*)
+    SELECT a.org_id, a.owner_user_id, pg_catalog.count(*)
     FROM ludy_mail.mailbox_account a
     WHERE a.org_id = v_org AND a.scope = 'private'
-    GROUP BY a.owner_user_id
+    GROUP BY a.org_id, a.owner_user_id
     ORDER BY a.owner_user_id;
 END $$;
 
 -- migration-lint: cross-module #13414 revoke mail export helpers from PUBLIC
 REVOKE ALL ON FUNCTION
   ludy_kernel.mail_shared_export_rows(),
+  ludy_kernel.mail_shared_member_export_rows(),
+  ludy_kernel.mail_shared_folder_export_rows(),
+  ludy_kernel.mail_shared_thread_export_rows(),
+  ludy_kernel.mail_shared_thread_folder_export_rows(),
+  ludy_kernel.mail_shared_message_export_rows(),
+  ludy_kernel.mail_shared_attachment_export_rows(),
+  ludy_kernel.mail_shared_thread_link_export_rows(),
   ludy_kernel.mail_private_counts()
 FROM PUBLIC;
 
@@ -1094,7 +2173,7 @@ BEGIN
   LOOP
     -- migration-lint: cross-module #13414 revoke mail export helpers from runtime roles
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_kernel.mail_shared_export_rows(), ludy_kernel.mail_private_counts() FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_kernel.mail_shared_export_rows(), ludy_kernel.mail_shared_member_export_rows(), ludy_kernel.mail_shared_folder_export_rows(), ludy_kernel.mail_shared_thread_export_rows(), ludy_kernel.mail_shared_thread_folder_export_rows(), ludy_kernel.mail_shared_message_export_rows(), ludy_kernel.mail_shared_attachment_export_rows(), ludy_kernel.mail_shared_thread_link_export_rows(), ludy_kernel.mail_private_counts() FROM %I',
       v_role
     );
   END LOOP;
@@ -1103,6 +2182,13 @@ END $$;
 -- migration-lint: cross-module #13414 grant mail export helpers to ludy_worker only
 GRANT EXECUTE ON FUNCTION
   ludy_kernel.mail_shared_export_rows(),
+  ludy_kernel.mail_shared_member_export_rows(),
+  ludy_kernel.mail_shared_folder_export_rows(),
+  ludy_kernel.mail_shared_thread_export_rows(),
+  ludy_kernel.mail_shared_thread_folder_export_rows(),
+  ludy_kernel.mail_shared_message_export_rows(),
+  ludy_kernel.mail_shared_attachment_export_rows(),
+  ludy_kernel.mail_shared_thread_link_export_rows(),
   ludy_kernel.mail_private_counts()
 TO ludy_worker;
 
@@ -1147,9 +2233,9 @@ DECLARE
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
-    'ludy_mail.thread_link', 'ludy_mail.message_attachment', 'ludy_mail.thread_folder', 'ludy_mail.message',
-    'ludy_mail.thread', 'ludy_mail.folder', 'ludy_mail.mailbox_member', 'ludy_mail.mailbox_credential',
-    'ludy_mail.mailbox_account',
+    'ludy_mail.thread_link', 'ludy_mail.message_attachment', 'ludy_mail.message',
+    'ludy_mail.thread_folder', 'ludy_mail.thread', 'ludy_mail.folder',
+    'ludy_mail.mailbox_credential', 'ludy_mail.mailbox_member', 'ludy_mail.mailbox_account',
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
@@ -1341,42 +2427,18 @@ BEGIN
   DELETE FROM ludy_finance.einvoice_draft d WHERE d.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft', v_n);
-  DELETE FROM ludy_finance.einvoice_series s WHERE s.org_id = v_org;
+  DELETE FROM ludy_hr.candidate_email_delivery ced WHERE ced.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_series', v_n);
-  DELETE FROM ludy_finance.export_template et WHERE et.org_id = v_org;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.candidate_email_delivery', v_n);
+  DELETE FROM ludy_hr.candidate_stage_transition cst WHERE cst.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.export_template', v_n);
-  DELETE FROM ludy_finance.bank_line_voucher_link blv WHERE blv.org_id = v_org;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.candidate_stage_transition', v_n);
+  DELETE FROM ludy_hr.attendance_import_batch aib WHERE aib.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.bank_line_voucher_link', v_n);
-  DELETE FROM ludy_finance.bank_line bl WHERE bl.org_id = v_org;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_import_batch', v_n);
+  DELETE FROM ludy_hr.employee_profile_change_request pcr WHERE pcr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.bank_line', v_n);
-  DELETE FROM ludy_finance.channel_order_line col WHERE col.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.channel_order_line', v_n);
-  DELETE FROM ludy_finance.channel_order co WHERE co.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.channel_order', v_n);
-  DELETE FROM ludy_finance.channel_settlement_line csl WHERE csl.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.channel_settlement_line', v_n);
-  DELETE FROM ludy_finance.channel_settlement cs WHERE cs.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.channel_settlement', v_n);
-  DELETE FROM ludy_finance.stock_count_line scl WHERE scl.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_count_line', v_n);
-  DELETE FROM ludy_finance.stock_count sc WHERE sc.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_count', v_n);
-  DELETE FROM ludy_finance.stock_transfer_line stl WHERE stl.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_transfer_line', v_n);
-  DELETE FROM ludy_finance.stock_transfer st WHERE st.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_transfer', v_n);
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_profile_change_request', v_n);
   DELETE FROM ludy_hr.employment_letter_request elr WHERE elr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employment_letter_request', v_n);
@@ -1686,11 +2748,13 @@ BEGIN
     WHERE a.org_id = v_org AND a.storage_key LIKE 'coworker/' || v_org::text || '/%' ORDER BY 1);
   v_mail_keys := ARRAY(
     SELECT DISTINCT k FROM (
-      SELECT ma.storage_key AS k FROM ludy_mail.message_attachment ma
-      WHERE ma.org_id = v_org AND ma.storage_key LIKE 'mail/' || v_org::text || '/%'
-      UNION
       SELECT m.sanitized_html_key AS k FROM ludy_mail.message m
-      WHERE m.org_id = v_org AND m.sanitized_html_key IS NOT NULL AND m.sanitized_html_key LIKE 'mail/' || v_org::text || '/%'
+      WHERE m.org_id = v_org AND m.sanitized_html_key IS NOT NULL
+        AND m.sanitized_html_key LIKE 'mail/' || v_org::text || '/%'
+      UNION
+      SELECT ma.storage_key AS k FROM ludy_mail.message_attachment ma
+      WHERE ma.org_id = v_org
+        AND ma.storage_key LIKE 'mail/' || v_org::text || '/%'
     ) s ORDER BY 1);
 
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)

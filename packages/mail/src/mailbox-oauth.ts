@@ -73,7 +73,16 @@ export async function providerOAuthJsonRequest<T>(
 }
 
 export function sanitizeHeaderValue(value: string): string {
-  return value.replace(/[\r\n\0]+/g, ' ').trim();
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x00 || code === 0x0a || code === 0x0d) {
+      out += ' ';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /**

@@ -94,6 +94,9 @@ function validateConnectTransport(v: z.infer<typeof zMailConnectFields>, ctx: z.
       ctx.addIssue({ code: 'custom', message: 'Live mailbox providers require a sealed credential envelope' });
     }
   }
+  if ((v.credential != null || v.provider !== 'sandbox') && v.mailboxId == null) {
+    ctx.addIssue({ code: 'custom', message: 'mailboxId must be pre-allocated when sealing mailbox credentials' });
+  }
 }
 
 export const zMailMailboxConnectInput = zMailConnectFields.superRefine(validateConnectTransport);

@@ -93,4 +93,114 @@ describe('@ludy/mail webmail connectors', () => {
     expect(sent.providerMessageId).toMatch(/^sandbox-msg-/);
     expect(await sandbox.revokeToken()).toEqual({ revoked: true });
   });
+
+  it('fails closed when OAuth token exchange omits required mail scopes', async () => {
+    const mockRequest = async () => ({
+      status: 200,
+      headers: {},
+      body: Buffer.from(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), 'utf8'),
+    });
+    const gmail = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: mockRequest as never });
+    await expect(
+      gmail.exchangeCode({ code: 'c', redirectUri: 'https://app.ludy.vn/cb', codeVerifier: 'v' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SCOPE_MISSING', status: 422 });
+
+    const outlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: mockRequest as never });
+    await expect(
+      outlook.exchangeCode({ code: 'c', redirectUri: 'https://app.ludy.vn/cb', codeVerifier: 'v' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SCOPE_MISSING', status: 422 });
+  });
+
+  it('paginates Microsoft Graph folders, traverses childFolders, and blocks off-host @odata.nextLink', async () => {
+    const calls: string[] = [];
+    const mockRequest = async (url: string) => {
+      calls.push(url);
+      if (url.includes('/childFolders')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              value: [{ id: 'child-1', displayName: 'VIP', childFolderCount: 0 }],
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('$skip=1')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              value: [{ id: 'sent-1', displayName: 'Sent Items', wellKnownName: 'sentitems', childFolderCount: 0 }],
+            }),
+            'utf8',
+          ),
+        };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: Buffer.from(
+          JSON.stringify({
+            value: [{ id: 'inbox-1', displayName: 'Inbox', wellKnownName: 'inbox', childFolderCount: 1 }],
+            '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/mailFolders?$skip=1',
+          }),
+          'utf8',
+        ),
+      };
+    };
+    const outlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: mockRequest as never });
+    const folders = await outlook.listFolders('access-tok');
+    expect(folders.map((f) => [f.providerFolderId, f.name, f.kind])).toEqual([
+      ['inbox-1', 'Inbox', 'inbox'],
+      ['sent-1', 'Sent Items', 'sent'],
+      ['child-1', 'Inbox/VIP', 'custom'],
+    ]);
+    expect(calls).toHaveLength(3);
+
+    const evilRequest = async () => ({
+      status: 200,
+      headers: {},
+      body: Buffer.from(
+        JSON.stringify({
+          value: [],
+          '@odata.nextLink': 'https://evil.example/steal-token',
+        }),
+        'utf8',
+      ),
+    });
+    const evilOutlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: evilRequest as never });
+    await expect(evilOutlook.listFolders('access-tok')).rejects.toMatchObject({ code: 'MAILBOX_HOST_BLOCKED' });
+  });
+
+  it('rejects SMTP envelope injection and NUL bytes in sendRaw before opening a socket', async () => {
+    let connectCalled = false;
+    const connector = new LudyMailImapSmtpConnector({
+      connectFn: (async () => {
+        connectCalled = true;
+        throw new Error('should not connect');
+      }) as never,
+    });
+    const cfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 587 as const };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+
+    await expect(
+      connector.sendRaw(cfg, sec, {
+        fromAddress: 'a@example.com> SIZE=999 <x',
+        recipients: ['b@example.com'],
+        rawRfc822: 'Subject: Test\r\n\r\nHi',
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_INVALID' });
+
+    await expect(
+      connector.sendRaw(cfg, sec, {
+        fromAddress: 'a@example.com',
+        recipients: ['b@example.com'],
+        rawRfc822: 'Subject: Test\r\n\r\nBad\0Byte',
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_INVALID' });
+    expect(connectCalled).toBe(false);
+  });
 });

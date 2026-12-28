@@ -3,15 +3,19 @@
 // sealed-context closure, offboarding export, and org_purge verification on PostgreSQL 17.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import type { MailMailboxMemberView, MailMailboxView } from '@ludy/kernel-contract';
-import { Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
+import { LocalDiskStore, Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
+import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './invariant/fixtures/context-token.ts';
 
@@ -40,6 +44,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
   let appDb: Db;
   let api: Runtime;
   let worker: Runtime;
+  let blobDir = '';
+  let blobStore: LocalDiskStore;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -70,6 +76,21 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         return await fn(c);
       } finally {
         await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+  }
+
+  async function asTenantUserCommit<T>(orgId: string, userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    return withClient(appUrl, async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        const out = await fn(c);
+        await c.query('COMMIT');
+        return out;
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
       }
     });
   }
@@ -164,7 +185,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         ],
       );
       if (opts.attachmentStorageKey) {
-        const sha = sha256Hex(Buffer.from(opts.attachmentStorageKey));
+        const sha = opts.attachmentStorageKey.split('/').at(-1) ?? sha256Hex(Buffer.from(opts.attachmentStorageKey));
         await c.query(
           `INSERT INTO ludy_mail.message_attachment (
              org_id, id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline
@@ -202,17 +223,23 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     appPool = createPool({ connectionString: appUrl, max: 4 });
     workerPool = createPool({ connectionString: workerUrl, max: 4 });
     appDb = createDb(appPool);
+    blobDir = await mkdtemp(join(tmpdir(), 'ludy-mail-iso-blobs-'));
+    blobStore = new LocalDiskStore(blobDir);
     const defs = {
       commands: [...kernelCommands, ...mailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...mailQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...defs.commands, orgPurgeCommand({ store: blobStore })],
+      queries: defs.queries,
+    });
   });
 
   afterAll(async () => {
     await appPool?.end();
     await workerPool?.end();
+    if (blobDir) await rm(blobDir, { recursive: true, force: true });
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -350,30 +377,67 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       [viewer.id, 'viewer'],
     ]);
 
-    // Author-only draft isolation inside the shared mailbox.
+    // Org viewer cannot be promoted to shared mailbox manager or sender.
+    const orgViewer = await newUser('org-viewer-sh');
+    await addMember(orgId, owner.id, orgViewer, 'viewer');
+    await expect(
+      api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: orgViewer.id, role: 'sender' }, { actor: asUser(owner.id), orgId }),
+    ).rejects.toMatchObject({ status: 422, code: 'MAILBOX_ROLE_EXCEEDS_ORG_ROLE' });
+    await api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: orgViewer.id, role: 'viewer' }, { actor: asUser(owner.id), orgId });
+
+    // Author-only draft isolation (and draft attachment privacy) inside the shared mailbox.
+    const draftAttKey = mailKey(orgId, sha256Hex(Buffer.from('secret-draft-attachment')));
     const draft = await seedThreadAndMessage(orgId, sharedBox.id, {
       subject: 'Private draft reply',
       status: 'draft',
       draftVisibility: 'author_only',
       draftAuthorUserId: sender.id,
+      attachmentStorageKey: draftAttKey,
     });
 
-    // Author sees their own author_only draft; viewer and manager see 0 rows for that draft.
+    // Author sees their own author_only draft and attachment; viewer, manager, and nonMember see 0 rows.
     const readDraft = (uid: string) =>
-      asTenantUser(orgId, uid, async (c) => (await c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [draft.messageId])).rowCount ?? 0);
+      asTenantUser(orgId, uid, async (c) => ({
+        msg: (await c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [draft.messageId])).rowCount ?? 0,
+        att: (await c.query('SELECT 1 FROM ludy_mail.message_attachment WHERE id = $1', [draft.attachmentId])).rowCount ?? 0,
+      }));
 
-    expect(await readDraft(sender.id)).toBe(1);
-    expect(await readDraft(viewer.id)).toBe(0);
-    expect(await readDraft(manager.id)).toBe(0);
-    expect(await readDraft(nonMember.id)).toBe(0);
+    expect(await readDraft(sender.id)).toEqual({ msg: 1, att: 1 });
+    expect(await readDraft(viewer.id)).toEqual({ msg: 0, att: 0 });
+    expect(await readDraft(manager.id)).toEqual({ msg: 0, att: 0 });
+    expect(await readDraft(nonMember.id)).toEqual({ msg: 0, att: 0 });
 
-    // Promoting the draft to shared makes it visible to shared members (still hidden from non-member).
-    await asTenantUser(orgId, sender.id, (c) =>
+    // Promoting the draft to shared (committed!) makes both draft and attachment visible to shared members (still hidden from non-member).
+    await asTenantUserCommit(orgId, sender.id, (c) =>
       c.query(`UPDATE ludy_mail.message SET draft_visibility = 'shared' WHERE org_id = $1 AND id = $2`, [orgId, draft.messageId]),
     );
-    expect(await readDraft(viewer.id)).toBe(1);
-    expect(await readDraft(manager.id)).toBe(1);
-    expect(await readDraft(nonMember.id)).toBe(0);
+    expect(await readDraft(viewer.id)).toEqual({ msg: 1, att: 1 });
+    expect(await readDraft(manager.id)).toEqual({ msg: 1, att: 1 });
+    expect(await readDraft(nonMember.id)).toEqual({ msg: 0, att: 0 });
+
+    // RLS write guards: viewer cannot write/delete child rows or mailbox rows; sender cannot DELETE mailbox_account or hijack scope.
+    await expect(
+      asTenantUser(orgId, viewer.id, (c) =>
+        c.query(
+          `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+           VALUES ($1, $2, 'custom', 'Rogue', 'rogue-1', 99)`,
+          [orgId, sharedBox.id],
+        ),
+      ),
+    ).rejects.toThrow();
+    const viewerUpdated = await asTenantUser(orgId, viewer.id, (c) =>
+      c.query(`UPDATE ludy_mail.message SET subject = 'tampered' WHERE org_id = $1 AND id = $2`, [orgId, draft.messageId]),
+    );
+    expect(viewerUpdated.rowCount).toBe(0);
+    const senderDeletedAccount = await asTenantUser(orgId, sender.id, (c) =>
+      c.query(`DELETE FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`, [orgId, sharedBox.id]),
+    );
+    expect(senderDeletedAccount.rowCount).toBe(0);
+    await expect(
+      asTenantUser(orgId, manager.id, (c) =>
+        c.query(`UPDATE ludy_mail.mailbox_account SET scope = 'private', owner_user_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, sharedBox.id, manager.id]),
+      ),
+    ).rejects.toThrow(/MAILBOX_SCOPE_IMMUTABLE/);
   });
 
   it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {
@@ -455,52 +519,96 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       { actor: asUser(member.id), orgId },
     );
 
-    const htmlKey = mailKey(orgId, sha256Hex(Buffer.from('<div>invoice</div>')));
-    const attKey = mailKey(orgId, sha256Hex(Buffer.from('invoice-pdf-bytes')));
+    const htmlBytes = Buffer.from('<div>invoice</div>');
+    const attBytes = Buffer.from('invoice-pdf-bytes');
+    const htmlKey = mailKey(orgId, sha256Hex(htmlBytes));
+    const attKey = mailKey(orgId, sha256Hex(attBytes));
+    await blobStore.put(htmlKey, htmlBytes);
+    await blobStore.put(attKey, attBytes);
+
     await seedThreadAndMessage(orgId, sharedBox.id, {
       subject: 'Invoice #100',
       sanitizedHtmlKey: htmlKey,
       attachmentStorageKey: attKey,
     });
+    const privateDraftAttKey = mailKey(orgId, sha256Hex(Buffer.from('author-only-draft-pdf')));
+    await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Unshared author draft',
+      status: 'draft',
+      draftVisibility: 'author_only',
+      draftAuthorUserId: owner.id,
+      attachmentStorageKey: privateDraftAttKey,
+    });
     await seedThreadAndMessage(orgId, privateBox.id, {
       subject: 'Private medical receipt',
     });
 
-    // Worker offboarding export helpers return shared mailbox metadata and count-only private summary (zero private emails).
-    const exportResult = await withClient(workerUrl, async (c) => {
+    // Stream all 9 mail export streams through real kernel.org.export.snapshot: shared rows export, private mailboxes and author_only drafts/attachments never export.
+    const mailExportTables = [
+      'mail.shared_mailbox',
+      'mail.shared_member',
+      'mail.shared_folder',
+      'mail.shared_thread',
+      'mail.shared_thread_folder',
+      'mail.shared_message',
+      'mail.shared_attachment',
+      'mail.shared_thread_link',
+      'mail.private_count',
+    ] as const;
+    const exported: Record<string, Array<Record<string, unknown>>> = {};
+    for (const table of mailExportTables) {
+      const rows: Array<Record<string, unknown>> = [];
+      await worker.stream(
+        'kernel.org.export.snapshot',
+        { table },
+        { actor: { type: 'system', component: 'mail-export-test' }, orgId },
+        (batch) => {
+          for (const line of (batch as ExportBatch).lines) rows.push(JSON.parse(line) as Record<string, unknown>);
+        },
+      );
+      exported[table] = rows;
+    }
+
+    expect(exported['mail.shared_mailbox']).toHaveLength(1);
+    expect(exported['mail.shared_mailbox']![0]).toMatchObject({ id: sharedBox.id, scope: 'shared', email_address: 'billing@offboard.vn' });
+    expect(exported['mail.shared_member']).toHaveLength(1);
+    expect(exported['mail.shared_folder']!.length).toBeGreaterThanOrEqual(1);
+    expect(exported['mail.shared_thread']).toHaveLength(2);
+    expect(exported['mail.shared_thread_folder']).toHaveLength(2);
+    expect(exported['mail.shared_message']).toHaveLength(1);
+    expect(exported['mail.shared_message']![0]).toMatchObject({ subject: 'Invoice #100' });
+    expect(exported['mail.shared_attachment']).toHaveLength(1);
+    expect(exported['mail.shared_attachment']![0]).toMatchObject({ storage_key: attKey });
+    expect(exported['mail.shared_thread_link']).toHaveLength(2);
+    expect(exported['mail.private_count']).toEqual([{ org_id: orgId, owner_user_id: member.id, private_mailbox_count: 1 }]);
+    expect(JSON.stringify(exported)).not.toContain('secret-personal@offboard.vn');
+    expect(JSON.stringify(exported)).not.toContain('Private medical receipt');
+    expect(JSON.stringify(exported)).not.toContain('Unshared author draft');
+    expect(JSON.stringify(exported)).not.toContain(privateDraftAttKey);
+
+    // Move org to offboarding with backdated offboard/export audits and execute real kernel.org.purge.
+    const dayMs = 86_400_000;
+    await withAdmin(async (c) => {
       await c.query('BEGIN');
-      try {
-        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-        const shared = await c.query<{ id: string; scope: string; email_address: string }>('SELECT id, scope, email_address FROM ludy_kernel.mail_shared_export_rows()');
-        const priv = await c.query<{ owner_user_id: string; private_mailbox_count: string }>('SELECT owner_user_id, private_mailbox_count::text FROM ludy_kernel.mail_private_counts()');
-        return { shared: shared.rows, priv: priv.rows };
-      } finally {
-        await c.query('ROLLBACK').catch(() => undefined);
-      }
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":2}'::jsonb)`,
+        [orgId, new Date(Date.now() - 40 * dayMs), owner.id, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
+      );
     });
 
-    expect(exportResult.shared).toHaveLength(1);
-    expect(exportResult.shared[0]).toMatchObject({ id: sharedBox.id, scope: 'shared', email_address: 'billing@offboard.vn' });
-    expect(JSON.stringify(exportResult)).not.toContain('secret-personal@offboard.vn');
-    expect(exportResult.priv).toEqual([{ owner_user_id: member.id, private_mailbox_count: '1' }]);
-
-    // Move org to offboarding and purge via ludy_kernel.org_purge(0); all 9 ludy_mail.* tables empty and both mail/ blob keys returned.
-    await withAdmin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = now() - interval '1 day' WHERE org_id = $1`, [orgId]));
-    const purge = await withClient(workerUrl, async (c) => {
-      await c.query('BEGIN');
-      try {
-        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-        const r = await c.query<{ outcome: string; counts: Record<string, unknown>; blob_keys: string[] | null }>('SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(0)');
-        await c.query('COMMIT');
-        return r.rows[0];
-      } catch (err) {
-        await c.query('ROLLBACK').catch(() => undefined);
-        throw err;
-      }
-    });
-
-    expect(purge?.outcome).toBe('purged');
-    expect(purge?.blob_keys ?? []).toEqual(expect.arrayContaining([htmlKey, attKey]));
+    const purge = await worker.execute<{ counts: Record<string, unknown>; blobs: { deleted: number; held: number } }>(
+      'kernel.org.purge',
+      { minDays: 30, reason: 'Owner offboarded in Mail Slice 1 test' },
+      { actor: { type: 'system', component: 'mail-purge-test' }, orgId },
+    );
+    expect(purge.blobs.deleted).toBeGreaterThanOrEqual(2);
+    expect(await blobStore.get(htmlKey)).toBeNull();
+    expect(await blobStore.get(attKey)).toBeNull();
 
     const remaining = await withAdmin(async (c) => {
       const tables = [...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'] as const;
@@ -511,6 +619,5 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       return out;
     });
     expect(remaining).toEqual(Object.fromEntries([...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'].map((t) => [t, 0])));
-    expect(worker).toBeDefined();
   });
 });
