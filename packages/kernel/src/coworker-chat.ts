@@ -389,17 +389,34 @@ function trimCachedEventsToBudget(events: readonly CoworkerCachedEvent[]): {
   events: CoworkerCachedEvent[];
   serialized: string;
 } {
-  let slice =
+  const windowed =
     events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
       ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
-      : [...events];
-  let serialized = JSON.stringify(slice);
-  while (slice.length > 0 && Buffer.byteLength(serialized, 'utf8') > COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES) {
-    // Drop oldest events first so the most recent turns stay cached.
-    slice = slice.slice(1);
-    serialized = JSON.stringify(slice);
+      : events;
+  if (windowed.length === 0) {
+    return { events: [], serialized: '[]' };
   }
-  return { events: slice, serialized };
+  // Single-pass O(N) backward scan so large pages are never re-serialized repeatedly under FOR UPDATE.
+  const keptPartsReversed: string[] = [];
+  const keptEventsReversed: CoworkerCachedEvent[] = [];
+  let totalBytes = 2; // '[]'
+  for (let i = windowed.length - 1; i >= 0; i -= 1) {
+    const ev = windowed[i]!;
+    const part = JSON.stringify(ev);
+    const partBytes = Buffer.byteLength(part, 'utf8') + (keptPartsReversed.length > 0 ? 1 : 0);
+    if (totalBytes + partBytes > COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES) {
+      break;
+    }
+    totalBytes += partBytes;
+    keptPartsReversed.push(part);
+    keptEventsReversed.push(ev);
+  }
+  keptPartsReversed.reverse();
+  keptEventsReversed.reverse();
+  return {
+    events: keptEventsReversed,
+    serialized: `[${keptPartsReversed.join(',')}]`,
+  };
 }
 
 export interface CoworkerChatPreflightResult {
@@ -1662,8 +1679,8 @@ export const coworkerThreadCacheEvents = defineCommand({
   name: 'kernel.coworker.thread.cache_events',
   input: z.strictObject({
     threadId: zId,
-    mode: z.enum(['replace', 'append']),
-    events: z.array(zCoworkerCachedEvent).max(COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT),
+    mode: z.enum(['replace', 'append', 'invalidate']),
+    events: z.array(zCoworkerCachedEvent).max(COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT).default([]),
     requireInitialized: z.boolean().optional(),
     expectedCachedEventsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   }),
@@ -1691,6 +1708,26 @@ export const coworkerThreadCacheEvents = defineCommand({
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
 
+    if (input.mode === 'invalidate') {
+      await ctx.trx
+        .updateTable('ludy_kernel.member_coworker_thread')
+        .set({
+          cached_events: '[]',
+          cached_events_at: null,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('member_user_id', '=', userId)
+        .where('id', '=', input.threadId)
+        .execute();
+      ctx.audit({
+        thread_id: current.id,
+        coworker_key: current.coworker_key,
+        mode: input.mode,
+        event_count: 0,
+      });
+      return { saved: true, eventCount: 0 };
+    }
+
     const existingEvents = parseStoredCachedEvents(current.cached_events);
     if (input.expectedCachedEventsAt !== undefined) {
       const currentAtIso = current.cached_events_at ? current.cached_events_at.toISOString() : null;
@@ -1698,8 +1735,8 @@ export const coworkerThreadCacheEvents = defineCommand({
         return { saved: false, eventCount: existingEvents.length };
       }
     }
-    if (input.mode === 'append' && input.requireInitialized === true && existingEvents.length === 0) {
-      return { saved: false, eventCount: 0 };
+    if (input.mode === 'append' && input.requireInitialized === true && current.cached_events_at === null) {
+      return { saved: false, eventCount: existingEvents.length };
     }
 
     const combined =

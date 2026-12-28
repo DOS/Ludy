@@ -779,7 +779,7 @@ export const vi = {
     systemLabel: 'Hệ thống',
     streamingLabel: '{name} đang trả lời...',
     inputLabel: 'Tin nhắn gửi {name}',
-    inputPlaceholder: 'Hỏi {name} bất cứ điều gì...',
+    inputPlaceholder: 'Nhập câu hỏi cho {name}...',
     send: 'Gửi',
     sending: 'Đang gửi...',
     interrupt: 'Dừng',

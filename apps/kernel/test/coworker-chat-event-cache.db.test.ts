@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // PostgreSQL DB + HTTP relay tests for member_coworker_thread.cached_events (#13553):
 //   1. Schema CHECK constraints (array type, <= 200 items, <= 524,288 bytes) and column UPDATE grants.
-//   2. Cross-member, cross-org, system, and member_vy RLS isolation on cached_events.
+//   2. Cross-member, owner, cross-org, and system RLS isolation on cached_events.
 //   3. kernel.coworker.thread.cache_events append/replace, CAS stale-refresh protection, and zero-PII auditing.
 //   4. End-to-end HTTP cold backfill -> instant Postgres cache hit (0 upstream calls) -> write-through turn -> ?fresh=1.
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
@@ -159,9 +159,16 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
     }
 
     if (url.endsWith(`/v1/apps/agents/${agentId}/sessions/${sessionId}/messages`) && method === 'POST') {
-      const parsed = JSON.parse(body) as { text?: string };
-      if (typeof parsed.text === 'string') {
-        capturedGatewayPrompts.push(parsed.text);
+      const parsed = JSON.parse(body) as {
+        text?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      const textPart =
+        typeof parsed.text === 'string'
+          ? parsed.text
+          : parsed.content?.find((part) => part.type === 'text' && typeof part.text === 'string')?.text;
+      if (typeof textPart === 'string') {
+        capturedGatewayPrompts.push(textPart);
       }
       const encoder = new TextEncoder();
       const frames = [

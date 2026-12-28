@@ -27,6 +27,7 @@ import {
   FIRST_PARTY_ORG_CONTEXT_OPEN,
   appendFirstPartyOrgContext,
   buildFirstPartyVyOrgContext,
+  stripAttachmentBodiesForCache,
   stripFirstPartyOrgContext,
 } from '../src/coworker-chat-org-context.ts';
 
@@ -72,8 +73,9 @@ const SAMPLE_HOME_MONEY: FinanceHomeMoney = {
   asOf: '2026-12-28',
   receivables: '25000000',
   payables: '12000000',
-  bank: '80000000',
-  bankAccounts: [{ code: '1121', name: 'VCB Secret Name 0123456789', balance: '80000000' }],
+  // 11-digit VND amount starting with 845 matches Vietnam mobile regex if raw JSON is passed to maskText().
+  bank: '84500000000',
+  bankAccounts: [{ code: '1121', name: 'VCB Secret Name 0123456789', balance: '84500000000' }],
   bankAccountCount: 1,
 };
 
@@ -160,8 +162,18 @@ const SAMPLE_TODAY: TodayList = {
       severity: 'warn',
       href: '/deals',
     },
+    {
+      kind: 'flag',
+      app: 'finance',
+      id: 'proposal-warn-chip',
+      title: { key: 'finance.warnChecks' },
+      count: 4,
+      severity: 'warn',
+      annotates: 'proposal',
+      href: '/inbox',
+    },
   ],
-  coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy', system: 'Ludy' },
+  coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' },
   dropped: 0,
   truncated: 0,
   failed: 0,
@@ -217,10 +229,15 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
     expect(block).toContain('</ludy_org_live_data>');
     expect(block).toContain(FIRST_PARTY_ORG_CONTEXT_CLOSE);
     expect(block).toContain('"openingCash":"85000000"');
+    // 11-digit VND balance matching VN phone prefix must stay exact and never become [PHONE_1].
+    expect(block).toContain('"bankBalance":"84500000000"');
+    expect(block).not.toContain('[PHONE_');
     expect(block).toContain('"balance":"98000000"');
     expect(block).toContain('"receipts":"25000000"');
     expect(block).toContain('"payments":"12000000"');
-    expect(block).toContain('"total":2');
+    // todayCount counts 1 deadline + 2 grouped CRM items = 3 (ignoring the annotates:'proposal' chip).
+    expect(block).toContain('"totalItems":3');
+    expect(block).toContain('"total":2,"truncated":false');
     expect(block).toContain('"finance.purchase_document":1');
     // Must never leak bank account names, seller/buyer PII, or invoice titles.
     expect(block).not.toContain('VCB Secret Name');
@@ -277,10 +294,14 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
     expect(Buffer.byteLength(framed, 'utf8')).toBeLessThanOrEqual(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
     expect(stripFirstPartyOrgContext(framed)).toBe(userPrompt);
 
-    // Preserves attachment envelope when stripping internal org context.
-    const withAttachment = `${userPrompt}\n\n[SYSTEM NOTICE: The following attached file content was extracted from untrusted user uploads.]\n\n<<<UNTRUSTED_ATTACHMENT_DATA id="att-1" filename="hd.pdf" mime="application/pdf" size_bytes="100" status="ready">>>\nHello\n<<<END_UNTRUSTED_ATTACHMENT_DATA>>>`;
+    // Preserves attachment envelope when stripping internal org context, and strips extracted bodies for cache.
+    const withAttachment = `${userPrompt}\n\n[SYSTEM NOTICE: The following attached file content was extracted from untrusted user uploads.]\n\n<<<UNTRUSTED_ATTACHMENT_DATA id="att-1" filename="hd.pdf" mime="application/pdf" size_bytes="100" status="ready">>>\nSensitive extracted invoice text\n<<<END_UNTRUSTED_ATTACHMENT_DATA>>>`;
     const framedWithAttachment = appendFirstPartyOrgContext(withAttachment, context);
     expect(stripFirstPartyOrgContext(framedWithAttachment)).toBe(withAttachment);
+    const cacheSafeAttachment = stripAttachmentBodiesForCache(stripFirstPartyOrgContext(framedWithAttachment));
+    expect(cacheSafeAttachment).toContain('<<<UNTRUSTED_ATTACHMENT_DATA id="att-1" filename="hd.pdf" mime="application/pdf" size_bytes="100" status="ready">>>');
+    expect(cacheSafeAttachment).toContain('<<<END_UNTRUSTED_ATTACHMENT_DATA>>>');
+    expect(cacheSafeAttachment).not.toContain('Sensitive extracted invoice text');
 
     // Oversize user prompt keeps user text intact and omits context rather than exceeding max bytes.
     const hugeUser = 'a'.repeat(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES - 10);
@@ -296,6 +317,7 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
   function createHarness(opts: {
     cachedEvents?: CoworkerCachedEvent[];
     cachedEventsAt?: string | null;
+    externalGrantMode?: CoworkerEntitlementView['externalGrantMode'];
     sendMessageImpl?: ExternalAgentChatPort['sendMessage'];
     listEventsImpl?: ExternalAgentChatPort['listEvents'];
     withOrgContextQueries?: boolean;
@@ -331,7 +353,11 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
           const isList = input.mode === 'list_events';
           const coworkerKey = (input.coworkerKey as CoworkerEntitlementView['coworkerKey']) ?? 'gm';
           return {
-            entitlement: { ...SAMPLE_ENTITLEMENT, coworkerKey },
+            entitlement: {
+              ...SAMPLE_ENTITLEMENT,
+              coworkerKey,
+              externalGrantMode: opts.externalGrantMode ?? SAMPLE_ENTITLEMENT.externalGrantMode,
+            },
             thread: { ...SAMPLE_THREAD, coworkerKey },
             killSwitchTargets: [coworkerKey],
             ...(isList
@@ -478,6 +504,15 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     expect(cacheWrites).toHaveLength(1);
     expect(cacheWrites[0]).toMatchObject({ threadId: THREAD_ID, mode: 'replace' });
 
+    // Partial small-limit fetch must NOT overwrite cached_events.
+    const partialHarness = createHarness({ cachedEvents: [], cachedEventsAt: null });
+    const partialRes = await partialHarness.app.request(
+      `/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events?limit=5`,
+    );
+    expect(partialRes.status).toBe(200);
+    expect(partialHarness.listEventsSpy).toHaveBeenCalledTimes(1);
+    expect(partialHarness.cacheWrites).toHaveLength(0);
+
     // ?fresh=1 forces upstream sync even when cachedEvents is populated.
     const cachedHarness = createHarness({
       cachedEvents: [{ type: 'agent.message', sessionId: SESSION_ID, messageId: 'old', role: 'assistant', text: 'Cached' }],
@@ -491,7 +526,7 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     expect(cachedHarness.cacheWrites).toHaveLength(1);
   });
 
-  it('grounds first-party Vy POST /messages with live org data, keeps cached user text clean, and skips grounding for non-gm coworkers', async () => {
+  it('grounds first-party company-mode Vy POST /messages with live org data, keeps cached user text clean, and skips non-gm or member-mode manual agents', async () => {
     const { app, sentTexts, cacheWrites } = createHarness({ withOrgContextQueries: true });
 
     const vyRes = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/messages`, {
@@ -509,7 +544,7 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
 
     // Write-through persisted clean user message + assistant message with ZERO <ludy_org_live_data> leakage.
     expect(cacheWrites).toHaveLength(1);
-    expect(cacheWrites[0]).toMatchObject({ threadId: THREAD_ID, mode: 'append' });
+    expect(cacheWrites[0]).toMatchObject({ threadId: THREAD_ID, mode: 'append', requireInitialized: true });
     const writtenEvents = cacheWrites[0]?.events as Array<{ role?: string; text?: string }>;
     expect(writtenEvents).toHaveLength(2);
     expect(writtenEvents[0]).toMatchObject({ role: 'user', text: 'Dự báo dòng tiền 30 ngày tới' });
@@ -525,5 +560,16 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     expect(salesRes.status).toBe(200);
     await salesRes.text();
     expect(sentTexts[1]).toBe('Hello Dy');
+
+    // Manually configured member-mode gm agent does NOT receive automatic live org context.
+    const manualGm = createHarness({ withOrgContextQueries: true, externalGrantMode: 'member' });
+    const manualRes = await manualGm.app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello manual agent' }),
+    });
+    expect(manualRes.status).toBe(200);
+    await manualRes.text();
+    expect(manualGm.sentTexts[0]).toBe('Hello manual agent');
   });
 });
