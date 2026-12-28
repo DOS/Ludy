@@ -284,9 +284,23 @@ function mineDealFilterSql(ctx: Pick<QueryContext, 'actor' | 'role'>) {
     : sql`d.owner_user_id = ${me}::uuid`;
 }
 
+function isSameTriage(
+  existing: DyStaleDealTriage | null,
+  item: Pick<DyStaleDealItem, 'lastActivityAt' | 'thresholdDays' | 'priority' | 'tags'>,
+): boolean {
+  return (
+    existing !== null &&
+    existing.activityWatermark === item.lastActivityAt &&
+    existing.thresholdDays === item.thresholdDays &&
+    existing.priority === item.priority &&
+    existing.tags.length === item.tags.length &&
+    existing.tags.every((tag, idx) => tag === item.tags[idx])
+  );
+}
+
 /**
  * Shared last-activity SQL expression used by BOTH `loadStaleDealRows` and `dyDealFollowupSource`
- * so idle days, activity watermark, and stored triage freshness never diverge across paths.
+ * so idle days, activity watermark, and stored triage freshness never diverge across paths or roles.
  */
 function dealLastActivityAtSql(
   orgId: string,
@@ -295,7 +309,6 @@ function dealLastActivityAtSql(
     updatedAt: ReturnType<typeof sql.raw>;
     rawPartyId: ReturnType<typeof sql.raw>;
     canonicalPartyId: ReturnType<typeof sql.raw>;
-    sourceConversationId: ReturnType<typeof sql.raw>;
   },
 ) {
   return sql`GREATEST(
@@ -344,28 +357,7 @@ function dealLastActivityAtSql(
       ${cols.updatedAt}
     ),
     COALESCE(
-      (
-        SELECT COALESCE(c.last_message_at, c.last_inbound_at, c.opened_at)
-        FROM ludy_kernel.conversation c
-        LEFT JOIN ludy_kernel.party cp
-          ON cp.org_id = c.org_id
-         AND cp.id = c.party_id
-         AND cp.erased_at IS NULL
-        WHERE c.org_id = ${orgId}::uuid
-          AND c.id = ${cols.sourceConversationId}
-          AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
-          AND (
-            c.party_id IS NULL
-            OR (
-              cp.id IS NOT NULL
-              AND (
-                cp.id = ${cols.rawPartyId}
-                OR COALESCE(cp.duplicate_of, cp.id) = ${cols.canonicalPartyId}
-                OR cp.company_id = ${cols.canonicalPartyId}
-              )
-            )
-          )
-      ),
+      ludy_crm.deal_source_conversation_activity_at(${cols.dealId}),
       ${cols.updatedAt}
     )
   )`;
@@ -446,7 +438,6 @@ async function loadStaleDealRows(
           updatedAt: sql.raw('od.updated_at'),
           rawPartyId: sql.raw('od.raw_party_id'),
           canonicalPartyId: sql.raw('od.canonical_party_id'),
-          sourceConversationId: sql.raw('od.source_conversation_id'),
         })} AS last_activity_at,
         EXISTS (
           SELECT 1
@@ -708,8 +699,8 @@ async function loadStaleDealRows(
   const priorityRank: Record<DyStaleDealPriority, number> = { high: 0, medium: 1, low: 2 };
   allCandidates.sort((a, b) => {
     if (options.pendingTriageFirst) {
-      const aNeeds = a.item.triage === null ? 0 : 1;
-      const bNeeds = b.item.triage === null ? 0 : 1;
+      const aNeeds = isSameTriage(a.item.triage, a.item) ? 1 : 0;
+      const bNeeds = isSameTriage(b.item.triage, b.item) ? 1 : 0;
       if (aNeeds !== bNeeds) return aNeeds - bNeeds;
     }
     const pDiff = priorityRank[a.item.priority] - priorityRank[b.item.priority];
@@ -886,7 +877,6 @@ export const dyDealFollowupSource = defineQuery({
           updatedAt: sql.raw('d.updated_at'),
           rawPartyId: sql.raw('p.id'),
           canonicalPartyId: sql.raw('kp.id'),
-          sourceConversationId: sql.raw('d.source_conversation_id'),
         })} AS last_activity_at,
         d.source_conversation_id,
         d.dy_stale_triage,
@@ -1080,7 +1070,7 @@ export const dyDealFollowupSource = defineQuery({
              AND m.conversation_id = c.id
             WHERE c.org_id = ${ctx.orgId}::uuid
               AND c.id = ${deal.source_conversation_id}::uuid
-              AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
+              AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
               AND (
                 c.party_id IS NULL
                 OR (
@@ -1268,16 +1258,7 @@ export const dyStaleDealsTriage = defineCommand({
     for (const candidate of eligibleCandidates) {
       const { item, version } = candidate;
       const existing = item.triage;
-      const sameTriage =
-        !input.force &&
-        existing !== null &&
-        existing.activityWatermark === item.lastActivityAt &&
-        existing.thresholdDays === thresholdDays &&
-        existing.priority === item.priority &&
-        existing.tags.length === item.tags.length &&
-        existing.tags.every((tag, idx) => tag === item.tags[idx]);
-
-      if (sameTriage) {
+      if (!input.force && isSameTriage(existing, item)) {
         skippedCount += 1;
         updatedItems.push(item);
         continue;
@@ -1330,9 +1311,35 @@ export const dyStaleDealsTriage = defineCommand({
   },
 });
 
+/**
+ * Internal worker preflight read: returns whether at least one stale open deal needs initial or
+ * updated triage so the nightly worker skips `Runtime.execute()` (and writes zero `audit_event`
+ * rows) for orgs whose stale deals are already up to date.
+ */
+export const dyStaleDealsPending = defineQuery({
+  name: 'crm.dy_cskh.stale_deals_pending',
+  input: z.object({}).strict(),
+  access: { roles: ['owner', 'admin', 'member'], system: true },
+  handler: async (ctx): Promise<{ pending: boolean }> => {
+    const emailGuardPaused = await isEmailSequenceGuardPaused(ctx);
+    if (emailGuardPaused) return { pending: false };
+    const { thresholdDays } = await dyStaleDealThreshold(ctx);
+    const { eligibleCandidates } = await loadStaleDealRows(ctx, {
+      now: new Date(),
+      thresholdDays,
+      scope: 'all',
+      limit: 1,
+      pendingTriageFirst: true,
+    });
+    const first = eligibleCandidates[0];
+    return { pending: first !== undefined && !isSameTriage(first.item.triage, first.item) };
+  },
+});
+
 export const dyDealFollowupCommands = [dyStaleThresholdSet, dyStaleDealsTriage] as const;
 export const dyDealFollowupQueries = [
   dyStaleThresholdGet,
   dyStaleDealsList,
+  dyStaleDealsPending,
   dyDealFollowupSource,
 ] as const;

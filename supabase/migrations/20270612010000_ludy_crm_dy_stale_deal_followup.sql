@@ -74,3 +74,70 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_crm.dy_stale_deal_orgs(uuid, integer) TO ludy_worker;
+
+-- 4. Narrow read-only SECURITY DEFINER returning ONLY the linked conversation's last-activity timestamp
+--    for a deal in the caller's active org context (zero message bodies, zero PII), so stale-deal idle
+--    days and triage watermarks never diverge between owners, members, viewers, and system workers when
+--    a deal's source conversation is on a channel restricted from the current user.
+CREATE OR REPLACE FUNCTION ludy_crm.deal_source_conversation_activity_at(p_deal_id uuid)
+RETURNS timestamptz
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org_id uuid;
+  v_activity_at timestamptz;
+BEGIN
+  v_org_id := ludy_kernel.ctx_org_id();
+  IF v_org_id IS NULL OR p_deal_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT COALESCE(c.last_message_at, c.last_inbound_at, c.opened_at)
+    INTO v_activity_at
+  FROM ludy_crm.deal d
+  JOIN ludy_kernel.party p
+    ON p.org_id = d.org_id
+   AND p.id = d.party_id
+   AND p.erased_at IS NULL
+  JOIN ludy_kernel.party kp
+    ON kp.org_id = p.org_id
+   AND kp.id = COALESCE(p.duplicate_of, p.id)
+   AND kp.erased_at IS NULL
+  JOIN ludy_kernel.conversation c
+    ON c.org_id = d.org_id
+   AND c.id = d.source_conversation_id
+  LEFT JOIN ludy_kernel.party cp
+    ON cp.org_id = c.org_id
+   AND cp.id = c.party_id
+   AND cp.erased_at IS NULL
+  WHERE d.org_id = v_org_id
+    AND d.id = p_deal_id
+    AND d.source_conversation_id IS NOT NULL
+    AND (
+      c.party_id IS NULL
+      OR (
+        cp.id IS NOT NULL
+        AND (
+          cp.id = p.id
+          OR COALESCE(cp.duplicate_of, cp.id) = kp.id
+          OR cp.company_id = kp.id
+        )
+      )
+    )
+  LIMIT 1;
+
+  RETURN v_activity_at;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.deal_source_conversation_activity_at(uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.deal_source_conversation_activity_at(uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.deal_source_conversation_activity_at(uuid) TO ludy_tenant;

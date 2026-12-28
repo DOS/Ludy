@@ -876,7 +876,6 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     const dealSixDay = await org.createDeal({
       title: 'Gói CRM 6 ngày chưa phản hồi',
       partyId: pSixDay.partyId,
-      stageKind: 'open',
       daysAgo: 6,
       amount: '8000000',
     });
@@ -885,7 +884,6 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     const dealWithOpenStep = await org.createDeal({
       title: 'Gói ERP đã có bước tiếp theo',
       partyId: pWithStep.partyId,
-      stageKind: 'open',
       daysAgo: 10,
       amount: '18000000',
     });
@@ -918,8 +916,19 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     expect(byId.get(dealSixDay)?.idleDays).toBeGreaterThanOrEqual(5);
     expect(byId.get(dealWithOpenStep)?.priority).toBe('high');
 
-    // Re-running sweep is idempotent (0 new writes for this org's already-triaged deals).
+    const [auditBefore] = await queryAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      [org.orgId],
+    );
+    expect(Number(auditBefore?.count ?? 0)).toBe(1);
+
+    // Re-running sweep skips the up-to-date org without writing another audit_event row.
     const secondSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
     expect(secondSweep.triaged).toBe(0);
+    const [auditAfter] = await queryAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      [org.orgId],
+    );
+    expect(Number(auditAfter?.count ?? 0)).toBe(1);
   });
 });

@@ -232,11 +232,15 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
 
 const DY_STALE_TRIAGE_ORGS_BATCH = 200;
 const DY_STALE_TRIAGE_MAX_BATCHES = 50;
+const DY_STALE_TRIAGE_ORG_CHUNKS_MAX = 20;
+const DY_STALE_TRIAGE_CHUNK_SIZE = 50;
 const DY_STALE_TRIAGE_ACTOR = { type: 'system' as const, component: 'crm.dy_stale_triage' };
 
 // Dy AI CSKH & Sales Slice 2 (#13463): walks active CRM-enabled orgs with open deals past their
 // configurable dy_stale_followup_days threshold (default 5, independent of #2381 deal_next_step)
-// via ludy_crm.dy_stale_deal_orgs and persists safe internal priority/tag triage via Runtime.execute().
+// via ludy_crm.dy_stale_deal_orgs. Preflights with read-only `crm.dy_cskh.stale_deals_pending`
+// so already-triaged orgs write zero `audit_event` rows, and loops up to DY_STALE_TRIAGE_ORG_CHUNKS_MAX
+// chunks per org so large backlogs (> 50 stale deals) converge promptly via Runtime.execute().
 export async function sweepDyStaleDealTriage(
   deps: { runtime: Runtime; workerDb: Db },
 ): Promise<{ orgs: number; triaged: number }> {
@@ -252,13 +256,26 @@ export async function sweepDyStaleDealTriage(
     for (const row of rows) {
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
-        const done = await deps.runtime.execute<{ triagedCount: number }>(
-          'crm.dy_cskh.stale_deals_triage',
+        const preflight = await deps.runtime.query<{ pending: boolean }>(
+          'crm.dy_cskh.stale_deals_pending',
           {},
           { actor: DY_STALE_TRIAGE_ACTOR, orgId: row.org_id },
         );
-        triaged += done.triagedCount;
-        orgs += 1;
+        if (!preflight.pending) continue;
+        let orgTriaged = 0;
+        for (let chunk = 0; chunk < DY_STALE_TRIAGE_ORG_CHUNKS_MAX; chunk++) {
+          const done = await deps.runtime.execute<{ triagedCount: number }>(
+            'crm.dy_cskh.stale_deals_triage',
+            {},
+            { actor: DY_STALE_TRIAGE_ACTOR, orgId: row.org_id },
+          );
+          orgTriaged += done.triagedCount;
+          if (done.triagedCount < DY_STALE_TRIAGE_CHUNK_SIZE) break;
+        }
+        if (orgTriaged > 0) {
+          triaged += orgTriaged;
+          orgs += 1;
+        }
       } catch (error) {
         if (moduleOffOf(error)) continue;
         console.warn(
