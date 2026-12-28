@@ -750,7 +750,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
       const partyId = randomUUID();
       const entityId = await admin(async (c) => {
         const le = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]!.id;
-        await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'org', 'Regime Vendor')`, [orgId, partyId]);
+        await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Regime Vendor')`, [orgId, partyId]);
         return le;
       });
       return { slug, orgId, partyId, entityId };
@@ -775,7 +775,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     });
     expect(await rpc('parties/setDefaultAccount', owner, { partyId: tt99.partyId, accountCode: '6100', legalEntityId: tt99.entityId }, tt99.slug)).toMatchObject({
       status: 422,
-      body: { code: 'UNKNOWN_ACCOUNT', details: { regime: 'tt99' } },
+      body: { code: 'UNKNOWN_ACCOUNT', data: { regime: 'tt99' } },
     });
 
     // Global (us_gaap) active entity accepts 4-digit US GAAP codes (6100, 6200) and rejects TT133-only code (6422).
@@ -797,7 +797,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     });
     expect(await rpc('parties/setDefaultAccount', owner, { partyId: us.partyId, accountCode: '6422', legalEntityId: us.entityId }, us.slug)).toMatchObject({
       status: 422,
-      body: { code: 'UNKNOWN_ACCOUNT', details: { regime: 'us_gaap' } },
+      body: { code: 'UNKNOWN_ACCOUNT', data: { regime: 'us_gaap' } },
     });
 
     // Future-dated TT99 switch stays on TT133 today: rejects TT99-only 6427 and accepts TT133 6422.
@@ -832,6 +832,30 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     expect(await rpc('parties/setDefaultAccount', owner, { partyId: tt99.partyId, accountCode: null, legalEntityId: us.entityId }, tt99.slug)).toMatchObject({
       status: 403,
       body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' },
+    });
+
+    // Mixed-regime single org (default TT133 + active TT99 branch): setting TT99-only 6427 succeeds for the
+    // TT99 branch and fails for the TT133 entity even when 6427 is already stored as the vendor's default.
+    const mixed = await setupRegimeOrg('Công ty Mixed Regime');
+    const tt99Branch = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh TT99', 'company', $3)`,
+        [mixed.orgId, tt99Branch, owner.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2026-01-01')`,
+        [mixed.orgId, tt99Branch],
+      );
+    });
+    expect(await rpc('parties/setDefaultAccount', owner, { partyId: mixed.partyId, accountCode: '6427', legalEntityId: tt99Branch }, mixed.slug)).toEqual({
+      status: 200,
+      body: { partyId: mixed.partyId, accountCode: '6427' },
+    });
+    expect(await rpc('parties/setDefaultAccount', owner, { partyId: mixed.partyId, accountCode: '6427', legalEntityId: mixed.entityId }, mixed.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'UNKNOWN_ACCOUNT' },
     });
   });
 });

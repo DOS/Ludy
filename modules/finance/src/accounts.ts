@@ -316,18 +316,22 @@ export const setVendorDefaultAccount = defineCommand({
           .executeTakeFirst()
       )?.debit_account ?? null;
     let before = await current();
-    if (before === accountCode) return { partyId, accountCode };
     const by = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const inactive = (error: unknown) => {
       // The sub-account was deactivated meanwhile (the database checks it under a lock).
       if (isInactiveDefaultRefusal(error)) throw new DomainError('ACCOUNT_INACTIVE', 422, `Tài khoản ${accountCode} đã ngừng sử dụng; hãy chọn tài khoản khác`);
       throw error;
     };
+    if (accountCode !== null) {
+      // Validate against the selected entity's active regime even when before === accountCode, so a code
+      // saved under another regime in a mixed-regime org is never accepted silently here.
+      const today = await databaseToday(ctx.trx);
+      await assertUsableAccounts(ctx, [accountCode], { legalEntityId: entity!, date: today });
+    }
+    if (before === accountCode) return { partyId, accountCode };
     if (accountCode === null) {
       await ctx.trx.deleteFrom('ludy_finance.vendor_account_rule').where('org_id', '=', ctx.orgId).where('party_id', '=', partyId).execute();
     } else {
-      const today = await databaseToday(ctx.trx);
-      await assertUsableAccounts(ctx, [accountCode], { legalEntityId: entity!, date: today });
       // With no default there was no row to lock. The insert claims it; if another change inserted one first, the
       // insert waits for it, does nothing, and that default is read back (locked) and replaced like any other.
       const inserted =

@@ -902,8 +902,8 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
         `SELECT id, cost_object_kind, cost_object_code FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`,
         [o.orgId, taggedProposalId],
       );
-      const jl = await c.query<{ cost_object_kind: string | null; cost_object_code: string | null }>(
-        `SELECT jl.cost_object_kind, jl.cost_object_code
+      const jl = await c.query<{ account_code: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+        `SELECT jl.account_code, jl.cost_object_kind, jl.cost_object_code
            FROM ludy_finance.journal_line jl
            JOIN ludy_finance.journal_entry je ON je.org_id = jl.org_id AND je.id = jl.entry_id
           WHERE je.org_id = $1 AND je.source_type = 'finance.cash_voucher' AND je.source_id = $2
@@ -913,7 +913,16 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
       return { cv: cv.rows[0], jl: jl.rows };
     });
     expect(posted.cv).toMatchObject({ cost_object_kind: 'project', cost_object_code: 'PRJ-ALPHA' });
-    expect(posted.jl.every((l) => l.cost_object_kind === 'project' && l.cost_object_code === 'PRJ-ALPHA')).toBe(true);
+    // buildVoucherJournalEntries tags the expense line (6422) and leaves the cash/bank line (1121) untagged.
+    expect(posted.jl).toHaveLength(2);
+    expect(posted.jl.find((l) => l.account_code === '6422')).toMatchObject({
+      cost_object_kind: 'project',
+      cost_object_code: 'PRJ-ALPHA',
+    });
+    expect(posted.jl.find((l) => l.account_code === '1121')).toMatchObject({
+      cost_object_kind: null,
+      cost_object_code: null,
+    });
 
     // Explicit null clears costObject on update.
     await rt.execute(

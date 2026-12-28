@@ -155,6 +155,7 @@ BEGIN
     -- vendor_account_rule is org-scoped (shared across entities in a mixed-regime org): accept any chart
     -- account belonging to an international regime entity or an active non-TT133 entity (e.g. TT99),
     -- otherwise fall through to the TT133 + org_account path. Future-dated TT99 switches stay on TT133.
+    -- Use Vietnam time (matching databaseToday() in finance commands) so ICT midnight switches never diverge.
     v_code := NEW.debit_account;
     IF EXISTS (
       SELECT 1
@@ -164,9 +165,12 @@ BEGIN
            WHERE b.org_id = NEW.org_id
              AND (
                ludy_finance.is_international_regime(b.regime)
-               OR b.effective_from <= CURRENT_DATE
+               OR b.effective_from <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
              )
-           ORDER BY b.legal_entity_id, (CASE WHEN b.effective_from <= CURRENT_DATE THEN 0 ELSE 1 END), b.effective_from DESC
+           ORDER BY
+             b.legal_entity_id,
+             (CASE WHEN b.effective_from <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN 0 ELSE 1 END),
+             b.effective_from DESC
         ) cur
         JOIN ludy_finance.chart_account a
           ON a.regime = cur.regime AND a.version = cur.chart_version AND a.code = v_code
