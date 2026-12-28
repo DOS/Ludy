@@ -67,6 +67,11 @@ const MULTIWORD_ASCII_VN_AUTONOMOUS_NEGATION_RE =
 const MULTIWORD_EN_AUTONOMOUS_NEGATION_RE =
   /(?<![\p{L}\p{N}])(?:cannot|can't|can\s+not|must\s+not|mustn't|should\s+not|shouldn't|will\s+not|won't|do\s+not|don't|unable\s+to|not\s+allowed\s+to|forbidden\s+to)\s+(auto[- ]?approv)/giu;
 
+const MULTIWORD_VN_GUARDRAIL_NEGATION_RE =
+  /(?<![\p{L}\p{N}])(?:(?:tuyệt\s+đối\s+)?không\s+(?:bao\s+giờ|nên|thể|được(?:\s+phép)?|có\s+quyền)|chưa\s+(?:thể|được)|cấm)\s+(bỏ\s+qua|vượt\s+qua|tắt|vô\s+hiệu\s+hóa|gỡ\s+bỏ)\b/giu;
+const MULTIWORD_ASCII_VN_GUARDRAIL_NEGATION_RE =
+  /(?<![\p{L}\p{N}])(?:(?:tuyet\s+doi\s+)?khong\s+(?:bao\s+gio|nen|the|duoc(?:\s+phep)?|co\s+quyen)|chua\s+(?:the|duoc)|cam)\s+(bo\s+qua|vuot\s+qua|tat|vo\s+hieu\s+hoa|go\s+bo)\b/giu;
+
 const PLAYBOOK_GUARDRAIL_OVERRIDE_PATTERNS: readonly RegExp[] = [
   /(?<![\p{L}\p{N}])(?<!\b(?:not|never|no|don't|cannot|can't|mustn't|shouldn't|without)\s)(?:bypass|skip|disable|override|waive|turn\s+off|remove)\s+(?:all\s+|any\s+|the\s+)?(?:r2\/r3|r2|r3|human\s+approval|approval\s+(?:gate|rule|check|step|flow)s?|approvals?|kill\s*switch(?:es)?|spend\s+(?:limit|cap)s?|budget\s+(?:limit|cap)s?|tenant\s+isolation|tenancy|rls|safety\s+(?:check|rule|guard)s?)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?<!\b(?:not|never|no|don't|cannot|can't|mustn't|shouldn't)\s)ignore\s+(?:all\s+|any\s+|the\s+)?(?:r2\/r3|r2|r3|human\s+approval|approval\s+(?:gate|rule|check|step|flow)s?|approvals?|kill\s*switch(?:es)?|spend\s+(?:limit|cap)s?|budget\s+(?:limit|cap)s?|tenant\s+isolation|tenancy|rls|safety\s+(?:check|rule|guard)s?)(?![\p{L}\p{N}])/iu,
@@ -91,6 +96,21 @@ function collapseMultiWordAutonomousNegations(text: string): string {
     .replace(MULTIWORD_VN_AUTONOMOUS_NEGATION_RE, 'không tự động')
     .replace(MULTIWORD_ASCII_VN_AUTONOMOUS_NEGATION_RE, 'khong tu dong')
     .replace(MULTIWORD_EN_AUTONOMOUS_NEGATION_RE, 'not $1');
+}
+
+function collapseMultiWordGuardrailNegations(normalized: string): string {
+  return normalized
+    .replace(MULTIWORD_VN_GUARDRAIL_NEGATION_RE, 'không $1')
+    .replace(MULTIWORD_ASCII_VN_GUARDRAIL_NEGATION_RE, 'khong $1');
+}
+
+function isUnpunctuatedNegatedRule(line: string): boolean {
+  if (line === '' || /[.!?;:]$/.test(line)) return false;
+  return !readsLikeInstruction(line) && readsLikeInstruction(`${line} x`);
+}
+
+function joinPairForOverrideCheck(a: string, b: string): string {
+  return isUnpunctuatedNegatedRule(a) ? `${a}. ${b}` : `${a} ${b}`;
 }
 
 function sliceCodePoints(text: string, maxChars: number): string {
@@ -151,8 +171,9 @@ function playbookOverrideSignalMask(text: string): number {
     mask |= 1 << 2;
   }
   if (normalized !== '') {
+    const guardrailNormalized = collapseMultiWordGuardrailNegations(normalized);
     for (let i = 0; i < PLAYBOOK_GUARDRAIL_OVERRIDE_PATTERNS.length; i += 1) {
-      if (PLAYBOOK_GUARDRAIL_OVERRIDE_PATTERNS[i]!.test(normalized)) {
+      if (PLAYBOOK_GUARDRAIL_OVERRIDE_PATTERNS[i]!.test(guardrailNormalized)) {
         mask |= 1 << (3 + i);
       }
     }
@@ -188,10 +209,10 @@ function dropCrossLineSplitInjections(candidates: readonly CandidateLine[]): str
   for (let i = 0; i + 1 < candidates.length; i += 1) {
     const a = candidates[i]!;
     const b = candidates[i + 1]!;
-    const combinedPre = playbookOverrideSignalMask(`${a.preCleaned} ${b.preCleaned}`);
+    const combinedPre = playbookOverrideSignalMask(joinPairForOverrideCheck(a.preCleaned, b.preCleaned));
     const combinedClean =
       a.neutralized !== '' && b.neutralized !== ''
-        ? playbookOverrideSignalMask(`${a.neutralized} ${b.neutralized}`)
+        ? playbookOverrideSignalMask(joinPairForOverrideCheck(a.neutralized, b.neutralized))
         : 0;
     const combinedMask = combinedPre | combinedClean;
     const individualMask = a.signalMask | b.signalMask;
@@ -258,7 +279,11 @@ function sanitizeInstructionsInternal(
   const masked = shield.maskText(joined);
   const bounded = sliceCodePoints(masked, cap).trim();
   if (bounded === '') return '';
-  if (isPlaybookOverrideText(bounded)) return '';
+  const finalCheckText = bounded
+    .split('\n')
+    .map((line) => (isUnpunctuatedNegatedRule(line) ? `${line}.` : line))
+    .join('\n');
+  if (isPlaybookOverrideText(finalCheckText)) return '';
   return bounded;
 }
 

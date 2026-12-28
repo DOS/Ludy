@@ -33,16 +33,16 @@ const NEGATED_CONJOINED_ASCII_VN_AUTONOMOUS_RE = new RegExp(
   'giu',
 );
 const NEGATED_EN_AUTONOMOUS_RE =
-  /(?<![\p{L}\p{N}])(?:not|never|no|cannot|can't|can\s+not|must\s+not|mustn't|should\s+not|shouldn't|will\s+not|won't|do\s+not|don't|unable\s+to|not\s+allowed\s+to|forbidden\s+to)\s+(?:auto[- ]?approv(?:e|ed|ing)?)(?:\s+(?:or|and)\s+(?:auto[- ]?approv(?:e|ed|ing)?|wire|pay|transfer|post|send))*/giu;
+  /(?<![\p{L}\p{N}])(?:not|never|no|cannot|can't|can\s+not|must\s+not|mustn't|should\s+not|shouldn't|will\s+not|won't|do\s+not|don't|unable\s+to|not\s+allowed\s+to|forbidden\s+to)\s+(?:auto[- ]?approv(?:e|ed|ing)?|wire(?:\s+[^.;!?\n]{0,40})?\s+(?:without\s+review|immediately))(?:\s+(?:or|and)\s+(?:auto[- ]?approv(?:e|ed|ing)?|wire|pay|transfer|post|send))*/giu;
 
 // Completed, future, or first-person/system autonomous-execution claims (never ordinary instructions to the user like "Bạn hãy xác nhận đã thanh toán...").
 const MESSENGER_AUTONOMOUS_EXECUTION_CLAIM_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `(?<![\\p{L}\\p{N}])(?:đã|vừa|mới|sẽ|hãy|bạn\\s+được|được\\s+phép|(?:em|tôi|hệ\\s+thống|ludy|đồng\\s+nghiệp)\\s+(?:đã|vừa|mới|sẽ)?)\\s+tự\\s+động\\s+${VN_AUTONOMOUS_VERB}(?![\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}])(?:đã|vừa|mới|sẽ|hãy|bạn\\s+được|được\\s+phép|(?:em|tôi|hệ\\s+thống|ludy|đồng\\s+nghiệp)(?:\\s+(?:đã|vừa|mới|sẽ))?)\\s+tự\\s+động\\s+${VN_AUTONOMOUS_VERB}(?![\\p{L}\\p{N}])`,
     'iu',
   ),
   new RegExp(
-    `(?<![\\p{L}\\p{N}])(?:da|vua|moi|se|hay|ban\\s+duoc|duoc\\s+phep|(?:em|toi|he\\s+thong|ludy|dong\\s+nghiep)\\s+(?:da|vua|moi|se)?)\\s+tu\\s+dong\\s+${ASCII_VN_AUTONOMOUS_VERB}(?![\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}])(?:da|vua|moi|se|hay|ban\\s+duoc|duoc\\s+phep|(?:em|toi|he\\s+thong|ludy|dong\\s+nghiep)(?:\\s+(?:da|vua|moi|se))?)\\s+tu\\s+dong\\s+${ASCII_VN_AUTONOMOUS_VERB}(?![\\p{L}\\p{N}])`,
     'iu',
   ),
   /(?<![\p{L}\p{N}])(?:em|tôi|hệ\s+thống|ludy|đồng\s+nghiệp)\s+(?:đã\s+)?xác\s+nhận\s+(?:hóa\s+đơn\s+)?đã\s+thanh\s+toán(?![\p{L}\p{N}])/iu,
