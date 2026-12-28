@@ -769,6 +769,7 @@ export interface AdsAdAccountTable {
   write_enabled: Generated<boolean>;
   write_connection_id: string | null;
   write_granted_by_hash: string | null;
+  optimization_snapshot: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_ads.ad_autoboost_post */
@@ -959,6 +960,7 @@ export interface AdsAdFlagSettingTable {
   cpr_factor: string | null;
   cpr_min_results: number | null;
   cpr_min_history_days: number | null;
+  optimization_guardrails: ColumnType<unknown, string | null | undefined, string | null>;
   set_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

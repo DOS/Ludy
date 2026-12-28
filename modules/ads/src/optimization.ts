@@ -1,0 +1,1120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363, docs/plan/ads-autopilot.md):
+// CPA/ROAS optimization loop, creative fatigue detection, and 1-tap human-in-the-loop VND proposals.
+//
+// Security, tenancy, and money invariants:
+// - Strict `org_id = ctx.orgId` scoping under caller RLS (plus `le_scope` on `ad_account` and `ad_launch`).
+// - Guardrails (`optimization_guardrails`) live on `ludy_ads.ad_flag_setting` (owner/admin/system write RLS)
+//   with Vietnam OPC/SME zero-setup defaults (`DEFAULT_ADS_OPTIMIZATION_GUARDRAILS`).
+// - Safe internal evaluation snapshots (`optimization_snapshot`) persist idempotently on `ludy_ads.ad_account`
+//   exclusively via `Runtime.execute('ads.optimization.record_snapshot', ...)`.
+// - Owner Decision A2: ZERO direct `ad_manage_change` inserts and ZERO external ad-platform calls here.
+//   Every live mutation routes to a human-approved `ludy_kernel.proposal`:
+//     * `scale_winner` -> `kernel.proposal.request` (`ads.budget.raise`, R3)
+//     * `rotate_creative` -> `ads.campaign.draft_save` + `kernel.proposal.request` (`ads.campaign.launch`, R3)
+//     * `pause_bleeder` -> tainted pending `ludy_kernel.proposal` (`ads.object.pause_approved`, R2 proposal)
+//     * `lower_budget` -> tainted pending `ludy_kernel.proposal` (`ads.budget.lower_approved`, R2 proposal)
+// - All monetary & metric aggregation uses `Decimal` (never JS floats).
+import { Decimal } from 'decimal.js';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import {
+  ADS_OPTIMIZATION_ROAS_RANGE_ISSUE,
+  DEFAULT_ADS_OPTIMIZATION_GUARDRAILS,
+  adProviderCampaignRules,
+  adProviderRequiresFacebookPage,
+  isSafeAdsHttpsUrl,
+  plainLine,
+  validAdsOptimizationGuardrails,
+  zAdsOptimizationEvaluationView,
+  zAdsOptimizationGuardrails,
+  zAdsOptimizationGuardrailsOverrides,
+  zAdsOptimizationSubmitProposalResult,
+  zId,
+  type AdsCampaignDraftView,
+  type AdsCampaignPlanDraft,
+  type AdsManageSlot,
+  type AdsOptimizationActionKind,
+  type AdsOptimizationEvaluationView,
+  type AdsOptimizationGuardrails,
+  type AdsOptimizationGuardrailsOverrides,
+  type AdsOptimizationStateView,
+  type AdsOptimizationSubmitProposalResult,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { accountOf, contextBase, planOf } from './campaign-draft.ts';
+import { addDays, todayIn } from './domain.ts';
+import { launchSelect } from './launch-run.ts';
+import { heldValues } from './manage-rules.ts';
+import { changesOfMany, objectsOfMany } from './manage-state.ts';
+
+const DRAFTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const SNAPSHOT_WRITERS: readonly (MemberRole | 'system')[] = ['owner', 'admin', 'member', 'system'];
+
+const REVENUE_RESULT_KEYS = ['revenue', 'purchase_value', 'conversion_value', 'sales_value', 'order_value'] as const;
+const FALLBACK_COUNT_RESULT_KEYS = [
+  'lead',
+  'leads',
+  'purchase',
+  'purchases',
+  'onsite_conversion.messaging_conversation_started_7d',
+  'messaging_conversation_started_7d',
+  'complete_registration',
+  'conversions',
+  'results',
+  'link_click',
+] as const;
+
+type Db = Pick<QueryContext, 'trx' | 'orgId'>;
+
+export interface AdsOptimizationDayRecord {
+  day: string;
+  spend: string;
+  results: string;
+  revenue: string | null;
+  impressions: string;
+  clicks: string;
+  reach: string | null;
+}
+
+export interface AdsOptimizationCampaignSource {
+  launchId: string | null;
+  externalObjectId: string;
+  campaignName: string;
+  currentDailyBudget: string | null;
+  hasManageableObject: boolean;
+  windowDays: AdsOptimizationDayRecord[];
+  baselineDays: AdsOptimizationDayRecord[];
+  existingDraftCopy: {
+    headline: string;
+    primaryText: string;
+    callToAction: 'learn_more' | 'shop_now' | 'sign_up' | 'contact_us' | 'send_message' | 'no_button';
+  } | null;
+  pendingProposals: Array<{
+    id: string;
+    actionKind: AdsOptimizationActionKind;
+    status: 'pending' | 'approved' | 'rejected' | 'executed' | 'failed';
+    draftId: string | null;
+  }>;
+}
+
+export interface AdsOptimizationSource {
+  adAccountId: string;
+  adAccountName: string;
+  provider: string;
+  currency: string | null;
+  timeZone: string;
+  today: string;
+  windowDays: 7 | 14;
+  windowFrom: string;
+  windowTo: string;
+  writeEnabled: boolean;
+  accountWriteEnabled: boolean;
+  launchesBlocked: boolean;
+  canSeeCaps: boolean;
+  orgDailyCaps: string[];
+  orgMonthlyCaps: string[];
+  aiPaused: boolean;
+  guardrails: AdsOptimizationGuardrails;
+  guardrailsUpdatedAt: string | null;
+  campaigns: AdsOptimizationCampaignSource[];
+}
+
+function parseGuardrailsOverrides(raw: unknown): AdsOptimizationGuardrailsOverrides {
+  if (!raw || typeof raw !== 'object') return {};
+  const parsed = zAdsOptimizationGuardrailsOverrides.safeParse(raw);
+  return parsed.success ? parsed.data : {};
+}
+
+export function resolveEffectiveGuardrails(overrides: AdsOptimizationGuardrailsOverrides): AdsOptimizationGuardrails {
+  const merged = {
+    targetCpaVnd: overrides.targetCpaVnd ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.targetCpaVnd,
+    cpaAlertMultiplier: overrides.cpaAlertMultiplier ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.cpaAlertMultiplier,
+    minRoas: overrides.minRoas ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.minRoas,
+    maxZeroResultSpendVnd: overrides.maxZeroResultSpendVnd ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.maxZeroResultSpendVnd,
+    scaleWinnerRoas: overrides.scaleWinnerRoas ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.scaleWinnerRoas,
+    maxScaleStepPct: overrides.maxScaleStepPct ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.maxScaleStepPct,
+    minResultsForScale: overrides.minResultsForScale ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.minResultsForScale,
+    fatigueCtrDropPct: overrides.fatigueCtrDropPct ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.fatigueCtrDropPct,
+    fatigueFrequencyThreshold:
+      overrides.fatigueFrequencyThreshold ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.fatigueFrequencyThreshold,
+    fatigueMinImpressions: overrides.fatigueMinImpressions ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.fatigueMinImpressions,
+    evaluationWindowDays: overrides.evaluationWindowDays ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.evaluationWindowDays,
+  };
+  const checked = zAdsOptimizationGuardrails.safeParse(merged);
+  return checked.success ? checked.data : { ...DEFAULT_ADS_OPTIMIZATION_GUARDRAILS };
+}
+
+function extractResultCountAndRevenue(
+  rawResults: unknown,
+  preferredResultKind: string | null,
+): { results: string; revenue: string | null } {
+  if (!rawResults || typeof rawResults !== 'object' || Array.isArray(rawResults)) {
+    return { results: '0', revenue: null };
+  }
+  const obj = rawResults as Record<string, unknown>;
+  const parseNonNeg = (value: unknown): Decimal | null => {
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    const text = String(value).trim();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+    try {
+      const d = new Decimal(text);
+      return d.isFinite() && d.gte(0) ? d : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let count = new Decimal(0);
+  if (preferredResultKind && Object.hasOwn(obj, preferredResultKind)) {
+    const picked = parseNonNeg(obj[preferredResultKind]);
+    if (picked) count = picked;
+  } else {
+    let matched = false;
+    for (const key of FALLBACK_COUNT_RESULT_KEYS) {
+      if (Object.hasOwn(obj, key)) {
+        const picked = parseNonNeg(obj[key]);
+        if (picked && picked.gt(0)) {
+          count = picked;
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      const revenueSet = new Set<string>(REVENUE_RESULT_KEYS);
+      for (const [k, v] of Object.entries(obj)) {
+        if (revenueSet.has(k.toLowerCase())) continue;
+        const picked = parseNonNeg(v);
+        if (picked && picked.gt(0)) {
+          count = count.plus(picked);
+        }
+      }
+    }
+  }
+
+  let revenue: Decimal | null = null;
+  for (const key of REVENUE_RESULT_KEYS) {
+    if (Object.hasOwn(obj, key)) {
+      const picked = parseNonNeg(obj[key]);
+      if (picked && picked.gt(0)) {
+        revenue = picked;
+        break;
+      }
+    }
+  }
+
+  return {
+    results: count.toFixed(),
+    revenue: revenue ? revenue.toFixed() : null,
+  };
+}
+
+async function loadGuardrailsOf(
+  ctx: Db,
+): Promise<{ effective: AdsOptimizationGuardrails; overrides: AdsOptimizationGuardrailsOverrides; updatedAt: string | null }> {
+  const row = await ctx.trx
+    .selectFrom('ludy_ads.ad_flag_setting')
+    .select(['optimization_guardrails', 'updated_at'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst();
+  const overrides = parseGuardrailsOverrides(row?.optimization_guardrails ?? null);
+  return {
+    effective: resolveEffectiveGuardrails(overrides),
+    overrides,
+    updatedAt: row?.updated_at ? row.updated_at.toISOString() : null,
+  };
+}
+
+async function isAiPausedForAds(ctx: Db): Promise<boolean> {
+  const gate = await sql<{ blocked: boolean }>`
+    SELECT (
+      ludy_kernel.global_kill_switch_on('ai')
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.kill_switch k
+        WHERE k.org_id = ${ctx.orgId}::uuid
+          AND k.released_at IS NULL
+          AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'ads'))
+      )
+    ) AS blocked
+  `.execute(ctx.trx);
+  return gate.rows[0]?.blocked === true;
+}
+
+function parseSnapshot(raw: unknown): AdsOptimizationEvaluationView | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = zAdsOptimizationEvaluationView.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+type ProposalStatusValue = 'pending' | 'approved' | 'rejected' | 'executed' | 'failed';
+
+function normalizeProposalStatus(raw: string): ProposalStatusValue {
+  if (raw === 'pending' || raw === 'approved' || raw === 'rejected' || raw === 'executed' || raw === 'failed') {
+    return raw;
+  }
+  return 'failed';
+}
+
+async function reconcileSnapshotProposals(
+  ctx: Db,
+  snapshot: AdsOptimizationEvaluationView,
+): Promise<AdsOptimizationEvaluationView> {
+  const linkedIds = snapshot.proposals
+    .map((p) => p.approvalProposalId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  if (linkedIds.length === 0) return snapshot;
+
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', linkedIds)
+    .execute();
+  const statusById = new Map(rows.map((r) => [r.id, normalizeProposalStatus(r.status)]));
+
+  return {
+    ...snapshot,
+    proposals: snapshot.proposals.map((p) => {
+      if (!p.approvalProposalId) return p;
+      const liveStatus = statusById.get(p.approvalProposalId) ?? p.approvalStatus;
+      const isPending = liveStatus === 'pending';
+      return {
+        ...p,
+        approvalStatus: liveStatus,
+        canSubmitApproval: isPending ? false : p.canSubmitApproval,
+        submitBlockedReason: isPending ? 'pending_proposal' : p.submitBlockedReason === 'pending_proposal' ? null : p.submitBlockedReason,
+      };
+    }),
+  };
+}
+
+// Query: gathers org-scoped telemetry, guardrails, caps, and live launches for Slice 2 evaluation.
+export const adsOptimizationSource = defineQuery({
+  name: 'ads.optimization.source',
+  input: z.strictObject({
+    adAccountId: zId,
+    windowDays: z.union([z.literal(7), z.literal(14)]).optional(),
+  }),
+  access: DRAFTERS,
+  handler: async (ctx: QueryContext, input): Promise<AdsOptimizationSource> => {
+    const account = await accountOf(ctx, input.adAccountId.toLowerCase());
+    const [base, guardrailsState, aiPaused, acctSnapshotRow] = await Promise.all([
+      contextBase(ctx, account.id),
+      loadGuardrailsOf(ctx),
+      isAiPausedForAds(ctx),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select(['optimization_snapshot'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', account.id)
+        .executeTakeFirst(),
+    ]);
+
+    const tz = account.timeZone ?? 'Asia/Ho_Chi_Minh';
+    const today = todayIn(tz, new Date());
+    const windowDays: 7 | 14 = input.windowDays ?? guardrailsState.effective.evaluationWindowDays;
+    const windowTo = today;
+    const windowFrom = addDays(today, -(windowDays - 1));
+    const baselineFrom = addDays(windowFrom, -14);
+    const baselineTo = addDays(windowFrom, -1);
+
+    const canSeeCaps = ctx.role === 'owner' || ctx.role === 'admin';
+    const matchingCaps =
+      canSeeCaps && account.currency ? base.caps.filter((c) => c.currency === account.currency) : [];
+    const orgDailyCaps = matchingCaps.filter((c) => c.period === 'daily').map((c) => c.amount);
+    const orgMonthlyCaps = matchingCaps.filter((c) => c.period === 'monthly').map((c) => c.amount);
+
+    // Load live launches + objects + manage changes + original drafts for this account.
+    const liveLaunches = await launchSelect(ctx)
+      .where('ad_account_id', '=', account.id)
+      .where('state', '=', 'live')
+      .orderBy('id', 'asc')
+      .limit(200)
+      .execute();
+
+    const launchIds = liveLaunches.map((l) => l.id);
+    const draftIds = liveLaunches.map((l) => l.draft_id).filter((id): id is string => Boolean(id));
+    const [objectsByLaunch, changesByLaunch, draftRows, spendRows, openProposals] = await Promise.all([
+      launchIds.length > 0 ? objectsOfMany(ctx, launchIds) : Promise.resolve(new Map()),
+      launchIds.length > 0 ? changesOfMany(ctx, launchIds) : Promise.resolve(new Map()),
+      draftIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_ads.ad_campaign_draft as d')
+            .innerJoin('ludy_ads.ad_account as a', (j) =>
+              j.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+            )
+            .select([
+              'd.id',
+              'd.ad_account_id',
+              'd.bundle_id',
+              'd.name',
+              'd.objective',
+              'd.status',
+              'd.revision',
+              'd.targeting',
+              'd.link_url',
+              'd.page_connection_id',
+              'd.source_post_id',
+              'd.media_file_id',
+              'd.variants',
+              'd.origin',
+              'd.ai_fields',
+              'd.proposal_id',
+              'd.created_at',
+              'd.updated_at',
+              'a.name as account_name',
+              'a.provider',
+              'a.legal_entity_id',
+              sql<string | null>`d.daily_budget::text`.as('daily_budget'),
+              sql<string | null>`d.start_on::text`.as('start_on'),
+              sql<string | null>`d.end_on::text`.as('end_on'),
+              sql<string | null>`d.max_spend::text`.as('max_spend'),
+            ])
+            .where('d.org_id', '=', ctx.orgId)
+            .where('d.id', 'in', draftIds)
+            .execute()
+        : Promise.resolve([]),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_spend_day')
+        .select([
+          'external_object_id',
+          'object_name',
+          sql<string>`day::text`.as('day'),
+          sql<string>`spend::text`.as('spend'),
+          sql<string>`impressions::text`.as('impressions'),
+          sql<string>`clicks::text`.as('clicks'),
+          sql<string | null>`reach::text`.as('reach'),
+          'results',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('ad_account_id', '=', account.id)
+        .where('level', '=', 'campaign')
+        .where('day', '>=', baselineFrom)
+        .where('day', '<=', windowTo)
+        .orderBy('day', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(['id', 'command', 'status', 'payload'])
+        .where('org_id', '=', ctx.orgId)
+        .where('command', 'in', [
+          'ads.object.pause_approved',
+          'ads.budget.lower_approved',
+          'ads.budget.raise',
+          'ads.campaign.launch',
+        ])
+        .where('status', '=', 'pending')
+        .execute(),
+    ]);
+
+    const draftById = new Map(draftRows.map((d) => [d.id, d]));
+
+    // Map external campaign ID -> live launch metadata.
+    const launchByExternalId = new Map<
+      string,
+      {
+        launchId: string;
+        campaignName: string;
+        currentDailyBudget: string;
+        hasManageableObject: boolean;
+        existingDraftCopy: AdsOptimizationCampaignSource['existingDraftCopy'];
+      }
+    >();
+
+    for (const launch of liveLaunches) {
+      const objs = objectsByLaunch.get(launch.id) ?? [];
+      const changes = changesByLaunch.get(launch.id) ?? [];
+      const held = heldValues({ dailyBudget: launch.daily_budget, endOn: launch.end_text }, changes);
+      const campaignObj = objs.find((o) => o.slot === 'campaign');
+      const adSetObj = objs.find((o) => o.slot === 'ad_set');
+      if (!campaignObj) continue;
+      const draftRow = draftById.get(launch.draft_id);
+      let existingDraftCopy: AdsOptimizationCampaignSource['existingDraftCopy'] = null;
+      if (draftRow) {
+        const plan = planOf(draftRow);
+        const firstVariant = plan.variants?.[0];
+        if (firstVariant) {
+          existingDraftCopy = {
+            headline: firstVariant.headline,
+            primaryText: firstVariant.primaryText,
+            callToAction: firstVariant.callToAction,
+          };
+        }
+      }
+      launchByExternalId.set(campaignObj.external_id, {
+        launchId: launch.id,
+        campaignName: campaignObj.name || draftRow?.name || campaignObj.external_id,
+        currentDailyBudget: held.dailyBudget,
+        hasManageableObject: Boolean(adSetObj || campaignObj),
+        existingDraftCopy,
+      });
+    }
+
+    // Index pending proposals by launchId + actionKind (plus previous snapshot proposal links).
+    const pendingByLaunchAction = new Map<
+      string,
+      { id: string; actionKind: AdsOptimizationActionKind; status: ProposalStatusValue; draftId: string | null }
+    >();
+    for (const prop of openProposals) {
+      const payload = (prop.payload ?? {}) as Record<string, unknown>;
+      const launchId = typeof payload.launchId === 'string' ? payload.launchId.toLowerCase() : null;
+      if (!launchId) continue;
+      const actionKind: AdsOptimizationActionKind | null =
+        prop.command === 'ads.object.pause_approved'
+          ? 'pause_bleeder'
+          : prop.command === 'ads.budget.lower_approved'
+            ? 'lower_budget'
+            : prop.command === 'ads.budget.raise'
+              ? 'scale_winner'
+              : null;
+      if (actionKind) {
+        pendingByLaunchAction.set(`${launchId}:${actionKind}`, {
+          id: prop.id,
+          actionKind,
+          status: normalizeProposalStatus(prop.status),
+          draftId: null,
+        });
+      }
+    }
+
+    // Also preserve pending proposal link from prior snapshot in the same window.
+    const priorSnapshot = parseSnapshot(acctSnapshotRow?.optimization_snapshot ?? null);
+    const windowKey = `${windowFrom}_${windowTo}`;
+    const priorByLaunchAction = new Map<
+      string,
+      { id: string; actionKind: AdsOptimizationActionKind; status: ProposalStatusValue; draftId: string | null }
+    >();
+    if (priorSnapshot && priorSnapshot.windowKey === windowKey) {
+      const reconciled = await reconcileSnapshotProposals(ctx, priorSnapshot);
+      for (const p of reconciled.proposals) {
+        if (p.approvalProposalId && p.approvalStatus === 'pending') {
+          const target = p.launchId ?? p.externalObjectId;
+          priorByLaunchAction.set(`${target}:${p.actionKind}`, {
+            id: p.approvalProposalId,
+            actionKind: p.actionKind,
+            status: p.approvalStatus,
+            draftId: p.draftId,
+          });
+        }
+      }
+    }
+
+    // Group spend rows by external_object_id into windowDays and baselineDays.
+    const byExternal = new Map<
+      string,
+      { name: string; windowDays: AdsOptimizationDayRecord[]; baselineDays: AdsOptimizationDayRecord[] }
+    >();
+    for (const row of spendRows) {
+      const { results, revenue } = extractResultCountAndRevenue(row.results, account.resultKind);
+      const dayRecord: AdsOptimizationDayRecord = {
+        day: row.day,
+        spend: row.spend,
+        results,
+        revenue,
+        impressions: row.impressions,
+        clicks: row.clicks,
+        reach: row.reach,
+      };
+      let bucket = byExternal.get(row.external_object_id);
+      if (!bucket) {
+        bucket = { name: row.object_name || row.external_object_id, windowDays: [], baselineDays: [] };
+        byExternal.set(row.external_object_id, bucket);
+      } else if (row.object_name) {
+        bucket.name = row.object_name;
+      }
+      if (row.day >= windowFrom && row.day <= windowTo) {
+        bucket.windowDays.push(dayRecord);
+      } else if (row.day >= baselineFrom && row.day <= baselineTo) {
+        bucket.baselineDays.push(dayRecord);
+      }
+    }
+
+    const campaigns: AdsOptimizationCampaignSource[] = [];
+    for (const [externalId, bucket] of byExternal.entries()) {
+      if (bucket.windowDays.length === 0) continue;
+      const live = launchByExternalId.get(externalId);
+      const targetKey = live?.launchId ?? externalId;
+      const pendingList: AdsOptimizationCampaignSource['pendingProposals'] = [];
+      for (const actionKind of ['pause_bleeder', 'lower_budget', 'scale_winner', 'rotate_creative'] as const) {
+        const found =
+          pendingByLaunchAction.get(`${targetKey}:${actionKind}`) ??
+          priorByLaunchAction.get(`${targetKey}:${actionKind}`);
+        if (found) pendingList.push(found);
+      }
+
+      campaigns.push({
+        launchId: live?.launchId ?? null,
+        externalObjectId: externalId,
+        campaignName: plainLine(live?.campaignName || bucket.name || externalId, 200),
+        currentDailyBudget: live?.currentDailyBudget ?? null,
+        hasManageableObject: live?.hasManageableObject ?? false,
+        windowDays: bucket.windowDays,
+        baselineDays: bucket.baselineDays,
+        existingDraftCopy: live?.existingDraftCopy ?? null,
+        pendingProposals: pendingList,
+      });
+    }
+
+    return {
+      adAccountId: account.id,
+      adAccountName: plainLine(account.name, 200),
+      provider: account.provider,
+      currency: account.currency,
+      timeZone: tz,
+      today,
+      windowDays,
+      windowFrom,
+      windowTo,
+      writeEnabled: base.writeEnabled,
+      accountWriteEnabled: account.writeEnabled,
+      launchesBlocked: base.launchesBlocked,
+      canSeeCaps,
+      orgDailyCaps,
+      orgMonthlyCaps,
+      aiPaused,
+      guardrails: guardrailsState.effective,
+      guardrailsUpdatedAt: guardrailsState.updatedAt,
+      campaigns,
+    };
+  },
+});
+
+// Query: returns effective guardrails + persisted evaluation snapshot reconciled with live Inbox approvals.
+export const adsOptimizationState = defineQuery({
+  name: 'ads.optimization.state',
+  input: z.strictObject({ adAccountId: zId }),
+  access: DRAFTERS,
+  handler: async (ctx: QueryContext, input): Promise<AdsOptimizationStateView> => {
+    const account = await accountOf(ctx, input.adAccountId.toLowerCase());
+    const [guardrailsState, aiPaused, acctRow] = await Promise.all([
+      loadGuardrailsOf(ctx),
+      isAiPausedForAds(ctx),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select(['optimization_snapshot'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', account.id)
+        .executeTakeFirst(),
+    ]);
+    const rawSnapshot = parseSnapshot(acctRow?.optimization_snapshot ?? null);
+    const snapshot = rawSnapshot ? await reconcileSnapshotProposals(ctx, rawSnapshot) : null;
+    const canManage = ctx.role === 'owner' || ctx.role === 'admin';
+    return {
+      adAccountId: account.id,
+      adAccountName: plainLine(account.name, 200),
+      provider: account.provider,
+      currency: account.currency,
+      guardrails: {
+        effective: guardrailsState.effective,
+        overrides: guardrailsState.overrides,
+        defaults: { ...DEFAULT_ADS_OPTIMIZATION_GUARDRAILS },
+        updatedAt: guardrailsState.updatedAt,
+      },
+      canManage,
+      canSubmitApproval: canManage,
+      aiPaused,
+      snapshot,
+    };
+  },
+});
+
+// Command (R1, internal, owner/admin): updates org CPA/ROAS & creative-fatigue guardrails on ludy_ads.ad_flag_setting.
+export const adsOptimizationGuardrailsSet = defineCommand({
+  name: 'ads.optimization.guardrails_set',
+  input: zAdsOptimizationGuardrailsOverrides
+    .extend({ adAccountId: zId })
+    .refine(validAdsOptimizationGuardrails, ADS_OPTIMIZATION_ROAS_RANGE_ISSUE),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
+  handler: async (ctx: CommandContext, input): Promise<AdsOptimizationStateView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới đặt được ngưỡng tối ưu');
+    }
+    const account = await accountOf(ctx, input.adAccountId.toLowerCase());
+    const { adAccountId: _ignored, ...overridesInput } = input;
+    const cleanedOverrides: AdsOptimizationGuardrailsOverrides = {};
+    for (const [key, value] of Object.entries(overridesInput)) {
+      if (value !== undefined && value !== null) {
+        (cleanedOverrides as Record<string, unknown>)[key] = value;
+      }
+    }
+    const effective = resolveEffectiveGuardrails(cleanedOverrides);
+    const storedJson = Object.keys(cleanedOverrides).length > 0 ? JSON.stringify(cleanedOverrides) : null;
+
+    await ctx.trx
+      .insertInto('ludy_ads.ad_flag_setting')
+      .values({
+        org_id: ctx.orgId,
+        optimization_guardrails: storedJson,
+        set_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) =>
+        oc.column('org_id').doUpdateSet({
+          optimization_guardrails: storedJson,
+          set_by: ctx.actor.userId,
+          updated_at: ctx.now,
+        }),
+      )
+      .execute();
+
+    ctx.audit({
+      adAccountId: account.id,
+      guardrails: effective,
+      resetToDefaults: storedJson === null,
+    });
+
+    const [aiPaused, acctRow] = await Promise.all([
+      isAiPausedForAds(ctx),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select(['optimization_snapshot'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', account.id)
+        .executeTakeFirst(),
+    ]);
+    const rawSnapshot = parseSnapshot(acctRow?.optimization_snapshot ?? null);
+    const snapshot = rawSnapshot ? await reconcileSnapshotProposals(ctx, rawSnapshot) : null;
+
+    return {
+      adAccountId: account.id,
+      adAccountName: plainLine(account.name, 200),
+      provider: account.provider,
+      currency: account.currency,
+      guardrails: {
+        effective,
+        overrides: cleanedOverrides,
+        defaults: { ...DEFAULT_ADS_OPTIMIZATION_GUARDRAILS },
+        updatedAt: ctx.now.toISOString(),
+      },
+      canManage: true,
+      canSubmitApproval: true,
+      aiPaused,
+      snapshot,
+    };
+  },
+});
+
+// Command (R1, internal): idempotently persists safe evaluation snapshot on ludy_ads.ad_account.
+// Preserves existing approvalProposalId/draftId links for matching proposalKeys in the same windowKey.
+export const adsOptimizationRecordSnapshot = defineCommand({
+  name: 'ads.optimization.record_snapshot',
+  input: z.strictObject({
+    adAccountId: zId,
+    snapshot: zAdsOptimizationEvaluationView,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SNAPSHOT_WRITERS,
+  target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
+  handler: async (ctx: CommandContext, input): Promise<AdsOptimizationEvaluationView> => {
+    const adAccountId = input.adAccountId.toLowerCase();
+    if (input.snapshot.adAccountId.toLowerCase() !== adAccountId) {
+      throw new DomainError('ADS_SNAPSHOT_ACCOUNT_MISMATCH', 422, 'Bản ghi đánh giá không khớp tài khoản quảng cáo');
+    }
+    await accountOf(ctx, adAccountId, true);
+    const currentRow = await ctx.trx
+      .selectFrom('ludy_ads.ad_account')
+      .select(['optimization_snapshot'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', adAccountId)
+      .executeTakeFirst();
+    const existing = parseSnapshot(currentRow?.optimization_snapshot ?? null);
+
+    let merged: AdsOptimizationEvaluationView = input.snapshot;
+    if (existing && existing.windowKey === input.snapshot.windowKey) {
+      const priorByKey = new Map(existing.proposals.map((p) => [p.proposalKey, p]));
+      merged = {
+        ...input.snapshot,
+        proposals: input.snapshot.proposals.map((p) => {
+          const prev = priorByKey.get(p.proposalKey);
+          if (!prev || !prev.approvalProposalId) return p;
+          return {
+            ...p,
+            approvalProposalId: p.approvalProposalId ?? prev.approvalProposalId,
+            approvalStatus: p.approvalStatus ?? prev.approvalStatus,
+            draftId: p.draftId ?? prev.draftId,
+          };
+        }),
+      };
+    }
+
+    const reconciled = await reconcileSnapshotProposals(ctx, merged);
+    await ctx.trx
+      .updateTable('ludy_ads.ad_account')
+      .set({ optimization_snapshot: JSON.stringify(reconciled), updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', adAccountId)
+      .execute();
+
+    ctx.audit({
+      adAccountId,
+      windowKey: reconciled.windowKey,
+      aiState: reconciled.aiState,
+      campaignsEvaluated: reconciled.summary.campaignsEvaluated,
+      proposalCount: reconciled.summary.proposalCount,
+      projectedSevenDaySavings: reconciled.summary.projectedSevenDaySavings,
+    });
+    return reconciled;
+  },
+});
+
+async function ownerAdminApprovers(ctx: CommandContext): Promise<string[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('role', 'in', ['owner', 'admin'])
+    .orderBy('user_id', 'asc')
+    .execute();
+  return rows.map((r) => r.user_id);
+}
+
+async function persistProposalLink(
+  ctx: CommandContext,
+  adAccountId: string,
+  snapshot: AdsOptimizationEvaluationView,
+  proposalKey: string,
+  approvalProposalId: string,
+  draftId: string | null,
+): Promise<void> {
+  const updated: AdsOptimizationEvaluationView = {
+    ...snapshot,
+    proposals: snapshot.proposals.map((p) =>
+      p.proposalKey === proposalKey
+        ? {
+            ...p,
+            approvalProposalId,
+            approvalStatus: 'pending',
+            draftId: draftId ?? p.draftId,
+            canSubmitApproval: false,
+            submitBlockedReason: 'pending_proposal',
+          }
+        : p,
+    ),
+  };
+  await ctx.trx
+    .updateTable('ludy_ads.ad_account')
+    .set({ optimization_snapshot: JSON.stringify(updated), updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', adAccountId)
+    .execute();
+}
+
+// Command (R1, internal, owner/admin): 1-tap human approval handoff for a persisted optimization proposal.
+// Owner Decision A2: creates a pending `ludy_kernel.proposal` ONLY; NEVER mutates live ad platforms or spend.
+export const adsOptimizationSubmitProposal = defineCommand({
+  name: 'ads.optimization.submit_proposal',
+  input: z.strictObject({
+    adAccountId: zId,
+    proposalKey: z.string().trim().min(1).max(180),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
+  handler: async (ctx: CommandContext, input): Promise<AdsOptimizationSubmitProposalResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới gửi duyệt đề xuất');
+    }
+    const adAccountId = input.adAccountId.toLowerCase();
+    const account = await accountOf(ctx, adAccountId, true);
+    const acctRow = await ctx.trx
+      .selectFrom('ludy_ads.ad_account')
+      .select(['optimization_snapshot'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', adAccountId)
+      .executeTakeFirst();
+    const rawSnapshot = parseSnapshot(acctRow?.optimization_snapshot ?? null);
+    if (!rawSnapshot) {
+      throw new DomainError('ADS_OPTIMIZATION_NO_SNAPSHOT', 404, 'Chưa có kết quả đánh giá tối ưu cho tài khoản này; hãy chạy đánh giá trước');
+    }
+    const snapshot = await reconcileSnapshotProposals(ctx, rawSnapshot);
+    const proposal = snapshot.proposals.find((p) => p.proposalKey === input.proposalKey);
+    if (!proposal) {
+      throw new DomainError('ADS_OPTIMIZATION_PROPOSAL_NOT_FOUND', 404, 'Không tìm thấy đề xuất tối ưu này trong bản đánh giá gần nhất');
+    }
+
+    // Idempotent return if this proposalKey already has a live pending approval in Inbox.
+    if (proposal.approvalProposalId && proposal.approvalStatus === 'pending') {
+      return zAdsOptimizationSubmitProposalResult.parse({
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: proposal.approvalProposalId,
+        draftId: proposal.draftId,
+        status: 'already_pending',
+      });
+    }
+
+    const cur = proposal.currency ?? account.currency ?? 'VND';
+
+    if (proposal.actionKind === 'scale_winner') {
+      if (!proposal.launchId || !proposal.proposedDailyBudget) {
+        throw new DomainError('ADS_OPTIMIZATION_UNMANAGEABLE', 409, 'Chiến dịch này chưa có lần chạy trực tiếp trên Ludy để tăng ngân sách');
+      }
+      const created = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
+        command: 'ads.budget.raise',
+        input: { launchId: proposal.launchId, dailyBudget: proposal.proposedDailyBudget },
+      });
+      await persistProposalLink(ctx, adAccountId, snapshot, proposal.proposalKey, created.proposalId, null);
+      ctx.audit({
+        adAccountId,
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: created.proposalId,
+        proposedDailyBudget: proposal.proposedDailyBudget,
+      });
+      return zAdsOptimizationSubmitProposalResult.parse({
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: created.proposalId,
+        draftId: null,
+        status: 'pending',
+      });
+    }
+
+    if (proposal.actionKind === 'rotate_creative') {
+      const rules = adProviderCampaignRules(account.provider);
+      const today = todayIn(account.timeZone ?? 'Asia/Ho_Chi_Minh', ctx.now);
+      const startOn = addDays(today, 1);
+      const endOn = addDays(startOn, 6);
+
+      // Reuse source campaign draft settings when available so targeting, destination URL, and Page stay intact.
+      let sourcePlan: AdsCampaignPlanDraft | null = null;
+      if (proposal.launchId) {
+        const launchRow = await ctx.trx
+          .selectFrom('ludy_ads.ad_launch')
+          .select(['draft_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', proposal.launchId)
+          .executeTakeFirst();
+        if (launchRow?.draft_id) {
+          const draftRow = await ctx.trx
+            .selectFrom('ludy_ads.ad_campaign_draft as d')
+            .innerJoin('ludy_ads.ad_account as a', (j) =>
+              j.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+            )
+            .select([
+              'd.id',
+              'd.ad_account_id',
+              'd.bundle_id',
+              'd.name',
+              'd.objective',
+              'd.status',
+              'd.revision',
+              'd.targeting',
+              'd.link_url',
+              'd.page_connection_id',
+              'd.source_post_id',
+              'd.media_file_id',
+              'd.variants',
+              'd.origin',
+              'd.ai_fields',
+              'd.proposal_id',
+              'd.created_at',
+              'd.updated_at',
+              'a.name as account_name',
+              'a.provider',
+              'a.legal_entity_id',
+              sql<string | null>`d.daily_budget::text`.as('daily_budget'),
+              sql<string | null>`d.start_on::text`.as('start_on'),
+              sql<string | null>`d.end_on::text`.as('end_on'),
+              sql<string | null>`d.max_spend::text`.as('max_spend'),
+            ])
+            .where('d.org_id', '=', ctx.orgId)
+            .where('d.id', '=', launchRow.draft_id)
+            .executeTakeFirst();
+          if (draftRow) sourcePlan = planOf(draftRow);
+        }
+      }
+
+      let pageConnectionId = sourcePlan?.pageConnectionId ?? null;
+      if (!pageConnectionId && adProviderRequiresFacebookPage(account.provider)) {
+        const pageRow = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('provider', '=', 'facebook_page')
+          .where('status', '=', 'active')
+          .orderBy('connected_at', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+        pageConnectionId = pageRow?.id ?? null;
+      }
+
+      const refreshVariants = (proposal.creativeRefreshVariants ?? []).slice(0, 3);
+      if (refreshVariants.length === 0) {
+        throw new DomainError('ADS_OPTIMIZATION_NO_VARIANTS', 422, 'Không có mẫu nội dung làm mới để tạo bản nháp');
+      }
+      const dailyBudget = proposal.currentDailyBudget ?? sourcePlan?.dailyBudget ?? (cur === 'VND' ? '100000' : '10.00');
+      const rawLink = sourcePlan?.linkUrl ?? null;
+      const linkUrl = rawLink && isSafeAdsHttpsUrl(rawLink) ? rawLink : null;
+      const objective =
+        sourcePlan?.objective ?? (!linkUrl && rules.objectives.includes('engagement') ? 'engagement' : rules.defaultObjective);
+
+      const plan: AdsCampaignPlanDraft = {
+        name: plainLine(`Làm mới: ${proposal.campaignName}`, 80),
+        objective,
+        dailyBudget,
+        startOn,
+        endOn,
+        targeting: sourcePlan?.targeting ?? {
+          locations: [{ country: 'VN' }],
+          ageMin: 22,
+          ageMax: 45,
+          gender: 'all',
+          interests: [],
+        },
+        linkUrl,
+        pageConnectionId,
+        sourcePostId: null,
+        mediaFileId: sourcePlan?.mediaFileId ?? null,
+        variants: refreshVariants.map((v) => ({
+          headline: v.headline,
+          primaryText: v.primaryText,
+          callToAction: v.callToAction,
+        })),
+      };
+
+      const savedDraft = await ctx.run<AdsCampaignDraftView>('ads.campaign.draft_save', {
+        adAccountId,
+        plan,
+        aiGeneratedFields: ['name', 'variants'],
+      });
+      const created = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
+        command: 'ads.campaign.launch',
+        input: { draftId: savedDraft.id },
+      });
+      await persistProposalLink(ctx, adAccountId, snapshot, proposal.proposalKey, created.proposalId, savedDraft.id);
+      ctx.audit({
+        adAccountId,
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: created.proposalId,
+        draftId: savedDraft.id,
+      });
+      return zAdsOptimizationSubmitProposalResult.parse({
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: created.proposalId,
+        draftId: savedDraft.id,
+        status: 'pending',
+      });
+    }
+
+    // `pause_bleeder` and `lower_budget`: route to tainted pending human-approval proposals
+    // (`ads.object.pause_approved` / `ads.budget.lower_approved`) without calling R2 manage commands directly.
+    if (!proposal.launchId) {
+      throw new DomainError('ADS_OPTIMIZATION_UNMANAGEABLE', 409, 'Chiến dịch này chưa có lần chạy trực tiếp trên Ludy để gửi đề xuất quản lý');
+    }
+    const launch = await launchSelect(ctx)
+      .where('id', '=', proposal.launchId)
+      .where('ad_account_id', '=', adAccountId)
+      .executeTakeFirst();
+    if (!launch || launch.state !== 'live') {
+      throw new DomainError('ADS_MANAGE_NOT_LIVE', 409, 'Chỉ gửi duyệt thay đổi cho lần chạy quảng cáo đang hoạt động');
+    }
+
+    const commandName =
+      proposal.actionKind === 'pause_bleeder' ? 'ads.object.pause_approved' : 'ads.budget.lower_approved';
+    const proposalKind = proposal.actionKind === 'pause_bleeder' ? 'ads.object_pause' : 'ads.budget_lower';
+
+    let payload: Record<string, unknown>;
+    let title: string;
+    if (proposal.actionKind === 'pause_bleeder') {
+      const objs = await ctx.trx
+        .selectFrom('ludy_ads.ad_object')
+        .select(['slot'])
+        .where('org_id', '=', ctx.orgId)
+        .where('launch_id', '=', launch.id)
+        .execute();
+      const slot: AdsManageSlot = objs.some((o) => o.slot === 'ad_set') ? 'ad_set' : 'campaign';
+      payload = { launchId: launch.id, slot };
+      title = plainLine(
+        `Uy đề xuất tạm dừng ${proposal.campaignName} (tiết kiệm ~${proposal.projectedDailyImpact} ${cur}/ngày)`,
+        300,
+      );
+    } else {
+      if (!proposal.proposedDailyBudget) {
+        throw new DomainError('ADS_BUDGET_INVALID', 422, 'Đề xuất giảm ngân sách thiếu mức ngân sách ngày mới');
+      }
+      payload = { launchId: launch.id, dailyBudget: proposal.proposedDailyBudget };
+      title = plainLine(
+        `Uy đề xuất hạ ngân sách ${proposal.campaignName} xuống ${proposal.proposedDailyBudget} ${cur}/ngày`,
+        300,
+      );
+    }
+
+    // Prevent duplicate open proposal for the same launch + command.
+    const existingOpen = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('command', '=', commandName)
+      .where('status', '=', 'pending')
+      .where(sql<boolean>`payload ->> 'launchId' = ${launch.id}`)
+      .executeTakeFirst();
+
+    if (existingOpen) {
+      await persistProposalLink(ctx, adAccountId, snapshot, proposal.proposalKey, existingOpen.id, null);
+      return zAdsOptimizationSubmitProposalResult.parse({
+        proposalKey: proposal.proposalKey,
+        actionKind: proposal.actionKind,
+        approvalProposalId: existingOpen.id,
+        draftId: null,
+        status: 'already_pending',
+      });
+    }
+
+    const approvers = await ownerAdminApprovers(ctx);
+    const inserted = await ctx.trx
+      .insertInto('ludy_kernel.proposal')
+      .values({
+        org_id: ctx.orgId,
+        kind: proposalKind,
+        command: commandName,
+        title,
+        payload: JSON.stringify(payload),
+        request_input: JSON.stringify(payload),
+        eligible_approvers: approvers,
+        authors: JSON.stringify([{ type: 'user', id: ctx.actor.userId }]),
+        tainted: true,
+        legal_entity_id: launch.legal_entity_id,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await persistProposalLink(ctx, adAccountId, snapshot, proposal.proposalKey, inserted.id, null);
+    ctx.audit({
+      adAccountId,
+      proposalKey: proposal.proposalKey,
+      actionKind: proposal.actionKind,
+      approvalProposalId: inserted.id,
+      command: commandName,
+    });
+    await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Uy gửi đề xuất tối ưu quảng cáo');
+    await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: proposalKind });
+
+    return zAdsOptimizationSubmitProposalResult.parse({
+      proposalKey: proposal.proposalKey,
+      actionKind: proposal.actionKind,
+      approvalProposalId: inserted.id,
+      draftId: null,
+      status: 'pending',
+    });
+  },
+});
+
+export const optimizationCommands = [
+  adsOptimizationGuardrailsSet,
+  adsOptimizationRecordSnapshot,
+  adsOptimizationSubmitProposal,
+];
+export const optimizationQueries = [adsOptimizationSource, adsOptimizationState];

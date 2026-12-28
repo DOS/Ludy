@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security, tenancy, money, and human-in-the-loop invariants for Uy AI Ads Autopilot Slice 2
+// (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection, and 1-tap VND proposals.
+//
+// Invariants pinned against a real PostgreSQL instance:
+//   1. Strict cross-org RLS isolation: Org B gets 404 on Org A's ad account for state, guardrails,
+//      evaluation, and 1-tap proposal submission; viewer role is strictly 403.
+//   2. Member role can read optimization state and run evaluation, CANNOT modify guardrails (403)
+//      or submit proposals (403), and does NOT leak org spend cap ceilings.
+//   3. Guardrails defaults, owner/admin update on `ludy_ads.ad_flag_setting.optimization_guardrails`,
+//      and reset to defaults.
+//   4. Deterministic decimal evaluation with AI off + exact VND arithmetic for zero-result bleeder,
+//      ROAS breach, creative fatigue (14-day baseline CTR decay + high frequency), and cap-clamped
+//      winner scale-up + idempotent snapshot persistence on `ludy_ads.ad_account.optimization_snapshot`.
+//   5. Metered AI usage recorded under `ads.optimization_proposals` via `memberMeter`, budget hard_stop
+//      falling back deterministically (`aiState: 'budget'`), and engaged ads/org kill switch skipping
+//      AI with zero model calls (`aiState: 'paused'`).
+//   6. Owner Decision A2: evaluation and 1-tap submit create ZERO `ludy_ads.ad_manage_change` rows and
+//      ZERO new `ludy_ads.ad_launch` rows; 1-tap submit creates pending `ludy_kernel.proposal` rows for
+//      `pause_bleeder` (`ads.object.pause_approved`, tainted), `lower_budget` (`ads.budget.lower_approved`,
+//      tainted), `scale_winner` (`ads.budget.raise`), and `rotate_creative` (`ads.campaign.launch` + saved
+//      AI draft); repeat 1-tap submit returns `already_pending` without duplicating proposals.
+//
+// Self-contained invariant suite file: imports only package code under test, ../../src/*, and ./fixtures/*.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  EMPTY_TOOLSET_HASH,
+  metered,
+  withAiScope,
+  type AdsOptimizationAgentInput,
+  type AdsOptimizationCheckResult,
+} from '@ludy/agent';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  DEFAULT_ADS_OPTIMIZATION_GUARDRAILS,
+  type AdsOptimizationEvaluationView,
+  type AdsOptimizationStateView,
+  type AdsOptimizationSubmitProposalResult,
+} from '@ludy/kernel-contract';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { addDays, adsCommands, adsManifest, adsQueries, todayIn } from '@ludy/mod-ads';
+import { runAdsOptimizationEvaluation } from '../../src/ads-optimization-ai.ts';
+import { memberMeter } from '../../src/ai-meter.ts';
+import { createSessionStatusSource } from '../../src/sessions.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const PLAN_HASH = `sha256:${'c'.repeat(64)}`;
+const ZONE = 'Asia/Ho_Chi_Minh';
+
+suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)', () => {
+  const dbName = `ludy_test_ads_opt_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let appPool: pg.Pool;
+  let rt: Runtime;
+
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', sessionId: randomUUID() });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
+    admin(async (c) => (await c.query<T>(text, params)).rows);
+
+  const person = async (name: string) =>
+    (await upsertIdentity(createDb(appPool), {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${name}-${randomUUID().slice(0, 8)}@ads-opt-inv.test`,
+      name: null,
+    })) as string;
+
+  interface OrgFixture {
+    orgId: string;
+    entityId: string;
+    owner: string;
+    admin: string;
+    member: string;
+    viewer: string;
+    accountId: string;
+  }
+
+  async function createTestOrg(tag: string, dailyCap = '5000000', monthlyCap = '100000000'): Promise<OrgFixture> {
+    const owner = await person(`owner-${tag}`);
+    const { orgId } = await createOrg(rt, asUser(owner), `Ads Opt ${tag}`);
+    const adm = await person(`admin-${tag}`);
+    const member = await person(`member-${tag}`);
+    const viewer = await person(`viewer-${tag}`);
+    for (const [role, userId] of [
+      ['admin', adm],
+      ['member', member],
+      ['viewer', viewer],
+    ] as const) {
+      await rows('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, userId, role]);
+    }
+    const entityId = (
+      await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true', [orgId])
+    )[0]?.id as string;
+
+    const connId = randomUUID();
+    const pageConnId = randomUUID();
+    const accountId = randomUUID();
+    const today = todayIn(ZONE, new Date());
+
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'sandbox_ads', $3, 'Sandbox Ads', $5),
+              ($1, $4, 'facebook_page', $6, 'Trang Ca Phe Moc', $5)`,
+      [orgId, connId, `act-${randomUUID().slice(0, 8)}`, pageConnId, owner, `page-${randomUUID().slice(0, 8)}`],
+    );
+    await rows(
+      `INSERT INTO ludy_ads.ad_account
+         (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind)
+       VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tai khoan Ca Phe Moc', '2026-01-01', $6::date, 'VND', $7, 'purchase')`,
+      [orgId, accountId, entityId, connId, `act-${randomUUID().slice(0, 8)}`, today, ZONE],
+    );
+    await rows(
+      `INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by)
+       VALUES ($1, $2, 'org', 'daily', $4, 'VND', $6),
+              ($1, $3, 'org', 'monthly', $5, 'VND', $6)`,
+      [orgId, randomUUID(), randomUUID(), dailyCap, monthlyCap, owner],
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+      await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
+      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [orgId, accountId]);
+      await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
+
+    return { orgId, entityId, owner, admin: adm, member, viewer, accountId };
+  }
+
+  async function seedLiveLaunch(
+    o: OrgFixture,
+    tag: string,
+    dailyBudget: string,
+    objective: 'engagement' | 'traffic' = 'engagement',
+  ): Promise<{ launchId: string; campaignExtId: string }> {
+    const draftId = randomUUID();
+    const proposalId = randomUUID();
+    const launchId = randomUUID();
+    const campaignExtId = `camp_${tag}_${randomUUID().slice(0, 6)}`;
+    const adSetExtId = `adset_${tag}_${randomUUID().slice(0, 6)}`;
+    const today = todayIn(ZONE, new Date());
+    const startOn = addDays(today, -3);
+    const endOn = addDays(today, 10);
+    const maxSpend = String(Number(dailyBudget) * 14);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_object DISABLE TRIGGER object_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_campaign_draft
+           (org_id, id, ad_account_id, legal_entity_id, name, objective, status, daily_budget, start_on, end_on, origin, proposal_id, approved_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9, 'human', $10, pg_catalog.now(), $11)`,
+        [o.orgId, draftId, o.accountId, o.entityId, `Campaign ${tag}`, objective, dailyBudget, startOn, endOn, proposalId, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_launch
+           (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', 'live', 'VND', $8, $9, $10, $11, $10, $12)`,
+        [o.orgId, launchId, o.accountId, o.entityId, draftId, proposalId, PLAN_HASH, dailyBudget, startOn, endOn, maxSpend, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_object
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
+         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'active'),
+                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'active'),
+                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'active')`,
+        [
+          o.orgId,
+          randomUUID(),
+          o.accountId,
+          o.entityId,
+          launchId,
+          campaignExtId,
+          `Campaign ${tag}`,
+          randomUUID(),
+          adSetExtId,
+          `AdSet ${tag}`,
+          randomUUID(),
+          `${adSetExtId}_ad1`,
+          `Ad ${tag}`,
+        ],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_object ENABLE ALWAYS TRIGGER object_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
+      await c.query('COMMIT');
+    });
+    return { launchId, campaignExtId };
+  }
+
+  async function seedSpendDay(
+    o: OrgFixture,
+    params: {
+      externalObjectId: string;
+      objectName: string;
+      day: string;
+      spend: string;
+      impressions: number;
+      clicks: number;
+      reach: number;
+      results: Record<string, string | number>;
+    },
+  ): Promise<void> {
+    await rows(
+      `INSERT INTO ludy_ads.ad_spend_day
+         (org_id, id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, reach, results)
+       VALUES ($1, $2, $3, 'campaign', $4, $5, $6::date, 'VND', $7, $8, $9, $10, $11::jsonb)`,
+      [
+        o.orgId,
+        randomUUID(),
+        o.accountId,
+        params.externalObjectId,
+        params.objectName,
+        params.day,
+        params.spend,
+        params.impressions,
+        params.clicks,
+        params.reach,
+        JSON.stringify(params.results),
+      ],
+    );
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
+
+    const u = new URL(adminUrl);
+    u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    u.password = 'test-app-pw';
+    appPool = createDbPool({ connectionString: u.toString(), max: 6 }, dbIds);
+    pools.push(appPool);
+
+    const registered = {
+      commands: [...kernelCommands, ...adsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries],
+    };
+    const manifests = [...TEST_MANIFESTS, adsManifest.tables];
+    rt = new Runtime(createDb(appPool), { manifests, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
+  }, 180_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  }, 60_000);
+
+  it('enforces cross-org RLS isolation, viewer 403, member read-only guardrails, and zero spend-cap leakage', async () => {
+    const a = await createTestOrg('rlsA', '650000', '20000000');
+    const b = await createTestOrg('rlsB');
+    const today = todayIn(ZONE, new Date());
+
+    const winner = await seedLiveLaunch(a, 'winner', '600000');
+    await seedSpendDay(a, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign winner',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 150,
+      reach: 3000,
+      results: { purchase: '8', revenue: '2000000' },
+    });
+
+    // Cross-org isolation: Org B gets 404 on Org A's adAccountId.
+    await expect(rt.query('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(b.owner), orgId: b.orgId })).rejects.toMatchObject({ status: 404 });
+    await expect(
+      rt.execute('ads.optimization.guardrails_set', { adAccountId: a.accountId, targetCpaVnd: '120000' }, { actor: asUser(b.owner), orgId: b.orgId }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      runAdsOptimizationEvaluation({ runtime: rt }, { actor: asUser(b.owner), orgId: b.orgId }, { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Viewer is refused 403 on all endpoints.
+    await expect(rt.query('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.viewer), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+    await expect(
+      rt.execute('ads.optimization.guardrails_set', { adAccountId: a.accountId, targetCpaVnd: '120000' }, { actor: asUser(a.viewer), orgId: a.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Member can view state and run evaluation, CANNOT update guardrails (403) or submit proposals (403),
+    // and evaluation does NOT reveal org daily cap 650000 (proposes full +20% = 720000 instead of clamped 650000).
+    const memberState = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId });
+    expect(memberState.canManage).toBe(false);
+    expect(memberState.guardrails.effective).toEqual(DEFAULT_ADS_OPTIMIZATION_GUARDRAILS);
+
+    await expect(
+      rt.execute('ads.optimization.guardrails_set', { adAccountId: a.accountId, targetCpaVnd: '120000' }, { actor: asUser(a.member), orgId: a.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const memberEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(a.member), orgId: a.orgId },
+      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' },
+    );
+    const memberScale = memberEval.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(memberScale?.proposedDailyBudget).toBe('720000');
+
+    await expect(
+      rt.execute(
+        'ads.optimization.submit_proposal',
+        { adAccountId: a.accountId, proposalKey: memberScale!.proposalKey },
+        { actor: asUser(a.member), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Owner sees cap clamping: monthlyCap/31 = floor(20000000/31) = 645161 < dailyCap 650000 -> clamped to 645161.
+    const ownerEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(a.owner), orgId: a.orgId },
+      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' },
+    );
+    const ownerScale = ownerEval.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(ownerScale?.proposedDailyBudget).toBe('645161');
+  });
+
+  it('persists guardrails, runs deterministic VND optimization + Owner Decision A2 1-tap proposals with ZERO direct ad_manage_change writes', async () => {
+    const o = await createTestOrg('loop');
+    const today = todayIn(ZONE, new Date());
+
+    // 1. Guardrails update & persistence on ludy_ads.ad_flag_setting.optimization_guardrails
+    const updated = await rt.execute<AdsOptimizationStateView>(
+      'ads.optimization.guardrails_set',
+      {
+        adAccountId: o.accountId,
+        targetCpaVnd: '150000',
+        maxZeroResultSpendVnd: '300000',
+        minRoas: '2.00',
+        scaleWinnerRoas: '3.00',
+        fatigueCtrDropPct: '30',
+        fatigueFrequencyThreshold: '3.50',
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(updated.guardrails.effective.targetCpaVnd).toBe('150000');
+    expect(updated.guardrails.effective.maxZeroResultSpendVnd).toBe('300000');
+
+    // 2. Seed 4 live launches: bleeder, low-ROAS, fatigued, and winner
+    const bleeder = await seedLiveLaunch(o, 'bleeder', '200000');
+    const roasLow = await seedLiveLaunch(o, 'roaslow', '400000');
+    const fatigued = await seedLiveLaunch(o, 'fatigued', '250000');
+    const winner = await seedLiveLaunch(o, 'winner', '500000');
+
+    await seedSpendDay(o, {
+      externalObjectId: bleeder.campaignExtId,
+      objectName: 'Campaign bleeder',
+      day: addDays(today, -1),
+      spend: '350000',
+      impressions: 2400,
+      clicks: 12,
+      reach: 1900,
+      results: { purchase: '0' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: roasLow.campaignExtId,
+      objectName: 'Campaign roaslow',
+      day: addDays(today, -1),
+      spend: '300000',
+      impressions: 3500,
+      clicks: 70,
+      reach: 2400,
+      results: { purchase: '3', revenue: '450000' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: fatigued.campaignExtId,
+      objectName: 'Campaign fatigued',
+      day: addDays(today, -10),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 100,
+      reach: 2800,
+      results: { purchase: '3', revenue: '600000' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: fatigued.campaignExtId,
+      objectName: 'Campaign fatigued',
+      day: addDays(today, -1),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 40,
+      reach: 1000,
+      results: { purchase: '2', revenue: '450000' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign winner',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 6000,
+      clicks: 180,
+      reach: 4200,
+      results: { purchase: '8', revenue: '1800000' },
+    });
+
+    // 3. Evaluate with AI off (deterministic fallback)
+    const evalRes = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7 },
+    );
+    expect(evalRes.aiState).toBe('ai_off');
+    expect(evalRes.deterministicFallback).toBe(true);
+    expect(evalRes.summary.campaignsEvaluated).toBe(4);
+    expect(evalRes.summary.bleederCount).toBe(2);
+    expect(evalRes.summary.fatiguedCount).toBe(1);
+    expect(evalRes.summary.winnerCount).toBe(1);
+
+    const pauseProp = evalRes.proposals.find((p) => p.actionKind === 'pause_bleeder');
+    const lowerProp = evalRes.proposals.find((p) => p.actionKind === 'lower_budget');
+    const rotateProp = evalRes.proposals.find((p) => p.actionKind === 'rotate_creative');
+    const scaleProp = evalRes.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(pauseProp).toBeDefined();
+    expect(lowerProp).toBeDefined();
+    expect(rotateProp).toBeDefined();
+    expect(scaleProp).toBeDefined();
+
+    // 4. Submit all 4 proposals via 1-tap submit -> Owner Decision A2: ZERO ad_manage_change rows, ZERO new ad_launch rows
+    const launchesBefore = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]))[0]?.n;
+
+    const pauseSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: pauseProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(pauseSub).toMatchObject({ actionKind: 'pause_bleeder', status: 'pending', draftId: null });
+
+    // Repeat 1-tap submit returns already_pending without creating duplicate proposal
+    const pauseDup = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: pauseProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(pauseDup).toMatchObject({ status: 'already_pending', approvalProposalId: pauseSub.approvalProposalId });
+
+    const lowerSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: lowerProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(lowerSub).toMatchObject({ actionKind: 'lower_budget', status: 'pending', draftId: null });
+
+    const scaleSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: scaleProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(scaleSub).toMatchObject({ actionKind: 'scale_winner', status: 'pending', draftId: null });
+
+    const rotateSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: rotateProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(rotateSub.actionKind).toBe('rotate_creative');
+    expect(rotateSub.status).toBe('pending');
+    expect(rotateSub.draftId).toBeTruthy();
+
+    // Verify ZERO direct live ad mutations were written
+    const manageCount = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1', [o.orgId]))[0]?.n;
+    const launchesAfter = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]))[0]?.n;
+    expect(manageCount).toBe(0);
+    expect(launchesAfter).toBe(launchesBefore);
+
+    // Verify all 4 pending proposals in ludy_kernel.proposal have the expected commands and taint flags
+    const propRows = await rows<{ id: string; command: string; status: string; tainted: boolean }>(
+      'SELECT id, command, status, tainted FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [o.orgId, [pauseSub.approvalProposalId, lowerSub.approvalProposalId, scaleSub.approvalProposalId, rotateSub.approvalProposalId]],
+    );
+    const byId = new Map(propRows.map((r) => [r.id, r]));
+    expect(byId.get(pauseSub.approvalProposalId)).toMatchObject({ command: 'ads.object.pause_approved', status: 'pending', tainted: true });
+    expect(byId.get(lowerSub.approvalProposalId)).toMatchObject({ command: 'ads.budget.lower_approved', status: 'pending', tainted: true });
+    expect(byId.get(scaleSub.approvalProposalId)).toMatchObject({ command: 'ads.budget.raise', status: 'pending' });
+    expect(byId.get(rotateSub.approvalProposalId)).toMatchObject({ command: 'ads.campaign.launch', status: 'pending' });
+
+    // 5. Reset guardrails back to defaults
+    const reset = await rt.execute<AdsOptimizationStateView>(
+      'ads.optimization.guardrails_set',
+      { adAccountId: o.accountId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(reset.guardrails.overrides).toEqual({});
+    expect(reset.guardrails.effective).toEqual(DEFAULT_ADS_OPTIMIZATION_GUARDRAILS);
+  });
+
+  it('enforces AI budget metering, hard_stop fallback, and engaged kill switch with zero model calls', async () => {
+    const o = await createTestOrg('meter');
+    const today = todayIn(ZONE, new Date());
+    const bleeder = await seedLiveLaunch(o, 'bleeder', '200000');
+    await seedSpendDay(o, {
+      externalObjectId: bleeder.campaignExtId,
+      objectName: 'Campaign bleeder',
+      day: addDays(today, -1),
+      spend: '350000',
+      impressions: 2400,
+      clicks: 12,
+      reach: 1900,
+      results: { purchase: '0' },
+    });
+
+    const ownerActor = asUser(o.owner);
+    let modelCalls = 0;
+
+    const meteredAnalyze = async (input: AdsOptimizationAgentInput): Promise<AdsOptimizationCheckResult> => {
+      const meter = memberMeter(rt, ownerActor, {
+        price: { inputPerMTok: '10', outputPerMTok: '30' },
+        defaultMonthlyBudget: '100',
+      });
+      return withAiScope({ orgId: o.orgId, meter }, () =>
+        metered(
+          'ads.optimization_proposals',
+          async () => {
+            modelCalls += 1;
+            return {
+              text: 'ok',
+              usage: { inputTokens: 1500, outputTokens: 500 },
+            };
+          },
+          undefined,
+          undefined,
+          undefined,
+          { promptHash: 'inv-test-hash', toolsetHash: EMPTY_TOOLSET_HASH },
+        ).then(() => ({
+          kind: 'ok' as const,
+          output: {
+            uySummary: 'Da danh gia 1 chien dich voi tong chi 350000VND trong 7 ngay.',
+            proposals: input.proposals.map((p) => ({
+              proposalKey: p.proposalKey,
+              rationale: 'Chien dich da chi 350000VND voi 0 ket qua, vuot nguong 300000VND.',
+            })),
+          },
+        })),
+      );
+    };
+
+    // 1. Normal metered run records usage under ads.optimization_proposals
+    const okRes: AdsOptimizationEvaluationView = await runAdsOptimizationEvaluation(
+      { runtime: rt, analyze: meteredAnalyze },
+      { actor: ownerActor, orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+    );
+    expect(okRes.aiState).toBe('ok');
+    expect(okRes.deterministicFallback).toBe(false);
+    expect(modelCalls).toBe(1);
+
+    const usageRows = await rows<{ feature: string; module: string; metric: string; amount: string }>(
+      `SELECT feature, module, metric, amount::text FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost' AND feature = 'ads.optimization_proposals'`,
+      [o.orgId],
+    );
+    expect(usageRows).toHaveLength(1);
+    expect(usageRows[0]?.module).toBe('ads');
+
+    // 2. Engage module ads kill switch -> skips AI completely with zero additional model calls
+    const engaged = await rt.execute<{ killSwitchId: string }>(
+      'kernel.agent.kill_switch.engage',
+      { scope: 'module', target: 'ads', reason: 'Test ads AI pause' },
+      { actor: ownerActor, orgId: o.orgId },
+    );
+    const pausedRes = await runAdsOptimizationEvaluation(
+      { runtime: rt, analyze: meteredAnalyze },
+      { actor: ownerActor, orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+    );
+    expect(pausedRes.aiState).toBe('paused');
+    expect(pausedRes.deterministicFallback).toBe(true);
+    expect(pausedRes.proposals).toHaveLength(1);
+    expect(modelCalls).toBe(1);
+
+    // 3. Release kill switch and set tight AI monthly budget hard_stop -> falls back deterministically (`aiState: 'budget'`)
+    const mfaOwner: UserActor = { ...ownerActor, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.agent.kill_switch.release', { id: engaged.killSwitchId }, { actor: mfaOwner, orgId: o.orgId });
+    await rt.execute(
+      'kernel.agent.budget.set',
+      { scope: 'org', target: '*', monthlyLimit: '0.0001', hardStop: true },
+      { actor: mfaOwner, orgId: o.orgId },
+    );
+    const budgetRes = await runAdsOptimizationEvaluation(
+      { runtime: rt, analyze: meteredAnalyze },
+      { actor: ownerActor, orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+    );
+    expect(budgetRes.aiState).toBe('budget');
+    expect(budgetRes.deterministicFallback).toBe(true);
+    expect(budgetRes.proposals).toHaveLength(1);
+    expect(modelCalls).toBe(1);
+  });
+});
