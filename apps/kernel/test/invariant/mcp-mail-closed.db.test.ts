@@ -121,6 +121,18 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to TENANT_READABLE_MAIL_RATCHET above.
+  'ludy_mail.mailbox_account': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Ludy Mail Step 0 (#13355, #13404, ADR-0071) connected private/shared mailbox accounts: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+    expires: '2027-06-30',
+  },
+  'ludy_mail.mailbox_member': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Ludy Mail Step 0 (#13355, #13404, ADR-0071) shared mailbox memberships: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard.',
+    expires: '2027-06-30',
+  },
 };
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
@@ -139,6 +151,10 @@ const INTERNAL_MAIL_RATCHET: Record<string, string> = {
 // Step 0 pre-registrations for upcoming definer-only mail tables (promoted into INTERNAL_MAIL_RATCHET in Step 1).
 const PENDING_INTERNAL_MAIL_RATCHET: Record<string, { readonly reason: string; readonly expires: string }> = {
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_credential graduated to INTERNAL_MAIL_RATCHET above.
+  'ludy_mail.mailbox_credential': {
+    reason: 'Ludy Mail Step 0 (#13355, #13404, ADR-0071) CredentialBroker-sealed Gmail/Outlook OAuth and IMAP/SMTP credentials per mailbox; RLS enabled with no policies, definer-only (zero ludy_tenant/PUBLIC privileges).',
+    expires: '2027-06-30',
+  },
 };
 
 suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)', () => {
