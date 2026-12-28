@@ -1238,17 +1238,21 @@ export function SignPrepareStudio({
     pendingPrimaryActionFocusRef.current = true;
   }, []);
 
-  // Move focus to the enabled primary action when the focused disabled-reason hint unmounts.
+  // Move focus to the primary action when the focused disabled-reason hint unmounts.
+  // While primaryActionLoading is true, keep the pending flag until loading completes,
+  // and only restore focus if the user has not moved focus elsewhere.
   useEffect(() => {
     if (!pendingPrimaryActionFocusRef.current) return;
+    if (!open || nestedDialogOpen || hidePrimaryAction || resolvedSendDisabledReason) {
+      pendingPrimaryActionFocusRef.current = false;
+      return;
+    }
+    if (primaryActionLoading) return;
     pendingPrimaryActionFocusRef.current = false;
     if (
-      !open ||
-      nestedDialogOpen ||
-      hidePrimaryAction ||
-      resolvedSendDisabledReason ||
-      !canSend ||
-      primaryActionLoading
+      typeof document !== 'undefined' &&
+      document.activeElement &&
+      document.activeElement !== document.body
     ) {
       return;
     }

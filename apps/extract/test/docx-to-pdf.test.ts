@@ -1374,6 +1374,68 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
     }
   });
 
+  it('does not glue CJK tokens ending in closing punctuation onto following Latin words (#13437)', async () => {
+    const drawn: Array<{ text: string; y: number }> = [];
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const drawSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (
+      this: PdfFontContext,
+      page,
+      raw,
+      options,
+    ) {
+      drawn.push({ text: raw, y: options.y });
+      return origDrawText.call(this, page, raw, options);
+    });
+
+    try {
+      // Narrow column (1400 twips = 70pt; inner width = 58pt).
+      const docx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body>',
+          '<w:tbl>',
+          '<w:tblGrid><w:gridCol w:w="1400"/><w:gridCol w:w="8265"/></w:tblGrid>',
+          '<w:tr><w:tc>',
+          // Early break case: comma after CJK stays with CJK, not carried with World.
+          '<w:p><w:r><w:t>一二三业,World</w:t></w:r></w:p>',
+          // Word still split case: 一业, must not inflate totalWordWidth of ABC+DEF.
+          '<w:p>',
+          '<w:r><w:t>一业,</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>ABC</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>DEF</w:t></w:r>',
+          '</w:p>',
+          // Punctuation at line start case: 3 runs (业 | , | ABC) must break after comma.
+          '<w:p>',
+          '<w:r><w:t>一二三业</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="0000FF"/></w:rPr><w:t>,</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>ABC</w:t></w:r>',
+          '</w:p>',
+          '</w:tc><w:tc><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:tc></w:tr>',
+          '</w:tbl>',
+          '</w:body></w:document>',
+        ].join(''),
+      });
+
+      const res = await convertDocxToPdf(docx);
+      expect(res.warnings).toEqual([]);
+
+      const byY = new Map<number, string>();
+      for (const item of drawn) {
+        const yKey = Math.round(item.y * 10);
+        byY.set(yKey, (byY.get(yKey) ?? '') + item.text);
+      }
+      const lines = Array.from(byY.entries())
+        .sort((a, b) => b[0] - a[0])
+        .map((entry) => entry[1].trim())
+        .filter((line) => line.length > 0 && line !== 'OK');
+
+      expect(lines).toEqual(['一二三业,', 'World', '一业,', 'ABCDEF', '一二三业,', 'ABC']);
+    } finally {
+      drawSpy.mockRestore();
+    }
+  });
+
   it('loads the Korean subset for enclosed Hangul symbols regardless of preceding Hangul text (#13437)', async () => {
     for (const sample of ['㈜한국', '한국㈜', '㈜']) {
       const embedSpy = vi.spyOn(PDFDocument.prototype, 'embedFont');

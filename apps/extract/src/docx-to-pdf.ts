@@ -1503,10 +1503,37 @@ function firstCodePointChar(text: string): string {
   return '';
 }
 
-function lastCodePoint(text: string): number {
-  let last = 0;
-  for (const ch of text) last = ch.codePointAt(0) ?? 0;
-  return last;
+function lastSignificantCodePoint(
+  tokens: readonly RenderToken[],
+  idx: number,
+  cache: Map<number, number>,
+): number {
+  const cached = cache.get(idx);
+  if (cached !== undefined) return cached;
+  let result = 0;
+  for (let cur = idx; cur >= 0; cur--) {
+    const t = tokens[cur]!;
+    if (t.whitespace || t.isTag) break;
+    let found = 0;
+    const chars = Array.from(t.text);
+    for (let c = chars.length - 1; c >= 0; c--) {
+      const ch = chars[c]!;
+      if (isNoLineStartPunctuation(ch)) continue;
+      found = ch.codePointAt(0) ?? 0;
+      break;
+    }
+    if (found !== 0) {
+      result = found;
+      break;
+    }
+    const earlier = cur > 0 ? cache.get(cur - 1) : undefined;
+    if (earlier !== undefined) {
+      result = earlier;
+      break;
+    }
+  }
+  cache.set(idx, result);
+  return result;
 }
 
 function tokenStartsWithCjkOpenChain(
@@ -1551,11 +1578,13 @@ function shouldGlueLatinWordBoundary(
   prev: RenderToken,
   next: RenderToken,
   rawTokens: readonly RenderToken[],
+  prevRawIdx: number,
   nextRawIdx: number,
   cjkOpenCache: Map<number, boolean>,
+  prevSigCache: Map<number, number>,
 ): boolean {
   if (prev.whitespace || next.whitespace || prev.isTag || next.isTag) return false;
-  const prevLastCp = lastCodePoint(prev.text);
+  const prevLastCp = lastSignificantCodePoint(rawTokens, prevRawIdx, prevSigCache);
   const nextFirstCh = firstCodePointChar(next.text);
   const nextFirstCp = nextFirstCh.codePointAt(0) ?? 0;
   if (prevLastCp === 0 || nextFirstCp === 0) return false;
@@ -1858,6 +1887,7 @@ async function wrapParagraphLayout(
     let lineWidth = 0;
     let brokenWordThroughIdx = -1;
     const cjkOpenCache = new Map<number, boolean>();
+    const prevSigCache = new Map<number, number>();
 
     const trimTrailingWhitespace = () => {
       while (lineTokens.length > 0 && isTrimmedWhitespaceToken(lineTokens[lineTokens.length - 1]!.token)) {
@@ -1944,7 +1974,19 @@ async function wrapParagraphLayout(
               const prevItem = lineTokens[latinSplitIdx - 1]!;
               const nextTok = latinSplitIdx < lineTokens.length ? lineTokens[latinSplitIdx]!.token : tok;
               const nextRawIdx = latinSplitIdx < lineTokens.length ? lineTokens[latinSplitIdx]!.rawIdx : rawIdx;
-              if (!shouldGlueLatinWordBoundary(prevItem.token, nextTok, rawTokens, nextRawIdx, cjkOpenCache)) break;
+              if (
+                !shouldGlueLatinWordBoundary(
+                  prevItem.token,
+                  nextTok,
+                  rawTokens,
+                  prevItem.rawIdx,
+                  nextRawIdx,
+                  cjkOpenCache,
+                  prevSigCache,
+                )
+              ) {
+                break;
+              }
               latinSplitIdx -= 1;
             }
 
@@ -1964,7 +2006,7 @@ async function wrapParagraphLayout(
                   const prevRaw = rawTokens[fIdx - 1]!;
                   const nextRaw = rawTokens[fIdx]!;
                   const glued =
-                    shouldGlueLatinWordBoundary(prevRaw, nextRaw, rawTokens, fIdx, cjkOpenCache) ||
+                    shouldGlueLatinWordBoundary(prevRaw, nextRaw, rawTokens, fIdx - 1, fIdx, cjkOpenCache, prevSigCache) ||
                     (!prevRaw.whitespace &&
                       !prevRaw.isTag &&
                       !nextRaw.whitespace &&

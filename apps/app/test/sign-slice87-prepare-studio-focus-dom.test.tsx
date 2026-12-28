@@ -549,5 +549,130 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
       });
       if (container2.parentNode) container2.parentNode.removeChild(container2);
     }
+
+    // Focus waits through primaryActionLoading and restores once loading ends (if still on body).
+    function LoadingFocusHost() {
+      const [loading, setLoading] = useState(false);
+      const [canSend, setCanSend] = useState(false);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="host-start-loading"
+            onClick={() => setLoading(true)}
+          >
+            Start loading
+          </button>
+          <button
+            type="button"
+            data-testid="host-finish-loading"
+            onClick={() => {
+              setLoading(false);
+              setCanSend(true);
+            }}
+          >
+            Finish loading
+          </button>
+          <SignPrepareStudio
+            open
+            onClose={() => {}}
+            orgKey="org-hint-loading-test"
+            envelopeTitle="Hợp đồng loading"
+            pdfBytes={null}
+            pageNumber={1}
+            pageCount={1}
+            scale={1}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            documents={[]}
+            activeDocKey="doc-1"
+            onSelectDocument={() => {}}
+            signers={SIGNERS}
+            activeSignerId="s1"
+            onSelectSigner={() => {}}
+            fields={[]}
+            fieldsOnDoc={[]}
+            proposals={[]}
+            selectedFieldId={null}
+            onSelectField={() => {}}
+            onAddField={() => {}}
+            onUpdateFieldBox={() => {}}
+            onDeleteField={() => {}}
+            onApplyProposal={() => {}}
+            onDismissProposal={() => {}}
+            onAddAttachmentPack={() => {}}
+            initialAllPosition="bottom-right"
+            onChangeInitialAllPosition={() => {}}
+            initialAllScope="preceding"
+            onChangeInitialAllScope={() => {}}
+            onInitialAllPrecedingPages={() => {}}
+            signingSignersCount={1}
+            onInitialAllSigners={() => {}}
+            initialCoverage={{ coveredPages: 0, targetPages: 0 }}
+            docInitialsCount={0}
+            onClearPlacedInitials={() => {}}
+            canUndo
+            canRedo={false}
+            onUndo={() => {}}
+            onRedo={() => {}}
+            snappingEnabled
+            onToggleSnapping={() => {}}
+            fieldsDirty={false}
+            savingFields={false}
+            onSaveDraft={() => {}}
+            canSend={canSend}
+            primaryActionLoading={loading}
+            sendDisabledReason={canSend ? null : 'Thiếu chữ ký'}
+            onOpenSend={() => {}}
+            inspectorContent={null}
+          />
+        </div>
+      );
+    }
+
+    const container3 = new FakeDomNode(1, 'div');
+    body.appendChild(container3);
+    const root3 = createRoot(container3 as unknown as Element);
+    try {
+      await act(async () => {
+        root3.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <LoadingFocusHost />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const hintBtn3 = byTestId(container3, 'studio-send-disabled-hint-btn');
+      expect(hintBtn3).not.toBeNull();
+      await act(async () => {
+        hintBtn3?.focus();
+      });
+      await act(async () => {
+        byTestId(container3, 'host-start-loading')?.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(byTestId(container3, 'studio-send-disabled-hint-btn')).toBeNull();
+
+      await act(async () => {
+        byTestId(container3, 'host-finish-loading')?.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(activeEl()).toBe(byTestId(container3, 'sign-send-open-btn'));
+    } finally {
+      await act(async () => {
+        root3.unmount();
+      });
+      if (container3.parentNode) container3.parentNode.removeChild(container3);
+    }
   });
 });
