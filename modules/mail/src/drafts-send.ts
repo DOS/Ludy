@@ -1079,7 +1079,7 @@ export const mailMessageRecordSend = defineCommand({
     const callState = input.outcome === 'sent' ? 'succeeded' : input.outcome;
     // external_call_finished CHECK requires finished_at IS NOT NULL iff state IN ('succeeded', 'failed').
     const callFinishedAt = callState === 'succeeded' || callState === 'failed' ? ctx.now : null;
-    await ctx.trx
+    const updatedCall = await ctx.trx
       .updateTable('ludy_kernel.external_call')
       .set({
         state: callState,
@@ -1091,7 +1091,8 @@ export const mailMessageRecordSend = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', input.externalCallKey)
       .where('state', '=', 'started')
-      .execute();
+      .returning(['id', 'state'])
+      .executeTakeFirst();
 
     // Prevent a stale attempt (e.g. attempt 1 finishing late after resend_ambiguous bumped attempt 2)
     // from overwriting the current attempt's state on ludy_mail.message.
@@ -1106,21 +1107,50 @@ export const mailMessageRecordSend = defineCommand({
       return { messageId: msg.id, status: safeStatus };
     }
 
+    // Defense-in-depth: if external_call was not in 'started' (0 rows updated), inspect its
+    // authoritative state before mutating ludy_mail.message so a late 'ambiguous'/'failed'
+    // record_send can never downgrade an already-'succeeded' call, and a missing/terminal
+    // external_call can never mark the message 'sent'.
+    let effectiveOutcome: 'sent' | 'ambiguous' | 'failed' = input.outcome;
+    let effectiveProviderMessageId = input.providerMessageId ?? msg.provider_message_id;
+    if (!updatedCall) {
+      const existingCall = await ctx.trx
+        .selectFrom('ludy_kernel.external_call')
+        .select(['state', 'external_ref'])
+        .where('org_id', '=', ctx.orgId)
+        .where('key', '=', input.externalCallKey)
+        .executeTakeFirst();
+      const existingState = existingCall?.state;
+      if (existingState === 'succeeded') {
+        effectiveOutcome = 'sent';
+        effectiveProviderMessageId =
+          existingCall?.external_ref ?? input.providerMessageId ?? msg.provider_message_id;
+      } else if (existingState === 'failed' || existingState === 'ambiguous') {
+        return { messageId: msg.id, status: existingState };
+      } else {
+        throw new DomainError(
+          'DRAFT_CONFLICT',
+          409,
+          'Không tìm thấy bản ghi gọi gửi email tương ứng để cập nhật kết quả',
+        );
+      }
+    }
+
     let nextFolderId = msg.folder_id;
-    if (input.outcome === 'sent') {
+    if (effectiveOutcome === 'sent') {
       nextFolderId = await ensureFolderByKind(ctx, msg.mailbox_id, 'sent');
     }
 
     const sentAt =
-      input.outcome === 'sent' ? (input.sentAt ? new Date(input.sentAt) : ctx.now) : msg.sent_at;
+      effectiveOutcome === 'sent' ? (input.sentAt ? new Date(input.sentAt) : ctx.now) : msg.sent_at;
 
     await ctx.trx
       .updateTable('ludy_mail.message')
       .set({
-        status: input.outcome,
+        status: effectiveOutcome,
         folder_id: nextFolderId,
-        provider_message_id: input.providerMessageId ?? msg.provider_message_id,
-        error_code: input.outcome === 'sent' ? null : (input.errorCode ?? null),
+        provider_message_id: effectiveProviderMessageId,
+        error_code: effectiveOutcome === 'sent' ? null : (input.errorCode ?? null),
         sent_at: sentAt,
         updated_at: ctx.now,
       })
@@ -1128,7 +1158,7 @@ export const mailMessageRecordSend = defineCommand({
       .where('id', '=', msg.id)
       .execute();
 
-    if (input.outcome === 'sent') {
+    if (effectiveOutcome === 'sent') {
       await ctx.trx
         .insertInto('ludy_mail.thread_folder')
         .values({
@@ -1207,9 +1237,9 @@ export const mailMessageRecordSend = defineCommand({
         messageId: msg.id,
         mailboxId: msg.mailbox_id,
         threadId: msg.thread_id,
-        providerMessageId: input.providerMessageId ?? null,
+        providerMessageId: effectiveProviderMessageId ?? null,
       });
-    } else if (input.outcome === 'ambiguous') {
+    } else if (effectiveOutcome === 'ambiguous') {
       await ctx.emit(MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT, {
         messageId: msg.id,
         mailboxId: msg.mailbox_id,
@@ -1231,12 +1261,12 @@ export const mailMessageRecordSend = defineCommand({
       messageId: msg.id,
       mailboxId: msg.mailbox_id,
       externalCallKey: input.externalCallKey,
-      outcome: input.outcome,
-      providerMessageId: input.providerMessageId ?? null,
-      errorCode: input.errorCode ?? null,
+      outcome: effectiveOutcome,
+      providerMessageId: effectiveProviderMessageId ?? null,
+      errorCode: effectiveOutcome === 'sent' ? null : (input.errorCode ?? null),
     });
 
-    return { messageId: msg.id, status: input.outcome };
+    return { messageId: msg.id, status: effectiveOutcome };
   },
 });
 
