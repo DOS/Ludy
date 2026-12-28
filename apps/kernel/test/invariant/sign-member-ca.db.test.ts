@@ -702,10 +702,12 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
       const ctxClient = await workerPool.connect();
       try {
         await ctxClient.query('BEGIN');
-        await ctxClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid, 'sign.test')`, [org.orgId]);
+        await ctxClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [org.orgId]);
+        await ctxClient.query('SAVEPOINT sp_ctx_check');
         await expect(ctxClient.query('SELECT * FROM ludy_sign.ca_connection_key_counts()')).rejects.toThrow(
           /CA_RESEAL_NO_CONTEXT_ALLOWED/,
         );
+        await ctxClient.query('ROLLBACK TO SAVEPOINT sp_ctx_check');
         await expect(
           ctxClient.query('SELECT * FROM ludy_sign.member_ca_connection_reseal_due($1, NULL, 10, NULL, NULL)', [primaryKey.id]),
         ).rejects.toThrow(/CA_RESEAL_NO_CONTEXT_ALLOWED/);
