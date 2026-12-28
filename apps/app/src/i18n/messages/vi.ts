@@ -65311,6 +65311,7 @@ export const vi = {
         writeback_connections: 'Xem các lịch ngoài được ghi lịch hẹn vào',
         live_take: 'Tính một lần đọc trực tiếp lịch ngoài vào hạn mức',
         link: {
+          prepare: 'Ghi nhận ý định đồng bộ sự kiện vào lịch ngoài trước khi ghi',
           record: 'Ghi nhận kết quả ghi lịch hẹn vào lịch ngoài',
         },
         event: {

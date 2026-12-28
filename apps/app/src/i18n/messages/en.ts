@@ -65278,6 +65278,7 @@ export const en = {
         writeback_connections: 'List the outside calendars that bookings are written to',
         live_take: 'Count a live read of an outside calendar against its budget',
         link: {
+          prepare: 'Record pending sync intent before writing an event to an outside calendar',
           record: 'Record the result of writing an appointment to an outside calendar',
         },
         event: {
