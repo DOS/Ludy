@@ -78592,7 +78592,7 @@ export const vi = {
     },
     coworkers: {
       roles: {
-        gm: 'Trợ lý điều hành',
+        gm: 'Điều hành tổng hợp',
         finance: 'Kế toán & Nhân sự',
         marketing: 'Tiếp thị & Quảng cáo',
         sales: 'Bán hàng & CSKH',

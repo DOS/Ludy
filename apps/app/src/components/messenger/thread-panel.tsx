@@ -32,6 +32,7 @@ export interface MessengerThreadPanelProps {
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
   mentionCandidates?: MessengerMentionCandidatesResult | undefined;
+  onMentionQueryChange?: ((query: string) => void) | undefined;
   canApprove: boolean;
   isOrgAdmin?: boolean | undefined;
   canManageCoworkers?: boolean | undefined;
@@ -66,6 +67,7 @@ export function MessengerThreadPanel({
   currentUserId,
   memberNames,
   mentionCandidates,
+  onMentionQueryChange,
   canApprove,
   isOrgAdmin,
   canManageCoworkers = false,
@@ -96,7 +98,11 @@ export function MessengerThreadPanel({
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
   const tVyPackager = useTranslations('messenger.vyPackager');
-  const [replyPrefill, setReplyPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [replyPrefill, setReplyPrefill] = useState<{
+    parentMessageId: string;
+    text: string;
+    seq: number;
+  } | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -310,7 +316,11 @@ export function MessengerThreadPanel({
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
                 onAppCardReplyPrompt={(promptText) =>
-                  setReplyPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }))
+                  setReplyPrefill((prev) => ({
+                    parentMessageId: parentMessage.id,
+                    text: promptText,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }))
                 }
               />
             ))
@@ -327,13 +337,15 @@ export function MessengerThreadPanel({
         permissionsLoaded={permissionsLoaded}
         aiStatus={aiStatus}
         mentionCandidates={mentionCandidates}
+        onMentionQueryChange={onMentionQueryChange}
         currentUserId={currentUserId}
         disabled={!canSend}
         sending={sendReply.isPending}
-        prefillDraft={replyPrefill}
+        prefillDraft={replyPrefill && replyPrefill.parentMessageId === parentMessage.id ? replyPrefill : null}
         testIdPrefix="messenger-thread-composer"
-        onSend={(body, mentions) =>
-          sendReply.mutateAsync({
+        onSend={(body, mentions) => {
+          setReplyPrefill(null);
+          return sendReply.mutateAsync({
             channelId,
             parentMessageId: parentMessage.id,
             body,
@@ -342,8 +354,8 @@ export function MessengerThreadPanel({
               typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                 ? crypto.randomUUID()
                 : `reply-${Date.now()}`,
-          })
-        }
+          });
+        }}
       />
     </aside>
   );

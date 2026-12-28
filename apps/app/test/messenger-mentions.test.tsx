@@ -21,8 +21,10 @@ import {
   findActiveMentionQuery,
   insertMentionToken,
   isFourEyesOrNotEligibleError,
+  mergeMentionCandidates,
   normalizeMentionSearchText,
   parseApprovalCardRisk,
+  prunePickedHumansToDraft,
   resolveSubmissionMentions,
   tokenizeMessageMentions,
 } from '../src/lib/messenger-mentions.ts';
@@ -224,6 +226,36 @@ describe('messenger-mentions pure helpers (#13436)', () => {
         SAMPLE_CANDIDATES,
       ),
     ).toEqual([]);
+
+    // Replacing a picked teammate with another teammate sharing the same displayName drops the old UUID.
+    const dupA = '01950000-0000-7000-8000-0000000000aa';
+    const dupB = '01950000-0000-7000-8000-0000000000bb';
+    expect(
+      prunePickedHumansToDraft('Nhờ @Trùng Tên xem giúp', [
+        { userId: dupA, displayName: 'Trùng Tên' },
+        { userId: dupB, displayName: 'Trùng Tên' },
+      ]),
+    ).toEqual([{ userId: dupB, displayName: 'Trùng Tên' }]);
+    // When two @Trùng Tên tokens exist in the draft, both distinct picks are retained.
+    expect(
+      prunePickedHumansToDraft('@Trùng Tên và @Trùng Tên cùng xem', [
+        { userId: dupA, displayName: 'Trùng Tên' },
+        { userId: dupB, displayName: 'Trùng Tên' },
+      ]),
+    ).toEqual([
+      { userId: dupA, displayName: 'Trùng Tên' },
+      { userId: dupB, displayName: 'Trùng Tên' },
+    ]);
+
+    // Server-searched candidates beyond the initial 50 merge without duplicating existing members.
+    const merged = mergeMentionCandidates(SAMPLE_CANDIDATES, {
+      humans: [
+        { userId: USER_AN, displayName: 'Nguyễn Văn An', role: 'member' },
+        { userId: dupB, displayName: 'Lê Thu Hà', role: 'member' },
+      ],
+      coworkers: SAMPLE_CANDIDATES.coworkers,
+    });
+    expect(merged?.humans.map((h) => h.userId)).toEqual([USER_AN, USER_LY_HUMAN, USER_ME, dupB]);
   });
 
   it('tokenizes @me, human, and AI coworker mention pills while ignoring code blocks and emails', () => {

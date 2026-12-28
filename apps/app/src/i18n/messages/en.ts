@@ -78586,7 +78586,7 @@ export const en = {
     },
     coworkers: {
       roles: {
-        gm: 'Executive assistant',
+        gm: 'General Manager',
         finance: 'Finance & HR',
         marketing: 'Marketing & Ads',
         sales: 'Sales & Support',

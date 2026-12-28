@@ -27,6 +27,7 @@ import {
   detectCoworkerMentionsClient,
   findActiveMentionQuery,
   insertMentionToken,
+  prunePickedHumansToDraft,
   resolveSubmissionMentions,
   type MentionQueryRange,
   type PickedHumanMention,
@@ -43,6 +44,7 @@ export interface MessengerComposerProps {
   permissionsLoaded: boolean;
   aiStatus: AiAvailabilityStatus;
   mentionCandidates?: MessengerMentionCandidatesResult | undefined;
+  onMentionQueryChange?: ((query: string) => void) | undefined;
   currentUserId?: string | undefined;
   disabled?: boolean;
   sending?: boolean;
@@ -60,6 +62,7 @@ export function MessengerComposer({
   permissionsLoaded,
   aiStatus,
   mentionCandidates,
+  onMentionQueryChange,
   currentUserId,
   disabled = false,
   sending = false,
@@ -133,6 +136,11 @@ export function MessengerComposer({
   );
 
   const popoverOpen = !disabled && mentionRange !== null && dismissedAt !== mentionRange.start;
+  const activeMentionQueryText = popoverOpen ? (mentionRange?.query ?? '') : '';
+
+  useEffect(() => {
+    onMentionQueryChange?.(activeMentionQueryText);
+  }, [activeMentionQueryText, onMentionQueryChange]);
   const candidateGroups = useMemo(
     () =>
       popoverOpen && mentionRange
@@ -196,20 +204,25 @@ export function MessengerComposer({
 
     const aliasNorm = candidate.displayName.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
     if (candidate.kind === 'human') {
-      setPickedHumans((prev) =>
-        prev.some((p) => p.userId.toLowerCase() === candidate.userId.toLowerCase())
-          ? prev
-          : [...prev, { userId: candidate.userId, displayName: candidate.displayName }],
-      );
+      setPickedHumans((prev) => {
+        const withoutSameId = prev.filter((p) => p.userId.toLowerCase() !== candidate.userId.toLowerCase());
+        return prunePickedHumansToDraft(inserted.nextText, [
+          ...withoutSameId,
+          { userId: candidate.userId, displayName: candidate.displayName },
+        ]);
+      });
       setPickedCoworkerAliases((prev) => prev.filter((a) => a !== aliasNorm));
     } else {
       const defaultNorm = candidate.defaultName.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
       setPickedCoworkerAliases((prev) => (prev.includes(aliasNorm) ? prev : [...prev, aliasNorm]));
       setPickedHumans((prev) =>
-        prev.filter((p) => {
-          const norm = p.displayName.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
-          return norm !== aliasNorm && norm !== defaultNorm;
-        }),
+        prunePickedHumansToDraft(
+          inserted.nextText,
+          prev.filter((p) => {
+            const norm = p.displayName.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+            return norm !== aliasNorm && norm !== defaultNorm;
+          }),
+        ),
       );
     }
 
@@ -398,12 +411,15 @@ export function MessengerComposer({
             }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
-              syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart, true);
+              const nextVal = e.currentTarget.value;
+              setPickedHumans((prev) => (prev.length > 0 ? prunePickedHumansToDraft(nextVal, prev) : prev));
+              syncMentionAtCaret(nextVal, e.currentTarget.selectionStart, true);
             }}
             onChange={(e) => {
               const nextVal = e.target.value;
               setDraft(nextVal);
               if (!isComposingRef.current) {
+                setPickedHumans((prev) => (prev.length > 0 ? prunePickedHumansToDraft(nextVal, prev) : prev));
                 syncMentionAtCaret(nextVal, e.target.selectionStart, true);
               }
             }}

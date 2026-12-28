@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
   type MessengerChannelView,
+  type MessengerMentionCandidateHuman,
   type MessengerMessageListResult,
   type MessengerMessageView,
   type MessengerObjectType,
@@ -56,6 +57,7 @@ import {
   isOptimisticMessageId,
   objectRecordPath,
 } from '../lib/messenger.ts';
+import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -129,7 +131,17 @@ export function MessengerPage() {
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [composerPrefill, setComposerPrefill] = useState<{
+    channelId: string;
+    text: string;
+    seq: number;
+  } | null>(null);
+  const [mentionQueryText, setMentionQueryText] = useState('');
+  const [debouncedMentionQuery, setDebouncedMentionQuery] = useState('');
+  const [discoveredChannelHumans, setDiscoveredChannelHumans] = useState<{
+    channelId: string;
+    humans: readonly MessengerMentionCandidateHuman[];
+  }>({ channelId: '', humans: [] });
   const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
@@ -160,6 +172,9 @@ export function MessengerPage() {
       prevSlugRef.current = slug;
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
+      setComposerPrefill(null);
+      setMentionQueryText('');
+      setDebouncedMentionQuery('');
       setTaskDialogMessage(null);
       setSaveNoteState({ open: false });
       setVyPackagerState({ open: false });
@@ -258,7 +273,78 @@ export function MessengerPage() {
     staleTime: 30_000,
   });
 
-  const mentionCandidates = activeChannel ? mentionCandidatesQuery.data : undefined;
+  const rawBaseCandidates = activeChannel ? mentionCandidatesQuery.data : undefined;
+  const baseMentionCandidates =
+    rawBaseCandidates &&
+    Array.isArray(rawBaseCandidates.humans) &&
+    Array.isArray(rawBaseCandidates.coworkers)
+      ? rawBaseCandidates
+      : undefined;
+
+  // Debounce active `@query` for large channels (>= 50 members) so server-side `q` search finds teammates beyond the first 50.
+  const needsServerMentionSearch = (baseMentionCandidates?.humans.length ?? 0) >= 50;
+  useEffect(() => {
+    const trimmed = mentionQueryText.trim();
+    if (!needsServerMentionSearch || trimmed.length === 0) {
+      setDebouncedMentionQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedMentionQuery(trimmed);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [mentionQueryText, needsServerMentionSearch]);
+
+  const mentionSearchQuery = useQuery({
+    ...orpc.messenger.mentionCandidates.queryOptions({
+      input: { channelId: activeChannel?.id ?? '', q: debouncedMentionQuery, limit: 50 },
+    }),
+    enabled: Boolean(activeChannel && needsServerMentionSearch && debouncedMentionQuery.length > 0),
+    staleTime: 30_000,
+  });
+
+  const rawSearchedCandidates =
+    activeChannel && needsServerMentionSearch && debouncedMentionQuery.length > 0
+      ? mentionSearchQuery.data
+      : undefined;
+  const searchedMentionCandidates =
+    rawSearchedCandidates &&
+    Array.isArray(rawSearchedCandidates.humans) &&
+    Array.isArray(rawSearchedCandidates.coworkers)
+      ? rawSearchedCandidates
+      : undefined;
+
+  // Retain server-searched teammates for the active channel so picking member #51+ and closing
+  // the popover still allows resolveSubmissionMentions to validate their channel membership.
+  const activeChannelId = activeChannel?.id ?? '';
+  useEffect(() => {
+    if (!activeChannelId || !searchedMentionCandidates || searchedMentionCandidates.humans.length === 0) {
+      return;
+    }
+    setDiscoveredChannelHumans((prev) => {
+      const existing = prev.channelId === activeChannelId ? prev.humans : [];
+      const seen = new Set(existing.map((h) => h.userId.toLowerCase()));
+      const additions = searchedMentionCandidates.humans.filter(
+        (h) => !seen.has(h.userId.toLowerCase()),
+      );
+      if (additions.length === 0 && prev.channelId === activeChannelId) return prev;
+      return { channelId: activeChannelId, humans: [...existing, ...additions] };
+    });
+  }, [activeChannelId, searchedMentionCandidates]);
+
+  const mentionCandidates = useMemo(() => {
+    const channelExtras =
+      discoveredChannelHumans.channelId === activeChannelId && discoveredChannelHumans.humans.length > 0
+        ? {
+            humans: [...discoveredChannelHumans.humans],
+            coworkers: searchedMentionCandidates?.coworkers ?? [],
+          }
+        : undefined;
+    return mergeMentionCandidates(
+      mergeMentionCandidates(baseMentionCandidates, channelExtras),
+      searchedMentionCandidates,
+    );
+  }, [activeChannelId, baseMentionCandidates, discoveredChannelHumans, searchedMentionCandidates]);
   const gmName =
     mentionCandidates?.coworkers.find((cw) => cw.coworkerKey === 'gm')?.displayName ??
     COWORKER_ROSTER.gm;
@@ -593,6 +679,9 @@ export function MessengerPage() {
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannelId(channelId);
     setActiveThreadId(null);
+    setComposerPrefill(null);
+    setMentionQueryText('');
+    setDebouncedMentionQuery('');
     setMobilePane('chat');
     const chosen = channels.find((c) => c.id === channelId);
     if (chosen) {
@@ -908,7 +997,11 @@ export function MessengerPage() {
                             onAppCardReplyPrompt={(promptText) => {
                               if (!activeChannel || !canSend) return;
                               // Prefill composer so the member explicitly reviews and sends untrusted card prompt text.
-                              setComposerPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }));
+                              setComposerPrefill((prev) => ({
+                                channelId: activeChannel.id,
+                                text: promptText,
+                                seq: (prev?.seq ?? 0) + 1,
+                              }));
                             }}
                           />
                         ))}
@@ -927,12 +1020,18 @@ export function MessengerPage() {
                 permissionsLoaded={permissionsLoaded}
                 aiStatus={aiAvailability.status}
                 mentionCandidates={mentionCandidates}
+                onMentionQueryChange={setMentionQueryText}
                 currentUserId={currentUserId}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
-                prefillDraft={composerPrefill}
-                onSend={(body, mentions) =>
-                  sendMessage.mutateAsync({
+                prefillDraft={
+                  composerPrefill && composerPrefill.channelId === activeChannel.id
+                    ? composerPrefill
+                    : null
+                }
+                onSend={(body, mentions) => {
+                  setComposerPrefill(null);
+                  return sendMessage.mutateAsync({
                     channelId: activeChannel.id,
                     body,
                     ...(mentions && mentions.length > 0 ? { mentions } : {}),
@@ -940,8 +1039,8 @@ export function MessengerPage() {
                       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()
                         : `msg-${Date.now()}`,
-                  })
-                }
+                  });
+                }}
               />
             </>
           ) : (
@@ -996,6 +1095,7 @@ export function MessengerPage() {
               currentUserId={currentUserId}
               memberNames={memberNames}
               mentionCandidates={mentionCandidates}
+              onMentionQueryChange={setMentionQueryText}
               canApprove={canApproveFinance}
               isOrgAdmin={isOrgAdmin}
               canManageCoworkers={isOrgAdmin}

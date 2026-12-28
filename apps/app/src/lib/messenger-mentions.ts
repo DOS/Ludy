@@ -185,11 +185,30 @@ function matchRank(haystack: string, needle: string): number {
   if (needle.length === 0) return 0;
   const norm = normalizeMentionSearchText(haystack);
   if (norm.startsWith(needle)) return 0;
+  if (norm.split(' ').some((part) => part.startsWith(needle))) return 1;
   const compact = norm.replace(/\s+/g, '');
-  if (compact.startsWith(needle)) return 1;
-  if (norm.split(' ').some((part) => part.startsWith(needle))) return 2;
-  if (norm.includes(needle) || compact.includes(needle)) return 3;
+  if (compact.startsWith(needle)) return 2;
+  // Require >= 3 chars for mid-word substring matching so short queries like "@uy" never
+  // match Vietnamese surnames like "Nguyễn" ("ng-uy-en") ahead of the coworker.
+  if (needle.length >= 3 && (norm.includes(needle) || compact.includes(needle))) return 3;
   return -1;
+}
+
+/** Merges base channel mention candidates with server-searched candidates (for channels with >= 50 members). */
+export function mergeMentionCandidates(
+  base: MessengerMentionCandidatesResult | undefined,
+  searched: MessengerMentionCandidatesResult | undefined,
+): MessengerMentionCandidatesResult | undefined {
+  if (!base && !searched) return undefined;
+  if (!searched || searched.humans.length === 0) return base;
+  if (!base) return searched;
+  const seen = new Set(base.humans.map((h) => h.userId.toLowerCase()));
+  const extraHumans = searched.humans.filter((h) => !seen.has(h.userId.toLowerCase()));
+  if (extraHumans.length === 0) return base;
+  return {
+    humans: [...base.humans, ...extraHumans],
+    coworkers: base.coworkers.length > 0 ? base.coworkers : searched.coworkers,
+  };
 }
 
 export function buildFallbackCoworkers(
@@ -313,24 +332,69 @@ export function insertMentionToken(
   };
 }
 
-/** Checks whether `@<alias>` appears cleanly (outside code blocks and email addresses) in `body`. */
-export function bodyContainsMentionAlias(body: string, alias: string): boolean {
+/** Counts how many valid `@<alias>` tokens appear (outside code blocks and email addresses) in `body`. */
+function countMentionAliasOccurrences(body: string, alias: string): number {
   const normAlias = normalizeMentionAlias(alias);
-  if (normAlias.length === 0) return false;
+  if (normAlias.length === 0) return 0;
   const nfc = body.normalize('NFC');
   const stripped = stripMarkdownCodePreservingOffsets(nfc);
   const lower = stripped.toLowerCase();
+  let count = 0;
   let i = 0;
   while (i < stripped.length) {
     if (stripped[i] === '@' && isValidMentionStart(stripped, i)) {
       const end = i + 1 + normAlias.length;
       if (end <= lower.length && lower.slice(i + 1, end) === normAlias && isValidMentionEnd(stripped, end)) {
-        return true;
+        count += 1;
+        i = end;
+        continue;
       }
     }
     i += 1;
   }
-  return false;
+  return count;
+}
+
+/** Checks whether `@<alias>` appears cleanly (outside code blocks and email addresses) in `body`. */
+export function bodyContainsMentionAlias(body: string, alias: string): boolean {
+  return countMentionAliasOccurrences(body, alias) > 0;
+}
+
+/**
+ * Prunes tracked human picks against the current draft so deleting or replacing a mention
+ * (including replacing teammate A with teammate B who shares the same displayName) never
+ * leaves stale UUIDs behind. Keeps the most recent N picks for each displayName where N is
+ * the number of `@<displayName>` tokens remaining in `body`.
+ */
+export function prunePickedHumansToDraft(
+  body: string,
+  pickedHumans: readonly PickedHumanMention[],
+): PickedHumanMention[] {
+  if (pickedHumans.length === 0) return [];
+  const counts = new Map<string, number>();
+  const remaining = new Map<string, number>();
+  for (const item of pickedHumans) {
+    const norm = normalizeMentionAlias(item.displayName);
+    if (!counts.has(norm)) {
+      const c = countMentionAliasOccurrences(body, norm);
+      counts.set(norm, c);
+      remaining.set(norm, c);
+    }
+  }
+  // Walk backwards so newer picks win when replacing an older pick of the same displayName.
+  const keptReversed: PickedHumanMention[] = [];
+  const seenIds = new Set<string>();
+  for (let idx = pickedHumans.length - 1; idx >= 0; idx -= 1) {
+    const item = pickedHumans[idx]!;
+    const norm = normalizeMentionAlias(item.displayName);
+    const left = remaining.get(norm) ?? 0;
+    const lowerId = item.userId.toLowerCase();
+    if (left <= 0 || seenIds.has(lowerId)) continue;
+    remaining.set(norm, left - 1);
+    seenIds.add(lowerId);
+    keptReversed.push(item);
+  }
+  return keptReversed.reverse();
 }
 
 /**
