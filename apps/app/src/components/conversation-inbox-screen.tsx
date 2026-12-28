@@ -986,14 +986,32 @@ export function InboxScreen({
     const seen = new Set(list.items.map((c) => c.id));
     return [...list.items, ...older.items.filter((c) => !seen.has(c.id) && seen.add(c.id))];
   }, [list.items, older.items]);
-  const listRefetchFailed = !list.verifying && Boolean(list.error) && !list.loadFailed;
+  const listHasError = Boolean(list.error) && !list.loadFailed;
+  const listRefetchFailed = !list.verifying && listHasError;
   const listReady = activated && list.loaded && !listRefetchFailed;
   const { suggested, ai } = useIntentSuggestions(loaded, canWrite && systemAiOn && status === 'new' && !covered && listReady, canWrite && systemAiOn && activated && !covered);
   const items = search.order === 'intent' && status === 'new' ? sortByIntent(loaded, suggested) : loaded;
-  // Opening ?settings=true (with or without ?c=) defers opening/mounting a thread until settings close; verify that first revealed thread on mount even if its detail was cached earlier.
+  // Opening ?settings=true (with or without ?c=) defers opening/mounting a thread until settings close; verify that first revealed thread and list on mount even if cached earlier.
+  // Once loaded, opening/closing Settings keeps already-loaded panes visible while background revalidation runs silently (#13420).
   const [deferredInitialOpen, setDeferredInitialOpen] = useState(covered);
+  const [initialListVerifyPending, setInitialListVerifyPending] = useState(covered);
+  const [initialCountsVerifyPending, setInitialCountsVerifyPending] = useState(covered);
+  const [initialFacetsVerifyPending, setInitialFacetsVerifyPending] = useState(covered);
+  if (initialListVerifyPending && activated && !covered && !list.isPending && !list.verifying) {
+    setInitialListVerifyPending(false);
+  }
+  if (initialCountsVerifyPending && countsActive && !verifyingCounts && !counts.isPending) {
+    setInitialCountsVerifyPending(false);
+  }
+  if (initialFacetsVerifyPending && facetsActive && !verifyingFacets && !facets.isPending) {
+    setInitialFacetsVerifyPending(false);
+  }
+  const hideList = !activated || (!listRefetchFailed && (initialListVerifyPending || (list.verifying && listHasError)));
+  const showListContent = activated && !hideList && !listRefetchFailed && list.hasData;
+  const showListSkeleton = !listRefetchFailed && (list.isPending || hideList);
+  const listPausedOrHidden = covered || hideList || list.verifying;
   // The thread shown: wait until Inbox activates (drawer closed) even when ?c=...&settings=true is deep-linked directly, so thread detail and tasks do not fetch behind the drawer.
-  const openId = activated ? (search.c ?? (listReady ? items[0]?.id : undefined) ?? null) : null;
+  const openId = activated ? (search.c ?? (showListContent ? items[0]?.id : undefined) ?? null) : null;
   // From xl the list and the conversation sit side by side; below it one shows at a time (the screen renders one layout, not both with one hidden, so
   // the thread behind the list is not mounted and does not mark itself read): the list, or the conversation after a tap or a link that names one.
   const [reading, setReading] = useState(search.c !== undefined);
@@ -1015,7 +1033,6 @@ export function InboxScreen({
     }
   }, [covered, activated, deferredInitialOpen, openId, listReady, showReading]);
   const readingVisible = split || reading;
-  const hideList = covered || list.verifying;
   const listRef = useRef<HTMLElement>(null);
   const readingRef = useRef<HTMLElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
@@ -1040,7 +1057,7 @@ export function InboxScreen({
     return overflowY === 'auto' || overflowY === 'scroll' ? el : null;
   };
   const captureAnchorNow = () => {
-    if (hideList) return;
+    if (listPausedOrHidden) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
     const pageScroller = isContainerScroll ? null : getShellScroller();
@@ -1066,8 +1083,8 @@ export function InboxScreen({
     lastVisibleAnchorRef.current = findScrollAnchor(listUlRef.current, viewportTop);
   };
   const scheduleScrollCapture = (containerTop?: number) => {
-    if (hideList) return;
-    if (shouldCancelRestoreOnUserScroll({ hideList, showList, loaded: list.loaded, programmaticScroll: programmaticScrollRef.current })) {
+    if (listPausedOrHidden) return;
+    if (shouldCancelRestoreOnUserScroll({ hideList: listPausedOrHidden, showList, loaded: list.loaded, programmaticScroll: programmaticScrollRef.current })) {
       restoreTargetRef.current = null;
     }
     // Invalidate any prior row anchor as soon as the user scrolls so opening Settings before the 80ms debounce fires
@@ -1087,7 +1104,7 @@ export function InboxScreen({
     }, 80);
   };
   useEffect(() => {
-    if (hideList || !showList || typeof window === 'undefined') return;
+    if (listPausedOrHidden || !showList || typeof window === 'undefined') return;
     const onPageScroll = () => scheduleScrollCapture();
     window.addEventListener('scroll', onPageScroll, { passive: true });
     const shellEl =
@@ -1103,15 +1120,16 @@ export function InboxScreen({
         anchorTimerRef.current = null;
       }
     };
-  }, [hideList, showList]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (showList && !hideList && !listRefetchFailed && list.loaded) {
+  }, [listPausedOrHidden, showList]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (showList && !listPausedOrHidden && !listRefetchFailed && list.loaded) {
     lastVisiblePageCountRef.current = list.pageCount;
   }
   const wasListHiddenRef = useRef(hideList);
+  const wasListPausedOrHiddenRef = useRef(covered || hideList);
   if (
     shouldCaptureMultiPageRestore({
-      wasHidden: wasListHiddenRef.current,
-      hideList,
+      wasHidden: wasListPausedOrHiddenRef.current,
+      hideList: covered || hideList,
       prevPageCount: lastVisiblePageCountRef.current,
       hasTarget: restoreTargetRef.current !== null,
       hasAnchor: lastVisibleAnchorRef.current !== null,
@@ -1127,6 +1145,7 @@ export function InboxScreen({
   }
   useEffect(() => {
     if (hideList) wasListHiddenRef.current = true;
+    if (covered || hideList) wasListPausedOrHiddenRef.current = true;
     // On mobile (< xl) while viewing a conversation (?c=...&settings=true or navigating back from settings), keep restoreTargetRef
     // and wasListHiddenRef intact until the list section mounts visibly (`showList && listUlRef.current`) so room-below-anchor
     // measurements and loadMore / scroll restoration run against the real list DOM rather than firing or clearing against null.
@@ -1136,7 +1155,7 @@ export function InboxScreen({
     const pageScroller = isContainerScroll ? null : getShellScroller();
     const target = restoreTargetRef.current;
     let hasRoomBelowAnchor = true;
-    if (!hideList && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
+    if (!listPausedOrHidden && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
       const ul = listUlRef.current;
       let anchorEl: HTMLElement | null = null;
       for (const child of ul.children ?? []) {
@@ -1162,7 +1181,7 @@ export function InboxScreen({
     }
     const step = nextListRestoreStep({
       showList,
-      hideList,
+      hideList: listPausedOrHidden,
       listRefetchFailed,
       loaded: list.loaded,
       itemIds: items.map((c) => c.id),
@@ -1176,6 +1195,7 @@ export function InboxScreen({
       hasRoomBelowAnchor,
     });
     if (!hideList && list.loaded) wasListHiddenRef.current = false;
+    if (!listPausedOrHidden && list.loaded) wasListPausedOrHiddenRef.current = false;
     if (step === 'load_more') {
       list.loadMore();
       return;
@@ -1225,7 +1245,7 @@ export function InboxScreen({
         }
       }
     }
-  }, [showList, hideList, listRefetchFailed, list.loaded, list.pageCount, list.hasMore, list.loadingMore, list.loadFailed, items]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showList, hideList, covered, listPausedOrHidden, listRefetchFailed, list.loaded, list.pageCount, list.hasMore, list.loadingMore, list.loadFailed, items]); // eslint-disable-line react-hooks/exhaustive-deps
   const backRef = useRef<HTMLButtonElement>(null);
   // Switching panes moves the focus with it (WCAG 2.4.3): to the back control when the conversation opens, to the open row when the list returns.
   const openReading = (id: string) => {
@@ -1437,7 +1457,7 @@ export function InboxScreen({
   const noChannels = everyChannel.data !== undefined && everyChannel.data.every((c) => c.status === 'revoked');
   // Neither empty text is drawn until that list has answered (or failed, when the ordinary empty text stands): a list that finishes first must not say "all clear" to an org
   // with no channel for a moment.
-  const emptyReady = listReady && (everyChannel.data !== undefined || everyChannel.isError);
+  const emptyReady = showListContent && (everyChannel.data !== undefined || everyChannel.isError);
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
   const activeFilterCount =
@@ -1508,7 +1528,11 @@ export function InboxScreen({
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
-    activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
+    activated &&
+    !initialFacetsVerifyPending &&
+    !facets.isError &&
+    !facets.isPlaceholderData &&
+    facets.data !== undefined;
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
     <Button
@@ -1565,7 +1589,7 @@ export function InboxScreen({
                   {STATUSES.map((s) => (
                     <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
                       {t(`status.${s}`)}
-                      {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? (
+                      {activated && !initialCountsVerifyPending && !counts.isError && counts.data ? (
                         <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span>
                       ) : null}
                     </TabsTrigger>
@@ -1765,7 +1789,7 @@ export function InboxScreen({
                 {tn('budget')}
               </p>
             )}
-            {canWrite && !hideList && listReady && items.length > 0 && (
+            {canWrite && showListContent && items.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs" data-testid="inbox-selection-bar">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
@@ -1864,7 +1888,7 @@ export function InboxScreen({
             onScroll={(e) => scheduleScrollCapture(e.currentTarget.scrollTop)}
             className="scroll-fade-y scroll-fade-6 scroll-py-6 flex min-h-0 flex-1 flex-col overscroll-contain xl:overflow-y-auto"
           >
-            {(list.isPending || hideList) && (
+            {showListSkeleton && (
               <div className={!covered && list.verifyingOffline ? 'p-3' : 'px-3 py-2'}>
                 {!covered && list.verifyingOffline ? <OfflineVerifyNotice testId="inbox-list-offline" /> : <RowsSkeleton rows={6} />}
               </div>

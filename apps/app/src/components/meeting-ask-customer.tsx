@@ -148,15 +148,15 @@ type AskCustomerMutationVars = {
  * answers from nothing unless the caller reads the thread and the customer is verified (a contact a person linked and a verified sender, never unverified email, bio inquiry, or lead), so a thread that does
  * not qualify gets "no lines" even if this box were shown. The panel shows it only for such a thread, and only when the customer has at least one meeting this member reads, as on the contact page.
  */
-export function MeetingAskThread({ conversationId, partyId }: { conversationId: string; partyId: string }) {
+export function MeetingAskThread({ conversationId, partyId, paused = false }: { conversationId: string; partyId: string; paused?: boolean }) {
   const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
   const slug = resolveOrgSlug(params?.slug);
   // The server answers owners, admins and members only: a viewer gets no list and no box.
-  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: slug !== null });
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: slug !== null && !paused, refetchOnWindowFocus: !paused, refetchOnReconnect: !paused });
   const allowed = slug !== null && org.data !== undefined && org.data.role !== 'viewer';
-  const meetings = useQuery({ ...orpc.meetings.links.byTarget.queryOptions({ input: { kind: 'party', targetId: partyId } }), enabled: allowed, ...READ_ONCE });
+  const meetings = useQuery({ ...orpc.meetings.links.byTarget.queryOptions({ input: { kind: 'party', targetId: partyId } }), enabled: allowed && !paused, ...READ_ONCE, refetchOnReconnect: !paused });
   if (!allowed || (meetings.data?.length ?? 0) === 0) return null;
-  return <MeetingAskCustomer kind="thread" targetId={conversationId} />;
+  return <MeetingAskCustomer kind="thread" targetId={conversationId} paused={paused} />;
 }
 
 /** The note under an answer or a plain list when the customer's meetings in the window were more than the cap and the oldest were left out (#9189). */
@@ -169,7 +169,7 @@ export function AskCutNote() {
   );
 }
 
-export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
+export function MeetingAskCustomer({ kind, targetId, paused = false }: AskTarget & { paused?: boolean }) {
   const queryClient = useQueryClient();
   const baseId = useId();
   const labelId = `${baseId}-label`;
@@ -189,8 +189,8 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const slug = resolveOrgSlug(params?.slug);
   const target: AskTarget = { kind, targetId };
   const targetKey = JSON.stringify([slug ?? '', kind, targetId]);
-  const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), enabled: slug !== null, ...READ_ONCE });
-  const ai = useAiAvailability('meetings', { enabled: slug !== null });
+  const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), enabled: slug !== null && !paused, ...READ_ONCE, refetchOnReconnect: !paused });
+  const ai = useAiAvailability('meetings', { enabled: slug !== null && !paused });
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   const [asked, setAsked] = useState<string | null>(null);
@@ -285,9 +285,10 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const lines = useQuery({
     ...linesOptions,
     queryKey: [...linesOptions.queryKey, { orgSlug: slug ?? '' }],
-    enabled: slug !== null && plain !== null,
+    enabled: slug !== null && plain !== null && !paused,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: !paused,
   });
 
   const blocked = askBlocked(status.data, ai.status);

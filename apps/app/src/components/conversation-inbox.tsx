@@ -1365,6 +1365,25 @@ export const isThreadContentVisible = ({
   hasData: boolean;
 }): boolean => !paused && !verifyingAccess && !isPending && !error && hasData;
 
+// Keeps already-loaded thread and contact panes visibly rendered while the Settings drawer is open or revalidating in the background (#13420).
+// Masks cached data behind a skeleton only during a deferred initial mount verification (cold ?settings=true return) or when retrying after an error.
+export function shouldMaskLoadedPane({
+  initialVerifyPending,
+  verifyingAccess,
+  error,
+}: {
+  initialVerifyPending: boolean;
+  verifyingAccess: boolean;
+  error: unknown;
+}): { showVerifyMask: boolean; hideContent: boolean } {
+  const hasError = Boolean(error);
+  const showVerifyMask = initialVerifyPending || (verifyingAccess && hasError);
+  return {
+    showVerifyMask,
+    hideContent: showVerifyMask || hasError,
+  };
+}
+
 // Re-verifies access before exposing stale cached data when a pane or list resumes from a paused state or deferred deep link (#3673).
 // Subscribes to QueryCache only while verifying so normal polling never re-renders components on isFetching/dataUpdatedAt changes.
 export function useVerifyUnpauseState(
@@ -1556,7 +1575,8 @@ export function useVerifyUnpauseState(
     };
   }, [verifying, paused, active, hasData, verifyKeyId]);
 
-  return { verifying, offline };
+  const startingVerify = prevPaused !== paused && prevPaused && !paused && active;
+  return { verifying: verifying || startingVerify, offline };
 }
 
 export function useVerifyOnUnpause(
@@ -1863,12 +1883,14 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
   // A search that read all of its window may have missed an older message (#8202): the first page says so.
   const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
+  const hasData = !accessDenied && enabled && pages.data !== undefined;
   return {
     items,
     searchPartial,
     pageCount,
-    loaded: !accessDenied && enabled && pages.data !== undefined && !verifying,
-    isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending) || verifying),
+    hasData,
+    loaded: hasData && !verifying,
+    isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending)),
     verifying,
     verifyingOffline,
     error: effectiveError,
@@ -2436,8 +2458,8 @@ export function ConversationThread({
       if (timer !== null) clearTimeout(timer);
     };
   }, [active, streamLive, pageVisible, hasDetail, expiryReplyAllowed, expiryReplyWindowUntil, expiryHasComposing]);
-  // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
-  // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.
+  // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) in the background on unpause,
+  // masking cached content only on initial deferred verification (?settings=true cold entry) or errors while keeping ReplyBox mounted so typed text and live send mutations survive (#3673, #13420).
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(
     paused || Boolean(currentDenied),
     (cancelExisting) => verifySharedRefetch(detailOptions.queryKey, () => detail.refetch({ cancelRefetch: false }), cancelExisting),
@@ -2447,6 +2469,19 @@ export function ConversationThread({
     undefined,
     data !== undefined,
   );
+  const [initialVerifyState, setInitialVerifyState] = useState(() => ({
+    id: conversationId,
+    pending: verifyOnMount && data !== undefined,
+  }));
+  if (initialVerifyState.id !== conversationId) {
+    setInitialVerifyState({
+      id: conversationId,
+      pending: verifyOnMount && data !== undefined,
+    });
+  } else if (initialVerifyState.pending && !verifyingAccess && !paused) {
+    setInitialVerifyState({ id: conversationId, pending: false });
+  }
+  const initialVerifyPending = initialVerifyState.id === conversationId ? initialVerifyState.pending : verifyOnMount && data !== undefined;
   // The last message the sender has seen: where the thread stood when it was opened, and what they have since acknowledged.
   const [seen, setSeen] = useState<number | null>(null);
   const [timelineFilter, setTimelineFilter] = useState<'all' | 'notes'>('all');
@@ -2565,10 +2600,15 @@ export function ConversationThread({
       void Promise.resolve().then(() => queryClient.removeQueries({ queryKey: detailOptions.queryKey, exact: true }));
     }
   }, [conversationId, data, currentDenied, detail.error]); // eslint-disable-line react-hooks/exhaustive-deps
-  const hideThreadContent = paused || verifyingAccess || Boolean(effectiveError);
+  const pauseThreadEffects = paused || verifyingAccess || Boolean(effectiveError);
+  const { showVerifyMask, hideContent: hideThreadContent } = shouldMaskLoadedPane({
+    initialVerifyPending,
+    verifyingAccess,
+    error: effectiveError,
+  });
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   usePreserveParentScroll(timelineScrollRef, hideThreadContent, data !== undefined && !accessDenied, true);
-  if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !data))) {
+  if (!accessDenied && (detail.isPending || (((paused && !effectiveError) || verifyingAccess) && !data))) {
     return <div className="p-4">{!paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}</div>;
   }
   if (!data || accessDenied) {
@@ -2605,14 +2645,14 @@ export function ConversationThread({
   };
   return (
     <>
-      {(paused || verifyingAccess) && (
+      {showVerifyMask && (
         <div className="p-4">
-          {verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}
+          {!paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}
         </div>
       )}
-      {!paused && !verifyingAccess && detail.error && (
+      {!showVerifyMask && Boolean(effectiveError) && (
         <div className="p-4">
-          <PaneError message={errorMessage(detail.error)} onRetry={() => void detail.refetch()} testId="thread-error" />
+          <PaneError message={errorMessage(effectiveError)} onRetry={() => void detail.refetch()} testId="thread-error" />
         </div>
       )}
       <div className={hideThreadContent ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'} data-testid="conversation-thread">
@@ -2646,7 +2686,7 @@ export function ConversationThread({
                   </div>
                 </div>
                 <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
-                  {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
+                  {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
@@ -2761,7 +2801,7 @@ export function ConversationThread({
                   defaultTitle={c.subject ?? name}
                   sourceMessageId={findLatestInboundMessageId(data.messages)}
                   canWrite={canWriteThread}
-                  paused={paused}
+                  paused={pauseThreadEffects}
                 />
               )}
               {!hideThreadContent && data.suppressionProposal && (
@@ -2773,6 +2813,7 @@ export function ConversationThread({
                     conversationId={c.id}
                     canEdit={canWriteThread}
                     compact
+                    paused={pauseThreadEffects}
                     onReplyDraftReady={(draft) => {
                       window.dispatchEvent(
                         new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
@@ -2854,7 +2895,7 @@ export function ConversationThread({
                           canWriteDirect={canWriteDirect}
                           contact={name}
                           aiOff={aiOff}
-                          imageEnabled={!hideThreadContent}
+                          imageEnabled={!pauseThreadEffects}
                           onOpenConversation={onOpenConversation}
                         />
                       ) : (
