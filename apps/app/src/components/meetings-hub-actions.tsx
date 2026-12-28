@@ -60,6 +60,7 @@ import { ErrorText } from './ui.tsx';
 
 export interface MeetingsHubMemberOption {
   readonly userId: string;
+  readonly role?: string | null | undefined;
   readonly name?: string | null | undefined;
   readonly displayName?: string | null | undefined;
   readonly email?: string | null | undefined;
@@ -152,6 +153,8 @@ function HubProviderPicker({
   const t = useTranslations('meetings.hub');
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const current = options.find((o) => o.provider === selected) ?? options[options.length - 1];
+  const connectableCurrentProvider: MeetingPlatformConnectProvider | null =
+    current && current.canConnect && isConnectableProvider(current.provider) ? current.provider : null;
   const providerLabel = (provider: MeetingHubProvider) => t(`providers.${provider}`);
 
   const handleRadioKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
@@ -260,24 +263,24 @@ function HubProviderPicker({
           <p>{hintText}</p>
           {(current.status === 'not_connected' || current.status === 'reconnect_required' || current.status === 'unavailable') && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              {current.canConnect && isConnectableProvider(current.provider) && (
+              {connectableCurrentProvider !== null && (
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
                   disabled={connectingProvider !== null}
-                  onClick={() => onConnect(current.provider)}
-                  data-testid={`meetings-hub-connect-${current.provider}`}
+                  onClick={() => onConnect(connectableCurrentProvider)}
+                  data-testid={`meetings-hub-connect-${connectableCurrentProvider}`}
                   className="max-md:min-h-11"
                 >
-                  {connectingProvider === current.provider
+                  {connectingProvider === connectableCurrentProvider
                     ? t('connecting')
                     : current.status === 'reconnect_required'
-                      ? t('reconnectNow', { provider: providerLabel(current.provider) })
-                      : t('connectNow', { provider: providerLabel(current.provider) })}
+                      ? t('reconnectNow', { provider: providerLabel(connectableCurrentProvider) })
+                      : t('connectNow', { provider: providerLabel(connectableCurrentProvider) })}
                 </Button>
               )}
-              {!current.canConnect && (
+              {connectableCurrentProvider === null && (
                 <Link
                   to="/$slug/settings/security"
                   params={{ slug }}
@@ -417,7 +420,7 @@ function CreatedOutcomePanel({ slug, outcome, onDone }: CreatedOutcomePanelProps
             {t('created.openMinutes')}
           </Link>
         )}
-        {(outcome.kind === 'join' || !meetingId) && (
+        {!meetingId && (
           <Link
             to="/$slug/meetings/record"
             params={{ slug }}
@@ -461,6 +464,7 @@ export function MeetingsHubQuickActionsBar({
   const activeDialogRef = useRef<HubDialogMode>(null);
   const slugRef = useRef(slug);
   const connectSeqRef = useRef(0);
+  const dialogSessionRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -589,43 +593,49 @@ export function MeetingsHubQuickActionsBar({
   }, [activeDialog, scheduleProviderOptions, scheduleProviderTouched]);
 
   const startInstantMutation = useMutation({
-    mutationFn: (payload: Parameters<typeof orpc.meetings.hub.startInstant.call>[0]) =>
+    mutationFn: ({ payload }: { payload: Parameters<typeof orpc.meetings.hub.startInstant.call>[0]; session: number }) =>
       orpc.meetings.hub.startInstant.call(payload),
-    onSuccess: (result) => {
+    onSuccess: (result, vars) => {
+      invalidateMeetingsHubQueries();
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(null);
       setValidationError(null);
       setOutcome({ kind: 'instant', result });
-      invalidateMeetingsHubQueries();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(err);
     },
   });
 
   const scheduleMutation = useMutation({
-    mutationFn: (payload: Parameters<typeof orpc.meetings.hub.schedule.call>[0]) =>
+    mutationFn: ({ payload }: { payload: Parameters<typeof orpc.meetings.hub.schedule.call>[0]; session: number }) =>
       orpc.meetings.hub.schedule.call(payload),
-    onSuccess: (result) => {
+    onSuccess: (result, vars) => {
+      invalidateMeetingsHubQueries();
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(null);
       setValidationError(null);
       setOutcome({ kind: 'schedule', result });
-      invalidateMeetingsHubQueries();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(err);
     },
   });
 
   const joinByLinkMutation = useMutation({
-    mutationFn: (payload: Parameters<typeof orpc.meetings.hub.joinByLink.call>[0]) =>
+    mutationFn: ({ payload }: { payload: Parameters<typeof orpc.meetings.hub.joinByLink.call>[0]; session: number }) =>
       orpc.meetings.hub.joinByLink.call(payload),
-    onSuccess: (result) => {
+    onSuccess: (result, vars) => {
+      invalidateMeetingsHubQueries();
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(null);
       setValidationError(null);
       setOutcome({ kind: 'join', result });
-      invalidateMeetingsHubQueries();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!mountedRef.current || dialogSessionRef.current !== vars.session) return;
       setFormError(err);
     },
   });
@@ -671,6 +681,7 @@ export function MeetingsHubQuickActionsBar({
 
   const resetAndClose = () => {
     connectSeqRef.current += 1;
+    dialogSessionRef.current += 1;
     setActiveDialog(null);
     setOutcome(null);
     setFormError(null);
@@ -679,6 +690,7 @@ export function MeetingsHubQuickActionsBar({
   };
 
   const openDialog = (mode: Exclude<HubDialogMode, null>) => {
+    dialogSessionRef.current += 1;
     setOutcome(null);
     setFormError(null);
     setValidationError(null);
@@ -730,16 +742,20 @@ export function MeetingsHubQuickActionsBar({
     }
 
     const trimmedTitle = instantTitle.trim();
+    const session = dialogSessionRef.current;
     startInstantMutation.mutate({
-      ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
-      durationMinutes: instantDuration,
-      timeZone,
-      provider: instantProvider,
-      ...(selectedOption?.connectionId ? { connectionId: selectedOption.connectionId } : {}),
-      ...(instantProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
-      autoAttachMinutes: instantAutoMinutes,
-      ...(instantAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
-      language,
+      session,
+      payload: {
+        ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
+        durationMinutes: instantDuration,
+        timeZone,
+        provider: instantProvider,
+        ...(selectedOption?.connectionId ? { connectionId: selectedOption.connectionId } : {}),
+        ...(instantProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
+        autoAttachMinutes: instantAutoMinutes,
+        ...(instantAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
+        language,
+      },
     });
   };
 
@@ -784,19 +800,23 @@ export function MeetingsHubQuickActionsBar({
       return;
     }
 
+    const session = dialogSessionRef.current;
     scheduleMutation.mutate({
-      title: trimmedTitle,
-      startsAt: windowCheck.startsAt,
-      endsAt: windowCheck.endsAt,
-      timeZone,
-      ...(scheduleAttendees.length > 0 ? { attendeeUserIds: scheduleAttendees } : {}),
-      provider: scheduleProvider,
-      ...(selectedOption?.connectionId ? { connectionId: selectedOption.connectionId } : {}),
-      ...(scheduleProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
-      ...(selectedOption?.usesCalendarConference ? { syncExternal: true, requestCalendarConference: true } : {}),
-      autoAttachMinutes: scheduleAutoMinutes,
-      ...(scheduleAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
-      language,
+      session,
+      payload: {
+        title: trimmedTitle,
+        startsAt: windowCheck.startsAt,
+        endsAt: windowCheck.endsAt,
+        timeZone,
+        ...(scheduleAttendees.length > 0 ? { attendeeUserIds: scheduleAttendees } : {}),
+        provider: scheduleProvider,
+        ...(selectedOption?.connectionId ? { connectionId: selectedOption.connectionId } : {}),
+        ...(scheduleProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
+        ...(selectedOption?.usesCalendarConference ? { syncExternal: true, requestCalendarConference: true } : {}),
+        autoAttachMinutes: scheduleAutoMinutes,
+        ...(scheduleAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
+        language,
+      },
     });
   };
 
@@ -817,13 +837,17 @@ export function MeetingsHubQuickActionsBar({
     }
 
     const trimmedTitle = joinTitle.trim();
+    const session = dialogSessionRef.current;
     joinByLinkMutation.mutate({
-      joinUrl: checked.url,
-      ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
-      timeZone,
-      autoAttachMinutes: joinAutoMinutes,
-      ...(joinAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
-      language,
+      session,
+      payload: {
+        joinUrl: checked.url,
+        ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
+        timeZone,
+        autoAttachMinutes: joinAutoMinutes,
+        ...(joinAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
+        language,
+      },
     });
   };
 
@@ -845,8 +869,14 @@ export function MeetingsHubQuickActionsBar({
     return checked.ok ? checked.service : null;
   }, [joinUrlInput]);
 
+  // Exclude current user and viewer-only members so selections match resolveValidatedAttendeeIds() on the server.
   const selectableMembers = useMemo(
-    () => members.filter((m) => m.userId !== currentUserId),
+    () =>
+      members.filter(
+        (m) =>
+          m.userId !== currentUserId &&
+          (m.role === undefined || m.role === 'owner' || m.role === 'admin' || m.role === 'member'),
+      ),
     [members, currentUserId],
   );
 
@@ -860,6 +890,10 @@ export function MeetingsHubQuickActionsBar({
         : 'manual';
   const currentOptionsForError = activeDialog === 'schedule' ? scheduleProviderOptions : instantProviderOptions;
   const errorProviderOpt = currentOptionsForError.find((o) => o.provider === currentProviderForError);
+  const connectableErrorProvider: MeetingPlatformConnectProvider | null =
+    errorProviderOpt?.canConnect && isConnectableProvider(currentProviderForError)
+      ? currentProviderForError
+      : null;
 
   return (
     <>
@@ -1037,17 +1071,17 @@ export function MeetingsHubQuickActionsBar({
                     classifiedError?.kind === 'reconnect_required' ||
                     classifiedError?.kind === 'unavailable') && (
                     <div className="flex flex-wrap items-center gap-2">
-                      {errorProviderOpt?.canConnect && isConnectableProvider(currentProviderForError) && (
+                      {connectableErrorProvider !== null && (
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
-                          onClick={() => void startConnectFlow(currentProviderForError)}
+                          onClick={() => void startConnectFlow(connectableErrorProvider)}
                           className="max-md:min-h-11"
                         >
                           {classifiedError.kind === 'reconnect_required'
-                            ? t('reconnectNow', { provider: t(`providers.${currentProviderForError}`) })
-                            : t('connectNow', { provider: t(`providers.${currentProviderForError}`) })}
+                            ? t('reconnectNow', { provider: t(`providers.${connectableErrorProvider}`) })
+                            : t('connectNow', { provider: t(`providers.${connectableErrorProvider}`) })}
                         </Button>
                       )}
                       <Button
@@ -1279,17 +1313,17 @@ export function MeetingsHubQuickActionsBar({
                     classifiedError?.kind === 'reconnect_required' ||
                     classifiedError?.kind === 'unavailable') && (
                     <div className="flex flex-wrap items-center gap-2">
-                      {errorProviderOpt?.canConnect && isConnectableProvider(currentProviderForError) && (
+                      {connectableErrorProvider !== null && (
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
-                          onClick={() => void startConnectFlow(currentProviderForError)}
+                          onClick={() => void startConnectFlow(connectableErrorProvider)}
                           className="max-md:min-h-11"
                         >
                           {classifiedError.kind === 'reconnect_required'
-                            ? t('reconnectNow', { provider: t(`providers.${currentProviderForError}`) })
-                            : t('connectNow', { provider: t(`providers.${currentProviderForError}`) })}
+                            ? t('reconnectNow', { provider: t(`providers.${connectableErrorProvider}`) })
+                            : t('connectNow', { provider: t(`providers.${connectableErrorProvider}`) })}
                         </Button>
                       )}
                       <Button

@@ -503,5 +503,47 @@ describe('MeetingsHubQuickActionsBar interactive dialog flows (#13501)', () => {
     expect(container.querySelector('[data-testid="meetings-hub-open-minutes"]')?.getAttribute('href')).toBe(
       '/acme/meetings/55555555-5555-4555-8555-555555555555',
     );
+    // When AI Minutes is already prepared (meetingId present), Open recorder is omitted so no duplicate meeting is created
+    expect(container.querySelector('[data-testid="meetings-hub-open-record"]')).toBeNull();
+  });
+
+  it('excludes viewer members from Schedule dialog attendee list and renders Open recorder when meetingId is null', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={calls.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <MeetingsHubQuickActionsBar
+              slug="acme"
+              orgRole="owner"
+              currentUserId="11111111-1111-4111-8111-111111111111"
+              members={[
+                { userId: '11111111-1111-4111-8111-111111111111', role: 'owner', displayName: 'Self Owner' },
+                { userId: '22222222-2222-4222-8222-222222222222', role: 'member', displayName: 'Allowed Member' },
+                { userId: '33333333-3333-4333-8333-333333333333', role: 'viewer', displayName: 'Blocked Viewer' },
+              ]}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const schedBtn = container.querySelector('[data-testid="meetings-hub-schedule"]');
+    await act(async () => {
+      schedBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+
+    expect(container.querySelector('#hub-attendee-22222222-2222-4222-8222-222222222222')).not.toBeNull();
+    expect(container.querySelector('#hub-attendee-33333333-3333-4333-8333-333333333333')).toBeNull();
   });
 });

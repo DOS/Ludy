@@ -2,11 +2,10 @@
 // Meetings Hub Slice 2 RPC orchestration tests (Epic #13354, Refs #13501):
 // verifies typed MEETING_PROVIDER_NOT_CONNECTED / MEETING_PROVIDER_RECONNECT_REQUIRED errors,
 // graceful manual fallback, external calls running strictly outside DB transactions with rollback
-// cleanup, viewer role guard before any external call, Sandbox adapter wiring, and strict
-// private/loopback/unsafe joinUrl validation.
+// cleanup, and Sandbox adapter wiring. Security invariants (SSRF URL rejection and viewer block)
+// live in apps/kernel/test/invariant/meetings-hub-security.test.ts.
 import { describe, expect, it, vi } from 'vitest';
 import { SandboxMeetingPlatform, type MeetingPlatformAdapter } from '@ludy/channel';
-import { isPrivateOrLoopbackHost, safeMeetingHubHttpsUrl } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { MeetingHubCreator } from '../src/meetings-hub-provider.ts';
 import { createRpcHandler, type RpcChannels, type RpcContext } from '../src/rpc.ts';
@@ -162,71 +161,6 @@ function makeHarness(opts: {
   return { callRpc, executeFn, queryFn, events };
 }
 
-describe('safeMeetingHubHttpsUrl and private/loopback host rejection (#13501)', () => {
-  it('rejects localhost, private RFC1918, loopback, link-local, IPv6 literals, and internal suffixes', () => {
-    const blockedHosts = [
-      'localhost',
-      'localhost.',
-      'sub.localhost',
-      '127.0.0.1',
-      '127.1',
-      '0177.0.0.1',
-      '0x7f000001',
-      '2130706433',
-      '127.255.0.1',
-      '10.0.0.1',
-      '172.16.0.1',
-      '172.31.255.254',
-      '192.0.0.1',
-      '192.0.2.1',
-      '192.168.1.10',
-      '198.18.0.1',
-      '198.51.100.1',
-      '203.0.113.1',
-      '169.254.169.254',
-      '100.64.0.1',
-      '0.0.0.0',
-      '224.0.0.1',
-      '[::1]',
-      '::1',
-      '[::ffff:127.0.0.1]',
-      'intranet',
-      'printer.local',
-      'metadata.google.internal',
-      'router.home.arpa',
-    ];
-    for (const host of blockedHosts) {
-      expect(isPrivateOrLoopbackHost(host), host).toBe(true);
-    }
-
-    const blockedUrls = [
-      'https://localhost/room',
-      'https://127.0.0.1/room',
-      'https://10.0.0.1/room',
-      'https://172.16.5.4/room',
-      'https://192.168.0.1/room',
-      'https://169.254.169.254/latest/meta-data',
-      'https://[::1]/room',
-      'https://service.internal/meet',
-      'http://meet.google.com/abc-defg-hij',
-      'javascript:alert(1)',
-      'data:text/html,hi',
-      'https://user:pass@meet.google.com/abc-defg-hij',
-      'https://meet.google.com:8443/abc-defg-hij',
-    ];
-    for (const url of blockedUrls) {
-      expect(safeMeetingHubHttpsUrl(url), url).toBeNull();
-    }
-
-    expect(safeMeetingHubHttpsUrl('https://meet.google.com/abc-defg-hij')).toBe(
-      'https://meet.google.com/abc-defg-hij',
-    );
-    expect(safeMeetingHubHttpsUrl('https://us05web.zoom.us/j/12345678901?pwd=abc')).toBe(
-      'https://us05web.zoom.us/j/12345678901?pwd=abc',
-    );
-  });
-});
-
 describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
   it('returns typed MEETING_PROVIDER_NOT_CONNECTED (409) when member has not connected the requested provider', async () => {
     const creator: MeetingHubCreator = {
@@ -339,26 +273,6 @@ describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
       provider: 'zoom',
       externalMeetingId: '99887766554',
     });
-  });
-
-  it('refuses viewer role BEFORE making any external provider call', async () => {
-    const creator: MeetingHubCreator = {
-      create: vi.fn(),
-      update: vi.fn(),
-      cancel: vi.fn(),
-    };
-    const h = makeHarness({
-      role: 'viewer',
-      connections: [{ id: CONN_ID, provider: 'zoom', status: 'active', canCreateMeetings: true }],
-      creator,
-    });
-    const res = await h.callRpc('meetings/hub/startInstant', {
-      title: 'Viewer blocked',
-      provider: 'zoom',
-    });
-    expect(res.status).toBe(403);
-    expect(creator.create).not.toHaveBeenCalled();
-    expect(h.executeFn).not.toHaveBeenCalled();
   });
 
   it('creates deterministic meeting links via Sandbox adapter with zero external calls', async () => {

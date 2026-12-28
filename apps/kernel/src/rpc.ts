@@ -3555,20 +3555,22 @@ export function createRpcHandler(
     if (params.connectionId && !matching) {
       throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy kết nối nền tảng họp phù hợp');
     }
-    const providerSupportedOnServer =
+    // Fail early with 503 when this deployment does not configure automatic conference creation for the
+    // requested provider; otherwise the server supports it and the member simply needs to connect (409).
+    const serverSupportsProvider =
       Boolean(channels?.meetingHubCreator) &&
       (channels?.meetingPlatforms === undefined || hasMeetingCreation(channels.meetingPlatforms[requestedProvider]));
-    if (providerSupportedOnServer) {
+    if (!serverSupportsProvider) {
       throw new DomainError(
-        'MEETING_PROVIDER_NOT_CONNECTED',
-        409,
-        'Bạn chưa kết nối nền tảng họp này; hãy kết nối hoặc dùng liên kết thủ công',
+        'MEETING_PROVIDER_CREATE_UNAVAILABLE',
+        503,
+        'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
       );
     }
     throw new DomainError(
-      'MEETING_PROVIDER_CREATE_UNAVAILABLE',
-      503,
-      'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+      'MEETING_PROVIDER_NOT_CONNECTED',
+      409,
+      'Bạn chưa kết nối nền tảng họp này; hãy kết nối hoặc dùng liên kết thủ công',
     );
   };
   // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.
