@@ -309,6 +309,8 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0 #13260): ludy_kernel.calendar_event_attendee graduated to active RLS checks.
+  // #13432 (AI Coworker Profile Step 0, Refs #13379): per-org per-coworker Playbook / SOP instructions (PRIMARY KEY (org_id, id), UNIQUE (org_id, coworker_key), apply_tenant_rls, user/system SELECT, owner/admin or system writes). Lands in PENDING_TABLES before its Slice 1b migration; graduate out of PENDING_TABLES in Slice 1b.
+  'ludy_kernel.agent_playbook',
   // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): declarative automation flows, run/step audit traces, and emitted-event lineage. Land in PENDING_TABLES before their Slice 1b migration.
   'ludy_kernel.automation_flow',
   'ludy_kernel.automation_flow_emitted_event',
@@ -535,6 +537,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
   ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
+  ['ludy_kernel.agent_playbook', () => 'false'], // AI Coworker Profile playbooks (#13379, Step 0 #13432): org-scoped per-coworker operating instructions read in user (all org members) and system contexts only, writable only by org owners/admins or system; member_vy and org-chart agent contexts read none.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
   ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
@@ -9699,6 +9702,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, grant_id: grantId, url: 'https://hooks.example.com/ludy', secret_sealed: '{"keyId":"k1","envelope":"AAAAAAAAAAAAAAAA"}', secret_hint: 'whk_00000000', created_by: o.owner },
       };
     },
+  },
+  // #13432 (AI Coworker Profile Step 0, Refs #13379): per-org per-coworker Playbook / SOP instructions
+  // (PRIMARY KEY (org_id, id), UNIQUE (org_id, coworker_key), apply_tenant_rls, user/system SELECT,
+  // owner/admin or system writes). Lands in PENDING_TABLES before its Slice 1b migration.
+  'ludy_kernel.agent_playbook': {
+    noInsertControl: 'one row per (org_id, coworker_key) (UNIQUE (org_id, coworker_key)); owners and admins manage playbooks through kernel agent playbook commands (#13379)',
+    update: { set: 'title = title' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker_key: 'gm',
+        title: 'RLS matrix playbook',
+        instructions: 'Follow standard company operating rules.',
+        version: 1,
+        updated_by: o.owner,
+      },
+    }),
   },
   // #3024: one delivery of a grant's wake-up: a ping, whose body carries the ids of its own row. Definer-only, in MACHINERY. It references a grant of the same org.
   'ludy_kernel.agent_wake_delivery': {
