@@ -68,7 +68,7 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 }));
 
 vi.mock('../src/lib/toast.ts', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: vi.fn(),
 }));
 
 const { LyAutopilotControlCenter } = await import(
@@ -162,7 +162,7 @@ const SAMPLE_RULES: ExpenseCatRuleOut[] = [
     regime: 'tt133',
     expenseAccountCode: '6422',
     vatRateCode: '10',
-    costObject: 'PRJ-WEB',
+    costObject: { kind: 'project', code: 'PRJ-WEB' },
     status: 'pending_approval',
     priority: 50,
     evidenceCount: 3,
@@ -188,7 +188,7 @@ const SAMPLE_RULES: ExpenseCatRuleOut[] = [
     regime: 'tt99',
     expenseAccountCode: '6427',
     vatRateCode: '8',
-    costObject: 'DEPT-OPS',
+    costObject: { kind: 'department', code: 'DEPT-OPS' },
     status: 'active',
     priority: 10,
     evidenceCount: 5,

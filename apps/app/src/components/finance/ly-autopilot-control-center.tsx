@@ -408,7 +408,7 @@ function CandidateRuleCard({
         )}
         {rule.costObject && (
           <Badge variant="outline" className="font-mono">
-            {t('rules.costObjectLabel', { code: rule.costObject })}
+            {t('rules.costObjectLabel', { code: rule.costObject.code })}
           </Badge>
         )}
       </div>
@@ -620,7 +620,7 @@ function ManagedRulesList({
                         )}
                         {rule.costObject && (
                           <Badge variant="outline" className="font-mono">
-                            {rule.costObject}
+                            {rule.costObject.code}
                           </Badge>
                         )}
                       </div>
@@ -732,12 +732,12 @@ function ManagedRulesList({
                     )}
                     {rule.costObject && (
                       <Badge variant="outline" className="font-mono">
-                        {rule.costObject}
+                        {rule.costObject.code}
                       </Badge>
                     )}
                   </div>
                 </div>
-                <label className="inline-flex min-h-11 shrink-0 items-center">
+                <div className="inline-flex min-h-11 shrink-0 items-center">
                   <Switch
                     checked={isActive}
                     disabled={!canManage || isBusy}
@@ -745,7 +745,7 @@ function ManagedRulesList({
                     aria-label={t('rules.toggleAria', { matcher })}
                     className="min-h-11 min-w-11"
                   />
-                </label>
+                </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
                 {canManage ? (
@@ -832,6 +832,7 @@ export function LyAutopilotControlCenter({
     setSeenScope({ slug, legalEntityId: entity.legalEntityId });
     setMonth(defaultCloseMonth(today));
     setLastPrepare(null);
+    setRuleSearch('');
   }
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -907,18 +908,19 @@ export function LyAutopilotControlCenter({
         const startedScope = prepareScopeRef.current;
         if (startedScope === activeScopeRef.current) {
           setLastPrepare(res);
-          toast.success(
+          toast(
             t('prepare.successToast', {
               created: String(res.created.length),
               reused: String(res.reused.length),
             }),
+            'success',
           );
         }
         invalidateAutopilot();
       },
       onError: (err) => {
         if (prepareScopeRef.current === activeScopeRef.current) {
-          toast.error(errorMessage(err));
+          toast(errorMessage(err), 'error');
         }
       },
     }),
@@ -927,50 +929,50 @@ export function LyAutopilotControlCenter({
   const approveRuleMutation = useMutation(
     orpc.financeExpenseCatRules.approve.mutationOptions({
       onSuccess: () => {
-        toast.success(t('rules.toast.approved'));
+        toast(t('rules.toast.approved'), 'success');
         invalidateRules();
       },
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
   const rejectRuleMutation = useMutation(
     orpc.financeExpenseCatRules.reject.mutationOptions({
       onSuccess: () => {
-        toast.success(t('rules.toast.rejected'));
+        toast(t('rules.toast.rejected'), 'success');
         invalidateRules();
       },
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
   const toggleRuleMutation = useMutation(
     orpc.financeExpenseCatRules.setEnabled.mutationOptions({
       onSuccess: (_res, vars) => {
-        toast.success(vars.enabled ? t('rules.toast.enabled') : t('rules.toast.disabled'));
+        toast(vars.enabled ? t('rules.toast.enabled') : t('rules.toast.disabled'), 'success');
         invalidateRules();
       },
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
   const priorityMutation = useMutation(
     orpc.financeExpenseCatRules.updatePriority.mutationOptions({
       onSuccess: () => {
-        toast.success(t('rules.toast.priorityUpdated'));
+        toast(t('rules.toast.priorityUpdated'), 'success');
         invalidateRules();
       },
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
   const deleteRuleMutation = useMutation(
     orpc.financeExpenseCatRules.delete.mutationOptions({
       onSuccess: () => {
-        toast.success(t('rules.toast.deleted'));
+        toast(t('rules.toast.deleted'), 'success');
         invalidateRules();
       },
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -1412,7 +1414,7 @@ export function LyAutopilotControlCenter({
                         <div className="flex flex-wrap items-center gap-1.5 font-mono">
                           <Badge variant="outline">{formatAutopilotRegimeLabel(rule.regime)}</Badge>
                           <Badge variant="secondary">{rule.expenseAccountCode}</Badge>
-                          {rule.costObject && <Badge variant="outline">{rule.costObject}</Badge>}
+                          {rule.costObject && <Badge variant="outline">{rule.costObject.code}</Badge>}
                         </div>
                       </li>
                     ))}

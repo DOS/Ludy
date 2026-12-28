@@ -220,8 +220,8 @@ export function filterRulesByQuery(
       r.keyword ?? '',
       r.expenseAccountCode,
       r.vatRateCode ?? '',
-      r.costObject ?? '',
-      r.regime,
+      r.costObject ? `${r.costObject.kind}:${r.costObject.code}` : '',
+      formatAutopilotRegimeLabel(r.regime),
     ]
       .join(' ')
       .toLowerCase();
