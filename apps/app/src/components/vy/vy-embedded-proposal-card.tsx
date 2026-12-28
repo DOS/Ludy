@@ -6,7 +6,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import type { ExternalMcpProposalView, InboxDetail } from '@ludy/kernel-contract';
+import {
+  BLOCKING_CHECK_IDS,
+  UNCLASSIFIED_ACCOUNT_CODE,
+  type ExternalMcpProposalView,
+  type InboxDetail,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -203,7 +208,8 @@ function buildProposalPreviewFacts(
   if (proposal.reversal) {
     facts.push({ key: 'date', label: t('previewDate'), value: formatDate(proposal.reversal.entryDate) });
     facts.push({ key: 'reason', label: t('previewReason'), value: (proposal.reversal.reason ?? '').slice(0, 160) });
-    return { facts, hasStructuredPreview: true };
+    // Reversal proposals omit the original entry's total and Debit/Credit lines here; require opening the full detail screen.
+    return { facts, hasStructuredPreview: false };
   }
 
   if (proposal.supplierPayment) {
@@ -365,8 +371,17 @@ export function VyEmbeddedProposalCard({
     const acceptFailedChecks = confirmedFailedChecksKey === confirmKey;
     const isPending = proposal.status === 'pending';
     const extractionInFlight = Boolean(proposal.extraction?.inFlight);
+    const isReversal = Boolean(proposal.reversal || proposal.kind === 'finance.journal_reversal');
     const warnChecks = proposal.warnChecks;
-    const failedChecks = proposal.failedChecks;
+    const payloadFailedChecks = proposal.payload ? proposal.payload.checks.filter((c) => c.status === 'fail') : [];
+    const hasBlockingCheck = payloadFailedChecks.some((c) => BLOCKING_CHECK_IDS.includes(c.id));
+    const payloadUnclassifiedCount = proposal.payload
+      ? proposal.payload.lines.filter((l) => l.account === UNCLASSIFIED_ACCOUNT_CODE).length
+      : 0;
+    const unclassifiedCount = Math.max(payloadUnclassifiedCount, proposal.unclassifiedLines);
+    const failedChecks = proposal.payload
+      ? Math.max(payloadFailedChecks.length, proposal.failedChecks)
+      : proposal.failedChecks;
     const proposalCurrency = resolveProposalCurrency(proposal, orgBookCurrency);
     const needsUnverifiedSignature = proposal.signatureStatus === 'unverified';
     const { facts: previewFacts, hasStructuredPreview } = buildProposalPreviewFacts(
@@ -376,7 +391,13 @@ export function VyEmbeddedProposalCard({
       (iso) => f.date(iso),
       (amount, curr) => f.money(amount, curr),
     );
-    const canInlineApprove = proposal.canApprove && hasStructuredPreview && !extractionInFlight;
+    const canInlineApprove =
+      proposal.canApprove &&
+      !isReversal &&
+      hasStructuredPreview &&
+      !extractionInFlight &&
+      !hasBlockingCheck &&
+      unclassifiedCount === 0;
     const canSubmitApprove =
       isPending &&
       canInlineApprove &&
@@ -384,6 +405,7 @@ export function VyEmbeddedProposalCard({
       (failedChecks === 0 || acceptFailedChecks);
 
     const sendApprove = () => {
+      if (!canSubmitApprove) return;
       approveProposal.mutate({
         id: proposal.id,
         revision: proposal.revision,
@@ -466,12 +488,31 @@ export function VyEmbeddedProposalCard({
               >
                 {proposal.approveReason === 'four_eyes' ? t('fourEyesNotice') : t('notEligibleNotice')}
               </p>
-            ) : !hasStructuredPreview ? (
+            ) : hasBlockingCheck || unclassifiedCount > 0 ? (
+              <div className="space-y-1.5">
+                {hasBlockingCheck ? (
+                  <p
+                    data-testid="vy-embedded-proposal-blocked-notice"
+                    className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-foreground"
+                  >
+                    {t('blockedInvoiceNotice')}
+                  </p>
+                ) : null}
+                {unclassifiedCount > 0 ? (
+                  <p
+                    data-testid="vy-embedded-proposal-unclassified-notice"
+                    className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+                  >
+                    {t('unclassifiedInvoiceNotice', { count: String(unclassifiedCount) })}
+                  </p>
+                ) : null}
+              </div>
+            ) : isReversal || !hasStructuredPreview ? (
               <p
                 data-testid="vy-embedded-proposal-open-full-notice"
                 className="rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground"
               >
-                {t('openFullToApproveNotice')}
+                {isReversal ? t('openFullReversalNotice') : t('openFullToApproveNotice')}
               </p>
             ) : (
               <>

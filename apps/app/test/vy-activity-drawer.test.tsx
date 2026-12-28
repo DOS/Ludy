@@ -6,7 +6,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InboxDetail, VyActivityDetailResult, VyTimelineStep } from '@ludy/kernel-contract';
+import type { InboxDetail, PurchaseProposal, VyActivityDetailResult, VyTimelineStep } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const mockState = vi.hoisted(() => ({
@@ -229,6 +229,46 @@ function makeInboxDetail(overrides: Partial<InboxDetail> = {}): InboxDetail {
     canReextract: false,
     originals: [],
     voided: false,
+    ...overrides,
+  };
+}
+
+function makeInvoicePayload(overrides: Partial<PurchaseProposal> = {}): PurchaseProposal {
+  return {
+    seller: { name: 'Cong ty A', taxCode: '0101234567', address: null, email: null, phone: null },
+    buyer: { name: 'Cong ty B', taxCode: '0107654321', address: null, email: null, phone: null },
+    invoice: {
+      template: '1',
+      series: '1C26TAA',
+      number: '00001234',
+      issueDate: '2026-12-20',
+      currency: 'VND',
+      paymentMethod: 'CK',
+      taxAuthorityCode: null,
+      subtotal: '2500000',
+      vatTotal: '0',
+      total: '2500000',
+    },
+    lines: [
+      {
+        lineNo: 1,
+        description: 'Dich vu van hanh',
+        unit: 'goi',
+        quantity: '1',
+        unitPrice: '2500000',
+        amount: '2500000',
+        vatRate: '0%',
+        reason: 'Default rule',
+        account: '6421',
+      },
+    ],
+    journal: [
+      { lineNo: 1, accountCode: '6421', debit: '2500000', credit: '0', memo: 'Chi phi' },
+      { lineNo: 2, accountCode: '331', debit: '0', credit: '2500000', memo: 'Phai tra' },
+    ],
+    checks: [],
+    sourceFileId: '88888888-8888-4888-8888-888888888888',
+    extractionMethod: 'einvoice_xml',
     ...overrides,
   };
 }
@@ -571,6 +611,121 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
         decision: 'reject',
       }),
     );
+  });
+
+  it('blocks inline approval for finance.journal.reverse and enforces invoice BLOCKING_CHECK_IDS and unclassified-account guards (#13428)', async () => {
+    // 1. Reversal proposal cannot be blind-approved inline; routes user to full detail screen.
+    const rev = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          kind: 'finance.journal_reversal',
+          title: 'Dao but toan ngay 20/12',
+          total: null,
+          voucher: null,
+          reversal: {
+            entryId: '99999999-9999-4999-8999-999999999999',
+            entryDate: '2026-12-20',
+            reason: 'Sai tai khoan chi phi',
+          },
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    expect(rev.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
+    const revNotice = rev.querySelector('[data-testid="vy-embedded-proposal-open-full-notice"]');
+    expect(revNotice).not.toBeNull();
+    expect(revNotice?.textContent).toContain('đảo bút toán');
+    expect(rev.querySelector('[data-testid="vy-embedded-proposal-reject"]')).not.toBeNull();
+    expect(rev.querySelector('[data-testid="vy-embedded-proposal-full-link"]')?.getAttribute('href')).toBe(
+      '/test-org/inbox/11111111-1111-4111-8111-111111111111',
+    );
+    await domHarness.teardownScopedDom();
+
+    // 2. Invoice with blocking check (lines_sum fail) hides inline Approve and never offers the failed-check override checkbox.
+    const blocked = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          voucher: null,
+          failedChecks: 1,
+          payload: makeInvoicePayload({
+            checks: [{ id: 'lines_sum', status: 'fail', message: 'Lines do not sum to subtotal' }],
+          }),
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    expect(blocked.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
+    expect(blocked.querySelector('[data-testid="vy-embedded-proposal-failed-check"]')).toBeNull();
+    expect(blocked.querySelector('[data-testid="vy-embedded-proposal-blocked-notice"]')).not.toBeNull();
+    expect(blocked.querySelector('[data-testid="vy-embedded-proposal-reject"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 3. Invoice with unclassified account ('000') hides inline Approve and asks user to open full detail.
+    const unclassified = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          voucher: null,
+          unclassifiedLines: 1,
+          payload: makeInvoicePayload({
+            lines: [
+              {
+                lineNo: 1,
+                description: 'Muc chua phan loai',
+                unit: 'cai',
+                quantity: '1',
+                unitPrice: '2500000',
+                amount: '2500000',
+                vatRate: '0%',
+                reason: 'No rule matched',
+                account: '000',
+              },
+            ],
+          }),
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    expect(unclassified.querySelector('[data-testid="vy-embedded-proposal-approve"]')).toBeNull();
+    const unclassNotice = unclassified.querySelector('[data-testid="vy-embedded-proposal-unclassified-notice"]');
+    expect(unclassNotice).not.toBeNull();
+    expect(unclassNotice?.textContent).toContain('1');
+    expect(unclassified.querySelector('[data-testid="vy-embedded-proposal-reject"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 4. Invoice with only a non-blocking failed check and classified accounts still supports inline Approve after explicit confirmation.
+    const warnOnly = await mountNode(
+      <VyEmbeddedProposalCard
+        slug="test-org"
+        coworkerKey="finance"
+        coworkerName="Ly"
+        proposal={makeInboxDetail({
+          voucher: null,
+          failedChecks: 1,
+          payload: makeInvoicePayload({
+            checks: [{ id: 'tax_code', status: 'fail', message: 'Buyer tax code mismatch' }],
+          }),
+        })}
+        externalMcpProposal={null}
+      />,
+    );
+    const approveBtn = warnOnly.querySelector('[data-testid="vy-embedded-proposal-approve"]')!;
+    expect(approveBtn).not.toBeNull();
+    expect(approveBtn.disabled).toBe(true);
+    expect(warnOnly.querySelector('[data-testid="vy-embedded-proposal-blocked-notice"]')).toBeNull();
+    await act(async () => {
+      clickNode(warnOnly.querySelector('[data-testid="vy-embedded-proposal-failed-check"]')!);
+    });
+    expect(approveBtn.disabled).toBe(false);
+    await domHarness.teardownScopedDom();
   });
 
   it('routes Reply-to-task through bound Vy thread when AI is on, and falls back deterministically to review task + comment when AI is off', async () => {
