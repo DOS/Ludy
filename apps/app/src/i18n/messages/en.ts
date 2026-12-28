@@ -68944,7 +68944,7 @@ export const en = {
       missingSignatureShort: 'Needs sign',
       quickAddSignatureButton: '+ Sign',
       quickAddSignatureAria: 'Quick add signature field for {name}',
-      sendDisabledHintAria: 'Why Send is disabled',
+      sendDisabledHintAria: 'Why {action} is disabled',
       sendDisabledDefault: 'Every signer needs at least one signature field before sending.',
       searchPlaceholder: 'Search fields...',
       searchAriaLabel: 'Search field types',
