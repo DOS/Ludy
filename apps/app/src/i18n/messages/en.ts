@@ -70767,6 +70767,8 @@ export const en = {
           post_seal_sales_invoice_draft: 'Draft',
           post_seal_expense_bill_unverified: 'Unverified ref',
           paid_installment_unverified: 'Paid (no file)',
+          attachment_invoice_unverified: 'Unverified file',
+          attachment_bank_proof_unverified: 'Unverified file',
         },
       },
     },
