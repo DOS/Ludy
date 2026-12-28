@@ -349,13 +349,22 @@ export function buildConversationPaletteEntries({
   strings,
   formatDate,
   onSelect,
+  searchAll,
 }: {
   conversations: readonly ConversationSummary[];
   strings: ConversationPaletteStrings;
   formatDate: (iso: string) => string;
   onSelect: (conversation: ConversationSummary) => void;
+  searchAll?:
+    | {
+        query: string;
+        label: string;
+        detail: string;
+        onSelect: () => void;
+      }
+    | undefined;
 }): PaletteEntry[] {
-  return conversations.slice(0, MAX_PALETTE_CONVERSATIONS).map((conv) => {
+  const entries: PaletteEntry[] = conversations.slice(0, MAX_PALETTE_CONVERSATIONS).map((conv) => {
     const label =
       conv.contact.partyName?.trim() ||
       conv.contact.displayName?.trim() ||
@@ -381,6 +390,16 @@ export function buildConversationPaletteEntries({
       run: () => onSelect(conv),
     };
   });
+  if (searchAll && searchAll.query.trim().length > 0) {
+    entries.push({
+      id: 'conversation:search-all',
+      group: 'conversations',
+      label: searchAll.label,
+      detail: searchAll.detail,
+      run: () => searchAll.onSelect(),
+    });
+  }
+  return entries;
 }
 
 export interface QuickActionPaletteStrings {

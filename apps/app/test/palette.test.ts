@@ -404,18 +404,31 @@ describe('unified Cmd+K CRM Inbox conversation hits (#13449)', () => {
     expect(onSelect).toHaveBeenCalledWith(list[1]);
 
     const many = Array.from({ length: 12 }, (_, idx) => makeConversation({ id: `conv-${idx}` }));
-    expect(
-      buildConversationPaletteEntries({
-        conversations: many,
-        strings: {
-          statusNew: 'Mới',
-          statusPending: 'Đang xử lý',
-          statusResolved: 'Đã xong',
-          unknownCustomer: (tail) => `Khách #${tail}`,
-        },
-        formatDate: () => '28/12/2026',
-        onSelect: () => undefined,
-      }),
-    ).toHaveLength(MAX_PALETTE_CONVERSATIONS);
+    const onSearchAll = vi.fn();
+    const bounded = buildConversationPaletteEntries({
+      conversations: many,
+      strings: {
+        statusNew: 'Mới',
+        statusPending: 'Đang xử lý',
+        statusResolved: 'Đã xong',
+        unknownCustomer: (tail) => `Khách #${tail}`,
+      },
+      formatDate: () => '28/12/2026',
+      onSelect: () => undefined,
+      searchAll: {
+        query: 'bao gia',
+        label: 'Tìm tất cả "bao gia" trong Hộp thư',
+        detail: 'Mở danh sách lọc đầy đủ và tìm tin nhắn cũ',
+        onSelect: onSearchAll,
+      },
+    });
+    expect(bounded).toHaveLength(MAX_PALETTE_CONVERSATIONS + 1);
+    expect(bounded.at(-1)).toMatchObject({
+      id: 'conversation:search-all',
+      group: 'conversations',
+      label: 'Tìm tất cả "bao gia" trong Hộp thư',
+    });
+    bounded.at(-1)?.run();
+    expect(onSearchAll).toHaveBeenCalledTimes(1);
   });
 });

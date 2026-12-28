@@ -1870,7 +1870,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(detailCalls).toBe(0);
       expect(facetsCalls).toBe(0);
       expect(container.querySelector('[data-testid="inbox-list-content"]')).toBeNull();
-      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-header-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')).toBeNull();
       expect(container.querySelector('[data-testid="contact-panel"]')).toBeNull();
 
@@ -1884,7 +1884,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(detailCalls).toBe(1);
       expect(facetsCalls).toBe(1);
       expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).toBe('hidden');
-      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-header-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).toBe('hidden');
@@ -1897,7 +1897,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
 
       expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
-      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-header-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
 
@@ -1913,7 +1913,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       });
       await flush();
 
-      expect(container.querySelector('[data-testid="inbox-filter-count"]')?.textContent).toBe('7');
+      expect(container.querySelector('[data-testid="inbox-filter-header-count"]')?.textContent).toBe('7');
       expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');

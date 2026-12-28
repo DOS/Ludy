@@ -632,7 +632,6 @@ function InboxFilterPopover({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           data-testid="inbox-filter-trigger"
-          aria-label={ti('facets.triggerLabel', { current: activeLabel })}
           render={
             <button
               type="button"

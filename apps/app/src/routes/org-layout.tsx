@@ -943,7 +943,7 @@ export function OrgLayout() {
           })
         : [];
     const conversationEntries =
-      settled && socialOn && Boolean(org) && conversationsFound.data
+      settled && socialOn && Boolean(org) && term !== null && conversationsFound.data
         ? buildConversationPaletteEntries({
             conversations: conversationsFound.data.conversations,
             strings: {
@@ -963,6 +963,19 @@ export function OrgLayout() {
                   ...(conv.status !== 'new' ? { status: conv.status } : {}),
                 },
               });
+            },
+            searchAll: {
+              query: term,
+              label: tp('conversationSearchAll', { query: term }),
+              detail: tp('conversationSearchAllDetail'),
+              onSelect: () => {
+                // Keep full Inbox pagination and SearchOlderMessages accessible via ?q without storing customer search terms in recents.
+                void navigate({
+                  to: '/$slug/social/inbox',
+                  params: { slug },
+                  search: { q: term },
+                });
+              },
             },
           })
         : [];

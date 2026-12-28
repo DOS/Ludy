@@ -617,7 +617,7 @@ export function PhoneActionBar({
       aria-label={ariaLabel ?? t('phoneActions')}
       className={cn(
         placement === 'sticky' ? 'sticky bottom-0 z-20 mt-auto shrink-0' : 'fixed inset-x-0 bottom-0 z-20',
-        'flex flex-wrap items-center justify-end gap-2 border-t border-border bg-sidebar px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:hidden',
+        'flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:hidden',
         '[&_button]:max-md:min-h-11 [&_a]:max-md:inline-flex [&_a]:max-md:min-h-11 [&_a]:max-md:items-center',
         className,
       )}

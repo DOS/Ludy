@@ -112,6 +112,8 @@ export const en = {
     conversationStatusPending: 'Pending',
     conversationStatusResolved: 'Resolved',
     conversationUnknownCustomer: 'Customer #{tail}',
+    conversationSearchAll: 'Search all "{query}" in Inbox',
+    conversationSearchAllDetail: 'Open full filtered list and search older messages',
     groups: {
       recent: 'Recent',
       go: 'Go to',
@@ -24678,7 +24680,6 @@ export const en = {
       },
       facets: {
         label: 'Inbox filters',
-        triggerLabel: 'Inbox filters ({current})',
         views: 'Views',
         viewAll: 'All',
         viewMe: 'Mine',

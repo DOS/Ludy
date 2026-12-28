@@ -138,6 +138,8 @@ export const vi = {
     conversationStatusPending: 'Đang xử lý',
     conversationStatusResolved: 'Đã xong',
     conversationUnknownCustomer: 'Khách #{tail}',
+    conversationSearchAll: 'Tìm tất cả "{query}" trong Hộp thư',
+    conversationSearchAllDetail: 'Mở danh sách lọc đầy đủ và tìm tin nhắn cũ',
     groups: {
       recent: 'Gần đây',
       go: 'Đi tới',
@@ -24707,7 +24709,6 @@ export const vi = {
       },
       facets: {
         label: 'Bộ lọc hộp thư',
-        triggerLabel: 'Bộ lọc hộp thư ({current})',
         views: 'Chế độ xem',
         viewAll: 'Tất cả',
         viewMe: 'Của tôi',
