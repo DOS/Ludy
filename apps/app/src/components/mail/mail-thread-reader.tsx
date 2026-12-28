@@ -720,7 +720,9 @@ export function MailThreadReader({
                       onAllowRemoteImagesChange={onAllowRemoteImagesChange}
                       onDownloadAttachment={onDownloadAttachment}
                       onPreviewAttachment={onPreviewAttachment}
-                      onSendAttachmentToFinance={onSendAttachmentToFinance}
+                      onSendAttachmentToFinance={
+                        message.status === 'draft' ? undefined : onSendAttachmentToFinance
+                      }
                     />
                   </div>
                 )}

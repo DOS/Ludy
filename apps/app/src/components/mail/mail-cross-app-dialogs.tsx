@@ -38,6 +38,7 @@ interface MailThreadLinksStripProps {
   projectsEnabled: boolean;
   crmEnabled: boolean;
   financeEnabled: boolean;
+  chatChannelByMessageId?: Readonly<Record<string, string>> | undefined;
 }
 
 export function MailThreadLinksStrip({
@@ -47,6 +48,7 @@ export function MailThreadLinksStrip({
   projectsEnabled,
   crmEnabled,
   financeEnabled,
+  chatChannelByMessageId = {},
 }: MailThreadLinksStripProps) {
   const t = useTranslations('ludyMail');
   if (links.length === 0) return null;
@@ -61,11 +63,16 @@ export function MailThreadLinksStrip({
       {links.map((link) => {
         const chipTestId = `mail-thread-link-${link.targetKind}-${link.targetId}`;
         if (link.targetKind === 'messenger_message') {
+          const channelId = chatChannelByMessageId[link.targetId];
           return messengerEnabled ? (
             <Link
               key={link.id}
               to="/$slug/messenger"
               params={{ slug }}
+              search={{
+                ...(channelId ? { channel: channelId } : {}),
+                message: link.targetId,
+              }}
               data-testid={chipTestId}
               className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-0.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent max-md:min-h-11"
             >
@@ -169,7 +176,7 @@ interface MailForwardToChatDialogProps {
   threadSubject: string;
   messengerEnabled: boolean;
   onOpenChange: (open: boolean) => void;
-  onForwarded: (message: string) => void;
+  onForwarded: (message: string, result: { channelId: string; messageId: string }) => void;
 }
 
 export function MailForwardToChatDialog({
@@ -217,9 +224,12 @@ export function MailForwardToChatDialog({
         channelId: targetChannelId,
         ...(targetNote ? { note: targetNote } : {}),
       }),
-    onSuccess: (_, vars) => {
+    onSuccess: (res, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
-      onForwarded(t('forwardChatSuccess'));
+      onForwarded(t('forwardChatSuccess'), {
+        channelId: res.channelId,
+        messageId: res.messageId,
+      });
       if (vars.targetThreadId === currentThreadIdRef.current) {
         onOpenChange(false);
       }
