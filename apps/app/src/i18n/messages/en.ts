@@ -159,6 +159,7 @@ export const en = {
     sign: 'eSign',
     analytics: 'Analytics',
     messenger: 'Chat',
+    mail: 'Mail',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -61218,6 +61219,21 @@ export const en = {
     status_matched: 'Matched',
   },
   commands: {
+    mail: {
+      mailbox: {
+        connect: 'Connect a private mailbox in Mail',
+        connect_shared: 'Connect a shared mailbox in Mail',
+        disconnect: 'Disconnect a mailbox in Mail',
+        finish_disconnect: 'Finish disconnecting a mailbox in Mail',
+        revoke_for_member: 'Revoke private mailboxes of a departing member',
+        member_set: 'Update a member role on a shared mailbox',
+        member_remove: 'Remove a member from a shared mailbox',
+        list: 'List accessible mailboxes in Mail',
+        get: 'View a mailbox in Mail',
+        members: 'List shared mailbox members',
+        worker_context: 'Read mailbox worker context for background sync or revocation',
+      },
+    },
     messenger: {
       channel: {
         list: 'List Messenger channels',

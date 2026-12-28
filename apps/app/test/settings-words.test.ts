@@ -120,6 +120,7 @@ describe('Settings and the shell agree on the names of the apps and their module
     }
     if (module === 'social') names.push(catalog.nav.socialPosts);
     if (module === 'messenger') names.push(catalog.modules.messenger);
+    if (module === 'mail') names.push(catalog.modules.mail);
     return names;
   };
 
@@ -144,6 +145,6 @@ describe('Settings and the shell agree on the names of the apps and their module
   }
 
   it('groups the modules under the app they belong to, in the order of the switcher', () => {
-    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['messenger'], ['notes', 'projects', 'meetings'], ['finance'], ['crm'], ['social', 'ads', 'email'], ['hr'], ['sign'], ['analytics'], []]);
+    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['messenger'], ['notes', 'projects', 'meetings', 'mail'], ['finance'], ['crm'], ['social', 'ads', 'email'], ['hr'], ['sign'], ['analytics'], []]);
   });
 });

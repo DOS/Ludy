@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 1 (#13414, Refs #13355, ADR-0071) isolation, RBAC, draft visibility,
+// sealed-context closure, offboarding export, and org_purge verification on PostgreSQL 17.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { MailMailboxMemberView, MailMailboxView } from '@ludy/kernel-contract';
+import { Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
+import { mailCommands, mailQueries } from '@ludy/mod-mail';
+import { TEST_MANIFESTS } from './manifests.ts';
+import { contextToken } from './invariant/fixtures/context-token.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const MAIL_TENANT_TABLES = [
+  'ludy_mail.mailbox_account',
+  'ludy_mail.mailbox_member',
+  'ludy_mail.folder',
+  'ludy_mail.thread',
+  'ludy_mail.thread_folder',
+  'ludy_mail.message',
+  'ludy_mail.message_attachment',
+  'ludy_mail.thread_link',
+] as const;
+
+suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on PostgreSQL (#13414)', () => {
+  const dbName = `ludy_test_mail_iso_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  let workerUrl = '';
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let appDb: Db;
+  let api: Runtime;
+  let worker: Runtime;
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  const withAdmin = <T>(fn: (c: pg.Client) => Promise<T>) => withClient(adminUrl, fn);
+
+  async function asTenantUser<T>(orgId: string, userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    return withClient(appUrl, async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        return await fn(c);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+  }
+
+  async function asSealed<T>(ctx: Record<string, unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    return withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
+        await c.query('SET LOCAL ROLE ludy_tenant');
+        return await fn(c);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+  }
+
+  async function newUser(label: string) {
+    const tag = `${label}-${randomUUID().slice(0, 8)}`;
+    const email = `${tag}@mail-iso.test`;
+    const id = await upsertIdentity(appDb, { issuer: 'test', subject: tag, email, name: label });
+    return { id, email };
+  }
+
+  async function addMember(orgId: string, ownerId: string, user: { id: string; email: string }, role: 'admin' | 'member' | 'viewer') {
+    const { acceptPath } = await api.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: user.email, role },
+      { actor: asMfa(ownerId), orgId },
+    );
+    await api.executeOrgless('kernel.member.invite.accept', { token: acceptPath.split('#')[1] }, { actor: asUser(user.id) });
+  }
+
+  async function seedThreadAndMessage(
+    orgId: string,
+    mailboxId: string,
+    opts: {
+      subject: string;
+      status?: 'received' | 'draft';
+      draftVisibility?: 'author_only' | 'shared';
+      draftAuthorUserId?: string | null;
+      sanitizedHtmlKey?: string | null;
+      attachmentStorageKey?: string | null;
+    },
+  ) {
+    const folderId = randomUUID();
+    const threadId = randomUUID();
+    const messageId = randomUUID();
+    const attachmentId = randomUUID();
+    const linkId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_mail.folder (org_id, id, mailbox_id, kind, name, provider_folder_id, sort_order)
+         VALUES ($1, $2, $3, 'inbox', 'Inbox', $4, 1)
+         ON CONFLICT (org_id, mailbox_id, provider_folder_id) DO NOTHING`,
+        [orgId, folderId, mailboxId, `seed-${folderId.slice(0, 8)}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.thread (org_id, id, mailbox_id, provider_thread_id, subject, snippet, last_message_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now())`,
+        [orgId, threadId, mailboxId, `thr-${threadId.slice(0, 8)}`, opts.subject, `snippet-${opts.subject}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+         VALUES ($1, $2, $3, $4, now())`,
+        [orgId, mailboxId, folderId, threadId],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message (
+           org_id, id, mailbox_id, thread_id, folder_id, provider_message_id,
+           direction, status, draft_visibility, draft_author_user_id,
+           from_address, to_addresses, subject, body_text, sanitized_html_key, sent_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10,
+           'sender@example.com', '["recipient@example.com"]'::jsonb, $11, $12, $13, now()
+         )`,
+        [
+          orgId,
+          messageId,
+          mailboxId,
+          threadId,
+          folderId,
+          `msg-${messageId.slice(0, 8)}`,
+          opts.status === 'draft' ? 'outbound' : 'inbound',
+          opts.status ?? 'received',
+          opts.draftVisibility ?? 'author_only',
+          opts.draftAuthorUserId ?? null,
+          opts.subject,
+          `Body for ${opts.subject}`,
+          opts.sanitizedHtmlKey ?? null,
+        ],
+      );
+      if (opts.attachmentStorageKey) {
+        const sha = sha256Hex(Buffer.from(opts.attachmentStorageKey));
+        await c.query(
+          `INSERT INTO ludy_mail.message_attachment (
+             org_id, id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline
+           ) VALUES ($1, $2, $3, $4, 'doc.pdf', 'application/pdf', 256, $5, $6, false)`,
+          [orgId, attachmentId, mailboxId, messageId, sha, opts.attachmentStorageKey],
+        );
+      }
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, $4, 'task', $5, $6)`,
+        [orgId, linkId, mailboxId, threadId, randomUUID(), opts.draftAuthorUserId ?? randomUUID()],
+      );
+    });
+    return { folderId, threadId, messageId, attachmentId, linkId };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const loginUrl = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    appPool = createPool({ connectionString: appUrl, max: 4 });
+    workerPool = createPool({ connectionString: workerUrl, max: 4 });
+    appDb = createDb(appPool);
+    const defs = {
+      commands: [...kernelCommands, ...mailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...mailQueries],
+    };
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+  });
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('enforces strict private mailbox isolation: owner, admin, and peers see 0 rows', async () => {
+    const owner = await newUser('owner');
+    const admin = await newUser('admin');
+    const memberA = await newUser('member-a');
+    const memberB = await newUser('member-b');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Iso Org A');
+    await addMember(orgId, owner.id, admin, 'admin');
+    await addMember(orgId, owner.id, memberA, 'member');
+    await addMember(orgId, owner.id, memberB, 'member');
+
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'member-a@company.vn', displayName: 'Member A Inbox' },
+      { actor: asUser(memberA.id), orgId },
+    );
+    expect(privateBox.scope).toBe('private');
+    expect(privateBox.ownerUserId).toBe(memberA.id);
+    expect(privateBox.callerRole).toBe('owner');
+
+    const seeded = await seedThreadAndMessage(orgId, privateBox.id, { subject: 'Private salary discussion' });
+
+    // Owner of the private mailbox sees their mailbox and seeded rows.
+    const ownList = await api.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', {}, { actor: asUser(memberA.id), orgId });
+    expect(ownList.mailboxes.map((m) => m.id)).toEqual([privateBox.id]);
+    const ownMsgCount = await asTenantUser(orgId, memberA.id, async (c) => {
+      const r = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_mail.message WHERE id = $1', [seeded.messageId]);
+      return Number(r.rows[0]?.n ?? 0);
+    });
+    expect(ownMsgCount).toBe(1);
+
+    // Org owner, org admin, and peer member B all read 0 rows across mailbox_account, folder, thread, message.
+    for (const outsider of [owner, admin, memberB]) {
+      const list = await api.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', {}, { actor: asUser(outsider.id), orgId });
+      expect(list.mailboxes).toEqual([]);
+      await expect(api.query('mail.mailbox.get', { mailboxId: privateBox.id }, { actor: asUser(outsider.id), orgId })).rejects.toMatchObject({ status: 404 });
+
+      const directCounts = await asTenantUser(orgId, outsider.id, async (c) => {
+        const res = await Promise.all([
+          c.query('SELECT 1 FROM ludy_mail.mailbox_account WHERE id = $1', [privateBox.id]),
+          c.query('SELECT 1 FROM ludy_mail.folder WHERE mailbox_id = $1', [privateBox.id]),
+          c.query('SELECT 1 FROM ludy_mail.thread WHERE id = $1', [seeded.threadId]),
+          c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [seeded.messageId]),
+        ]);
+        return res.map((r) => r.rowCount);
+      });
+      expect(directCounts).toEqual([0, 0, 0, 0]);
+    }
+  });
+
+  it('enforces shared mailbox RBAC, private-member trigger guard, last-manager guard, and author_only draft isolation', async () => {
+    const owner = await newUser('owner-sh');
+    const admin = await newUser('admin-sh');
+    const manager = await newUser('mgr-sh');
+    const sender = await newUser('sender-sh');
+    const viewer = await newUser('viewer-sh');
+    const nonMember = await newUser('outsider-sh');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Shared Org');
+    await addMember(orgId, owner.id, admin, 'admin');
+    await addMember(orgId, owner.id, manager, 'member');
+    await addMember(orgId, owner.id, sender, 'member');
+    await addMember(orgId, owner.id, viewer, 'member');
+    await addMember(orgId, owner.id, nonMember, 'member');
+
+    // Non-admin cannot connect a shared mailbox.
+    await expect(
+      api.execute(
+        'mail.mailbox.connect_shared',
+        { provider: 'sandbox', emailAddress: 'support@company.vn', displayName: 'Support' },
+        { actor: asUser(sender.id), orgId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const sharedBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'support@company.vn', displayName: 'Support' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(sharedBox.scope).toBe('shared');
+    expect(sharedBox.ownerUserId).toBeNull();
+    expect(sharedBox.callerRole).toBe('manager');
+
+    // Add manager, sender, and viewer.
+    await api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: manager.id, role: 'manager' }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: sender.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: viewer.id, role: 'viewer' }, { actor: asUser(owner.id), orgId });
+
+    // Remove owner from mailbox_member (allowed because owner is org admin) so manager is the sole manager.
+    await api.execute('mail.mailbox.member_remove', { mailboxId: sharedBox.id, userId: owner.id }, { actor: asUser(owner.id), orgId });
+
+    // Non-admin sole manager cannot demote or remove themselves (LAST_MANAGER 409).
+    await expect(
+      api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: manager.id, role: 'sender' }, { actor: asUser(manager.id), orgId }),
+    ).rejects.toMatchObject({ status: 409, code: 'LAST_MANAGER' });
+    await expect(
+      api.execute('mail.mailbox.member_remove', { mailboxId: sharedBox.id, userId: manager.id }, { actor: asUser(manager.id), orgId }),
+    ).rejects.toMatchObject({ status: 409, code: 'LAST_MANAGER' });
+
+    // Sender cannot manage shared mailbox members.
+    await expect(
+      api.execute('mail.mailbox.member_set', { mailboxId: sharedBox.id, userId: nonMember.id, role: 'viewer' }, { actor: asUser(sender.id), orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Trigger rejects attaching a mailbox_member row to a private mailbox even at SQL level.
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'sender-priv@company.vn', displayName: 'Sender Private' },
+      { actor: asUser(sender.id), orgId },
+    );
+    await expect(
+      withAdmin((c) =>
+        c.query(
+          `INSERT INTO ludy_mail.mailbox_member (org_id, mailbox_id, user_id, role, added_by)
+           VALUES ($1, $2, $3, 'viewer', $3)`,
+          [orgId, privateBox.id, viewer.id],
+        ),
+      ),
+    ).rejects.toThrow(/MAILBOX_NOT_SHARED/);
+
+    // Non-member sees 0 rows in shared mailbox; org admin sees mailbox metadata as org_admin.
+    const outsiderList = await api.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', {}, { actor: asUser(nonMember.id), orgId });
+    expect(outsiderList.mailboxes).toEqual([]);
+    const adminView = await api.query<MailMailboxView>('mail.mailbox.get', { mailboxId: sharedBox.id }, { actor: asUser(admin.id), orgId });
+    expect(adminView.callerRole).toBe('org_admin');
+    const members = await api.query<{ members: MailMailboxMemberView[] }>('mail.mailbox.members', { mailboxId: sharedBox.id }, { actor: asUser(manager.id), orgId });
+    expect(members.members.map((m) => [m.userId, m.role])).toEqual([
+      [manager.id, 'manager'],
+      [sender.id, 'sender'],
+      [viewer.id, 'viewer'],
+    ]);
+
+    // Author-only draft isolation inside the shared mailbox.
+    const draft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Private draft reply',
+      status: 'draft',
+      draftVisibility: 'author_only',
+      draftAuthorUserId: sender.id,
+    });
+
+    // Author sees their own author_only draft; viewer and manager see 0 rows for that draft.
+    const readDraft = (uid: string) =>
+      asTenantUser(orgId, uid, async (c) => (await c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [draft.messageId])).rowCount ?? 0);
+
+    expect(await readDraft(sender.id)).toBe(1);
+    expect(await readDraft(viewer.id)).toBe(0);
+    expect(await readDraft(manager.id)).toBe(0);
+    expect(await readDraft(nonMember.id)).toBe(0);
+
+    // Promoting the draft to shared makes it visible to shared members (still hidden from non-member).
+    await asTenantUser(orgId, sender.id, (c) =>
+      c.query(`UPDATE ludy_mail.message SET draft_visibility = 'shared' WHERE org_id = $1 AND id = $2`, [orgId, draft.messageId]),
+    );
+    expect(await readDraft(viewer.id)).toBe(1);
+    expect(await readDraft(manager.id)).toBe(1);
+    expect(await readDraft(nonMember.id)).toBe(0);
+  });
+
+  it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {
+    const ownerA = await newUser('owner-seal-a');
+    const ownerB = await newUser('owner-seal-b');
+    const { orgId: orgA } = await createOrg(api, asUser(ownerA.id), 'Sealed Org A');
+    const { orgId: orgB } = await createOrg(api, asUser(ownerB.id), 'Sealed Org B');
+
+    const sharedA = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@orga.vn', displayName: 'Sales A' },
+      { actor: asUser(ownerA.id), orgId: orgA },
+    );
+    const htmlKey = mailKey(orgA, sha256Hex(Buffer.from('<p>hello</p>')));
+    const attKey = mailKey(orgA, sha256Hex(Buffer.from('attachment-bytes')));
+    await seedThreadAndMessage(orgA, sharedA.id, {
+      subject: 'Confidential deal',
+      sanitizedHtmlKey: htmlKey,
+      attachmentStorageKey: attKey,
+    });
+
+    const sealedBase = {
+      v: 1,
+      org: orgA,
+      actor: 'agent',
+      user: null,
+      role: 'admin',
+      agent: randomUUID(),
+      run: null,
+      position: null,
+      module: 'kernel',
+      max_risk: 'R0',
+      tainted: true,
+      le_scope: ['*'],
+      flags: [],
+    };
+    const sealedContexts = [
+      { ...sealedBase, kind: 'mcp_company', grantor: ownerA.id },
+      { ...sealedBase, role: 'member', kind: 'mcp_member', member: ownerA.id },
+      { ...sealedBase, run: randomUUID(), module: 'notes', max_risk: 'R1', kind: 'member_vy', member: ownerA.id },
+    ];
+
+    for (const ctx of sealedContexts) {
+      const counts = await asSealed(ctx, async (c) => {
+        const out: Record<string, number> = {};
+        for (const table of MAIL_TENANT_TABLES) {
+          out[table] = (await c.query(`SELECT 1 FROM ${table}`)).rowCount ?? 0;
+        }
+        return out;
+      });
+      expect(counts).toEqual(Object.fromEntries(MAIL_TENANT_TABLES.map((t) => [t, 0])));
+    }
+
+    // Cross-org isolation: Org B user reads 0 rows from Org A across all 8 tenant tables.
+    const orgBCounts = await asTenantUser(orgB, ownerB.id, async (c) => {
+      const out: Record<string, number> = {};
+      for (const table of MAIL_TENANT_TABLES) {
+        out[table] = (await c.query(`SELECT 1 FROM ${table} WHERE org_id = $1`, [orgA])).rowCount ?? 0;
+      }
+      return out;
+    });
+    expect(orgBCounts).toEqual(Object.fromEntries(MAIL_TENANT_TABLES.map((t) => [t, 0])));
+  });
+
+  it('exports only shared mailboxes + private counts during offboarding and purges all 9 tables + mail/ blob keys', async () => {
+    const owner = await newUser('owner-off');
+    const member = await newUser('member-off');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Offboard Mail Org');
+    await addMember(orgId, owner.id, member, 'member');
+
+    const sharedBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'billing@offboard.vn', displayName: 'Billing Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'secret-personal@offboard.vn', displayName: 'Personal Box' },
+      { actor: asUser(member.id), orgId },
+    );
+
+    const htmlKey = mailKey(orgId, sha256Hex(Buffer.from('<div>invoice</div>')));
+    const attKey = mailKey(orgId, sha256Hex(Buffer.from('invoice-pdf-bytes')));
+    await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Invoice #100',
+      sanitizedHtmlKey: htmlKey,
+      attachmentStorageKey: attKey,
+    });
+    await seedThreadAndMessage(orgId, privateBox.id, {
+      subject: 'Private medical receipt',
+    });
+
+    // Worker offboarding export helpers return shared mailbox metadata and count-only private summary (zero private emails).
+    const exportResult = await withClient(workerUrl, async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        const shared = await c.query<{ id: string; scope: string; email_address: string }>('SELECT id, scope, email_address FROM ludy_kernel.mail_shared_export_rows()');
+        const priv = await c.query<{ owner_user_id: string; private_mailbox_count: string }>('SELECT owner_user_id, private_mailbox_count::text FROM ludy_kernel.mail_private_counts()');
+        return { shared: shared.rows, priv: priv.rows };
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+
+    expect(exportResult.shared).toHaveLength(1);
+    expect(exportResult.shared[0]).toMatchObject({ id: sharedBox.id, scope: 'shared', email_address: 'billing@offboard.vn' });
+    expect(JSON.stringify(exportResult)).not.toContain('secret-personal@offboard.vn');
+    expect(exportResult.priv).toEqual([{ owner_user_id: member.id, private_mailbox_count: '1' }]);
+
+    // Move org to offboarding and purge via ludy_kernel.org_purge(0); all 9 ludy_mail.* tables empty and both mail/ blob keys returned.
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = now() - interval '1 day' WHERE org_id = $1`, [orgId]));
+    const purge = await withClient(workerUrl, async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        const r = await c.query<{ outcome: string; counts: Record<string, unknown>; blob_keys: string[] | null }>('SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(0)');
+        await c.query('COMMIT');
+        return r.rows[0];
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    });
+
+    expect(purge?.outcome).toBe('purged');
+    expect(purge?.blob_keys ?? []).toEqual(expect.arrayContaining([htmlKey, attKey]));
+
+    const remaining = await withAdmin(async (c) => {
+      const tables = [...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'] as const;
+      const out: Record<string, number> = {};
+      for (const t of tables) {
+        out[t] = (await c.query(`SELECT 1 FROM ${t} WHERE org_id = $1`, [orgId])).rowCount ?? 0;
+      }
+      return out;
+    });
+    expect(remaining).toEqual(Object.fromEntries([...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'].map((t) => [t, 0])));
+    expect(worker).toBeDefined();
+  });
+});

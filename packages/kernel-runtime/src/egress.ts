@@ -7,7 +7,8 @@
 import { lookup } from 'node:dns/promises';
 import http, { type ClientRequest, type IncomingMessage } from 'node:http';
 import https from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import net, { BlockList, isIP } from 'node:net';
+import tls from 'node:tls';
 
 // Two lists: BlockList also matches an IPv4 address against an IPv6 rule through its mapped form, so one list with the
 // IPv4-mapped range would refuse every IPv4 address.
@@ -534,4 +535,291 @@ export function egressFetch(options: EgressOptions & { httpsOnly?: boolean }): (
     const answer = await guardedRequest(input, { method, headers, ...(body ? { body } : {}) }, options);
     return new Response(NULL_BODY.has(answer.status) ? null : new Uint8Array(answer.body), { status: answer.status, headers: answer.contentType ? { 'content-type': answer.contentType } : {} });
   };
+}
+
+// Ports allowed for raw TLS/STARTTLS mail connections (IMAPS 993, SMTPS 465, SMTP submission 587).
+export const GUARDED_TLS_ALLOWED_PORTS: ReadonlySet<number> = new Set([993, 465, 587]);
+
+export interface GuardedTlsOptions {
+  host: string;
+  port: number;
+  // 'implicit': TLS from byte 0 (IMAPS 993, SMTPS 465). 'starttls': SMTP 220 -> EHLO -> STARTTLS -> 220 -> TLS upgrade (port 587).
+  mode: 'implicit' | 'starttls';
+  // Single deadline covering DNS resolution, TCP connect, optional STARTTLS negotiation, and TLS handshake.
+  timeoutMs: number;
+  // Optional EHLO domain for STARTTLS; defaults to 'ludy.local'.
+  ehloHost?: string;
+  hostAllowed?: (host: string) => boolean;
+  // Tests only: custom DNS resolver, address predicate, non-standard port, and test CA.
+  resolve?: (host: string) => Promise<{ address: string; family: number }[]>;
+  allowed?: (address: string) => boolean;
+  anyPort?: boolean;
+  tlsOptions?: Pick<tls.ConnectionOptions, 'ca' | 'servername'>;
+}
+
+const EHLO_HOST_RE = /^[A-Za-z0-9.-]{1,253}$/;
+const MAX_STARTTLS_RESPONSE_BYTES = 16_384;
+
+function normalizeTlsHost(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 255 || /[\s\0-\x1f\x7f]/.test(trimmed)) {
+    throw new EgressError('invalid_url', 'invalid host');
+  }
+  const unbracketed = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  if (!unbracketed || unbracketed.includes('[') || unbracketed.includes(']')) {
+    throw new EgressError('invalid_url', 'invalid host');
+  }
+  return unbracketed.toLowerCase();
+}
+
+async function resolveTlsTarget(
+  host: string,
+  options: GuardedTlsOptions,
+  deadline: number,
+): Promise<{ address: string; family: number }> {
+  const allowed = options.allowed ?? isPublicAddress;
+  if (options.hostAllowed && !options.hostAllowed(host)) {
+    throw new EgressError('blocked', 'not an allowed host');
+  }
+  const family = isIP(host);
+  if (family !== 0) {
+    if (!allowed(host)) throw new EgressError('blocked', 'not a public address');
+    return { address: host, family };
+  }
+  const resolve = options.resolve ?? ((h: string) => lookup(h, { all: true, verbatim: true }));
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new EgressError('timeout', 'took too long')), remaining(deadline));
+  });
+  let answers: { address: string; family: number }[];
+  try {
+    answers = await Promise.race([resolve(host), timeout]);
+  } catch (error) {
+    if (error instanceof EgressError) throw error;
+    throw new EgressError('dns', 'the host does not resolve');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (answers.length === 0) throw new EgressError('dns', 'the host does not resolve');
+  // Every answer must be public: a host that points to both a public and private IP is refused.
+  if (answers.some((a) => !allowed(a.address))) {
+    throw new EgressError('blocked', 'not a public address');
+  }
+  return answers[0] as { address: string; family: number };
+}
+
+function connectPinnedTcp(target: { address: string; family: number }, port: number, deadline: number): Promise<net.Socket> {
+  const ms = remaining(deadline);
+  return new Promise<net.Socket>((resolve, reject) => {
+    let settled = false;
+    const socket = net.connect({
+      host: target.address,
+      port,
+      family: target.family === 6 ? 6 : 4,
+    });
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener('connect', onConnect);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+      fn();
+    };
+    const onConnect = () => finish(() => resolve(socket));
+    const onError = () => {
+      socket.destroy();
+      finish(() => reject(new EgressError('network', 'the connection failed')));
+    };
+    const onClose = () => {
+      socket.destroy();
+      finish(() => reject(new EgressError('network', 'the connection closed')));
+    };
+    const timer = setTimeout(() => {
+      socket.destroy();
+      finish(() => reject(new EgressError('timeout', 'took too long')));
+    }, ms);
+    socket.on('connect', onConnect);
+    socket.on('error', onError);
+    socket.on('close', onClose);
+  });
+}
+
+function readSmtpReply(
+  socket: net.Socket,
+  deadline: number,
+  rejectTrailingBytes: boolean,
+): Promise<{ code: number; lines: string[] }> {
+  const ms = remaining(deadline);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = '';
+    const lines: string[] = [];
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener('data', onData);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+      fn();
+    };
+    const fail = (error: EgressError) => {
+      socket.destroy();
+      finish(() => reject(error));
+    };
+    const onData = (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      if (Buffer.byteLength(buf, 'utf8') > MAX_STARTTLS_RESPONSE_BYTES) {
+        fail(new EgressError('too_large', 'SMTP greeting exceeded limit'));
+        return;
+      }
+      for (;;) {
+        const nl = buf.indexOf('\n');
+        if (nl === -1) break;
+        const rawLine = buf.slice(0, nl).replace(/\r$/, '');
+        buf = buf.slice(nl + 1);
+        const match = /^(\d{3})([ -])(.*)$/.exec(rawLine);
+        if (!match) {
+          fail(new EgressError('network', 'malformed SMTP response'));
+          return;
+        }
+        lines.push(rawLine);
+        if (match[2] === ' ') {
+          if (rejectTrailingBytes && buf.length > 0) {
+            // Prevent CVE-2011-0411 plaintext command injection across the STARTTLS boundary.
+            fail(new EgressError('network', 'unexpected plaintext bytes after STARTTLS'));
+            return;
+          }
+          const code = Number(match[1]);
+          finish(() => resolve({ code, lines }));
+          return;
+        }
+      }
+    };
+    const onError = () => fail(new EgressError('network', 'the connection failed'));
+    const onClose = () => fail(new EgressError('network', 'the connection closed'));
+    const timer = setTimeout(() => fail(new EgressError('timeout', 'took too long')), ms);
+    socket.on('data', onData);
+    socket.on('error', onError);
+    socket.on('close', onClose);
+  });
+}
+
+async function negotiateStartTls(socket: net.Socket, ehloHost: string, deadline: number): Promise<void> {
+  const greeting = await readSmtpReply(socket, deadline, false);
+  if (greeting.code !== 220) {
+    socket.destroy();
+    throw new EgressError('network', `unexpected SMTP greeting ${greeting.code}`);
+  }
+  const safeEhlo = EHLO_HOST_RE.test(ehloHost) ? ehloHost : 'ludy.local';
+  socket.write(`EHLO ${safeEhlo}\r\n`);
+  const ehlo = await readSmtpReply(socket, deadline, false);
+  if (ehlo.code !== 250) {
+    socket.destroy();
+    throw new EgressError('network', `SMTP EHLO failed with ${ehlo.code}`);
+  }
+  const hasStartTls = ehlo.lines.some((line) => /^250[- ]STARTTLS(?:\s|$)/i.test(line));
+  if (!hasStartTls) {
+    socket.destroy();
+    throw new EgressError('network', 'server does not advertise STARTTLS');
+  }
+  socket.write('STARTTLS\r\n');
+  const ready = await readSmtpReply(socket, deadline, true);
+  if (ready.code !== 220) {
+    socket.destroy();
+    throw new EgressError('network', `SMTP STARTTLS rejected with ${ready.code}`);
+  }
+}
+
+function upgradeToTls(
+  tcpSocket: net.Socket,
+  host: string,
+  options: GuardedTlsOptions,
+  deadline: number,
+): Promise<tls.TLSSocket> {
+  const ms = remaining(deadline);
+  return new Promise<tls.TLSSocket>((resolve, reject) => {
+    let settled = false;
+    const servername = options.tlsOptions?.servername ?? (isIP(host) === 0 ? host : undefined);
+    const tlsSocket = tls.connect({
+      socket: tcpSocket,
+      ...(servername ? { servername } : {}),
+      ...(options.tlsOptions?.ca ? { ca: options.tlsOptions.ca } : {}),
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2',
+    });
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      tlsSocket.removeListener('secureConnect', onSecureConnect);
+      tlsSocket.removeListener('error', onError);
+      tlsSocket.removeListener('close', onClose);
+      fn();
+    };
+    const onSecureConnect = () => {
+      if (!tlsSocket.authorized) {
+        tlsSocket.destroy();
+        tcpSocket.destroy();
+        finish(() => reject(new EgressError('network', 'TLS peer certificate was not authorized')));
+        return;
+      }
+      finish(() => resolve(tlsSocket));
+    };
+    const onError = () => {
+      tlsSocket.destroy();
+      tcpSocket.destroy();
+      finish(() => reject(new EgressError('network', 'TLS handshake failed')));
+    };
+    const onClose = () => {
+      tlsSocket.destroy();
+      tcpSocket.destroy();
+      finish(() => reject(new EgressError('network', 'TLS connection closed during handshake')));
+    };
+    const timer = setTimeout(() => {
+      tlsSocket.destroy();
+      tcpSocket.destroy();
+      finish(() => reject(new EgressError('timeout', 'took too long')));
+    }, ms);
+    tlsSocket.on('secureConnect', onSecureConnect);
+    tlsSocket.on('error', onError);
+    tlsSocket.on('close', onClose);
+  });
+}
+
+// Opens a DNS-pinned, SSRF-guarded TLS connection to a tenant-supplied mail host (IMAPS 993, SMTPS 465, or SMTP
+// submission 587 with mandatory STARTTLS upgrade). Every resolved address must be public, certificate verification
+// (`rejectUnauthorized: true`) and TLS 1.2+ are mandatory, and one deadline covers DNS, TCP, STARTTLS, and TLS.
+export async function guardedTlsConnect(options: GuardedTlsOptions): Promise<tls.TLSSocket> {
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
+    throw new EgressError('invalid_url', 'invalid timeout');
+  }
+  const host = normalizeTlsHost(options.host);
+  if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
+    throw new EgressError('invalid_url', 'invalid port');
+  }
+  if (!options.anyPort) {
+    if (!GUARDED_TLS_ALLOWED_PORTS.has(options.port)) {
+      throw new EgressError('blocked', 'port is not allowed');
+    }
+    if (options.mode === 'starttls' && options.port !== 587) {
+      throw new EgressError('blocked', 'starttls is only allowed on port 587');
+    }
+    if (options.mode === 'implicit' && options.port !== 993 && options.port !== 465) {
+      throw new EgressError('blocked', 'implicit TLS is only allowed on ports 993 and 465');
+    }
+  }
+  const deadline = Date.now() + options.timeoutMs;
+  const target = await resolveTlsTarget(host, options, deadline);
+  const tcpSocket = await connectPinnedTcp(target, options.port, deadline);
+  try {
+    if (options.mode === 'starttls') {
+      await negotiateStartTls(tcpSocket, options.ehloHost ?? 'ludy.local', deadline);
+    }
+    return await upgradeToTls(tcpSocket, host, options, deadline);
+  } catch (error) {
+    tcpSocket.destroy();
+    throw error;
+  }
 }

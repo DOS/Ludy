@@ -462,6 +462,11 @@ export const EXPORT_TABLES = {
   'meetings.transcript_segment': { from: 'ludy_kernel.meeting_transcript_export_rows()', omit: ['search'] },
   'meetings.result': { from: 'ludy_kernel.meeting_result_export_rows()', omit: [] },
   'meetings.action_item': { from: 'ludy_kernel.meeting_action_item_export_rows()', omit: [] },
+  // Ludy Mail (#13414, ADR-0071): shared team mailboxes (with members, folders, threads, and non-private messages) export via
+  // ludy_kernel.mail_shared_export_rows(); private member mailboxes stay out completely and are counted per owner only
+  // through ludy_kernel.mail_private_counts(). Sealed OAuth/IMAP/SMTP credentials never export.
+  'mail.shared_mailbox': { from: 'ludy_kernel.mail_shared_export_rows()', omit: [] },
+  'mail.private_count': { from: 'ludy_kernel.mail_private_counts()', omit: [] },
   // The rest of the social module's own data (#3367): its calendar notes, goals, ideas and labels, the brand voice and the channel rules, comments and versions of posts, the review
   // and report links with their feedback (the hash of a link's token is the visitor's credential and stays out), the bio pages and short links with their click counts, the
   // external posts the org imported, and the daily snapshots of its accounts. What only one member reads (notifications, mutes, push subscriptions) and what is a cache or a log

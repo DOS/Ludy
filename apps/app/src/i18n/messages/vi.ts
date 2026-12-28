@@ -185,6 +185,7 @@ export const vi = {
     sign: 'eSign',
     analytics: 'Analytics',
     messenger: 'Chat',
+    mail: 'Mail',
   },
   nav: {
     legalEntity: 'Pháp nhân',
@@ -61251,6 +61252,21 @@ export const vi = {
     status_matched: 'Đã khớp',
   },
   commands: {
+    mail: {
+      mailbox: {
+        connect: 'Kết nối hộp thư cá nhân trong Mail',
+        connect_shared: 'Kết nối hộp thư chung trong Mail',
+        disconnect: 'Ngắt kết nối hộp thư trong Mail',
+        finish_disconnect: 'Hoàn tất ngắt kết nối hộp thư trong Mail',
+        revoke_for_member: 'Thu hồi hộp thư cá nhân của thành viên rời tổ chức',
+        member_set: 'Cập nhật quyền thành viên trên hộp thư chung',
+        member_remove: 'Xóa thành viên khỏi hộp thư chung',
+        list: 'Xem danh sách hộp thư trong Mail',
+        get: 'Xem chi tiết hộp thư trong Mail',
+        members: 'Xem danh sách thành viên hộp thư chung',
+        worker_context: 'Đọc ngữ cảnh hộp thư cho tác vụ nền Mail',
+      },
+    },
     messenger: {
       channel: {
         list: 'Xem danh sách kênh Tin nhắn',
