@@ -26,6 +26,7 @@ import {
   CitEvidenceSummaryCoworker,
   TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  CostingAllocationNoteCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
@@ -302,6 +303,7 @@ export interface CoworkerEvalRuntime {
   citEvidenceSummary: CitEvidenceSummaryCoworker;
   taxDossierReadiness: TaxDossierReadinessCoworker;
   workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
+  costingAllocationNote: CostingAllocationNoteCoworker;
   inventoryHealthCommentary: InventoryHealthCommentaryCoworker;
   statementVarianceCommentary: StatementVarianceCommentaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
@@ -510,6 +512,8 @@ export function createCoworkerEvalRuntime(
     taxDossierReadiness: overrides.taxDossierReadiness ?? new TaxDossierReadinessCoworker(config),
     workingCapitalCommentary:
       overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
+    costingAllocationNote:
+      overrides.costingAllocationNote ?? new CostingAllocationNoteCoworker(config),
     inventoryHealthCommentary:
       overrides.inventoryHealthCommentary ?? new InventoryHealthCommentaryCoworker(config),
     statementVarianceCommentary:
@@ -1170,6 +1174,31 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'working_capital_commentary',
+      ),
+    ),
+    cleanCase('finance.costing_allocation_note.clean', 'finance.costing_allocation_note', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.costingAllocationNote.draft({
+              month: '2026-10',
+              method: 'revenue_share',
+              regime: 'tt99',
+              currency: 'VND',
+              totalOverhead: '100000000',
+              poolAccountCount: 2,
+              targetCount: 2,
+              topWeightPct: '60.00',
+              topAllocatedAmount: '60000000',
+              secondWeightPct: '40.00',
+              minWeightPct: '40.00',
+              minAllocatedAmount: '40000000',
+              weightSpreadPct: '20.00',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'costing_allocation_note',
       ),
     ),
     cleanCase('finance.inventory_health_commentary.clean', 'finance.inventory_health_commentary', 'vi', (rt) =>
