@@ -19,6 +19,7 @@ import {
 import {
   DY_HELP_RAG_CITATIONS_MAX,
   DY_HELP_RAG_MATCHES_MAX,
+  DY_STALE_DEALS_TRIAGE_BATCH_MAX,
   type DyConversationTriage,
   type DyConversationTriageInput,
   type DyConversationTriageResult,
@@ -31,6 +32,8 @@ import {
   type DyHelpReplyDraftResult,
   type DyStaleDealsListInput,
   type DyStaleDealsListResult,
+  type DyStaleDealsTriageInput,
+  type DyStaleDealsTriageResult,
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
@@ -38,6 +41,7 @@ import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
   DyHelpRagSource,
+  DyStaleDealsTriageCandidatesResult,
   DyTriageSource,
 } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -309,6 +313,89 @@ export async function listStaleDealsForWorkspace(
     excludedSuppressedCount: result.excludedSuppressedCount + filteredOut,
     items: kept,
   };
+}
+
+/**
+ * Triages stale open deals for the workspace under caller RLS after verifying every candidate's
+ * canonical party through SYSTEM-only `kernel.mail.suppressed_parties` (`includeFollowup: true`,
+ * fail-closed) so channel-restricted members never persist `dy_stale_triage` onto or receive
+ * deals whose contact is suppressed on a restricted email channel.
+ */
+export async function triageStaleDealsForWorkspace(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: DyStaleDealsTriageInput,
+): Promise<DyStaleDealsTriageResult> {
+  const preflight = await runtime.query<DyStaleDealsTriageCandidatesResult>(
+    'crm.dy_cskh.stale_deals_triage_candidates',
+    input,
+    { actor, orgId },
+  );
+
+  if (preflight.emailGuardPaused) {
+    return {
+      thresholdDays: preflight.thresholdDays,
+      emailGuardPaused: true,
+      triagedCount: 0,
+      skippedCount: 0,
+      items: [],
+    };
+  }
+
+  if (preflight.candidates.length === 0) {
+    return {
+      thresholdDays: preflight.thresholdDays,
+      emailGuardPaused: false,
+      triagedCount: 0,
+      skippedCount: 0,
+      items: [],
+    };
+  }
+
+  const partyIds = [...new Set(preflight.candidates.map((c) => c.partyId))];
+  let suppressedIds: Set<string>;
+  try {
+    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
+      'kernel.mail.suppressed_parties',
+      { partyIds, includeFollowup: true },
+      { actor: DY_CSKH_SYSTEM, orgId },
+    );
+    suppressedIds = new Set(check.suppressedPartyIds);
+  } catch {
+    // Fail-closed: if suppression verification fails, triage nothing rather than writing onto suppressed contacts.
+    return {
+      thresholdDays: preflight.thresholdDays,
+      emailGuardPaused: false,
+      triagedCount: 0,
+      skippedCount: 0,
+      items: [],
+    };
+  }
+
+  const allowedDealIds = preflight.candidates
+    .filter((c) => !suppressedIds.has(c.partyId))
+    .map((c) => c.dealId)
+    .slice(0, DY_STALE_DEALS_TRIAGE_BATCH_MAX);
+
+  if (allowedDealIds.length === 0) {
+    return {
+      thresholdDays: preflight.thresholdDays,
+      emailGuardPaused: false,
+      triagedCount: 0,
+      skippedCount: 0,
+      items: [],
+    };
+  }
+
+  return runtime.execute<DyStaleDealsTriageResult>(
+    'crm.dy_cskh.stale_deals_triage',
+    {
+      dealIds: allowedDealIds,
+      ...(input.force !== undefined ? { force: input.force } : {}),
+    },
+    { actor, orgId },
+  );
 }
 
 /**

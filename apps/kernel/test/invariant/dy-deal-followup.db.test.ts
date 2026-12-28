@@ -47,7 +47,12 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { sweepDyStaleDealTriage } from '../../src/crm-worker.ts';
-import { draftDealFollowupForDeal, dyCskhAi, listStaleDealsForWorkspace } from '../../src/dy-cskh-ai.ts';
+import {
+  draftDealFollowupForDeal,
+  dyCskhAi,
+  listStaleDealsForWorkspace,
+  triageStaleDealsForWorkspace,
+} from '../../src/dy-cskh-ai.ts';
 import {
   createDbClient,
   createDbPool,
@@ -1022,6 +1027,16 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(restrictedList.items.map((i) => i.dealId)).not.toContain(dealHiddenSuppressed);
     expect(restrictedList.excludedSuppressedCount).toBeGreaterThanOrEqual(1);
+
+    const restrictedTriage = zDyStaleDealsTriageResult.parse(
+      await triageStaleDealsForWorkspace(rt, org.orgId, asUser(org.member), {}),
+    );
+    expect(restrictedTriage.items.map((i) => i.dealId)).not.toContain(dealHiddenSuppressed);
+    const [hiddenTriageRow] = await queryAdmin<{ dy_stale_triage: unknown }>(
+      `SELECT dy_stale_triage FROM ludy_crm.deal WHERE org_id = $1 AND id = $2`,
+      [org.orgId, dealHiddenSuppressed],
+    );
+    expect(hiddenTriageRow?.dy_stale_triage).toBeNull();
 
     const aiNoCall = dyCskhAi(null, new DraftBudget(), new DraftBudget(), new DraftBudget());
     const restrictedDraft = zDyDealFollowupDraftResult.parse(

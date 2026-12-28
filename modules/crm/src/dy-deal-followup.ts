@@ -66,6 +66,12 @@ const STALE_CANDIDATE_SCAN_CAP = 500;
 export const DY_DEAL_FOLLOWUP_ACTIVITIES_MAX = 5;
 export const DY_DEAL_FOLLOWUP_MESSAGES_MAX = 6;
 
+export interface DyStaleDealsTriageCandidatesResult {
+  readonly thresholdDays: number;
+  readonly emailGuardPaused: boolean;
+  readonly candidates: ReadonlyArray<{ readonly dealId: string; readonly partyId: string }>;
+}
+
 export interface DyDealFollowupSource {
   readonly dealId: string;
   readonly dealTitle: string;
@@ -1066,7 +1072,7 @@ export const dyDealFollowupSource = defineQuery({
     if (seqGuardBlocked === 'guard_paused') {
       return makeBlocked(
         'guard_paused',
-        idleDaysBetween(now, deal.updated_at),
+        idleDaysBetween(now, deal.last_activity_at),
         deal.canonical_party_name,
         deal.canonical_party_email,
       );
@@ -1074,7 +1080,7 @@ export const dyDealFollowupSource = defineQuery({
     if (mailSuppressed || seqGuardBlocked === 'suppressed') {
       return makeBlocked(
         'suppressed',
-        idleDaysBetween(now, deal.updated_at),
+        idleDaysBetween(now, deal.last_activity_at),
         deal.canonical_party_name,
         deal.canonical_party_email,
       );
@@ -1435,10 +1441,53 @@ export const dyStaleDealsPending = defineQuery({
   },
 });
 
+/**
+ * Workspace preflight read used by `triageStaleDealsForWorkspace` before executing
+ * `crm.dy_cskh.stale_deals_triage`: lists bounded candidate `(dealId, partyId)` pairs under
+ * caller RLS (respecting `dealIds` and `pendingTriageFirst`) so the API layer can verify every
+ * party through SYSTEM-only `kernel.mail.suppressed_parties` fail-closed before writing triage.
+ */
+export const dyStaleDealsTriageCandidates = defineQuery({
+  name: 'crm.dy_cskh.stale_deals_triage_candidates',
+  input: zDyStaleDealsTriageInput,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<DyStaleDealsTriageCandidatesResult> => {
+    requireHumanAppUser(ctx);
+    const [{ thresholdDays }, emailGuardPaused] = await Promise.all([
+      dyStaleDealThreshold(ctx),
+      isEmailSequenceGuardPaused(ctx),
+    ]);
+    if (emailGuardPaused || (input.dealIds !== undefined && input.dealIds.length === 0)) {
+      return {
+        thresholdDays,
+        emailGuardPaused,
+        candidates: [],
+      };
+    }
+    const { eligibleCandidates } = await loadStaleDealRows(ctx, {
+      now: new Date(),
+      thresholdDays,
+      scope: 'all',
+      dealIds: input.dealIds,
+      limit: STALE_CANDIDATE_SCAN_CAP,
+      pendingTriageFirst: !input.force,
+    });
+    return {
+      thresholdDays,
+      emailGuardPaused: false,
+      candidates: eligibleCandidates.map((c) => ({
+        dealId: c.item.dealId,
+        partyId: c.item.partyId,
+      })),
+    };
+  },
+});
+
 export const dyDealFollowupCommands = [dyStaleThresholdSet, dyStaleDealsTriage] as const;
 export const dyDealFollowupQueries = [
   dyStaleThresholdGet,
   dyStaleDealsList,
   dyStaleDealsPending,
+  dyStaleDealsTriageCandidates,
   dyDealFollowupSource,
 ] as const;

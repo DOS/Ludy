@@ -37,7 +37,7 @@ const MAILTO_BODY_MAX_CHARS = 1_800;
 function safeMailtoHref(email: string | null | undefined): string | null {
   if (!email) return null;
   const trimmed = email.trim();
-  if (!trimmed || !trimmed.includes('@') || /[\s?#&<>]/.test(trimmed)) return null;
+  if (!trimmed || !trimmed.includes('@') || /[\s?#&<>,;]/.test(trimmed)) return null;
   return `mailto:${trimmed}`;
 }
 
@@ -505,6 +505,7 @@ export function DyDealFollowupCard({
               type="button"
               size="sm"
               variant={channel === 'email' ? 'secondary' : 'ghost'}
+              aria-pressed={channel === 'email'}
               className={cn('h-8 px-2.5 text-xs', PHONE_TARGET)}
               data-testid="dy-deal-followup-channel-email"
               onClick={() => setChannel('email')}
@@ -515,6 +516,7 @@ export function DyDealFollowupCard({
               type="button"
               size="sm"
               variant={channel === 'chat' ? 'secondary' : 'ghost'}
+              aria-pressed={channel === 'chat'}
               className={cn('h-8 px-2.5 text-xs', PHONE_TARGET)}
               data-testid="dy-deal-followup-channel-chat"
               onClick={() => setChannel('chat')}

@@ -88,6 +88,8 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
 
     expect(buildSafeFollowupMailtoHref('bad email@example.com', 'Sub', 'Body')).toBeNull();
     expect(buildSafeFollowupMailtoHref('lan@example.com?bcc=evil@example.com', 'Sub', 'Body')).toBeNull();
+    expect(buildSafeFollowupMailtoHref('lan@example.com,evil@example.com', 'Sub', 'Body')).toBeNull();
+    expect(buildSafeFollowupMailtoHref('lan@example.com;evil@example.com', 'Sub', 'Body')).toBeNull();
     expect(buildSafeFollowupMailtoHref(null, 'Sub', 'Body')).toBeNull();
 
     // Lone UTF-16 surrogates from split emojis must never throw URIError during render.
