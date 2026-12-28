@@ -1020,6 +1020,8 @@ export function VyWorkspacePage() {
       const sent = (await chatPanelRef.current?.sendToThread(ensured.threadId, messageText)) ?? false;
       if (sent && activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
         handleChatActivity();
+        setCenterView('chat');
+        setHighlightedRoutineId(null);
         writeLastActiveVyThreadId(requestOrgId, ensured.threadId);
         setDraftNewThread(false);
         setActiveThreadId(ensured.threadId);
@@ -1166,8 +1168,10 @@ export function VyWorkspacePage() {
             key={orgId}
             orgId={orgId}
             slug={slug}
+            currentUserId={me.data?.userId ?? null}
             canUseVy={canUseVy}
             permissionsLoaded={permissionsLoaded}
+            wholeOrgScope={orgDetail.data?.wholeOrgScope ?? true}
             canMutateRoutines={canUseVy && canCreateTask}
             canManageCoworkers={canDecideExternalMcp}
             coworkerNames={coworkers}

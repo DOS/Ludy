@@ -80234,6 +80234,7 @@ export const vi = {
       backToChat: 'Quay lại hội thoại',
       createButton: 'Tạo lịch chạy',
       noVyPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {gm}.',
+      entityScopeCreateNotice: 'Tài khoản chỉ có quyền trên một số pháp nhân; cần quyền toàn tổ chức để tạo lịch chạy mới.',
       listHeading: 'Lịch chạy của tổ chức ({count})',
       filterLabel: 'Lọc theo trạng thái lịch chạy',
       filters: {
@@ -80303,6 +80304,7 @@ export const vi = {
         runningTest: 'Đang xếp hàng chạy thử...',
         pause: 'Tạm dừng',
         resume: 'Bật lại',
+        takeOverAndResume: 'Tiếp quản & bật lại',
         edit: 'Chỉnh sửa',
         delete: 'Xóa',
         confirmDelete: 'Xác nhận xóa',

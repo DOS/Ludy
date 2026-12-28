@@ -80228,6 +80228,7 @@ export const en = {
       backToChat: 'Back to chat',
       createButton: 'New routine',
       noVyPermission: 'Your role does not have permission to work with {gm}.',
+      entityScopeCreateNotice: 'Your account is scoped to specific legal entities; creating new org-wide routines requires whole-organization scope.',
       listHeading: 'Organization routines ({count})',
       filterLabel: 'Filter routine status',
       filters: {
@@ -80297,6 +80298,7 @@ export const en = {
         runningTest: 'Queueing test run...',
         pause: 'Pause',
         resume: 'Resume',
+        takeOverAndResume: 'Take over & resume',
         edit: 'Edit',
         delete: 'Delete',
         confirmDelete: 'Confirm delete',

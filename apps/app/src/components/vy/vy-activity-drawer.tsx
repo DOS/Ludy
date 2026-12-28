@@ -118,7 +118,16 @@ export function VyActivityDrawer({
       },
     }),
     staleTime: 10_000,
-    refetchInterval: pollEvery(streamLive, 15_000, SAFETY_POLL_MS),
+    refetchInterval: (query) => {
+      const current = query.state.data;
+      if (
+        selected.subjectType === 'routine_run' &&
+        (!current || current.lifecycleStatus === 'started' || current.lifecycleStatus === 'working')
+      ) {
+        return 10_000;
+      }
+      return pollEvery(streamLive, 15_000, SAFETY_POLL_MS);
+    },
     retry: false,
   });
 

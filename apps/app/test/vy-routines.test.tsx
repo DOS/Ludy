@@ -454,6 +454,14 @@ describe('Vy Routines helpers (#13543)', () => {
       minute: 30,
       weekday: 3,
     });
+    expect(parseSchedulePresetFromRoutine({ scheduleKind: 'weekly', scheduleCron: '0 9 * * 1,3' })).toMatchObject({
+      scheduleKind: 'custom_cron',
+      customCron: '0 9 * * 1,3',
+    });
+    expect(parseSchedulePresetFromRoutine({ scheduleKind: 'monthly', scheduleCron: '0 9 31 * *' })).toMatchObject({
+      scheduleKind: 'custom_cron',
+      customCron: '0 9 31 * *',
+    });
 
     const coworkers = extractRoutineCoworkers(VY_ROUTINE_STARTERS[0]!.coworkerPlan);
     expect(coworkers).toEqual(['gm', 'finance', 'sales']);
@@ -534,6 +542,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       <VyRoutinesPanel
         orgId="org-1"
         slug="test-org"
+        currentUserId="user-owner-1"
         canUseVy={true}
         canMutateRoutines={true}
         canManageCoworkers={true}
@@ -581,6 +590,15 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     });
     await flush();
     expect(mockState.enableHandler).toHaveBeenCalledWith({ routineId: 'r-paused' });
+
+    // Owner/admin resuming a routine halted for owner_lost_vy_use takes over ownership explicitly.
+    const haltedResumeBtn = container.querySelector('[data-testid="vy-routine-toggle-status-r-halted"]')!;
+    expect(haltedResumeBtn.textContent).toBe('Tiếp quản & bật lại');
+    await act(async () => {
+      clickNode(haltedResumeBtn);
+    });
+    await flush();
+    expect(mockState.enableHandler).toHaveBeenCalledWith({ routineId: 'r-halted', ownerUserId: 'user-owner-1' });
 
     // 2-step delete (archive).
     await act(async () => {

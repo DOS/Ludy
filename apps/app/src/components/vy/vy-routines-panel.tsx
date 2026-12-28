@@ -50,11 +50,14 @@ import { VyRoutineEditorDialog } from './vy-routine-editor-dialog.tsx';
 export interface VyRoutinesPanelProps {
   orgId: string;
   slug: string;
+  currentUserId?: string | null | undefined;
   canUseVy: boolean;
   permissionsLoaded?: boolean | undefined;
+  /** True when the caller has whole-org scope ('*'); false for branch/entity-scoped writers. */
+  wholeOrgScope?: boolean | undefined;
   /** True for non-viewer roles with vy.use (owner, admin, member). */
   canMutateRoutines: boolean;
-  /** True strictly for owner / admin; gates /$slug/agents coworker activation links. */
+  /** True strictly for owner / admin; gates /$slug/agents coworker activation links and ownership takeover. */
   canManageCoworkers: boolean;
   coworkerNames: Partial<Record<CoworkerKey, string>>;
   highlightedRoutineId?: string | null | undefined;
@@ -105,6 +108,16 @@ function runStatusBadgeVariant(
 
 function isHaltedStatus(status: VyRoutineStatus): boolean {
   return status === 'halted_permission' || status === 'halted_kill_switch';
+}
+
+function needsOwnerTakeover(routine: VyRoutineView): boolean {
+  return (
+    routine.status === 'halted_permission' &&
+    (routine.haltReason === 'owner_removed' ||
+      routine.haltReason === 'owner_lost_vy_use' ||
+      routine.haltReason === 'owner_role_downgraded' ||
+      routine.haltReason === 'owner_entity_scope_changed')
+  );
 }
 
 function resolveStarterCopy(
@@ -289,8 +302,10 @@ function RoutineRunInlineDetail({
 export function VyRoutinesPanel({
   orgId,
   slug,
+  currentUserId = null,
   canUseVy,
   permissionsLoaded = true,
+  wholeOrgScope = true,
   canMutateRoutines,
   canManageCoworkers,
   coworkerNames,
@@ -328,7 +343,11 @@ export function VyRoutinesPanel({
     ...orpc.vy.routines.runsList.queryOptions({ input: { limit: 15 } }),
     enabled: Boolean(orgId),
     staleTime: 15_000,
-    refetchInterval: pollInterval,
+    refetchInterval: (query) => {
+      const rows = Array.isArray(query.state.data) ? query.state.data : [];
+      if (rows.some((r) => r.status === 'queued' || r.status === 'running')) return 10_000;
+      return pollInterval;
+    },
     retry: false,
   });
 
@@ -437,8 +456,10 @@ export function VyRoutinesPanel({
     return set;
   }, [routines]);
 
+  const canCreateOrgWideRoutines = canMutateRoutines && wholeOrgScope;
+
   const handleActivateStarter = (starter: VyRoutineStarterDefinition) => {
-    if (!canMutateRoutines || activatingStarterKind !== null) return;
+    if (!canCreateOrgWideRoutines || activatingStarterKind !== null) return;
     setActionError(null);
     setActivatingStarterKind(starter.starterKind);
     const copy = resolveStarterCopy(t, starter.starterKind);
@@ -462,6 +483,8 @@ export function VyRoutinesPanel({
     setBusyRoutineId(routine.id);
     if (routine.status === 'active') {
       pauseMutation.mutate({ routineId: routine.id });
+    } else if (canManageCoworkers && currentUserId && needsOwnerTakeover(routine)) {
+      enableMutation.mutate({ routineId: routine.id, ownerUserId: currentUserId });
     } else {
       enableMutation.mutate({ routineId: routine.id });
     }
@@ -503,7 +526,7 @@ export function VyRoutinesPanel({
                 <NavIcon name="chevronRight" className="size-3.5 rotate-180" />
                 <span>{t('backToChat')}</span>
               </Button>
-              {canMutateRoutines ? (
+              {canCreateOrgWideRoutines ? (
                 <Button
                   type="button"
                   size="sm"
@@ -526,6 +549,15 @@ export function VyRoutinesPanel({
           <div data-testid="vy-routines-no-permission">
             <ErrorText>{t('noVyPermission')}</ErrorText>
           </div>
+        ) : null}
+
+        {permissionsLoaded && canMutateRoutines && !wholeOrgScope ? (
+          <p
+            data-testid="vy-routines-entity-scope-notice"
+            className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {t('entityScopeCreateNotice')}
+          </p>
         ) : null}
 
         {actionError ? (
@@ -701,7 +733,11 @@ export function VyRoutinesPanel({
                             data-testid={`vy-routine-toggle-status-${routine.id}`}
                             className={cn('h-8 text-xs', PHONE_TARGET)}
                           >
-                            {routine.status === 'active' ? t('actions.pause') : t('actions.resume')}
+                            {routine.status === 'active'
+                              ? t('actions.pause')
+                              : canManageCoworkers && currentUserId && needsOwnerTakeover(routine)
+                                ? t('actions.takeOverAndResume')
+                                : t('actions.resume')}
                           </Button>
 
                           <Button
@@ -859,7 +895,7 @@ export function VyRoutinesPanel({
                         type="button"
                         size="sm"
                         variant={alreadyActive ? 'outline' : 'default'}
-                        disabled={!canMutateRoutines || isActivating}
+                        disabled={!canCreateOrgWideRoutines || isActivating}
                         onClick={() => handleActivateStarter(starter)}
                         data-testid={`vy-starter-activate-${starter.starterKind}`}
                         className={cn('h-8 text-xs', PHONE_TARGET)}

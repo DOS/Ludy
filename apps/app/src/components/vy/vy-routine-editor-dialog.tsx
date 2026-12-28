@@ -86,11 +86,15 @@ export function VyRoutineEditorDialog({
   const [unhiredPolicy, setUnhiredPolicy] = useState<VyRoutineUnhiredPolicy>('deterministic_fallback');
   const [maxProposalsPerRun, setMaxProposalsPerRun] = useState(15);
   const [selectedStepKeys, setSelectedStepKeys] = useState<string[]>(['vy_today', 'ly_finance', 'dy_sales']);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [stepsDirty, setStepsDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setFormError(null);
+    setScheduleDirty(false);
+    setStepsDirty(false);
     if (routine) {
       const parsed = parseSchedulePresetFromRoutine(routine);
       setName(routine.name);
@@ -113,7 +117,7 @@ export function VyRoutineEditorDialog({
           return matched?.stepKey ?? null;
         })
         .filter((k): k is string => k !== null);
-      setSelectedStepKeys(keys.length > 0 ? Array.from(new Set(keys)).slice(0, VY_ROUTINE_MAX_PLAN_STEPS) : ['vy_today']);
+      setSelectedStepKeys(Array.from(new Set(keys)).slice(0, VY_ROUTINE_MAX_PLAN_STEPS));
     } else {
       setName('');
       setDescription('');
@@ -191,6 +195,7 @@ export function VyRoutineEditorDialog({
   const isSubmitting = createMutation.isPending || updateMutation.isPending;
 
   const toggleStepKey = (stepKey: string) => {
+    setStepsDirty(true);
     setSelectedStepKeys((prev) => {
       if (prev.includes(stepKey)) {
         return prev.length > 1 ? prev.filter((k) => k !== stepKey) : prev;
@@ -258,10 +263,14 @@ export function VyRoutineEditorDialog({
         name: trimmedName,
         description: description.trim(),
         instruction: trimmedInstruction,
-        scheduleKind: builtSchedule.scheduleKind,
-        scheduleCron: scheduleValidation.normalizedCron,
-        timezone,
-        coworkerPlan,
+        ...(scheduleDirty
+          ? {
+              scheduleKind: builtSchedule.scheduleKind,
+              scheduleCron: scheduleValidation.normalizedCron,
+              timezone,
+            }
+          : {}),
+        ...(stepsDirty ? { coworkerPlan } : {}),
         unhiredPolicy,
         maxProposalsPerRun: clampedProposals,
       });
@@ -341,7 +350,10 @@ export function VyRoutineEditorDialog({
               <NativeSelect
                 id={`${idBase}-schedule-kind`}
                 value={scheduleKind}
-                onChange={(e) => setScheduleKind(e.target.value as VyRoutineScheduleKind)}
+                onChange={(e) => {
+                  setScheduleDirty(true);
+                  setScheduleKind(e.target.value as VyRoutineScheduleKind);
+                }}
                 data-testid="vy-routine-editor-schedule-kind"
                 className="w-full"
               >
@@ -358,7 +370,10 @@ export function VyRoutineEditorDialog({
               <NativeSelect
                 id={`${idBase}-timezone`}
                 value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
+                onChange={(e) => {
+                  setScheduleDirty(true);
+                  setTimezone(e.target.value);
+                }}
                 data-testid="vy-routine-editor-timezone"
                 className="w-full"
               >
@@ -384,7 +399,10 @@ export function VyRoutineEditorDialog({
                   min={0}
                   max={23}
                   value={hour}
-                  onChange={(e) => setHour(Number(e.target.value))}
+                  onChange={(e) => {
+                    setScheduleDirty(true);
+                    setHour(Number(e.target.value));
+                  }}
                   data-testid="vy-routine-editor-hour"
                   className={cn('tabular-nums', PHONE_TARGET)}
                 />
@@ -397,7 +415,10 @@ export function VyRoutineEditorDialog({
                   min={0}
                   max={59}
                   value={minute}
-                  onChange={(e) => setMinute(Number(e.target.value))}
+                  onChange={(e) => {
+                    setScheduleDirty(true);
+                    setMinute(Number(e.target.value));
+                  }}
                   data-testid="vy-routine-editor-minute"
                   className={cn('tabular-nums', PHONE_TARGET)}
                 />
@@ -408,7 +429,10 @@ export function VyRoutineEditorDialog({
                   <NativeSelect
                     id={`${idBase}-weekday`}
                     value={String(weekday)}
-                    onChange={(e) => setWeekday(Number(e.target.value))}
+                    onChange={(e) => {
+                      setScheduleDirty(true);
+                      setWeekday(Number(e.target.value));
+                    }}
                     data-testid="vy-routine-editor-weekday"
                     className="w-full"
                   >
@@ -428,7 +452,10 @@ export function VyRoutineEditorDialog({
                     min={1}
                     max={28}
                     value={dayOfMonth}
-                    onChange={(e) => setDayOfMonth(Number(e.target.value))}
+                    onChange={(e) => {
+                      setScheduleDirty(true);
+                      setDayOfMonth(Number(e.target.value));
+                    }}
                     data-testid="vy-routine-editor-dom"
                     className={cn('tabular-nums', PHONE_TARGET)}
                   />
@@ -443,7 +470,10 @@ export function VyRoutineEditorDialog({
               <Input
                 id={`${idBase}-cron`}
                 value={customCron}
-                onChange={(e) => setCustomCron(e.target.value)}
+                onChange={(e) => {
+                  setScheduleDirty(true);
+                  setCustomCron(e.target.value);
+                }}
                 placeholder="0 8 * * 1-5"
                 data-testid="vy-routine-editor-cron"
                 className={cn('font-mono', PHONE_TARGET)}

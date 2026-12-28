@@ -198,20 +198,47 @@ export function parseSchedulePresetFromRoutine(
     dayOfMonth: 1,
     customCron: routine.scheduleCron ?? '0 8 * * 1-5',
   };
-  if (!routine.scheduleCron) return fallback;
+  if (routine.scheduleKind === 'manual' || !routine.scheduleCron) return fallback;
   const parts = routine.scheduleCron.trim().split(/\s+/);
-  if (parts.length !== 5) return fallback;
-  const [minStr, hourStr, domStr, , dowStr] = parts as [string, string, string, string, string];
-  const minute = /^\d{1,2}$/.test(minStr) ? clampInt(Number(minStr), 0, 59, 0) : 0;
-  const hour = /^\d{1,2}$/.test(hourStr) ? clampInt(Number(hourStr), 0, 23, 8) : 8;
-  const dayOfMonth = /^\d{1,2}$/.test(domStr) ? clampInt(Number(domStr), 1, 28, 1) : 1;
-  const weekday = /^[0-7]$/.test(dowStr) ? (Number(dowStr) === 7 ? 0 : Number(dowStr)) : 1;
-  return {
-    scheduleKind: routine.scheduleKind,
-    hour,
-    minute,
-    weekday,
-    dayOfMonth,
-    customCron: routine.scheduleCron,
-  };
+  if (parts.length !== 5) {
+    return { ...fallback, scheduleKind: 'custom_cron', customCron: routine.scheduleCron };
+  }
+  const [minStr, hourStr, domStr, monthStr, dowStr] = parts as [string, string, string, string, string];
+  const exactMin = /^\d{1,2}$/.test(minStr) && Number(minStr) >= 0 && Number(minStr) <= 59;
+  const exactHour = /^\d{1,2}$/.test(hourStr) && Number(hourStr) >= 0 && Number(hourStr) <= 23;
+  const monthWild = monthStr === '*';
+  const minute = exactMin ? Number(minStr) : 0;
+  const hour = exactHour ? Number(hourStr) : 8;
+
+  // Preserve non-preset cron expressions losslessly by opening them in custom_cron mode.
+  if (!exactMin || !exactHour || !monthWild || routine.scheduleKind === 'custom_cron') {
+    return { ...fallback, scheduleKind: 'custom_cron', hour, minute, customCron: routine.scheduleCron };
+  }
+  if (routine.scheduleKind === 'daily' && domStr === '*' && dowStr === '*') {
+    return { scheduleKind: 'daily', hour, minute, weekday: 1, dayOfMonth: 1, customCron: routine.scheduleCron };
+  }
+  if (routine.scheduleKind === 'weekdays' && domStr === '*' && dowStr === '1-5') {
+    return { scheduleKind: 'weekdays', hour, minute, weekday: 1, dayOfMonth: 1, customCron: routine.scheduleCron };
+  }
+  if (routine.scheduleKind === 'weekly' && domStr === '*' && /^[0-7]$/.test(dowStr)) {
+    const weekday = Number(dowStr) === 7 ? 0 : Number(dowStr);
+    return { scheduleKind: 'weekly', hour, minute, weekday, dayOfMonth: 1, customCron: routine.scheduleCron };
+  }
+  if (
+    routine.scheduleKind === 'monthly' &&
+    /^\d{1,2}$/.test(domStr) &&
+    Number(domStr) >= 1 &&
+    Number(domStr) <= 28 &&
+    dowStr === '*'
+  ) {
+    return {
+      scheduleKind: 'monthly',
+      hour,
+      minute,
+      weekday: 1,
+      dayOfMonth: Number(domStr),
+      customCron: routine.scheduleCron,
+    };
+  }
+  return { ...fallback, scheduleKind: 'custom_cron', hour, minute, customCron: routine.scheduleCron };
 }
