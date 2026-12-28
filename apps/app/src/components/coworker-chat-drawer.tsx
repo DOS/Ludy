@@ -517,17 +517,18 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     isStreamingRef.current = false;
     setIsStreaming(false);
     setActivePromptSnippet(null);
+    const nextDraftNew = isControlledThread ? Boolean(controlledDraftNewThread) : false;
     const nextThreadId = open && orgId ? resolveInitialActiveThreadId(queryClient, orgId, controlledActiveThreadId) : null;
     const nextCachedState =
-      open && orgId && !draftNewThread ? readCachedChatStateForThread(queryClient, orgId, nextThreadId) : null;
+      open && orgId && !nextDraftNew ? readCachedChatStateForThread(queryClient, orgId, nextThreadId) : null;
     lastSyncedThreadIdRef.current = nextThreadId;
-    lastSyncedDraftNewRef.current = false;
+    lastSyncedDraftNewRef.current = nextDraftNew;
     lastSyncedNewNonceRef.current = newThreadNonce;
     setInternalActiveThreadId(nextThreadId);
     setDraftText('');
     setInternalDraftNewThread(false);
     setChatState(nextCachedState ?? createInitialChatState());
-    setChatScope({ orgId, threadId: nextThreadId });
+    setChatScope({ orgId, threadId: nextDraftNew ? null : nextThreadId });
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
@@ -604,16 +605,23 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         return activeThreadId;
       }
     }
-    if (!threadsQuery.isSuccess && activeThreadId === null && !isControlledThread && open && orgId) {
+    if (activeThreadId === null && !isControlledThread && open && orgId) {
       const remembered = readLastActiveVyThreadId(orgId);
-      if (remembered) return remembered;
+      if (
+        remembered &&
+        (!threadsQuery.isSuccess ||
+          threads.length >= THREAD_LIST_LIMIT ||
+          threads.some((th) => th.id === remembered))
+      ) {
+        return remembered;
+      }
     }
     return threads[0]?.id ?? null;
   }, [draftNewThread, activeThreadId, isStreaming, threadsQuery.isSuccess, threads, isControlledThread, open, orgId]);
   activeThreadIdRef.current = effectiveActiveThreadId;
 
   useEffect(() => {
-    if (draftNewThread) return;
+    if (!open || !orgId || !canQueryChatData || draftNewThread) return;
     // Wait for threadsQuery to resolve (or cached threads to exist) before overwriting a remembered thread ID.
     if (!threadsQuery.isSuccess && threads.length === 0) return;
     if (activeThreadId && threads.some((th) => th.id === activeThreadId)) {
@@ -626,7 +634,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       writeLastActiveVyThreadId(orgId, activeThreadId);
       return;
     }
-    const fallbackId = threads[0]?.id ?? null;
+    let fallbackId = threads[0]?.id ?? null;
+    if (activeThreadId === null && !isControlledThread) {
+      const remembered = readLastActiveVyThreadId(orgId);
+      if (remembered && (threads.length >= THREAD_LIST_LIMIT || threads.some((th) => th.id === remembered))) {
+        fallbackId = remembered;
+      }
+    }
     writeLastActiveVyThreadId(orgId, fallbackId);
     if (fallbackId === activeThreadId) return;
     lastSyncedThreadIdRef.current = fallbackId;
@@ -635,7 +649,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     } else {
       setInternalActiveThreadId(fallbackId);
     }
-  }, [threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isControlledThread, orgId]);
+  }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isControlledThread]);
 
   // Synchronize external controlled thread selection / new-thread triggers from VyLeftSidebar.
   useEffect(() => {
@@ -741,7 +755,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (threads.some((th) => th.id === effectiveActiveThreadId)) return;
     const fallbackId = threads[0]?.id ?? null;
     writeLastActiveVyThreadId(orgId, fallbackId);
-    if (fallbackId === activeThreadId) return;
+    if (fallbackId === activeThreadId) {
+      setEventsResyncTick((n) => n + 1);
+      return;
+    }
     lastSyncedThreadIdRef.current = fallbackId;
     if (isControlledThread) {
       onSelectThreadRef.current?.(fallbackId);
@@ -764,7 +781,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   );
 
   useEffect(() => {
-    if (isStreaming) return;
+    if (isStreaming || !open || !canQueryChatData) return;
     if (effectiveActiveThreadId === null) {
       hydratedThreadRef.current = null;
       hydratedAttachmentsThreadRef.current = null;
@@ -822,6 +839,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     eventsQuery.data,
     eventsQuery.dataUpdatedAt,
     isStreaming,
+    open,
+    canQueryChatData,
     orgId,
     queryClient,
   ]);
@@ -1680,8 +1699,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           // and back renders the turn immediately at 0ms, then mark invalidated without refetching mid-session
           // so remounting or re-selecting reconciles canonical server events & updates IndexedDB (#13280, #13507).
           if (turnStreamEvents.length > 0 && !turnStreamEvents.some((ev) => ev.type === 'session.error')) {
+            const hasEchoedUserMessage = turnStreamEvents.some(
+              (ev) => ev.type === 'agent.message' && ev.role === 'user',
+            );
+            const optimisticDelta =
+              trimmed !== '' && !hasEchoedUserMessage
+                ? [optimisticUserEvent, ...turnStreamEvents]
+                : turnStreamEvents;
             queryClient.setQueryData<CoworkerEventsPage>(eventsQueryKey, (prev) => ({
-              events: [...(prev?.events ?? []), optimisticUserEvent, ...turnStreamEvents],
+              events: [...(prev?.events ?? []), ...optimisticDelta],
               nextCursor: prev?.nextCursor ?? null,
             }));
           }
@@ -1914,16 +1940,19 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const isWorkspace = layout === 'workspace';
   const threadListLoading = threadsQuery.isLoading && canQueryChatData;
   const canCreateThread = isReady && !createThreadMutation.isPending;
+  // Fail closed for external sidebars when Vy is blocked/unauthorized even if parallel threadsQuery errored or had cache.
+  const exposedThreads = canQueryChatData ? threads : EMPTY_THREADS;
+  const exposedThreadsError = isReady && threadsQuery.isError ? threadsQuery.error : null;
 
   useEffect(() => {
     onThreadsChangeRef.current?.({
-      threads,
+      threads: exposedThreads,
       isLoading: threadListLoading,
-      isError: threadsQuery.isError,
-      error: threadsQuery.isError ? threadsQuery.error : null,
+      isError: exposedThreadsError !== null,
+      error: exposedThreadsError,
       canCreate: canCreateThread,
     });
-  }, [threads, threadListLoading, threadsQuery.isError, threadsQuery.error, canCreateThread]);
+  }, [exposedThreads, threadListLoading, exposedThreadsError, canCreateThread]);
 
   const chatStateMatchesScope =
     chatScope.orgId === orgId && chatScope.threadId === effectiveActiveThreadId;
@@ -2088,6 +2117,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       )}
     </>
   );
+
+  const syncingNotice = eventsRevalidating ? (
+    <p role="status" data-testid="coworker-chat-syncing" className="text-xs text-muted-foreground">
+      {t('syncingHistory')}
+    </p>
+  ) : null;
 
   return (
     <section
@@ -2318,30 +2353,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 )}
               >
                 {transcriptInner}
-                {eventsRevalidating ? (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    data-testid="coworker-chat-syncing"
-                    className="text-xs text-muted-foreground"
-                  >
-                    {t('syncingHistory')}
-                  </p>
-                ) : null}
+                {syncingNotice}
               </div>
             ) : (
               <>
                 {transcriptInner}
-                {eventsRevalidating ? (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    data-testid="coworker-chat-syncing"
-                    className="text-xs text-muted-foreground"
-                  >
-                    {t('syncingHistory')}
-                  </p>
-                ) : null}
+                {syncingNotice}
               </>
             )}
           </div>
@@ -2354,17 +2371,17 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 </p>
               )}
 
-              {chatState.streamError && (
+              {displayedChatState.streamError && (
                 <div
                   data-testid="coworker-chat-stream-error"
                   className="flex flex-wrap items-center justify-between gap-2"
                 >
                   <ErrorText>
-                    {isKernelErrorCode(chatState.streamError.code)
-                      ? errorMessage(new ApiError(chatState.streamError.code, 503, null))
+                    {isKernelErrorCode(displayedChatState.streamError.code)
+                      ? errorMessage(new ApiError(displayedChatState.streamError.code, 503, null))
                       : t('errorFallback')}
                   </ErrorText>
-                  {RECOVERABLE_THREAD_ERROR_CODES.has(chatState.streamError.code) ? (
+                  {RECOVERABLE_THREAD_ERROR_CODES.has(displayedChatState.streamError.code) ? (
                     <Button
                       type="button"
                       variant="outline"

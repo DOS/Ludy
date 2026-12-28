@@ -255,27 +255,33 @@ export function VyWorkspacePage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
-  const readCachedThreads = (targetOrgId: string): readonly CoworkerThreadView[] => {
-    if (!targetOrgId) return EMPTY_THREADS_SNAPSHOT.threads;
+  const readCachedThreadsOrUndefined = (targetOrgId: string): readonly CoworkerThreadView[] | undefined => {
+    if (!targetOrgId) return undefined;
     const cached = activeQueryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
       'coworker-chat',
       'threads',
       targetOrgId,
       'gm',
     ]);
-    return Array.isArray(cached?.threads) ? cached.threads : EMPTY_THREADS_SNAPSHOT.threads;
+    return Array.isArray(cached?.threads) ? cached.threads : undefined;
   };
 
+  const canSeedCachedVyThreads = !permissionsLoaded || canUseVy;
+
   const readInitialActiveThreadId = (targetOrgId: string): string | null => {
-    if (!targetOrgId) return null;
-    const cachedThreads = readCachedThreads(targetOrgId);
+    if (!targetOrgId || !canSeedCachedVyThreads) return null;
+    const cachedThreads = readCachedThreadsOrUndefined(targetOrgId);
     const remembered = readLastActiveVyThreadId(targetOrgId);
     if (remembered) {
-      if (cachedThreads.length === 0 || cachedThreads.length >= 20 || cachedThreads.some((th) => th.id === remembered)) {
+      if (
+        cachedThreads === undefined ||
+        cachedThreads.length >= 20 ||
+        cachedThreads.some((th) => th.id === remembered)
+      ) {
         return remembered;
       }
     }
-    return cachedThreads[0]?.id ?? null;
+    return cachedThreads?.[0]?.id ?? null;
   };
 
   // Controlled Vy thread bridge between VyLeftSidebar and CoworkerChatPanel.
@@ -284,7 +290,7 @@ export function VyWorkspacePage() {
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [newThreadNonce, setNewThreadNonce] = useState(0);
   const [threadsSnapshot, setThreadsSnapshot] = useState<CoworkerChatThreadsSnapshot>(() => {
-    const cachedThreads = readCachedThreads(orgId);
+    const cachedThreads = canSeedCachedVyThreads ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads) : EMPTY_THREADS_SNAPSHOT.threads;
     if (cachedThreads.length === 0) return EMPTY_THREADS_SNAPSHOT;
     return {
       threads: cachedThreads,
@@ -311,7 +317,7 @@ export function VyWorkspacePage() {
   const [prevSlug, setPrevSlug] = useState(slug);
   if (slug !== prevSlug) {
     setPrevSlug(slug);
-    const nextCachedThreads = readCachedThreads(orgId);
+    const nextCachedThreads = canSeedCachedVyThreads ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads) : EMPTY_THREADS_SNAPSHOT.threads;
     setFilter('all');
     setSelectedActivity(null);
     setBriefPinnedOpen(!briefCollapsed);
@@ -327,12 +333,17 @@ export function VyWorkspacePage() {
     setMobileRailOpen(false);
   }
 
-  // Hydrate remembered activeThreadId & cached threads on cold mount as soon as me.get resolves orgId (#13507).
+  // Hydrate remembered activeThreadId & cached threads on cold mount as soon as me.get resolves orgId,
+  // and clear sidebar thread state immediately if orgId clears (e.g. logout or org revocation) (#13507).
   const [prevHydratedOrgId, setPrevHydratedOrgId] = useState(orgId);
   if (orgId !== prevHydratedOrgId) {
     setPrevHydratedOrgId(orgId);
-    if (orgId) {
-      const nextCachedThreads = readCachedThreads(orgId);
+    if (!orgId) {
+      setActiveThreadId(null);
+      setDraftNewThread(false);
+      setThreadsSnapshot(EMPTY_THREADS_SNAPSHOT);
+    } else if (canSeedCachedVyThreads) {
+      const nextCachedThreads = readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads;
       if (!draftNewThread && activeThreadId === null) {
         const initialId = readInitialActiveThreadId(orgId);
         if (initialId !== null) setActiveThreadId(initialId);

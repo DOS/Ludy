@@ -793,4 +793,134 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
     await waitUntil(() => findByTestId(container, 'coworker-chat-syncing') === undefined, 'revalidation settled');
     expect(textContentOf(container)).toContain('Vy da tra loi xong');
   });
+
+  it('fails closed in onThreadsChange when parallel threadsQuery errors or returns cached threads under blocked coworkers status', async () => {
+    const body = domHarness.installScopedDom();
+    installWindowStorages('user-fail-closed');
+
+    let latestSnapshot: { threads: readonly unknown[]; isError: boolean; canCreate: boolean } | null = null;
+    let resolveCoworkers!: (res: Response) => void;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Promise<Response>((resolve) => {
+          resolveCoworkers = resolve;
+        });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: 'EXTERNAL_AGENT_NOT_CONFIGURED', message: 'Disabled' }), { status: 503 }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ attachments: [] }), { status: 200 }));
+    }) as typeof fetch;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              onThreadsChange={(snap) => {
+                latestSnapshot = snap;
+              }}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-loading')), 'loading while coworkers pending');
+    // Parallel 503 error on /threads must NOT leak into sidebar while coworkers is still loading.
+    expect(latestSnapshot?.isError).toBe(false);
+
+    await act(async () => {
+      resolveCoworkers(new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 }));
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured state rendered');
+    expect(latestSnapshot?.threads).toEqual([]);
+    expect(latestSnapshot?.isError).toBe(false);
+    expect(latestSnapshot?.canCreate).toBe(false);
+  });
+
+  it('preserves remembered active thread when mounted closed (open=false) and restores it upon opening', async () => {
+    const body = domHarness.installScopedDom();
+    installWindowStorages('user-drawer-closed');
+    writeLastActiveVyThreadId(ORG_ID, THREAD_B_ID);
+
+    apiState.queryClient.setQueryData(['coworker-chat', 'coworkers', ORG_ID], {
+      enabled: true,
+      coworkers: [GM_ENTITLEMENT],
+    });
+    apiState.queryClient.setQueryData(['coworker-chat', 'threads', ORG_ID, 'gm'], {
+      threads: [THREAD_A, THREAD_B],
+    });
+    apiState.queryClient.setQueryData(['coworker-chat', 'events', ORG_ID, 'gm', THREAD_B_ID], {
+      events: [{ type: 'agent.message', sessionId: 'sess-b', messageId: 'b-1', role: 'coworker', text: 'Tin nhan Beta duoc nho' }],
+      nextCursor: null,
+    });
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return Promise.resolve(new Response(JSON.stringify({ enabled: true, coworkers: [GM_ENTITLEMENT] }), { status: 200 }));
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return Promise.resolve(new Response(JSON.stringify({ threads: [THREAD_A, THREAD_B] }), { status: 200 }));
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_B_ID}/events`)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              events: [{ type: 'agent.message', sessionId: 'sess-b', messageId: 'b-1', role: 'coworker', text: 'Tin nhan Beta duoc nho' }],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ attachments: [] }), { status: 200 }));
+    }) as typeof fetch;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    // Mount closed first: must NOT clobber THREAD_B_ID with THREAD_A_ID.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open={false} canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(readLastActiveVyThreadId(ORG_ID)).toBe(THREAD_B_ID);
+
+    // Now open the drawer: must restore THREAD_B_ID immediately from cache.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(() => textContentOf(container).includes('Tin nhan Beta duoc nho'), 'remembered Thread B restored on open');
+    expect(readLastActiveVyThreadId(ORG_ID)).toBe(THREAD_B_ID);
+  });
 });
