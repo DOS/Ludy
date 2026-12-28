@@ -10,15 +10,25 @@ import {
   type VyRoutineDraftParsed,
 } from '@ludy/agent';
 import type { VyRoutineDraftParseGate } from '@ludy/kernel';
-import { DomainError, type Actor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { parseVyRoutineDraftRpc, vyRoutineDraftParseAi } from '../src/vy-routine-draft-parse-ai.ts';
 
 const ACCEPTANCE_PROMPT =
   'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt';
 
-const USER_ACTOR: Actor = { type: 'user', userId: '11111111-1111-4111-8111-111111111111' };
+const USER_ACTOR: UserActor = {
+  type: 'user',
+  userId: '11111111-1111-4111-8111-111111111111',
+  aal: 'aal1',
+};
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
+
+function makeRuntime(fn: () => Promise<VyRoutineDraftParseGate>): Pick<Runtime, 'query'> {
+  return {
+    query: vi.fn(fn) as unknown as Runtime['query'],
+  };
+}
 
 function makeAiParsed(overrides: Partial<VyRoutineDraftParsed> = {}): VyRoutineDraftParsed {
   return {
@@ -55,11 +65,9 @@ function makeMeter(): AiMeter {
 describe('parseVyRoutineDraftRpc (#13556)', () => {
   it('refuses callers lacking vy.use via kernel.vy.routine.draft_parse_gate with zero AI calls', async () => {
     const parseVyRoutineDraft = vi.fn(async () => makeAiParsed());
-    const runtime = {
-      query: vi.fn(async () => {
-        throw new DomainError('FORBIDDEN', 403, 'Bạn chưa được cấp quyền sử dụng Vy');
-      }),
-    };
+    const runtime = makeRuntime(async () => {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn chưa được cấp quyền sử dụng Vy');
+    });
 
     await expect(
       parseVyRoutineDraftRpc(
@@ -81,7 +89,7 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
       aiStopped: false,
       aiBudgetSpent: false,
     };
-    const runtimeOpen = { query: vi.fn(async () => openGate) };
+    const runtimeOpen = makeRuntime(async () => openGate);
 
     const resNoReader = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi(null, new DraftBudget()),
@@ -96,9 +104,7 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     expect(resNoReader.tainted).toBe(true);
 
     const parseSpy = vi.fn(async () => makeAiParsed());
-    const runtimeStopped = {
-      query: vi.fn(async () => ({ ...openGate, aiStopped: true })),
-    };
+    const runtimeStopped = makeRuntime(async () => ({ ...openGate, aiStopped: true }));
     const resStopped = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, new DraftBudget()),
       runtimeStopped,
@@ -111,9 +117,7 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     expect(parseSpy).not.toHaveBeenCalled();
 
     // Viewer role (canCreateRoutine: false) gets deterministic preview with zero AI model calls.
-    const runtimeViewer = {
-      query: vi.fn(async () => ({ ...openGate, canCreateRoutine: false })),
-    };
+    const runtimeViewer = makeRuntime(async () => ({ ...openGate, canCreateRoutine: false }));
     const resViewer = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, new DraftBudget()),
       runtimeViewer,
@@ -130,14 +134,12 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     const parseSpy = vi.fn(async () => {
       throw new AiBudgetExhaustedError('module', null);
     });
-    const runtime = {
-      query: vi.fn(async () => ({
-        canUseVy: true,
-        canCreateRoutine: true,
-        aiStopped: false,
-        aiBudgetSpent: false,
-      })),
-    };
+    const runtime = makeRuntime(async () => ({
+      canUseVy: true,
+      canCreateRoutine: true,
+      aiStopped: false,
+      aiBudgetSpent: false,
+    }));
 
     const res = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, new DraftBudget()),
@@ -157,14 +159,12 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     expect(firstTicket.allowed).toBe(true);
 
     const parseSpy = vi.fn(async () => makeAiParsed());
-    const runtime = {
-      query: vi.fn(async () => ({
-        canUseVy: true,
-        canCreateRoutine: true,
-        aiStopped: false,
-        aiBudgetSpent: false,
-      })),
-    };
+    const runtime = makeRuntime(async () => ({
+      canUseVy: true,
+      canCreateRoutine: true,
+      aiStopped: false,
+      aiBudgetSpent: false,
+    }));
 
     const res = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, budget),
@@ -181,17 +181,15 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
 
   it('returns AI preview when enabled and discards AI result if kill switch engages mid-flight', async () => {
     let gateCalls = 0;
-    const runtime = {
-      query: vi.fn(async () => {
-        gateCalls += 1;
-        return {
-          canUseVy: true,
-          canCreateRoutine: true,
-          aiStopped: false,
-          aiBudgetSpent: false,
-        };
-      }),
-    };
+    const runtime = makeRuntime(async () => {
+      gateCalls += 1;
+      return {
+        canUseVy: true,
+        canCreateRoutine: true,
+        aiStopped: false,
+        aiBudgetSpent: false,
+      };
+    });
     const parseSpy = vi.fn(async () => makeAiParsed());
 
     const ok = await parseVyRoutineDraftRpc(
@@ -208,17 +206,15 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
 
     // Mid-flight kill switch engages right after model returns -> discard AI preview.
     let stopCalls = 0;
-    const runtimeMidStop = {
-      query: vi.fn(async () => {
-        stopCalls += 1;
-        return {
-          canUseVy: true,
-          canCreateRoutine: true,
-          aiStopped: stopCalls >= 2,
-          aiBudgetSpent: false,
-        };
-      }),
-    };
+    const runtimeMidStop = makeRuntime(async () => {
+      stopCalls += 1;
+      return {
+        canUseVy: true,
+        canCreateRoutine: true,
+        aiStopped: stopCalls >= 2,
+        aiBudgetSpent: false,
+      };
+    });
     const discarded = await parseVyRoutineDraftRpc(
       vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, new DraftBudget()),
       runtimeMidStop,
@@ -234,14 +230,12 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     const parseSpy = vi.fn(async () => {
       throw new AiMeterMissingError('vy.routine_draft_parse');
     });
-    const runtime = {
-      query: vi.fn(async () => ({
-        canUseVy: true,
-        canCreateRoutine: true,
-        aiStopped: false,
-        aiBudgetSpent: false,
-      })),
-    };
+    const runtime = makeRuntime(async () => ({
+      canUseVy: true,
+      canCreateRoutine: true,
+      aiStopped: false,
+      aiBudgetSpent: false,
+    }));
 
     await expect(
       parseVyRoutineDraftRpc(

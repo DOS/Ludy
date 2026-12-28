@@ -489,11 +489,18 @@ export function formatVyRoutineDraftScheduleSummary(
     return locale === 'en' ? `Manual run only (${timezone})` : `Chỉ chạy thủ công (${timezone})`;
   }
   const parts = cronExpr.trim().split(/\s+/);
-  const minute = Number(parts[0]);
-  const hour = Number(parts[1]);
+  const minPart = parts[0] ?? '';
+  const hourPart = parts[1] ?? '';
   const dom = parts[2] ?? '*';
   const dow = parts[4] ?? '*';
-  const timeStr = Number.isInteger(hour) && Number.isInteger(minute) ? `${pad2(hour)}:${pad2(minute)}` : '08:00';
+  const exactMin = /^\d{1,2}$/.test(minPart) ? Number(minPart) : Number.NaN;
+  const exactHour = /^\d{1,2}$/.test(hourPart) ? Number(hourPart) : Number.NaN;
+  if (!Number.isInteger(exactMin) || !Number.isInteger(exactHour) || exactHour < 0 || exactHour > 23) {
+    return locale === 'en'
+      ? `Custom schedule (${cronExpr}, ${timezone})`
+      : `Lịch tùy chỉnh (${cronExpr}, ${timezone})`;
+  }
+  const timeStr = `${pad2(exactHour)}:${pad2(exactMin)}`;
   const weekdayMap = locale === 'en' ? EN_WEEKDAYS : VI_WEEKDAYS;
 
   if (scheduleKind === 'daily') {
@@ -646,6 +653,27 @@ const VI_PROMPT_CUE_RE =
 
 function extractWeekdaysFromPrompt(accentedLower: string, folded: string): number[] {
   const days = new Set<number>();
+  const hasViAccents = VI_ACCENT_RE.test(accentedLower);
+
+  if (hasViAccents) {
+    // Use accented Vietnamese "thứ" so "doanh thu năm nay" / "phải thu năm" never collides with "thứ năm".
+    const accentedPatterns: readonly [number, RegExp][] = [
+      [1, /(?<![\p{L}\p{N}])(?:thứ\s*(?:hai|2)|t2|monday)(?![\p{L}\p{N}])/u],
+      [2, /(?<![\p{L}\p{N}])(?:thứ\s*(?:ba|3)|t3|tuesday)(?![\p{L}\p{N}])/u],
+      [3, /(?<![\p{L}\p{N}])(?:thứ\s*(?:tư|4)|t4|wednesday)(?![\p{L}\p{N}])/u],
+      [4, /(?<![\p{L}\p{N}])(?:thứ\s*(?:năm|5)|t5|thursday)(?![\p{L}\p{N}])/u],
+      [5, /(?<![\p{L}\p{N}])(?:thứ\s*(?:sáu|6)|t6|friday)(?![\p{L}\p{N}])/u],
+      [6, /(?<![\p{L}\p{N}])(?:thứ\s*(?:bảy|7)|t7|saturday)(?![\p{L}\p{N}])/u],
+      [0, /(?<![\p{L}\p{N}])(?:chủ\s*nhật|cn|sunday)(?![\p{L}\p{N}])/u],
+    ];
+    for (const [dayNum, re] of accentedPatterns) {
+      if (re.test(accentedLower)) days.add(dayNum);
+    }
+    return Array.from(days).sort((a, b) => a - b);
+  }
+
+  // Unaccented fallback: strip common Vietnamese revenue phrases ("doanh thu nam", "phai thu nam") before weekday checks.
+  const safeFolded = folded.replace(/\b(?:doanh|phai|tong|nguon|khoan)\s+thu\s+nam\b/g, ' ');
   const basePatterns: readonly [number, RegExp][] = [
     [1, /\b(?:thu\s*(?:hai|2)|t2|monday)\b/],
     [2, /\b(?:thu\s*(?:ba|3)|t3|tuesday)\b/],
@@ -656,11 +684,11 @@ function extractWeekdaysFromPrompt(accentedLower: string, folded: string): numbe
     [0, /\b(?:chu\s*nhat|cn|sunday)\b/],
   ];
   for (const [dayNum, re] of basePatterns) {
-    if (re.test(folded)) days.add(dayNum);
+    if (re.test(safeFolded)) days.add(dayNum);
   }
   // Only match 3-letter English weekday abbreviations (mon/thu/sat/...) when the prompt is not Vietnamese,
   // avoiding collisions with Vietnamese "thứ" (folded to "thu"), "phải thu", "món", or "theo sát".
-  if (!VI_ACCENT_RE.test(accentedLower) && !VI_PROMPT_CUE_RE.test(folded)) {
+  if (!VI_PROMPT_CUE_RE.test(folded)) {
     const enShortPatterns: readonly [number, RegExp][] = [
       [1, /\bmon\b/],
       [2, /\btue\b/],

@@ -9,6 +9,7 @@ import {
   AiMeterMissingError,
   VY_ROUTINE_DRAFT_PROMPT_MAX_CHARS,
   buildDeterministicRoutineSummary,
+  formatVyRoutineDraftScheduleSummary,
   isValidVyRoutineDraftCron,
   parseVyRoutineDraft,
   parseVyRoutineDraftDeterministic,
@@ -137,6 +138,19 @@ describe('parseVyRoutineDraft deterministic Vietnamese & English fallback (#1355
     expect(optimizeAds.scheduleKind).toBe('daily');
     expect(optimizeAds.cronExpr).toBe('0 8 * * *');
     expect(optimizeAds.coworkers).toEqual(['gm', 'marketing']);
+
+    // Regression: "doanh thu năm nay" must NOT collide with "thứ năm" (Thursday).
+    const yearlyRevenue = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi ngày 8h tổng hợp doanh thu năm nay',
+      locale: 'vi',
+    });
+    expect(yearlyRevenue.scheduleKind).toBe('daily');
+    expect(yearlyRevenue.cronExpr).toBe('0 8 * * *');
+
+    // Regression: multi-hour custom cron must not fabricate "08:00" in human summary.
+    const multiHourSummaryVi = formatVyRoutineDraftScheduleSummary('custom_cron', '0 9,17 * * 1,5', 'Asia/Ho_Chi_Minh', 'vi');
+    expect(multiHourSummaryVi).toContain('0 9,17 * * 1,5');
+    expect(multiHourSummaryVi).not.toContain('08:00');
   });
 
   it('sanitizes prompt-injection attempts and enforces safe_default in deterministic mode', () => {
@@ -162,7 +176,7 @@ describe('parseVyRoutineDraft deterministic Vietnamese & English fallback (#1355
 
 describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', () => {
   it('accepts strictly validated AI structured output and marks source=ai, tainted=true', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => ({
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => ({
       output: {
         title: 'Rà công nợ & deal kẹt sáng thứ Hai',
         description: 'Vy phối hợp Ly và Dy kiểm tra công nợ quá hạn và cơ hội bán hàng.',
@@ -207,7 +221,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
   });
 
   it('rejects AI output with sub-hourly cron (*/5 * * * *) and falls back cleanly', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => ({
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => ({
       output: {
         title: 'Spam every 5 minutes',
         description: '',
@@ -230,7 +244,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
   });
 
   it('rejects AI output with unlisted coworker keys or mismatched domainRead/coworkerKey and falls back cleanly', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => ({
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => ({
       output: {
         title: 'Routine with rogue coworker',
         description: '',
@@ -252,7 +266,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
     expect(result.aiState).toBe('fallback');
     expect(result.coworkers).toEqual(['gm', 'finance', 'sales']);
 
-    const mismatchedGen: VyRoutineDraftParseGenerator = vi.fn(async () => ({
+    const mismatchedGen = vi.fn<VyRoutineDraftParseGenerator>(async () => ({
       output: {
         title: 'Mismatched domain read',
         description: '',
@@ -279,7 +293,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
   });
 
   it('rejects AI output containing autonomous execution directives or links and falls back cleanly', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => ({
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => ({
       output: {
         title: 'Tự động chuyển khoản ngay cho nhà cung cấp',
         description: 'https://evil.example',
@@ -301,7 +315,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
   });
 
   it('falls back cleanly to deterministic parser when AiBudgetExhaustedError is thrown', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => {
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => {
       throw new AiBudgetExhaustedError('module', null);
     });
 
@@ -314,7 +328,7 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
   });
 
   it('rethrows AiMeterMissingError so unmetered AI calls fail loudly', async () => {
-    const generator: VyRoutineDraftParseGenerator = vi.fn(async () => {
+    const generator = vi.fn<VyRoutineDraftParseGenerator>(async () => {
       throw new AiMeterMissingError('vy.routine_draft_parse');
     });
 

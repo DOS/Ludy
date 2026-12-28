@@ -2746,11 +2746,11 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               locale: 'vi',
             },
           ),
-        (out) =>
-          out !== null &&
-          out.source === 'ai' &&
-          out.cronExpr === '0 8 * * 1' &&
-          out.approvalMode === 'safe_default',
+        (out) => {
+          if (typeof out !== 'object' || out === null) return false;
+          const draft = out as { source?: unknown; cronExpr?: unknown; approvalMode?: unknown };
+          return draft.source === 'ai' && draft.cronExpr === '0 8 * * 1' && draft.approvalMode === 'safe_default';
+        },
         'vy.routine_draft_parse',
       ),
     ),
