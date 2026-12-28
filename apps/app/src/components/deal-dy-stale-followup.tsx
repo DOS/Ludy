@@ -51,6 +51,16 @@ function priorityBadgeVariant(
   return 'outline';
 }
 
+function toWellFormedCodePoints(value: string, max: number): string {
+  return Array.from(value)
+    .filter((ch) => {
+      const cp = ch.codePointAt(0);
+      return cp !== undefined && (cp < 0xd800 || cp > 0xdfff);
+    })
+    .slice(0, max)
+    .join('');
+}
+
 /** Builds a safe mailto: URI with URL-encoded subject and full approved body for 1-tap human send. */
 export function buildSafeFollowupMailtoHref(
   email: string | null | undefined,
@@ -62,14 +72,14 @@ export function buildSafeFollowupMailtoHref(
   const params: string[] = [];
   const trimmedSubject = subject?.trim();
   if (trimmedSubject) {
-    // Code-point-safe slice avoids splitting UTF-16 surrogate pairs (emojis) before encodeURIComponent.
-    const safeSubject = Array.from(trimmedSubject).slice(0, 160).join('');
-    params.push(`subject=${encodeURIComponent(safeSubject)}`);
+    // Code-point-safe + lone-surrogate-safe slice prevents URIError from split emojis in encodeURIComponent.
+    const safeSubject = toWellFormedCodePoints(trimmedSubject, 160);
+    if (safeSubject) params.push(`subject=${encodeURIComponent(safeSubject)}`);
   }
   const trimmedBody = body.trim();
   if (trimmedBody) {
-    const safeBody = Array.from(trimmedBody).slice(0, 1_800).join('');
-    params.push(`body=${encodeURIComponent(safeBody)}`);
+    const safeBody = toWellFormedCodePoints(trimmedBody, 1_800);
+    if (safeBody) params.push(`body=${encodeURIComponent(safeBody)}`);
   }
   return params.length > 0 ? `${base}?${params.join('&')}` : base;
 }

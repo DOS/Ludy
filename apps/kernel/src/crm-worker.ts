@@ -218,12 +218,6 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
         // An app that is off for the org (ADR-0053) has nothing to do here: no call, no refusal row, no line in the log.
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
         raised += (await deps.runtime.execute<{ raised: number; closed: number }>('crm.next_step.raise', {}, { actor: STALE_ACTOR, orgId: row.org_id })).raised;
-        // Slice 2 (#13463): safe internal stale-deal priority/tag triage via Runtime.execute() (zero outbound sends).
-        try {
-          await deps.runtime.execute('crm.dy_cskh.stale_deals_triage', {}, { actor: STALE_ACTOR, orgId: row.org_id });
-        } catch (triageError) {
-          console.warn(`[crm-dy-stale-triage] org ${row.org_id.slice(0, 8)}`, triageError instanceof DomainError ? triageError.code : triageError instanceof Error ? triageError.name : 'error');
-        }
         orgs += 1;
       } catch (error) {
         console.warn(`[crm-deal-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
@@ -234,6 +228,50 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
     after = last.org_id;
   }
   return { orgs, raised };
+}
+
+const DY_STALE_TRIAGE_ORGS_BATCH = 200;
+const DY_STALE_TRIAGE_MAX_BATCHES = 50;
+const DY_STALE_TRIAGE_ACTOR = { type: 'system' as const, component: 'crm.dy_stale_triage' };
+
+// Dy AI CSKH & Sales Slice 2 (#13463): walks active CRM-enabled orgs with open deals past their
+// configurable dy_stale_followup_days threshold (default 5, independent of #2381 deal_next_step)
+// via ludy_crm.dy_stale_deal_orgs and persists safe internal priority/tag triage via Runtime.execute().
+export async function sweepDyStaleDealTriage(
+  deps: { runtime: Runtime; workerDb: Db },
+): Promise<{ orgs: number; triaged: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let triaged = 0;
+  for (let batch = 0; batch < DY_STALE_TRIAGE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.dy_stale_deal_orgs(${after}::uuid, ${DY_STALE_TRIAGE_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ triagedCount: number }>(
+          'crm.dy_cskh.stale_deals_triage',
+          {},
+          { actor: DY_STALE_TRIAGE_ACTOR, orgId: row.org_id },
+        );
+        triaged += done.triagedCount;
+        orgs += 1;
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(
+          `[crm-dy-stale-triage] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < DY_STALE_TRIAGE_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, triaged };
 }
 
 const LEAD_SCORE_DECAY_MAX_BATCHES = 50;

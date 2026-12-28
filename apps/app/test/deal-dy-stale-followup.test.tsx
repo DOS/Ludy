@@ -89,6 +89,15 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
     expect(buildSafeFollowupMailtoHref('bad email@example.com', 'Sub', 'Body')).toBeNull();
     expect(buildSafeFollowupMailtoHref('lan@example.com?bcc=evil@example.com', 'Sub', 'Body')).toBeNull();
     expect(buildSafeFollowupMailtoHref(null, 'Sub', 'Body')).toBeNull();
+
+    // Lone UTF-16 surrogates from split emojis must never throw URIError during render.
+    const surrogateHref = buildSafeFollowupMailtoHref(
+      'lan@example.com',
+      `${'A'.repeat(159)}🚀\uD83D`,
+      `Chào chị Lan \uD83D 🚀`,
+    );
+    expect(surrogateHref).toContain('mailto:lan@example.com?');
+    expect(surrogateHref).not.toContain('\uD83D');
   });
 
   it('renders DyStaleDealsBanner in VI and EN with priorities, tags, threshold controls, and zero coworker chat buttons', () => {

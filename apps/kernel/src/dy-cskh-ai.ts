@@ -318,6 +318,7 @@ export async function draftDealFollowupForDeal(
     amount: source.amount,
     currency: source.currency,
     idleDays: source.idleDays,
+    isStale: source.idleDays >= source.thresholdDays && source.idleDays > 0,
     expectedClose: source.expectedClose,
     recentActivities: source.recentActivities,
     recentMessages: source.recentMessages,

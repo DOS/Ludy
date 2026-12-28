@@ -46,6 +46,7 @@ import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
+import { sweepDyStaleDealTriage } from '../../src/crm-worker.ts';
 import { draftDealFollowupForDeal, dyCskhAi } from '../../src/dy-cskh-ai.ts';
 import {
   createDbClient,
@@ -68,6 +69,8 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
   let rt: Runtime;
+  let appPoolRef: pg.Pool;
+  let workerPoolRef: pg.Pool;
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
 
@@ -249,6 +252,13 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     appUrl.password = 'test-app-pw';
     const appPool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     pools.push(appPool);
+    appPoolRef = appPool;
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+    pools.push(workerPool);
+    workerPoolRef = workerPool;
     rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
@@ -855,5 +865,61 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(Number(mailCount?.count ?? 0)).toBe(0);
     expect(Number(outMsgCount?.count ?? 0)).toBe(0);
+  });
+
+  it('worker sweep auto-triages 6-day-idle deals and deals with an existing open next step, while blocking non-worker callers', async () => {
+    const org = await setupOrg('worker-sweep');
+    const pSixDay = await org.createParty('Anh Hùng 6 ngày', 'hung6d@example.com');
+    const pWithStep = await org.createParty('Chị Mai có next step', 'maistep@example.com');
+
+    // 6-day-idle deal: past default 5-day Dy threshold, outside #2381 7-day deal_stale_orgs window.
+    const dealSixDay = await org.createDeal({
+      title: 'Gói CRM 6 ngày chưa phản hồi',
+      partyId: pSixDay.partyId,
+      stageKind: 'open',
+      daysAgo: 6,
+      amount: '8000000',
+    });
+
+    // 10-day-idle deal that ALREADY has an open deal_next_step (skipped by deal_stale_orgs).
+    const dealWithOpenStep = await org.createDeal({
+      title: 'Gói ERP đã có bước tiếp theo',
+      partyId: pWithStep.partyId,
+      stageKind: 'open',
+      daysAgo: 10,
+      amount: '18000000',
+    });
+    await queryAdmin(
+      `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, reason, assignee_user_id, since_on, status)
+       VALUES ($1, $2, 'no_activity', $3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 10, 'open')`,
+      [org.orgId, dealWithOpenStep, org.owner],
+    );
+
+    // Non-worker role (ludy_app) is refused with 42501 when calling ludy_crm.dy_stale_deal_orgs directly.
+    await expect(
+      appPoolRef.query('SELECT org_id FROM ludy_crm.dy_stale_deal_orgs(NULL, 50)'),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    const workerDb = createDb(workerPoolRef);
+    const workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+    });
+
+    const sweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
+    expect(sweep.orgs).toBeGreaterThanOrEqual(1);
+    expect(sweep.triaged).toBeGreaterThanOrEqual(2);
+
+    const rows = await queryAdmin<{ id: string; dy_stale_triage: { priority?: string; idleDays?: number } | null }>(
+      `SELECT id, dy_stale_triage FROM ludy_crm.deal WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [org.orgId, [dealSixDay, dealWithOpenStep]],
+    );
+    const byId = new Map(rows.map((r) => [r.id, r.dy_stale_triage]));
+    expect(byId.get(dealSixDay)?.idleDays).toBeGreaterThanOrEqual(5);
+    expect(byId.get(dealWithOpenStep)?.priority).toBe('high');
+
+    // Re-running sweep is idempotent (0 new writes for this org's already-triaged deals).
+    const secondSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
+    expect(secondSweep.triaged).toBe(0);
   });
 });

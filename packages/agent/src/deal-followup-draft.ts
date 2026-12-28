@@ -71,6 +71,7 @@ export interface DealFollowupDraftInput {
   readonly amount: string;
   readonly currency: string;
   readonly idleDays: number;
+  readonly isStale?: boolean;
   readonly expectedClose?: string | null;
   readonly recentActivities: readonly DealFollowupActivityInput[];
   readonly recentMessages: readonly DealFollowupMessageInput[];
@@ -117,8 +118,15 @@ export interface DeterministicDealFollowupDraft {
   readonly draft: string;
 }
 
+/** Truncates by Unicode code point and drops lone UTF-16 surrogates so encodeURIComponent never throws URIError. */
 const cleanSingleLine = (value: string, max: number): string =>
-  value.replace(/\s+/g, ' ').trim().slice(0, max);
+  Array.from(value.replace(/\s+/g, ' ').trim())
+    .filter((ch) => {
+      const cp = ch.codePointAt(0);
+      return cp !== undefined && (cp < 0xd800 || cp > 0xdfff);
+    })
+    .slice(0, max)
+    .join('');
 
 const cleanDraftBody = (value: string): string =>
   value
@@ -159,6 +167,7 @@ export function buildDeterministicDealFollowupDraft(
   const safeDeal = cleanSingleLine(input.dealTitle, 140);
   const safeOrg = cleanSingleLine(input.orgName, 80);
   const safeDays = Math.max(0, Math.trunc(input.idleDays));
+  const treatAsStale = input.isStale ?? safeDays > 0;
   const formattedQuote = input.latestQuote
     ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency, input.language)
     : null;
@@ -171,7 +180,9 @@ export function buildDeterministicDealFollowupDraft(
         : null;
     const lines: string[] = [
       `Hi ${safeParty},`,
-      `I am checking in regarding "${safeDeal}", as it has been ${safeDays} days since our last update.`,
+      treatAsStale && safeDays > 0
+        ? `I am checking in regarding "${safeDeal}", as it has been ${safeDays} days since our last update.`
+        : `I am following up regarding "${safeDeal}".`,
     ];
     if (input.latestQuote && formattedQuote) {
       lines.push(
@@ -197,7 +208,9 @@ export function buildDeterministicDealFollowupDraft(
       : null;
   const lines: string[] = [
     `Chào ${safeParty},`,
-    `Bên mình nhắn hỏi thăm về cơ hội "${safeDeal}" sau ${safeDays} ngày chưa có cập nhật mới.`,
+    treatAsStale && safeDays > 0
+      ? `Bên mình nhắn hỏi thăm về cơ hội "${safeDeal}" sau ${safeDays} ngày chưa có cập nhật mới.`
+      : `Bên mình nhắn trao đổi tiếp về cơ hội "${safeDeal}".`,
   ];
   if (input.latestQuote && formattedQuote) {
     lines.push(
@@ -228,9 +241,12 @@ export function buildDealFollowupDraftPrompt(
     ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency, input.language)
     : null;
 
+  const safeDays = Math.max(0, Math.trunc(input.idleDays));
+  const treatAsStale = input.isStale ?? safeDays > 0;
+
   const system = [
     `You are Dy, the sales follow-up operational coworker for an SME${orgLabel ? ` (${escapePromptFences(orgLabel)})` : ''}.`,
-    `Draft a concise, warm, respectful plain-text ${channelLabel} in ${languageName} (2 to 5 sentences, no markdown headings, no raw HTML) to follow up on a stale open sales deal.`,
+    `Draft a concise, warm, respectful plain-text ${channelLabel} in ${languageName} (2 to 5 sentences, no markdown headings, no raw HTML) to follow up on ${treatAsStale && safeDays > 0 ? 'a stale open sales deal' : 'an open sales deal'}.`,
     input.channel === 'email'
       ? `Also return a concise plain-text email subject (max ${DEAL_FOLLOWUP_SUBJECT_MAX_CHARS} characters).`
       : 'Return subject as null because this is a chat follow-up.',
@@ -243,8 +259,10 @@ export function buildDealFollowupDraftPrompt(
     `Deal title: ${escapePromptFences(cleanSingleLine(input.dealTitle, 160))}`,
     `Contact name: ${escapePromptFences(cleanSingleLine(input.partyName, 100))}`,
     `Pipeline stage: ${escapePromptFences(cleanSingleLine(input.stageName, 80))}`,
-    `Idle days without activity: ${Math.max(0, Math.trunc(input.idleDays))}`,
   ];
+  if (treatAsStale && safeDays > 0) {
+    factLines.push(`Idle days without activity: ${safeDays}`);
+  }
   if (formattedDeal) factLines.push(`Deal value: ${formattedDeal}`);
   if (input.expectedClose) factLines.push(`Expected close date: ${cleanSingleLine(input.expectedClose, 20)}`);
   if (input.latestQuote && formattedQuote) {

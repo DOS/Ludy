@@ -93,6 +93,26 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
     expect(enChat.draft).toContain('Hi Anh Nam');
     expect(enChat.draft).toContain('6 days');
     expect(enChat.draft).toContain('2,450.50 USD');
+
+    // Fresh open deals (< thresholdDays / 0 idle days) drop stale-days wording cleanly.
+    const freshEn = buildDeterministicDealFollowupDraft({
+      ...SAMPLE_DEAL_INPUT,
+      language: 'en',
+      idleDays: 0,
+      isStale: false,
+      latestQuote: null,
+    });
+    expect(freshEn.draft).not.toContain('0 days');
+    expect(freshEn.draft).toContain('following up regarding');
+
+    // Long deal title with astral emoji across the 140-unit boundary never leaves a lone UTF-16 surrogate.
+    const emojiTitle = `${'A'.repeat(139)}🚀🎉\uD83D extra`;
+    const emojiDraft = buildDeterministicDealFollowupDraft({
+      ...SAMPLE_DEAL_INPUT,
+      dealTitle: emojiTitle,
+    });
+    expect(() => encodeURIComponent(emojiDraft.subject ?? '')).not.toThrow();
+    expect(() => encodeURIComponent(emojiDraft.draft)).not.toThrow();
   });
 
   it('fences untrusted deal fields, activity notes, and messages inside <<< >>> per ADR-0018', () => {
