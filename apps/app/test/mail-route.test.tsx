@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
 import type {
+  MailAiDraftReplyResult,
   MailAttachmentFinderItem,
   MailFolderView,
   MailMailboxView,
@@ -24,12 +25,16 @@ import {
   appendSignatureToBody,
   buildMailboxSignatures,
   extractDraftConflict,
+  mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
+  resolveMailCrossAppCapabilities,
+  shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
+import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -322,6 +327,343 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(htmlEn).toContain('Download');
   });
 
+  it('maps Slice 4c AI triage/summary/action items, attachment financeFileId, Vy draft replies, and cross-app capability gating', () => {
+    const triagedThread: MailThreadSummaryView = {
+      ...SAMPLE_CONTRACT_THREAD,
+      isImportant: true,
+      aiCategory: 'invoice',
+      aiSummary: 'Khách hàng gửi hóa đơn Q1 cần đối chiếu.',
+      aiActionItems: [
+        { title: 'Đối chiếu hóa đơn Q1', dueDate: '2026-12-30', ownerHint: 'Kế toán' },
+      ],
+      aiTainted: true,
+    };
+    const mappedSummary = mapThreadSummaryToUi(triagedThread);
+    expect(mappedSummary.aiCategory).toBe('invoice');
+    expect(mappedSummary.aiSummary).toBe('Khách hàng gửi hóa đơn Q1 cần đối chiếu.');
+    expect(mappedSummary.aiTainted).toBe(true);
+    expect(mappedSummary.aiActionItems).toEqual([
+      {
+        id: `${triagedThread.id}-ai-action-0`,
+        title: 'Đối chiếu hóa đơn Q1',
+        dueHint: '2026-12-30',
+        assigneeHint: 'Kế toán',
+      },
+    ]);
+
+    // Unknown AI category strings normalize safely to null.
+    expect(mapThreadSummaryToUi({ ...triagedThread, aiCategory: 'unknown_cat' }).aiCategory).toBeNull();
+
+    // Attachment financeFileId is preserved from contract DTO.
+    const stampedAttachmentMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      attachments: [
+        {
+          ...SAMPLE_CONTRACT_MESSAGE.attachments[0]!,
+          financeFileId: '66666666-6666-4666-8666-666666666666',
+        },
+      ],
+    };
+    const detail = mapThreadDetailToUi(
+      { thread: triagedThread, messages: [stampedAttachmentMsg] },
+      {},
+    );
+    expect(detail.messages[0]?.attachments[0]?.financeFileId).toBe(
+      '66666666-6666-4666-8666-666666666666',
+    );
+
+    // Vy reply draft result maps into author_only tainted composer draft (never auto-sent).
+    const aiDraftResult: MailAiDraftReplyResult = {
+      draft: {
+        message: {
+          ...SAMPLE_CONTRACT_MESSAGE,
+          id: '77777777-7777-4777-8777-777777777777',
+          status: 'draft',
+          direction: 'outbound',
+          draftVisibility: 'author_only',
+          draftVersion: 1,
+          draftContentHash: 'c'.repeat(64),
+          subject: 'Re: Báo giá Q1',
+          bodyText: 'Chào anh/chị, bên mình đã nhận được hóa đơn Q1.',
+          tainted: true,
+          attachments: [],
+        },
+        threadId: SAMPLE_CONTRACT_THREAD.id,
+        draftVersion: 1,
+        draftContentHash: 'c'.repeat(64),
+        draftVisibility: 'author_only',
+      },
+      cautionNote: 'Kiểm tra kỹ số tiền trước khi gửi.',
+      aiState: 'used',
+      source: 'ai',
+      tainted: true,
+      draftVisibility: 'author_only',
+      humanApprovalRequired: true,
+    };
+    const composerDraft = mapAiDraftResultToComposer(aiDraftResult, 'reply', 5);
+    expect(composerDraft.draftId).toBe('77777777-7777-4777-8777-777777777777');
+    expect(composerDraft.visibility).toBe('author_only');
+    expect(composerDraft.tainted).toBe(true);
+    expect(composerDraft.signatureId).toBeNull();
+    expect(composerDraft.cautionNote).toBe('Kiểm tra kỹ số tiền trước khi gửi.');
+    expect(composerDraft.draftContentHash).toBe('c'.repeat(64));
+
+    // Vy draft with server-sanitized signature (blank lines stripped) never gets a duplicate signature appended.
+    const blankLineSig = buildMailboxSignatures({
+      ...SAMPLE_CONTRACT_MAILBOX,
+      signatureMarkdown: 'Trân trọng,\n\nPhòng Kinh doanh',
+    });
+    const vyBodyWithSanitizedSig = 'Chào anh/chị,\n\nTrân trọng,\nPhòng Kinh doanh';
+    expect(
+      appendSignatureToBody(vyBodyWithSanitizedSig, composerDraft.signatureId, blankLineSig),
+    ).toBe(vyBodyWithSanitizedSig);
+
+    // Reopening a saved Vy draft preserves To, Cc, Bcc, inReplyTo, and attachments verbatim.
+    const savedVyDraftMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      id: '88888888-8888-4888-8888-888888888888',
+      status: 'draft',
+      direction: 'outbound',
+      inReplyTo: '<msg-1@sandbox.example>',
+      toAddresses: [{ email: 'partner@sandbox.example', name: 'Đối tác Mẫu' }],
+      ccAddresses: [{ email: 'ketoan@company.test', name: 'Kế toán' }],
+      bccAddresses: [{ email: 'audit@company.test', name: 'Kiểm soát' }],
+      draftVisibility: 'author_only',
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      tainted: true,
+    };
+    const detailWithSavedVyDraft = mapThreadDetailToUi(
+      { thread: triagedThread, messages: [stampedAttachmentMsg, savedVyDraftMsg] },
+      {},
+    );
+    expect(detailWithSavedVyDraft.aiReplyDraft).toMatchObject({
+      id: savedVyDraftMsg.id,
+      mode: 'reply_all',
+      replyToMessageId: '<msg-1@sandbox.example>',
+      to: ['partner@sandbox.example'],
+      cc: ['ketoan@company.test'],
+      bcc: ['audit@company.test'],
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      visibility: 'author_only',
+      tainted: true,
+    });
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments).toHaveLength(1);
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments?.[0]?.filename).toBe('hoa-don-mau.xml');
+
+    // Stale/in-flight Vy draft guard protects bodyText, attachments, Bcc, extra Cc, and saved drafts.
+    const emptyUnsavedReply = {
+      ...composerDraft,
+      draftId: null,
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      bodyText: '',
+      attachments: [],
+    };
+    const emptySnapshot = {
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      subject: emptyUnsavedReply.subject,
+      bodyText: '',
+      attachmentIds: [],
+    };
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(true);
+    // Typing body text during pending request blocks overwrite.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: { ...emptyUnsavedReply, bodyText: 'Nội dung người dùng vừa gõ' },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with an attachment blocks overwrite so file is never orphaned.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, attachmentIds: ['att-1'] },
+        currentDraft: {
+          ...emptyUnsavedReply,
+          attachments: [
+            { id: 'att-1', filename: 'bao-gia.pdf', sizeBytes: 1024, contentType: 'application/pdf' },
+          ],
+        },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with user-added Bcc or extra Cc blocks overwrite so recipients are never lost.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, bcc: ['boss@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, bcc: ['boss@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, cc: ['ketoan@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, cc: ['ketoan@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Session change or composer opened while in-flight blocks overwrite.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 2,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+
+    // Cross-app capabilities gate cleanly on org modules and caller roles.
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'member',
+        mailboxRole: 'sender',
+        messengerEnabled: true,
+        projectsEnabled: false,
+        crmEnabled: true,
+        financeEnabled: false,
+      }),
+    ).toEqual({
+      canForwardToChat: true,
+      canCreateTask: false,
+      canLinkCrm: true,
+      canSendToFinance: false,
+    });
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'viewer',
+        mailboxRole: 'manager',
+        messengerEnabled: true,
+        projectsEnabled: true,
+        crmEnabled: true,
+        financeEnabled: true,
+      }),
+    ).toEqual({
+      canForwardToChat: false,
+      canCreateTask: false,
+      canLinkCrm: false,
+      canSendToFinance: false,
+    });
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'owner',
+        mailboxRole: 'viewer',
+        messengerEnabled: true,
+        projectsEnabled: true,
+        crmEnabled: true,
+        financeEnabled: true,
+      }),
+    ).toEqual({
+      canForwardToChat: false,
+      canCreateTask: false,
+      canLinkCrm: false,
+      canSendToFinance: false,
+    });
+
+    // MailThreadReader hides all Vy AI triggers when AI is off and surfaces them when AI is on.
+    const aiOffHtml = renderToStaticMarkup(
+      <MailThreadReader
+        thread={detail}
+        aiEnabled={false}
+        onRequestAiSummary={() => undefined}
+        onRequestAiDraft={() => undefined}
+      />,
+    );
+    expect(aiOffHtml).not.toContain('mail-ai-summarize-btn');
+    expect(aiOffHtml).not.toContain('mail-reader-ai-draft-btn');
+    expect(aiOffHtml).not.toContain('mail-ai-summary-card');
+    expect(aiOffHtml).not.toContain('mail-reader-ai-priority');
+    expect(aiOffHtml).toContain('Đã gửi sang Tài chính');
+
+    const aiOnHtml = renderToStaticMarkup(
+      <MailThreadReader
+        thread={detail}
+        aiEnabled
+        aiSummaryDetail={{
+          threadId: detail.id,
+          summary: 'Tóm tắt ngắn gọn từ Vy.',
+          bullets: ['Đã kèm hóa đơn XML'],
+          keyDecisions: ['Chốt báo giá Q1'],
+          openQuestions: ['Xác nhận ngày thanh toán?'],
+          nextSteps: ['Gửi sang Tài chính'],
+          aiState: 'used',
+          source: 'ai',
+          persisted: true,
+        }}
+        onRequestAiSummary={() => undefined}
+        onRequestAiDraft={() => undefined}
+      />,
+    );
+    expect(aiOnHtml).toContain('mail-ai-summarize-btn');
+    expect(aiOnHtml).toContain('mail-reader-ai-draft-btn');
+    expect(aiOnHtml).toContain('mail-ai-summary-card');
+    expect(aiOnHtml).toContain('mail-reader-ai-priority');
+    expect(aiOnHtml).toContain('Tóm tắt ngắn gọn từ Vy.');
+  });
+
   it('enforces SPDX, zero em dashes, zero dangerouslySetInnerHTML, and strict Vy-only boundary across new mail routes', () => {
     const routeFiles = [
       fileURLToPath(new URL('../src/routes/mail.tsx', import.meta.url)),
@@ -329,6 +671,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       fileURLToPath(new URL('../src/components/mail/mail-mappers.ts', import.meta.url)),
       fileURLToPath(new URL('../src/components/mail/mail-settings-dialog.tsx', import.meta.url)),
       fileURLToPath(new URL('../src/components/mail/mail-attachments-panel.tsx', import.meta.url)),
+      fileURLToPath(new URL('../src/components/mail/mail-cross-app-dialogs.tsx', import.meta.url)),
     ];
     for (const filePath of routeFiles) {
       const source = readFileSync(filePath, 'utf8');

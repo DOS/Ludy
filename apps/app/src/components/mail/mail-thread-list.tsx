@@ -113,6 +113,11 @@ function ThreadRowSummary({
             AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
           </Badge>
         )}
+        {aiEnabled && thread.isImportant && thread.aiTainted && (
+          <Badge variant="warning" data-testid={`mail-thread-ai-priority-${thread.id}`}>
+            Ưu tiên cao
+          </Badge>
+        )}
         {thread.labels.map((label) => (
           <Badge key={label} variant="outline">
             {label}

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   MAIL_RPC_ATTACHMENT_MAX_BYTES,
   type MailAttachmentFinderItem,
@@ -27,21 +27,34 @@ import {
   DialogTitle,
 } from '@ludy/ui/components/dialog';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { MailHostedDomainsCard } from '../components/mail-hosted-domains.tsx';
 import { MailAttachmentsPanel } from '../components/mail/mail-attachments-panel.tsx';
+import {
+  MailCreateTaskDialog,
+  MailForwardToChatDialog,
+  MailLinkCrmDialog,
+  MailThreadLinksStrip,
+} from '../components/mail/mail-cross-app-dialogs.tsx';
 import {
   appendSignatureToBody,
   buildMailboxSignatures,
   extractDraftConflict,
+  mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
+  resolveMailCrossAppCapabilities,
+  shouldApplyAiDraftToComposer,
+  type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
 import type {
+  MailAiActionItem,
+  MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
   MailComposerSendPayload,
@@ -49,9 +62,16 @@ import type {
   MailSyncStatus,
 } from '../components/mail/types.ts';
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
+import {
+  useCrmAppEnabled,
+  useFinanceAppEnabled,
+  useMessengerAppEnabled,
+  useProjectsAppEnabled,
+} from '../lib/cross-app-modules.ts';
 
 const MAIL_NAV_PATH = '/$slug/mail' as const;
 const AUTOSAVE_DEBOUNCE_MS = 1500;
@@ -96,9 +116,17 @@ export function MailPage() {
   const search = useSearch({ strict: false }) as MailRouteSearch;
   const navigate = useNavigate();
   const t = useTranslations('ludyMail');
+  const locale = useLocale();
+  const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const { pinnedPaths, togglePin } = useAppRailPinControl();
   const isPinned = pinnedPaths.has(MAIL_NAV_PATH);
-  const aiEnabled = getConfig().aiEnabled === true;
+  const deploymentAiOn = getConfig().aiEnabled === true;
+  const aiAvailability = useAiAvailability('mail', { enabled: deploymentAiOn });
+  const aiEnabled = deploymentAiOn && aiAvailability.status !== 'off';
+  const messengerEnabled = useMessengerAppEnabled();
+  const projectsEnabled = useProjectsAppEnabled();
+  const crmEnabled = useCrmAppEnabled();
+  const financeEnabled = useFinanceAppEnabled();
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -116,7 +144,26 @@ export function MailPage() {
   const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [sendingFinanceAttachmentId, setSendingFinanceAttachmentId] = useState<string | null>(null);
   const [directOpenThreadId, setDirectOpenThreadId] = useState<string | null>(null);
+  const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
+    Record<
+      string,
+      {
+        detail: MailAiSummaryDetail;
+        threadLastMessageAt: string | null;
+        serverAiSummary: string | null;
+      }
+    >
+  >({});
+  const [forwardChatThreadId, setForwardChatThreadId] = useState<string | null>(null);
+  const [createTaskModal, setCreateTaskModal] = useState<{
+    threadId: string;
+    title: string;
+    description: string;
+  } | null>(null);
+  const [linkCrmThreadId, setLinkCrmThreadId] = useState<string | null>(null);
+  const [chatChannelByMessageId, setChatChannelByMessageId] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<MailComposerDraft | null>(null);
@@ -127,11 +174,13 @@ export function MailPage() {
     referencesIds: string[] | undefined;
   } | null>(null);
   const threadQueryKeyRef = useRef('');
+  const activeThreadIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
   const autoMarkedReadRef = useRef<Set<string>>(new Set());
+  const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
@@ -263,6 +312,7 @@ export function MailPage() {
     search.thread,
     threadsQuery.isSuccess,
   ]);
+  activeThreadIdRef.current = activeThreadId;
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
@@ -272,6 +322,27 @@ export function MailPage() {
     staleTime: 5_000,
     refetchInterval: 10_000,
   });
+
+  const threadLinksQuery = useQuery({
+    ...orpc.mail.threadLinks.queryOptions({
+      input: { threadId: activeThreadId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: Boolean(activeThreadId) && !attachmentsViewActive,
+    staleTime: 10_000,
+  });
+
+  const crossAppCaps = useMemo(
+    () =>
+      resolveMailCrossAppCapabilities({
+        orgRole,
+        mailboxRole: activeMailbox?.callerRole ?? null,
+        messengerEnabled,
+        projectsEnabled,
+        crmEnabled,
+        financeEnabled,
+      }),
+    [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole, projectsEnabled],
+  );
 
   const attachmentsQuery = useQuery({
     ...orpc.mail.attachmentList.queryOptions({
@@ -448,6 +519,142 @@ export function MailPage() {
     },
     onError: (err) => setActionError(errorMessage(err)),
   });
+
+  const aiSummarizeMutation = useMutation({
+    mutationFn: (input: {
+      threadId: string;
+      threadLastMessageAt: string | null;
+      serverAiSummary: string | null;
+    }) =>
+      client.mail.aiSummarizeThread({
+        threadId: input.threadId,
+        language: aiLanguage,
+        persist: true,
+      }),
+    onSuccess: (res, vars) => {
+      setActionError(null);
+      setAiSummaryByThreadId((prev) => ({
+        ...prev,
+        [res.threadId]: {
+          detail: {
+            threadId: res.threadId,
+            summary: res.summary,
+            bullets: res.bullets,
+            keyDecisions: res.keyDecisions,
+            openQuestions: res.openQuestions,
+            nextSteps: res.nextSteps,
+            aiState: res.aiState,
+            source: res.source,
+            persisted: res.persisted,
+          },
+          threadLastMessageAt: vars.threadLastMessageAt,
+          serverAiSummary: res.persisted ? res.summary : vars.serverAiSummary,
+        },
+      }));
+      setSyncBanner({
+        state: 'synced',
+        message: res.source === 'ai' ? t('aiSummarizeSuccess') : t('aiSummarizeFallback'),
+      });
+      invalidateMailQueries();
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const aiDraftReplyMutation = useMutation({
+    mutationFn: ({
+      threadId,
+      replyAll,
+    }: {
+      threadId: string;
+      replyAll: boolean;
+      sessionId: number;
+      draftSnapshot: MailComposerSnapshot | null;
+    }) =>
+      client.mail.aiDraftReply({
+        threadId,
+        language: aiLanguage,
+        replyAll,
+      }),
+    onSuccess: (res, vars) => {
+      const canApply = shouldApplyAiDraftToComposer({
+        requestedSessionId: vars.sessionId,
+        currentSessionId: composerSessionIdRef.current,
+        requestedThreadId: res.draft.threadId,
+        currentThreadId: activeThreadIdRef.current,
+        requestedDraftSnapshot: vars.draftSnapshot,
+        currentDraft: latestDraftRef.current,
+        generatedTo: res.draft.message.toAddresses.map((a) => a.email),
+        generatedCc: res.draft.message.ccAddresses.map((a) => a.email),
+      });
+      if (!canApply) {
+        setSyncBanner({ state: 'synced', message: t('aiDraftReplySavedToBanner') });
+        invalidateMailQueries();
+        return;
+      }
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      composerSessionIdRef.current += 1;
+      const nextDraft = mapAiDraftResultToComposer(
+        res,
+        vars.replyAll ? 'reply_all' : 'reply',
+        composerSessionIdRef.current,
+      );
+      composerReplyContextRef.current = {
+        threadId: res.draft.threadId,
+        inReplyTo: res.draft.message.inReplyTo ?? undefined,
+        referencesIds:
+          res.draft.message.referencesIds.length > 0 ? res.draft.message.referencesIds : undefined,
+      };
+      setActionError(null);
+      setComposerConflict(null);
+      setComposerDraft(nextDraft);
+      latestDraftRef.current = nextDraft;
+      setSyncBanner({
+        state: 'synced',
+        message: res.source === 'ai' ? t('aiDraftReplySuccess') : t('aiDraftReplyFallback'),
+      });
+      invalidateMailQueries();
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const sendAttachmentToFinanceMutation = useMutation({
+    mutationFn: (att: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) =>
+      client.mail.crossAppSendAttachmentToFinance({ attachmentId: att.id }),
+    onSuccess: (res, att) => {
+      inFlightFinanceAttachmentsRef.current.delete(att.id);
+      setSendingFinanceAttachmentId((prev) =>
+        prev === att.id ? (inFlightFinanceAttachmentsRef.current.values().next().value ?? null) : prev,
+      );
+      setActionError(null);
+      const safeFilename = sanitizeAttachmentFilename(att.filename);
+      setSyncBanner({
+        state: 'synced',
+        message: res.alreadySent
+          ? t('financeAlreadySent', { filename: safeFilename })
+          : t('financeSentSuccess', { filename: safeFilename }),
+      });
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
+    },
+    onError: (err, att) => {
+      inFlightFinanceAttachmentsRef.current.delete(att.id);
+      setSendingFinanceAttachmentId((prev) =>
+        prev === att.id ? (inFlightFinanceAttachmentsRef.current.values().next().value ?? null) : prev,
+      );
+      setActionError(errorMessage(err));
+    },
+  });
+
+  const handleSendAttachmentToFinance = useCallback(
+    (att: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) => {
+      if (inFlightFinanceAttachmentsRef.current.has(att.id)) return;
+      inFlightFinanceAttachmentsRef.current.add(att.id);
+      setSendingFinanceAttachmentId(att.id);
+      sendAttachmentToFinanceMutation.mutate(att);
+    },
+    [sendAttachmentToFinanceMutation],
+  );
 
   // Auto-mark unread thread as read only when the reader pane is actually visible
   // (explicitly selected via search.thread or desktop >= 1024px split view).
@@ -834,6 +1041,29 @@ export function MailPage() {
     }
   }, [activeMailboxId, loadingMore, nextCursor, threadListInput]);
 
+  const activeCachedSummary = useMemo<MailAiSummaryDetail | null>(() => {
+    if (!activeThreadId) return null;
+    const entry = aiSummaryByThreadId[activeThreadId];
+    if (!entry) return null;
+    const currentLastMessageAt = activeThreadDetail?.lastMessageAt ?? null;
+    if (
+      entry.threadLastMessageAt !== null &&
+      currentLastMessageAt !== null &&
+      entry.threadLastMessageAt !== currentLastMessageAt
+    ) {
+      return null;
+    }
+    const currentServerSummary = activeThreadDetail?.aiSummary ?? null;
+    if (
+      currentServerSummary !== null &&
+      currentServerSummary !== entry.serverAiSummary &&
+      currentServerSummary !== entry.detail.summary
+    ) {
+      return null;
+    }
+    return entry.detail;
+  }, [activeThreadDetail?.aiSummary, activeThreadDetail?.lastMessageAt, activeThreadId, aiSummaryByThreadId]);
+
   const openSettings = (tab: MailSettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -960,12 +1190,104 @@ export function MailPage() {
           selectedThreadId={activeThreadId}
           activeThreadDetail={activeThreadDetail}
           aiEnabled={aiEnabled}
+          aiSummaryDetail={activeCachedSummary}
+          aiSummaryLoading={
+            aiSummarizeMutation.isPending && aiSummarizeMutation.variables?.threadId === activeThreadId
+          }
+          aiDraftLoading={
+            aiDraftReplyMutation.isPending && aiDraftReplyMutation.variables?.threadId === activeThreadId
+          }
+          aiSummarizeLabel={t('aiSummarizeBtn')}
+          aiSummarizeRefreshLabel={t('aiSummarizeRefreshBtn')}
+          aiDraftLabel={t('aiDraftReplyBtn')}
+          sendingFinanceAttachmentId={sendingFinanceAttachmentId}
           syncStatus={syncBanner}
           signatures={signatures}
           composerDraft={composerDraft}
           composerConflict={composerConflict}
           composerSending={sendMessageMutation.isPending}
           composerSaving={saveDraftMutation.isPending}
+          threadLinksSlot={
+            activeThreadId && (threadLinksQuery.data?.length ?? 0) > 0 ? (
+              <MailThreadLinksStrip
+                slug={slug}
+                links={threadLinksQuery.data ?? []}
+                messengerEnabled={messengerEnabled}
+                projectsEnabled={projectsEnabled}
+                crmEnabled={crmEnabled}
+                financeEnabled={financeEnabled}
+                chatChannelByMessageId={chatChannelByMessageId}
+              />
+            ) : undefined
+          }
+          onRequestAiSummary={
+            aiEnabled && activeThreadId
+              ? (threadId) =>
+                  aiSummarizeMutation.mutate({
+                    threadId,
+                    threadLastMessageAt: activeThreadDetail?.lastMessageAt ?? null,
+                    serverAiSummary: activeThreadDetail?.aiSummary ?? null,
+                  })
+              : undefined
+          }
+          onRequestAiDraft={
+            aiEnabled &&
+            activeThreadId &&
+            composerDraft?.mode !== 'new' &&
+            composerDraft?.mode !== 'forward'
+              ? () => {
+                  const snapshot = latestDraftRef.current;
+                  const hasUserContent = Boolean(
+                    snapshot &&
+                      (snapshot.bodyText.trim().length > 0 ||
+                        snapshot.attachments.length > 0 ||
+                        snapshot.bcc.length > 0),
+                  );
+                  if (snapshot && hasUserContent && !composerConflict && !savePendingRef.current) {
+                    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+                    saveDraftMutation.mutate({ draft: snapshot, sessionId: composerSessionIdRef.current });
+                  }
+                  aiDraftReplyMutation.mutate({
+                    threadId: activeThreadId,
+                    replyAll: composerDraft?.mode === 'reply_all',
+                    sessionId: composerSessionIdRef.current,
+                    draftSnapshot: snapshot
+                      ? {
+                          to: [...snapshot.to],
+                          cc: [...snapshot.cc],
+                          bcc: [...snapshot.bcc],
+                          subject: snapshot.subject,
+                          bodyText: snapshot.bodyText,
+                          attachmentIds: snapshot.attachments.map((a) => a.id),
+                        }
+                      : null,
+                  });
+                }
+              : undefined
+          }
+          onForwardToChat={
+            crossAppCaps.canForwardToChat
+              ? (threadId) => setForwardChatThreadId(threadId)
+              : undefined
+          }
+          onCreateTask={
+            crossAppCaps.canCreateTask
+              ? (threadId, actionItem?: MailAiActionItem) =>
+                  setCreateTaskModal({
+                    threadId,
+                    title: (actionItem?.title ?? activeThreadDetail?.subject ?? '').trim().slice(0, 300),
+                    description: (activeThreadDetail?.snippet ?? '').trim().slice(0, 8000),
+                  })
+              : undefined
+          }
+          onLinkCrm={
+            crossAppCaps.canLinkCrm
+              ? (threadId) => setLinkCrmThreadId(threadId)
+              : undefined
+          }
+          onSendAttachmentToFinance={
+            crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
+          }
           searchQuery={searchInput}
           onSearchChange={setSearchInput}
           hasMoreThreads={Boolean(nextCursor)}
@@ -985,6 +1307,9 @@ export function MailPage() {
             composerSessionIdRef.current += 1;
             composerReplyContextRef.current = null;
             setDirectOpenThreadId(null);
+            setForwardChatThreadId(null);
+            setCreateTaskModal(null);
+            setLinkCrmThreadId(null);
             setComposerDraft(null);
             latestDraftRef.current = null;
             setComposerConflict(null);
@@ -1053,8 +1378,12 @@ export function MailPage() {
             composerSessionIdRef.current += 1;
             const next = mapServerDraftToComposer(
               serverDraft,
-              serverDraft.inReplyTo ? 'reply' : 'new',
-              signatures[0]?.id ?? null,
+              serverDraft.inReplyTo
+                ? serverDraft.ccAddresses.length > 0
+                  ? 'reply_all'
+                  : 'reply'
+                : 'new',
+              serverDraft.tainted ? null : (signatures[0]?.id ?? null),
               composerSessionIdRef.current,
             );
             composerReplyContextRef.current =
@@ -1121,6 +1450,7 @@ export function MailPage() {
                 items={attachmentsQuery.data ?? []}
                 loading={attachmentsQuery.isPending}
                 downloadingId={downloadingAttachmentId}
+                sendingFinanceId={sendingFinanceAttachmentId}
                 search={attachmentSearch}
                 onSearchChange={setAttachmentSearch}
                 onOpenThread={(threadId) => {
@@ -1128,6 +1458,9 @@ export function MailPage() {
                   updateSearch({ thread: threadId, view: undefined });
                 }}
                 onDownload={(item) => void handleDownloadAttachment(item)}
+                onSendToFinance={
+                  crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
+                }
                 onBack={() => updateSearch({ view: undefined })}
               />
             ) : undefined
@@ -1146,6 +1479,13 @@ export function MailPage() {
         canConnect={canConnect}
         defaultEmail={meQuery.data?.email ?? ''}
         defaultDisplayName={meQuery.data?.displayName ?? ''}
+        hostedDomainsSlot={
+          <MailHostedDomainsCard
+            slug={slug}
+            role={orgRole}
+            members={orgQuery.data?.members ?? []}
+          />
+        }
         onOpenChange={setSettingsOpen}
         onMailboxConnected={(mailbox) => {
           setSyncBanner({ state: 'syncing', message: t('syncing') });
@@ -1159,6 +1499,43 @@ export function MailPage() {
           invalidateMailQueries();
         }}
         onStatusAnnouncement={(msg) => setSyncBanner({ state: 'synced', message: msg })}
+      />
+
+      <MailForwardToChatDialog
+        open={Boolean(forwardChatThreadId)}
+        slug={slug}
+        threadId={forwardChatThreadId}
+        threadSubject={activeThreadDetail?.subject ?? ''}
+        messengerEnabled={messengerEnabled}
+        onOpenChange={(open) => {
+          if (!open) setForwardChatThreadId(null);
+        }}
+        onForwarded={(msg, res) => {
+          setChatChannelByMessageId((prev) => ({ ...prev, [res.messageId]: res.channelId }));
+          setSyncBanner({ state: 'synced', message: msg });
+        }}
+      />
+
+      <MailCreateTaskDialog
+        open={Boolean(createTaskModal)}
+        threadId={createTaskModal?.threadId ?? null}
+        initialTitle={createTaskModal?.title ?? ''}
+        initialDescription={createTaskModal?.description ?? ''}
+        projectsEnabled={projectsEnabled}
+        onOpenChange={(open) => {
+          if (!open) setCreateTaskModal(null);
+        }}
+        onCreated={(msg) => setSyncBanner({ state: 'synced', message: msg })}
+      />
+
+      <MailLinkCrmDialog
+        open={Boolean(linkCrmThreadId)}
+        threadId={linkCrmThreadId}
+        crmEnabled={crmEnabled}
+        onOpenChange={(open) => {
+          if (!open) setLinkCrmThreadId(null);
+        }}
+        onLinked={(msg) => setSyncBanner({ state: 'synced', message: msg })}
       />
 
       {/* Explicit human R2 outbound email confirmation dialog */}

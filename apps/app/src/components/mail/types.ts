@@ -17,6 +17,18 @@ export type MailDraftVisibility = 'author_only' | 'shared';
 
 export type MailAiCategory = 'customer' | 'supplier' | 'invoice' | 'internal' | 'newsletter' | 'other';
 
+export interface MailAiSummaryDetail {
+  threadId: string;
+  summary: string;
+  bullets: string[];
+  keyDecisions: string[];
+  openQuestions: string[];
+  nextSteps: string[];
+  aiState: string;
+  source: 'ai' | 'deterministic';
+  persisted: boolean;
+}
+
 export type MailQuickFilter = 'all' | 'unread' | 'flagged' | 'attachments';
 
 export type MailComposerMode = 'new' | 'reply' | 'reply_all' | 'forward';
@@ -112,8 +124,14 @@ export interface MailMessageView {
 
 export interface MailAiReplyDraftProposal {
   id: string;
+  mode?: MailComposerMode | undefined;
+  replyToMessageId?: string | null | undefined;
+  to?: string[] | undefined;
+  cc?: string[] | undefined;
+  bcc?: string[] | undefined;
   subject?: string | undefined;
   bodyText: string;
+  attachments?: MailComposerAttachment[] | undefined;
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;
@@ -162,6 +180,7 @@ export interface MailComposerDraft {
   draftContentHash: string;
   visibility: MailDraftVisibility;
   tainted?: boolean | undefined;
+  cautionNote?: string | null | undefined;
   resetNonce?: number | undefined;
 }
 

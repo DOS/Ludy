@@ -19,10 +19,12 @@ export interface MailAttachmentsPanelProps {
   items: readonly MailAttachmentFinderItem[];
   loading?: boolean | undefined;
   downloadingId?: string | null | undefined;
+  sendingFinanceId?: string | null | undefined;
   search: string;
   onSearchChange: (next: string) => void;
   onOpenThread: (threadId: string) => void;
   onDownload: (item: MailAttachmentFinderItem) => void;
+  onSendToFinance?: ((item: MailAttachmentFinderItem) => void) | undefined;
   onBack: () => void;
 }
 
@@ -30,10 +32,12 @@ export function MailAttachmentsPanel({
   items,
   loading = false,
   downloadingId = null,
+  sendingFinanceId = null,
   search,
   onSearchChange,
   onOpenThread,
   onDownload,
+  onSendToFinance,
   onBack,
 }: MailAttachmentsPanelProps) {
   const t = useTranslations('ludyMail');
@@ -117,8 +121,16 @@ export function MailAttachmentsPanel({
                         <span className="text-xs text-muted-foreground">
                           ({formatAttachmentSize(item.sizeBytes)})
                         </span>
-                        {item.invoiceCandidate && (
+                        {item.invoiceCandidate && !item.financeFileId && (
                           <Badge variant="secondary">{t('invoiceBadge')}</Badge>
+                        )}
+                        {item.financeFileId && (
+                          <Badge
+                            variant="success"
+                            data-testid={`mail-attachment-finder-finance-sent-${item.id}`}
+                          >
+                            {t('financeSentBadge')}
+                          </Badge>
                         )}
                       </div>
                       <div className="truncate text-xs text-muted-foreground">
@@ -129,7 +141,21 @@ export function MailAttachmentsPanel({
                       </div>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {!item.financeFileId && onSendToFinance && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={item.invoiceCandidate ? 'secondary' : 'ghost'}
+                        loading={sendingFinanceId === item.id}
+                        disabled={sendingFinanceId === item.id}
+                        onClick={() => onSendToFinance(item)}
+                        data-testid={`mail-attachment-finder-finance-${item.id}`}
+                        className="max-md:min-h-11"
+                      >
+                        {item.invoiceCandidate ? t('financeSendInvoiceBtn') : t('financeSendAttachmentBtn')}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="sm"

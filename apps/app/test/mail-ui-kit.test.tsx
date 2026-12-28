@@ -994,5 +994,39 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
     expect(outContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
     expect(outContainer.querySelector('[data-testid="mail-chip-cc-an@company.test"]')).toBeNull();
+
+    // 5. Reply-all skips trailing saved drafts so original inbound Cc recipients are preserved.
+    await domHarness.teardownScopedDom();
+    const threadWithTrailingDraft: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        SAMPLE_MESSAGE_HTML,
+        {
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-vy-draft-last',
+          direction: 'outbound',
+          status: 'draft',
+          from: { address: 'an@company.test', name: 'Nguyễn An' },
+          to: [{ address: 'khach@partner.example', name: 'Trần Bình' }],
+          cc: [],
+          tainted: true,
+          sentAt: '2026-12-28T05:00:00.000Z',
+        },
+      ],
+    };
+    const { container: draftSkipContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={threadWithTrailingDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      clickNode(draftSkipContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
   });
 });
