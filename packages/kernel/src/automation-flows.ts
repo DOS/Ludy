@@ -329,26 +329,29 @@ function mapFlowRow(
   };
 }
 
-function mapStepRunRow(row: {
-  id: string;
-  run_id: string;
-  step_index: number;
-  step_id: string;
-  step_kind: string;
-  action_type: string;
-  risk_tier: string;
-  execution_mode: string;
-  status: string;
-  tainted_output: boolean;
-  target_command: string | null;
-  proposal_id: string | null;
-  ai_step_id: string | null;
-  input_summary: unknown;
-  output_summary: unknown;
-  error_code: string | null;
-  started_at: Date | string;
-  finished_at: Date | string | null;
-}): FlowStepRunView {
+function mapStepRunRow(
+  row: {
+    id: string;
+    run_id: string;
+    step_index: number;
+    step_id: string;
+    step_kind: string;
+    action_type: string;
+    risk_tier: string;
+    execution_mode: string;
+    status: string;
+    tainted_output: boolean;
+    target_command: string | null;
+    proposal_id: string | null;
+    ai_step_id: string | null;
+    input_summary: unknown;
+    output_summary: unknown;
+    error_code: string | null;
+    started_at: Date | string;
+    finished_at: Date | string | null;
+  },
+  redactSummaries = false,
+): FlowStepRunView {
   return {
     id: row.id,
     runId: row.run_id,
@@ -363,12 +366,79 @@ function mapStepRunRow(row: {
     targetCommand: row.target_command,
     proposalId: row.proposal_id,
     aiStepId: row.ai_step_id,
-    inputSummary: asRecord(row.input_summary),
-    outputSummary: asRecord(row.output_summary),
+    inputSummary: redactSummaries ? {} : asRecord(row.input_summary),
+    outputSummary: redactSummaries ? {} : asRecord(row.output_summary),
     errorCode: row.error_code,
     startedAt: toIso(row.started_at),
     finishedAt: toIsoNullable(row.finished_at),
   };
+}
+
+async function actorCanAccessConversation(
+  trx: Transaction<Database>,
+  orgId: string,
+  actorCtx: AutomationActorContext,
+  conversation: { kind: string; channel_connection_id: string },
+  requireWrite: boolean,
+): Promise<boolean> {
+  if (!actorCtx.activeMember || !actorCtx.accountActive) return false;
+  if (requireWrite && actorCtx.role === 'viewer') return false;
+  if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+    if (
+      conversation.kind === 'direct' ||
+      conversation.kind === 'email' ||
+      conversation.kind === 'lead'
+    ) {
+      const needed = requireWrite
+        ? ['kernel.conversation.direct.read', 'kernel.conversation.direct.write']
+        : ['kernel.conversation.direct.read'];
+      const held = await trx
+        .selectFrom('ludy_kernel.role_assignment as a')
+        .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
+        .select('p.permission')
+        .where('a.org_id', '=', orgId)
+        .where('a.user_id', '=', actorCtx.userId)
+        .where('a.legal_entity_id', 'is', null)
+        .where('p.permission', 'in', needed)
+        .execute();
+      const perms = new Set(held.map((r) => r.permission));
+      for (const req of needed) {
+        if (!perms.has(req)) return false;
+      }
+    } else if (conversation.kind !== 'comment_thread') {
+      return false;
+    }
+  }
+  const channelRows = await trx
+    .selectFrom('ludy_kernel.channel_access')
+    .select('channel_connection_id')
+    .where('org_id', '=', orgId)
+    .where('user_id', '=', actorCtx.userId)
+    .execute();
+  if (
+    channelRows.length > 0 &&
+    !channelRows.some((r) => r.channel_connection_id === conversation.channel_connection_id)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function assertRecordEntityMatchesFlowScope(
+  recordEntityId: string | null | undefined,
+  flowLegalEntityId: string | null | undefined,
+): void {
+  if (
+    recordEntityId &&
+    flowLegalEntityId &&
+    recordEntityId.toLowerCase() !== flowLegalEntityId.toLowerCase()
+  ) {
+    throw new DomainError(
+      'RECORD_UNREADABLE',
+      403,
+      'Target record belongs to a different legal entity than the flow scope',
+    );
+  }
 }
 
 // --- Proposal bridge (FLOW_PROPOSAL_PREPARERS + kernel.proposal.request_from_flow) ---
@@ -418,7 +488,7 @@ const zFlowQuoteSendPayload = z
   .strictObject({
     quoteId: zId.optional(),
     id: zId.optional(),
-    via: z.enum(['email', 'link', 'zalo']).optional(),
+    via: z.enum(['email', 'link']).optional(),
     to: z.string().trim().max(254).optional(),
   })
   .refine((v) => v.quoteId !== undefined || v.id !== undefined, {
@@ -457,12 +527,20 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     }
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'last_seq'])
+      .select(['id', 'kind', 'channel_connection_id', 'last_seq'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.data.conversationId)
       .executeTakeFirst();
     if (!conv) {
       throw new DomainError('NOT_FOUND', 404, 'Target conversation not found');
+    }
+    const canAccess = await actorCanAccessConversation(ctx.trx, ctx.orgId, actorCtx, conv, true);
+    if (!canAccess) {
+      throw new DomainError(
+        'RECORD_UNREADABLE',
+        403,
+        'Acting user does not have access to the target conversation',
+      );
     }
     const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
     return {
@@ -496,6 +574,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (!quote) {
       throw new DomainError('NOT_FOUND', 404, 'Target quote not found');
     }
+    assertRecordEntityMatchesFlowScope(quote.issuer_entity_id, input.legalEntityId);
     const legalEntityId = await resolveProposalLegalEntity(
       ctx,
       quote.issuer_entity_id ?? input.legalEntityId,
@@ -546,14 +625,19 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     }
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id'])
+      .select(['id', 'issuer_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.data.orderId)
       .executeTakeFirst();
     if (!order) {
       throw new DomainError('NOT_FOUND', 404, 'Target sales order not found');
     }
-    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    assertRecordEntityMatchesFlowScope(order.issuer_entity_id, input.legalEntityId);
+    const legalEntityId = await resolveProposalLegalEntity(
+      ctx,
+      order.issuer_entity_id ?? input.legalEntityId,
+      actorCtx,
+    );
     return {
       kind: 'crm.order_zns_notify',
       title: input.title ?? 'Flow: Send order ZNS notification',
@@ -608,6 +692,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (!draft) {
       throw new DomainError('NOT_FOUND', 404, 'Target e-invoice draft not found');
     }
+    assertRecordEntityMatchesFlowScope(draft.legal_entity_id, input.legalEntityId);
     const legalEntityId = await resolveProposalLegalEntity(ctx, draft.legal_entity_id, actorCtx);
     return {
       kind: EINVOICE_ISSUE_KIND,
@@ -631,6 +716,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (!draft) {
       throw new DomainError('NOT_FOUND', 404, 'Target ad campaign draft not found');
     }
+    assertRecordEntityMatchesFlowScope(draft.legal_entity_id, input.legalEntityId);
     const legalEntityId = await resolveProposalLegalEntity(ctx, draft.legal_entity_id, actorCtx);
     return {
       kind: ADS_CAMPAIGN_LAUNCH_KIND,
@@ -658,6 +744,7 @@ async function prepareFinanceVoucherProposal(
   actorCtx: AutomationActorContext,
 ): Promise<FlowPreparedProposal> {
   const payloadEntity = isUuid(input.payload.legalEntityId) ? input.payload.legalEntityId : null;
+  assertRecordEntityMatchesFlowScope(payloadEntity, input.legalEntityId);
   const legalEntityId = await resolveProposalLegalEntity(
     ctx,
     payloadEntity ?? input.legalEntityId,
@@ -1281,6 +1368,8 @@ async function hydrateTriggerSnapshot(
         .where('id', '=', convId)
         .executeTakeFirst();
       if (!conv) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const canRead = await actorCanAccessConversation(trx, orgId, actorCtx, conv, false);
+      if (!canRead) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const channel = await trx
         .selectFrom('ludy_kernel.channel_connection')
         .select(['provider'])
@@ -1414,27 +1503,7 @@ function redactSummary(
   confidential: boolean,
 ): Record<string, unknown> {
   if (!confidential) return summary;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(summary)) {
-    if (
-      k === 'id' ||
-      k === 'status' ||
-      k === 'errorCode' ||
-      k === 'proposalId' ||
-      k === 'taskId' ||
-      k === 'projectId' ||
-      k === 'dealId' ||
-      k === 'conversationId' ||
-      k === 'eventId' ||
-      k === 'messageId' ||
-      k === 'channelId' ||
-      k === 'command'
-    ) {
-      out[k] = v;
-    }
-  }
-  out.redacted = true;
-  return out;
+  return { redacted: true };
 }
 
 function serializeStepSummary(
@@ -1566,7 +1635,24 @@ export const flowUpdate = defineCommand({
       await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, legalEntityId);
     }
 
-    if (current.status === 'enabled' && triggerType === 'schedule' && current.trigger_type !== 'schedule') {
+    const logicChanged =
+      input.triggerType !== undefined ||
+      input.triggerEvent !== undefined ||
+      input.triggerConfig !== undefined ||
+      input.conditions !== undefined ||
+      input.steps !== undefined ||
+      input.legalEntityId !== undefined;
+    const mustPauseForReenable =
+      current.status === 'enabled' &&
+      logicChanged &&
+      current.enabled_by !== ctx.actor.userId;
+
+    if (
+      current.status === 'enabled' &&
+      !mustPauseForReenable &&
+      triggerType === 'schedule' &&
+      current.trigger_type !== 'schedule'
+    ) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('automation_flow_enable:' || ${ctx.orgId}::text))`.execute(
         ctx.trx,
       );
@@ -1607,7 +1693,14 @@ export const flowUpdate = defineCommand({
         version: nextVersion,
         updated_by: ctx.actor.userId,
         updated_at: ctx.now,
-        ...(current.status === 'enabled' ? { enabled_by: ctx.actor.userId } : {}),
+        ...(mustPauseForReenable
+          ? {
+              status: 'paused',
+              paused_reason: 'edited_requires_reenable',
+              enabled_by: null,
+              enabled_at: null,
+            }
+          : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', current.id)
@@ -1910,7 +2003,6 @@ async function checkRateCaps(
   trx: Transaction<Database>,
   orgId: string,
   flowId: string,
-  currentRunId: string,
   now: Date,
 ): Promise<boolean> {
   const oneHourAgo = new Date(now.getTime() - 3_600_000);
@@ -1930,7 +2022,6 @@ async function checkRateCaps(
       count(*) FILTER (WHERE status IN ('queued', 'running', 'waiting_ai') AND lease_expires_at > ${now}::timestamptz)::int AS org_active
     FROM ludy_kernel.automation_flow_run
     WHERE org_id = ${orgId}::uuid
-      AND id <> ${currentRunId}::uuid
       AND started_at >= ${oneDayAgo}::timestamptz`.execute(trx);
   const c = rows[0];
   if (!c) return true;
@@ -2004,10 +2095,34 @@ export const flowDispatch = defineCommand({
       .skipLocked()
       .executeTakeFirst();
 
+    const checkLiveActor = async (): Promise<AutomationActorContext | null> => {
+      const candidate = await loadAutomationActorContext(ctx, actingUserId);
+      const valid =
+        candidate !== null &&
+        candidate.activeMember &&
+        candidate.accountActive &&
+        (candidate.role === 'owner' || candidate.role === 'admin') &&
+        (flow.legal_entity_id === null || actorHasEntityAccess(candidate, flow.legal_entity_id));
+      return valid ? candidate : null;
+    };
+
+    const checkModulesEnabled = async (): Promise<boolean> => {
+      let offApps: readonly string[] | null = null;
+      for (const mod of flow.required_modules) {
+        if (mod === 'kernel') continue;
+        if (ctx.appEnabled) {
+          if (!(await ctx.appEnabled(mod))) return false;
+        } else {
+          if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
+          if (!ctx.installed(mod) || offApps.includes(mod)) return false;
+        }
+      }
+      return true;
+    };
+
     let runId: string;
     let startStepIndex = 0;
-    let resumed = false;
-    let loopBlock: 'LOOP_SELF_BLOCKED' | 'LOOP_DEPTH_EXCEEDED' | null = null;
+    let actorCtx: AutomationActorContext;
     const stepOutputs = new Map<string, Map<string, unknown>>();
     const taintedStepIds = new Set<string>();
     const proposalsEnqueued: string[] = [];
@@ -2036,16 +2151,15 @@ export const flowDispatch = defineCommand({
           proposalsEnqueued: [],
         };
       }
-      // Fail closed if flow definition or acting user changed while the run lease was expired.
-      if (
-        existingLocked.flow_version !== flow.version ||
-        existingLocked.acting_user_id !== actingUserId
-      ) {
+      const failResumed = async (
+        status: FlowRunStatus,
+        reasonCode: string,
+      ): Promise<FlowDispatchResult> => {
         await ctx.trx
           .updateTable('ludy_kernel.automation_flow_run')
           .set({
-            status: 'failed',
-            reason_code: 'FLOW_VERSION_CHANGED',
+            status,
+            reason_code: reasonCode,
             lease_expires_at: null,
             updated_at: ctx.now,
             finished_at: ctx.now,
@@ -2056,24 +2170,55 @@ export const flowDispatch = defineCommand({
         ctx.audit({
           flow_id: flow.id,
           run_id: existingLocked.id,
-          status: 'failed',
-          reason_code: 'FLOW_VERSION_CHANGED',
+          status,
+          reason_code: reasonCode,
           acting_user_id: actingUserId,
           proposals_enqueued: 0,
         });
         return {
           runId: existingLocked.id,
-          status: 'failed',
-          reasonCode: 'FLOW_VERSION_CHANGED',
+          status,
+          reasonCode,
           deduplicated: false,
           stepsExecuted: 0,
           proposalsEnqueued: [],
         };
+      };
+
+      // Fail closed if flow definition or acting user changed while the run lease was expired.
+      if (
+        existingLocked.flow_version !== flow.version ||
+        existingLocked.acting_user_id !== actingUserId
+      ) {
+        return failResumed('failed', 'FLOW_VERSION_CHANGED');
       }
-      // Lease expired: reclaim atomically and resume from next_step_index.
+
+      // Re-verify loop/recursion lineage BEFORE reclaiming the expired lease.
+      const resumedLineage = await resolveLineage(
+        ctx.trx,
+        ctx.orgId,
+        flow.id,
+        existingLocked.trigger_event_id,
+      );
+      if (resumedLineage.loopBlock) {
+        return failResumed('blocked', resumedLineage.loopBlock);
+      }
+
+      // Re-verify live acting_user_id privilege BEFORE reclaiming the expired lease.
+      const liveActor = await checkLiveActor();
+      if (!liveActor) {
+        await autoPauseAndAlert(ctx, flow.id, existingLocked.id, 'actor_permission_lost');
+        return failResumed('blocked', 'ACTOR_REVOKED');
+      }
+      actorCtx = liveActor;
+
+      if (!(await checkModulesEnabled())) {
+        return failResumed('skipped', 'MODULE_DISABLED');
+      }
+
+      // Lease expired and all live guards passed: reclaim atomically and resume from next_step_index.
       runId = existingLocked.id;
       startStepIndex = existingLocked.next_step_index;
-      resumed = true;
       await ctx.trx
         .updateTable('ludy_kernel.automation_flow_run')
         .set({
@@ -2117,14 +2262,95 @@ export const flowDispatch = defineCommand({
         };
       }
 
-      // Serialize new run admissions per org so concurrent workers cannot race past active/hourly rate caps.
+      // Serialize new run admissions per org BEFORE checking caps or inserting the run row.
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('automation_flow_dispatch:' || ${ctx.orgId}::text))`.execute(
         ctx.trx,
       );
 
       const lineage = await resolveLineage(ctx.trx, ctx.orgId, flow.id, input.triggerEventId);
-      loopBlock = lineage.loopBlock;
       const storedDepth = Math.min(lineage.recursionDepth, FLOW_LIMITS.MAX_RECURSION_DEPTH);
+
+      const insertTerminalRun = async (
+        status: FlowRunStatus,
+        reasonCode: string,
+      ): Promise<FlowDispatchResult> => {
+        const created = await ctx.trx
+          .insertInto('ludy_kernel.automation_flow_run')
+          .values({
+            org_id: ctx.orgId,
+            flow_id: flow.id,
+            flow_version: flow.version,
+            trigger_event_id: input.triggerEventId,
+            trigger_event_type: input.triggerEventType,
+            idempotency_key: idempotencyKey,
+            causation_root_event_id: lineage.causationRootEventId,
+            causation_parent_run_id: lineage.causationParentRunId,
+            recursion_depth: storedDepth,
+            acting_user_id: actingUserId,
+            next_step_index: 0,
+            status,
+            reason_code: reasonCode,
+            lease_expires_at: null,
+            started_at: ctx.now,
+            updated_at: ctx.now,
+            finished_at: ctx.now,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'flow_id', 'idempotency_key']).doNothing())
+          .returning('id')
+          .executeTakeFirst();
+        if (!created) {
+          return {
+            runId: null,
+            status: 'skipped',
+            reasonCode: 'DUPLICATE_RUN',
+            deduplicated: true,
+            stepsExecuted: 0,
+            proposalsEnqueued: [],
+          };
+        }
+        if (reasonCode === 'ACTOR_REVOKED') {
+          await autoPauseAndAlert(ctx, flow.id, created.id, 'actor_permission_lost');
+        }
+        ctx.audit({
+          flow_id: flow.id,
+          run_id: created.id,
+          status,
+          reason_code: reasonCode,
+          acting_user_id: actingUserId,
+          proposals_enqueued: 0,
+        });
+        return {
+          runId: created.id,
+          status,
+          reasonCode,
+          deduplicated: false,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      };
+
+      // 1. Loop / recursion guard (checked before inserting active run).
+      if (lineage.loopBlock) {
+        return insertTerminalRun('blocked', lineage.loopBlock);
+      }
+
+      // 2. Live acting_user_id authorization check.
+      const liveActor = await checkLiveActor();
+      if (!liveActor) {
+        return insertTerminalRun('blocked', 'ACTOR_REVOKED');
+      }
+      actorCtx = liveActor;
+
+      // 3. Required modules enabled and entitled check.
+      if (!(await checkModulesEnabled())) {
+        return insertTerminalRun('skipped', 'MODULE_DISABLED');
+      }
+
+      // 4. Rate caps (checked under the org advisory lock BEFORE inserting a running row).
+      const withinCaps = await checkRateCaps(ctx.trx, ctx.orgId, flow.id, ctx.now);
+      if (!withinCaps) {
+        return insertTerminalRun('blocked', 'RATE_LIMITED');
+      }
 
       const createdRun = await ctx.trx
         .insertInto('ludy_kernel.automation_flow_run')
@@ -2166,6 +2392,7 @@ export const flowDispatch = defineCommand({
       status: FlowRunStatus,
       reasonCode: string | null,
       nextStepIndex: number,
+      stepsExecuted: number,
     ): Promise<FlowDispatchResult> => {
       await ctx.trx
         .updateTable('ludy_kernel.automation_flow_run')
@@ -2195,52 +2422,10 @@ export const flowDispatch = defineCommand({
         status,
         reasonCode,
         deduplicated: false,
-        stepsExecuted: Math.max(0, nextStepIndex - startStepIndex),
+        stepsExecuted,
         proposalsEnqueued,
       };
     };
-
-    // 1. Loop / recursion guard.
-    if (loopBlock) {
-      return finalizeRun('blocked', loopBlock, startStepIndex);
-    }
-
-    // 2. Live acting_user_id authorization check.
-    const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
-    const actorValid =
-      actorCtx !== null &&
-      actorCtx.activeMember &&
-      actorCtx.accountActive &&
-      (actorCtx.role === 'owner' || actorCtx.role === 'admin') &&
-      (flow.legal_entity_id === null || actorHasEntityAccess(actorCtx, flow.legal_entity_id));
-    if (!actorValid) {
-      await autoPauseAndAlert(ctx, flow.id, runId, 'actor_permission_lost');
-      return finalizeRun('blocked', 'ACTOR_REVOKED', startStepIndex);
-    }
-
-    // 3. Required modules enabled and entitled check.
-    let offApps: readonly string[] | null = null;
-    for (const mod of flow.required_modules) {
-      if (mod === 'kernel') continue;
-      if (ctx.appEnabled) {
-        if (!(await ctx.appEnabled(mod))) {
-          return finalizeRun('skipped', 'MODULE_DISABLED', startStepIndex);
-        }
-      } else {
-        if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
-        if (!ctx.installed(mod) || offApps.includes(mod)) {
-          return finalizeRun('skipped', 'MODULE_DISABLED', startStepIndex);
-        }
-      }
-    }
-
-    // 4. Rate caps (applied to new runs).
-    if (!resumed) {
-      const withinCaps = await checkRateCaps(ctx.trx, ctx.orgId, flow.id, runId, ctx.now);
-      if (!withinCaps) {
-        return finalizeRun('blocked', 'RATE_LIMITED', startStepIndex);
-      }
-    }
 
     // 5. Hydrate authoritative trigger record & enforce entity / confidentiality guards.
     const normalizedRef = normalizeTriggerEvent(input.triggerEventType, input.rawPayload);
@@ -2253,7 +2438,7 @@ export const flowDispatch = defineCommand({
       flow.legal_entity_id,
     );
     if (!hydrated.ok) {
-      return finalizeRun('blocked', hydrated.reasonCode, startStepIndex);
+      return finalizeRun('blocked', hydrated.reasonCode, startStepIndex, 0);
     }
 
     const triggerMap = new Map<string, unknown>(Object.entries(hydrated.values));
@@ -2277,14 +2462,14 @@ export const flowDispatch = defineCommand({
           .where('id', '=', flow.id)
           .where('consecutive_fails', '>', 0)
           .execute();
-        return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0);
+        return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0, 0);
       }
     }
 
     // 7. Sequential step execution from startStepIndex.
     const parsedSteps = zFlowSteps.safeParse(flow.steps);
     if (!parsedSteps.success) {
-      return finalizeRun('failed', 'INVALID_FLOW_STEPS', startStepIndex);
+      return finalizeRun('failed', 'INVALID_FLOW_STEPS', startStepIndex, 0);
     }
     const steps = parsedSteps.data;
 
@@ -2301,7 +2486,7 @@ export const flowDispatch = defineCommand({
           .executeTakeFirst();
         if (!channelMember) {
           await autoPauseAndAlert(ctx, flow.id, runId, 'actor_permission_lost');
-          return finalizeRun('blocked', 'ACTOR_REVOKED', startStepIndex);
+          return finalizeRun('blocked', 'ACTOR_REVOKED', startStepIndex, 0);
         }
       }
     }
@@ -2312,6 +2497,7 @@ export const flowDispatch = defineCommand({
     };
 
     let nextStepIndex = startStepIndex;
+    let stepsExecutedCount = 0;
     let hasWaitingApproval = proposalsEnqueued.length > 0;
     let hasFailure = false;
     let lastErrorCode: string | null = null;
@@ -2391,7 +2577,7 @@ export const flowDispatch = defineCommand({
       const step = steps[stepIndex]!;
       const stepIdempotencyKey = `flow:${runId}:step:${stepIndex}`;
 
-      // Defense-in-depth: skip already-recorded terminal step on lease resume.
+      // Defense-in-depth: never re-run an already-recorded terminal step on lease resume.
       const existingStep = await ctx.trx
         .selectFrom('ludy_kernel.automation_flow_step_run')
         .selectAll()
@@ -2400,6 +2586,12 @@ export const flowDispatch = defineCommand({
         .where('step_index', '=', stepIndex)
         .executeTakeFirst();
       if (existingStep && TERMINAL_STEP_STATUSES.has(existingStep.status)) {
+        if (existingStep.status === 'failed' || existingStep.status === 'refused') {
+          hasFailure = true;
+          lastErrorCode = existingStep.error_code ?? 'STEP_FAILED';
+          nextStepIndex = stepIndex + 1;
+          break;
+        }
         stepOutputs.set(step.id, new Map(Object.entries(asRecord(existingStep.output_summary))));
         if (existingStep.tainted_output) taintedStepIds.add(step.id);
         nextStepIndex = stepIndex + 1;
@@ -2424,6 +2616,7 @@ export const flowDispatch = defineCommand({
           outputSummary: {},
           errorCode: 'ACTION_NOT_ALLOWED',
         });
+        nextStepIndex = stepIndex + 1;
         break;
       }
 
@@ -2465,6 +2658,7 @@ export const flowDispatch = defineCommand({
             errorCode: 'AI_OFF',
           });
           nextStepIndex = stepIndex + 1;
+          stepsExecutedCount += 1;
         } else if (mode === 'skip_step') {
           await insertStepRun({
             stepIndex,
@@ -2481,6 +2675,7 @@ export const flowDispatch = defineCommand({
             errorCode: 'AI_OFF',
           });
           nextStepIndex = stepIndex + 1;
+          stepsExecutedCount += 1;
         } else {
           await insertStepRun({
             stepIndex,
@@ -2498,6 +2693,7 @@ export const flowDispatch = defineCommand({
           });
           stoppedEarly = true;
           nextStepIndex = stepIndex + 1;
+          stepsExecutedCount += 1;
           break;
         }
         await ctx.trx
@@ -2586,6 +2782,7 @@ export const flowDispatch = defineCommand({
           });
           await recordEmittedSince(emittedBefore, stepRunId);
           nextStepIndex = stepIndex + 1;
+          stepsExecutedCount += 1;
         } else {
           hasFailure = true;
           lastErrorCode = attempt.refusal.code;
@@ -2603,6 +2800,7 @@ export const flowDispatch = defineCommand({
             outputSummary: {},
             errorCode: attempt.refusal.code,
           });
+          nextStepIndex = stepIndex + 1;
           break;
         }
 
@@ -2688,22 +2886,48 @@ export const flowDispatch = defineCommand({
             typeof step.config.description === 'string'
               ? resolveStepString(step.config.description, snapshot, taintedStepIds, 2000)
               : null;
+          const dueRes =
+            typeof step.config.due === 'string'
+              ? resolveStepString(step.config.due, snapshot, taintedStepIds, 64)
+              : null;
+          const columnRes =
+            typeof step.config.columnId === 'string'
+              ? resolveStepString(step.config.columnId, snapshot, taintedStepIds, 64)
+              : null;
           if (!isUuid(projectId.value) || title.value.trim().length === 0) {
             autoResult = { ok: false, errorCode: 'VALIDATION' };
             break;
           }
           const validPriorities = new Set(['none', 'low', 'medium', 'high', 'urgent']);
           const validIssueTypes = new Set(['task', 'bug', 'feature', 'improvement']);
+          const validStatuses = new Set(['todo', 'in_progress', 'waiting', 'in_review', 'done']);
+          const invalidDue =
+            (step.config.due !== undefined &&
+              step.config.due !== null &&
+              typeof step.config.due !== 'string') ||
+            (dueRes !== null && !z.iso.datetime({ offset: true }).safeParse(dueRes.value).success);
+          const invalidColumn =
+            (step.config.columnId !== undefined && typeof step.config.columnId !== 'string') ||
+            (columnRes !== null && !isUuid(columnRes.value));
           if (
             (step.config.priority !== undefined &&
               (typeof step.config.priority !== 'string' || !validPriorities.has(step.config.priority))) ||
             (step.config.issueType !== undefined &&
-              (typeof step.config.issueType !== 'string' || !validIssueTypes.has(step.config.issueType)))
+              (typeof step.config.issueType !== 'string' || !validIssueTypes.has(step.config.issueType))) ||
+            (step.config.status !== undefined &&
+              (typeof step.config.status !== 'string' || !validStatuses.has(step.config.status))) ||
+            invalidDue ||
+            invalidColumn
           ) {
             autoResult = { ok: false, errorCode: 'VALIDATION' };
             break;
           }
-          const tainted = projectId.tainted || title.tainted || (desc?.tainted ?? false);
+          const tainted =
+            projectId.tainted ||
+            title.tainted ||
+            (desc?.tainted ?? false) ||
+            (dueRes?.tainted ?? false) ||
+            (columnRes?.tainted ?? false);
           const res = await runStepSafe(() =>
             ctx.tryRun<Record<string, unknown>>(
               'projects.flow.create_task',
@@ -2714,6 +2938,9 @@ export const flowDispatch = defineCommand({
                 projectId: projectId.value,
                 title: title.value,
                 ...(desc ? { description: desc.value } : {}),
+                ...(dueRes !== null ? { due: dueRes.value } : step.config.due === null ? { due: null } : {}),
+                ...(typeof step.config.status === 'string' ? { status: step.config.status } : {}),
+                ...(columnRes !== null ? { columnId: columnRes.value } : {}),
                 ...(typeof step.config.priority === 'string' ? { priority: step.config.priority } : {}),
                 ...(typeof step.config.issueType === 'string' ? { issueType: step.config.issueType } : {}),
                 ...(isUuid(step.config.assigneePositionId)
@@ -3052,6 +3279,7 @@ export const flowDispatch = defineCommand({
         });
         await recordEmittedSince(emittedBefore, stepRunId);
         nextStepIndex = stepIndex + 1;
+        stepsExecutedCount += 1;
         await ctx.trx
           .updateTable('ludy_kernel.automation_flow_run')
           .set({ next_step_index: nextStepIndex, updated_at: ctx.now })
@@ -3075,6 +3303,7 @@ export const flowDispatch = defineCommand({
           outputSummary: {},
           errorCode: autoResult.errorCode,
         });
+        nextStepIndex = stepIndex + 1;
         break;
       }
     }
@@ -3091,8 +3320,8 @@ export const flowDispatch = defineCommand({
       if (nextFails >= FLOW_LIMITS.CIRCUIT_BREAKER_CONSECUTIVE_FAILS) {
         await autoPauseAndAlert(ctx, flow.id, runId, 'consecutive_failures');
       }
-      const status: FlowRunStatus = nextStepIndex > startStepIndex ? 'partial' : 'failed';
-      return finalizeRun(status, lastErrorCode ?? 'STEP_FAILED', nextStepIndex);
+      const status: FlowRunStatus = stepsExecutedCount > 0 || startStepIndex > 0 ? 'partial' : 'failed';
+      return finalizeRun(status, lastErrorCode ?? 'STEP_FAILED', nextStepIndex, stepsExecutedCount);
     }
 
     await ctx.trx
@@ -3104,12 +3333,17 @@ export const flowDispatch = defineCommand({
       .execute();
 
     if (hasWaitingApproval) {
-      return finalizeRun('waiting_approval', null, nextStepIndex);
+      return finalizeRun('waiting_approval', null, nextStepIndex, stepsExecutedCount);
     }
     if (stoppedEarly) {
-      return finalizeRun(nextStepIndex > 1 ? 'partial' : 'skipped', 'AI_OFF', nextStepIndex);
+      return finalizeRun(
+        stepsExecutedCount > 1 || startStepIndex > 0 ? 'partial' : 'skipped',
+        'AI_OFF',
+        nextStepIndex,
+        stepsExecutedCount,
+      );
     }
-    return finalizeRun('succeeded', null, nextStepIndex);
+    return finalizeRun('succeeded', null, nextStepIndex, stepsExecutedCount);
   },
 });
 
@@ -3200,10 +3434,11 @@ export const flowRunsList = defineQuery({
       .where('run_id', 'in', runIds)
       .orderBy('step_index', 'asc')
       .execute();
+    const redactSummaries = ctx.role !== 'owner' && ctx.role !== 'admin';
     const byRun = new Map<string, FlowStepRunView[]>();
     for (const s of stepRows) {
       const list = byRun.get(s.run_id) ?? [];
-      list.push(mapStepRunRow(s));
+      list.push(mapStepRunRow(s, redactSummaries));
       byRun.set(s.run_id, list);
     }
 
@@ -3236,12 +3471,25 @@ async function loadDryRunSamples(
   triggerEvent: FlowTriggerEvent,
   limit: number,
   legalEntityId: string | null,
+  allowedEntityIds: readonly string[] | '*',
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
+  const effectiveEntityIds: readonly string[] | null =
+    legalEntityId !== null
+      ? [legalEntityId]
+      : allowedEntityIds === '*'
+        ? null
+        : allowedEntityIds;
+  if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
+    return [];
+  }
+
   switch (triggerEvent) {
     case 'crm.deal.won':
     case 'crm.deal.stage_changed':
     case 'crm.deal.stale': {
-      const deals = await ctx.trx
+      // Deals do not carry a legal_entity_id column; fail closed for entity-scoped callers
+      // or entity-scoped dry runs unless the deal is tied to a quote issued by an allowed entity.
+      let q = ctx.trx
         .selectFrom('ludy_crm.deal as d')
         .leftJoin('ludy_crm.pipeline_stage as s', (join) =>
           join.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'),
@@ -3260,10 +3508,20 @@ async function loadDryRunSamples(
           'p.kind as party_kind',
           'p.tax_code as party_tax_code',
         ])
-        .where('d.org_id', '=', ctx.orgId)
-        .orderBy('d.created_at', 'desc')
-        .limit(limit)
-        .execute();
+        .where('d.org_id', '=', ctx.orgId);
+      if (effectiveEntityIds !== null) {
+        q = q.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_crm.quote as q')
+              .select('q.id')
+              .whereRef('q.org_id', '=', 'd.org_id')
+              .whereRef('q.deal_id', '=', 'd.id')
+              .where('q.issuer_entity_id', 'in', [...effectiveEntityIds]),
+          ),
+        );
+      }
+      const deals = await q.orderBy('d.created_at', 'desc').limit(limit).execute();
       return deals.map((d) => ({
         recordId: d.id,
         values: {
@@ -3286,7 +3544,7 @@ async function loadDryRunSamples(
         .selectFrom('ludy_crm.quote')
         .select(['id', 'total', 'currency', 'deal_id', 'party_id', 'status'])
         .where('org_id', '=', ctx.orgId);
-      if (legalEntityId) q = q.where('issuer_entity_id', '=', legalEntityId);
+      if (effectiveEntityIds !== null) q = q.where('issuer_entity_id', 'in', [...effectiveEntityIds]);
       const quotes = await q.orderBy('created_at', 'desc').limit(limit).execute();
       return quotes.map((quote) => ({
         recordId: quote.id,
@@ -3306,7 +3564,7 @@ async function loadDryRunSamples(
         .selectFrom('ludy_hr.leave_request')
         .select(['id', 'employee_id', 'days', 'kind', 'department_id', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId);
-      if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
       const leaves = await q.orderBy('created_at', 'desc').limit(limit).execute();
       return leaves.map((l) => ({
         recordId: l.id,
@@ -3327,7 +3585,7 @@ async function loadDryRunSamples(
         .selectFrom('ludy_finance.cash_voucher')
         .select(['id', 'voucher_type', 'amount', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId);
-      if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
       const vouchers = await q.orderBy('created_at', 'desc').limit(limit).execute();
       return vouchers.map((v) => ({
         recordId: v.id,
@@ -3342,6 +3600,8 @@ async function loadDryRunSamples(
     }
 
     case 'kernel.conversation.inbound_recorded': {
+      // Conversations are org-level (no legal_entity_id); fail closed when scoped to specific legal entities.
+      if (effectiveEntityIds !== null) return [];
       const convs = await ctx.trx
         .selectFrom('ludy_kernel.conversation')
         .select(['id', 'kind', 'assignee_user_id', 'party_id', 'last_seq'])
@@ -3370,7 +3630,7 @@ async function loadDryRunSamples(
 export const flowDryRun = defineQuery({
   name: 'kernel.flow.dry_run',
   input: zFlowDryRunInput,
-  access: ALL_ROLES,
+  access: ADMIN_ROLES,
   handler: async (ctx, input): Promise<FlowDryRunResult> => {
     let triggerEvent: FlowTriggerEvent;
     let conditions: FlowConditions;
@@ -3395,6 +3655,15 @@ export const flowDryRun = defineQuery({
       throw new DomainError('VALIDATION', 422, 'Either flowId or triggerEvent is required for dry run');
     }
 
+    if (legalEntityId !== null) {
+      await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, legalEntityId);
+    }
+    const { rows: scopeRows } = await sql<{ scope: string[] | null }>`
+      SELECT ludy_kernel.ctx_le_scope() AS scope
+    `.execute(ctx.trx);
+    const scopeList = scopeRows[0]?.scope ?? [];
+    const allowedEntityIds: readonly string[] | '*' = scopeList.includes('*') ? '*' : scopeList;
+
     validateConditionFields(triggerEvent, conditions);
     const triggerModule = FLOW_TRIGGER_SPECS[triggerEvent].module;
     if (triggerModule !== 'kernel') {
@@ -3410,7 +3679,7 @@ export const flowDryRun = defineQuery({
       }
     }
     const limit = Math.min(input.limit ?? FLOW_LIMITS.DRY_RUN_LIMIT, FLOW_LIMITS.DRY_RUN_LIMIT);
-    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId);
+    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId, allowedEntityIds);
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
     let matched = 0;

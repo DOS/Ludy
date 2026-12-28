@@ -15,12 +15,15 @@ import {
   upsertIdentity,
   type FlowDispatchResult,
 } from '@ludy/kernel';
-import type { FlowView } from '@ludy/kernel-contract';
+import type { FlowRunView, FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import {
   createDbClient,
@@ -108,16 +111,22 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
         commands: [
           ...kernelCommands,
           ...crmCommands,
+          ...financeCommands,
           ...projectsCommands,
           ...hrCommands,
           ...messengerCommands,
+          ...meetingsCommands,
+          ...signCommands,
         ],
         queries: [
           ...kernelQueries({ inboundDomain: null }),
           ...crmQueries,
+          ...financeQueries,
           ...projectsQueries,
           ...hrQueries,
           ...messengerQueries,
+          ...meetingsQueries,
+          ...signQueries,
         ],
       });
     };
@@ -360,6 +369,37 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       ).rows[0]!.n;
       expect(notices).toBeGreaterThan(0);
     });
+
+    // Lease-expired crashed run MUST also fail closed with ACTOR_REVOKED when enabled_by was demoted.
+    const expiredRunId = randomUUID();
+    const expiredEvId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.automation_flow SET status = 'enabled', paused_reason = NULL WHERE id = $1`,
+        [flowId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, recursion_depth, acting_user_id,
+           next_step_index, status, lease_expires_at
+         ) VALUES ($1, $2, $3, 1, $4, 'crm.deal.won', $5, $4, 0, $6, 0, 'running', now() - interval '5 minutes')`,
+        [orgId, expiredRunId, flowId, expiredEvId, `event:${expiredEvId}`, adminUser],
+      );
+    });
+    const resumedAfterRevoke = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId,
+        triggerEventId: expiredEvId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(resumedAfterRevoke.status).toBe('blocked');
+    expect(resumedAfterRevoke.reasonCode).toBe('ACTOR_REVOKED');
+    expect(resumedAfterRevoke.stepsExecuted).toBe(0);
   });
 
   it('refuses cross-entity records and confidential sign/meeting records the acting user cannot read', async () => {
@@ -531,6 +571,33 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       { orgId, actor: SYSTEM_FLOW },
     );
     expect(meetingAllowed.status).toBe('succeeded');
+
+    // Confidential run summaries must be fully redacted (no command or IDs leaked).
+    await admin(async (c) => {
+      const stepRow = (
+        await c.query<{ input_summary: Record<string, unknown>; output_summary: Record<string, unknown> }>(
+          `SELECT input_summary, output_summary FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2`,
+          [orgId, meetingAllowed.runId],
+        )
+      ).rows[0]!;
+      expect(stepRow.input_summary).toEqual({ redacted: true });
+      expect(stepRow.output_summary).toEqual({ redacted: true });
+    });
+
+    // Non-admin member calling kernel.flow.runs.list receives redacted step summaries.
+    const memberRuns = await app.query<FlowRunView[]>(
+      'kernel.flow.runs.list',
+      { flowId: meetingFlow.id },
+      { orgId, actor: asUser(otherUser) },
+    );
+    expect(memberRuns.length).toBeGreaterThan(0);
+    for (const run of memberRuns) {
+      for (const st of run.steps ?? []) {
+        expect(st.inputSummary).toEqual({});
+        expect(st.outputSummary).toEqual({});
+      }
+    }
   });
 
   it('executes all R0/R1 SystemActor adapters when authorized and fails closed on private channel or private project', async () => {
@@ -660,7 +727,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
             actionType: 'kernel.flow.assign_conversation',
             config: {
               conversationId,
-              assigneeUserId: adminUser,
+              assigneeUserId: scopedAdmin,
             },
           },
           {

@@ -283,27 +283,32 @@ const zTemplateKey = z
   .nullable()
   .optional();
 
-export const zFlowCreateInput = z
-  .strictObject({
-    name: z.string().trim().min(1).max(120),
-    description: z.string().trim().max(500).nullable().optional(),
-    templateKey: zTemplateKey,
-    triggerType: z.enum(FLOW_TRIGGER_TYPES),
-    triggerEvent: z.enum(FLOW_TRIGGER_EVENTS),
-    triggerConfig: zTriggerConfig.optional(),
-    conditions: zFlowConditions.optional(),
-    steps: zFlowSteps,
-    legalEntityId: zId.nullable().optional(),
-  })
-  .superRefine((val, ctx) => {
-    const isSchedule = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(val.triggerEvent);
-    if (val.triggerType === 'schedule' && !isSchedule) {
-      ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Schedule flow requires a schedule trigger event` });
-    }
-    if (val.triggerType === 'event' && isSchedule) {
-      ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Event flow requires an event trigger` });
-    }
-  });
+function checkFlowTriggerCompatibility(
+  val: { triggerType: FlowTriggerType; triggerEvent: FlowTriggerEvent },
+  ctx: z.RefinementCtx,
+): void {
+  const isSchedule = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(val.triggerEvent);
+  if (val.triggerType === 'schedule' && !isSchedule) {
+    ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Schedule flow requires a schedule trigger event` });
+  }
+  if (val.triggerType === 'event' && isSchedule) {
+    ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Event flow requires an event trigger` });
+  }
+}
+
+const zFlowCreateBase = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).nullable().optional(),
+  templateKey: zTemplateKey,
+  triggerType: z.enum(FLOW_TRIGGER_TYPES),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS),
+  triggerConfig: zTriggerConfig.optional(),
+  conditions: zFlowConditions.optional(),
+  steps: zFlowSteps,
+  legalEntityId: zId.nullable().optional(),
+});
+
+export const zFlowCreateInput = zFlowCreateBase.superRefine(checkFlowTriggerCompatibility);
 export type FlowCreateInput = z.infer<typeof zFlowCreateInput>;
 
 export const zFlowUpdateInput = z.strictObject({
@@ -446,10 +451,14 @@ export type FlowDryRunResult = z.infer<typeof zFlowDryRunResult>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 
+const zFlowCreateRpcInput = zFlowCreateBase
+  .extend({ idempotencyKey: zIdempotencyKey })
+  .superRefine(checkFlowTriggerCompatibility);
+
 export const automationFlowsContract = {
   list: oc.input(zFlowListInput).output(z.array(zFlowView)),
   get: oc.input(zFlowIdInput).output(zFlowView),
-  create: oc.input(zFlowCreateInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
+  create: oc.input(zFlowCreateRpcInput).output(zFlowView),
   update: oc.input(zFlowUpdateInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
   enable: oc.input(zFlowIdInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
   pause: oc.input(zFlowPauseInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
