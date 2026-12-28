@@ -48,7 +48,7 @@ export function AiFlowsPage() {
     enabled: isAdmin,
   });
   const pendingInboxQuery = useQuery({
-    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
+    ...orpc.inbox.list.queryOptions({ input: { status: 'pending', fromFlowOnly: true } }),
     enabled: isAdmin,
   });
 

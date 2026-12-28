@@ -187,17 +187,21 @@ export function InboxPage() {
     refetchInterval: (query) => pollEvery(live, (query.state.data ?? []).some((f) => f.status === 'processing') ? 2000 : 30_000, SAFETY_POLL_MS),
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
-  // When deep-linked to a specific flow (?flow=<uuid>), query server-side with sourceFlowId so older proposals beyond the newest 200 are never missed (#13542).
-  const flowFilteredItems = useQuery({
-    ...orpc.inbox.list.queryOptions({ input: { status: tab, ...(search.flow ? { sourceFlowId: search.flow } : {}) } }),
-    enabled: Boolean(search.flow),
-    refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS),
-  });
-
   // The "Chưa phân loại" filter (#2091), deterministic 3-tier confidence triage filter (#8837), and Ludy Flows source_flow_id filter (#13542).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const [flowOnly, setFlowOnly] = useState(false);
+  // When filtered to a specific flow (?flow=<uuid>) or any flow-originated proposal, query server-side so proposals beyond the newest 200 unfiltered rows are never missed (#13542).
+  const flowFilteredItems = useQuery({
+    ...orpc.inbox.list.queryOptions({
+      input: {
+        status: tab,
+        ...(search.flow ? { sourceFlowId: search.flow } : { fromFlowOnly: true }),
+      },
+    }),
+    enabled: Boolean(search.flow) || flowOnly,
+    refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS),
+  });
   const unclassifiedCount = countUnclassified(items.data ?? []);
   const tierCounts = countByConfidenceTier(items.data ?? []);
   const flowCount = countFlowOriginated(items.data ?? []);
@@ -206,16 +210,17 @@ export function InboxPage() {
   const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
   const activeFlowFilter: FlowProposalFilter = search.flow ? search.flow : flowOnly ? 'any_flow' : 'all';
-  const listQuery = search.flow ? flowFilteredItems : items;
+  const usingFlowQuery = Boolean(search.flow) || flowOnly;
+  const listQuery = usingFlowQuery ? flowFilteredItems : items;
   const listed = useMemo(() => {
-    const base = search.flow ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
+    const base = usingFlowQuery ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
     return base.filter((item) => {
       if (unclassifiedFilter && !hasUnclassifiedLines(item)) return false;
       if (activeConfidenceFilter !== 'all' && !matchesConfidenceFilter(item, activeConfidenceFilter)) return false;
       if (activeFlowFilter !== 'all' && !matchesFlowFilter(item, activeFlowFilter)) return false;
       return true;
     });
-  }, [search.flow, flowFilteredItems.data, items.data, unclassifiedFilter, activeConfidenceFilter, activeFlowFilter]);
+  }, [usingFlowQuery, flowFilteredItems.data, items.data, unclassifiedFilter, activeConfidenceFilter, activeFlowFilter]);
   const flowBuckets = useMemo(
     () => (tab === 'pending' && activeFlowFilter !== 'all' ? splitFlowApprovalBuckets(listed, REVERSAL_KIND) : null),
     [tab, activeFlowFilter, listed],

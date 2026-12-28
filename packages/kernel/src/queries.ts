@@ -646,7 +646,7 @@ function agentFields(
 
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
-  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional() }),
+  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }),
   access: ALL,
   handler: async (ctx, input) => {
     const countChecksSql = (status: 'fail' | 'warn') =>
@@ -708,6 +708,7 @@ export const inboxList = defineQuery({
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
     if (input.sourceFlowId) query = query.where('source_flow_id', '=', input.sourceFlowId);
+    else if (input.fromFlowOnly) query = query.where('source_flow_id', 'is not', null);
     const rows = await query.execute();
     // The posted ones whose recorded document a reversal voided (#165), asked of the finance module once for the page
     // (#2054), as kernel.inbox.get asks for one: the list must not show them as posted. The page holds at most 200 rows,

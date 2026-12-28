@@ -396,7 +396,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     state.qc.setQueryData(['org', 'get'], { role: 'owner', members: [], permissions: [] });
     state.qc.setQueryData(['flows', 'list', { includeArchived: false, limit: 100 }], SAMPLE_FLOWS);
     state.qc.setQueryData(['flows', 'runsList', { limit: 60 }], SAMPLE_RUNS);
-    state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending', fromFlowOnly: true }], SAMPLE_INBOX_ITEMS);
 
     const html = renderNode(<AiFlowsPage />, 'vi');
     expect(html).toContain(`>${viMessages.aiFlowsPage.title}<`);
@@ -547,7 +547,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     state.search = { flow: FLOW_A_ID };
     state.qc.setQueryData(['org', 'get'], { role: 'owner', permissions: [], inboundAddress: null });
     state.qc.setQueryData(['files', 'recent'], []);
-    state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending', fromFlowOnly: true }], SAMPLE_INBOX_ITEMS);
     state.qc.setQueryData(['inbox', 'list', { status: 'pending', sourceFlowId: FLOW_A_ID }], SAMPLE_INBOX_ITEMS);
 
     const inboxHtml = renderNode(<InboxPage />, 'vi');
@@ -672,11 +672,108 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       }),
     ).toBe(true);
 
-    // Step validation blocks blank required fields and normalizes proposal titles & all IDs cleanly on submit.
-    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: '' } })).toBe(false);
-    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up' } })).toBe(true);
-    expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } } })).toBe(false);
-    expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: 'Hello' } } })).toBe(true);
+    // Step validation blocks blank required fields, rejects incompatible trigger tokens, and normalizes proposal titles & all IDs cleanly on submit.
+    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: '' } }, 'crm.deal.won')).toBe(false);
+    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up' } }, 'crm.deal.won')).toBe(true);
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } } },
+        'kernel.conversation.inbound_received',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: 'Hello' } } },
+        'kernel.conversation.inbound_received',
+      ),
+    ).toBe(true);
+    // Assign conversation rejects blank assigneeUserId (prevents accidental unassignment) and rejects incompatible trigger without explicit conversation UUID.
+    expect(
+      validateStepConfig(
+        { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: '' } },
+        'kernel.conversation.inbound_received',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: USER_ID } },
+        'crm.deal.won',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: FLOW_A_ID, assigneeUserId: USER_ID } },
+        'crm.deal.won',
+      ),
+    ).toBe(true);
+    expect(
+      validateStepConfig(
+        { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: USER_ID } },
+        'kernel.conversation.inbound_received',
+      ),
+    ).toBe(true);
+    // Incompatible trigger/action pairs are rejected: leave_block_add on crm.deal.won, move_deal on hr.leave.approved, quote token on crm.deal.won.
+    expect(
+      validateStepConfig(
+        { id: 's4', kind: 'action', actionType: 'kernel.calendar.leave_block_add', config: { title: 'OOO' } },
+        'crm.deal.won',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's4', kind: 'action', actionType: 'kernel.calendar.leave_block_add', config: { title: 'OOO' } },
+        'hr.leave.approved',
+      ),
+    ).toBe(true);
+    expect(
+      validateStepConfig(
+        {
+          id: 's4',
+          kind: 'action',
+          actionType: 'kernel.calendar.leave_block_add',
+          config: { title: 'OOO', userId: USER_ID, startsAt: '2026-12-29T00:00:00+07:00', endsAt: '2026-12-29T23:59:59+07:00' },
+        },
+        'crm.deal.won',
+      ),
+    ).toBe(true);
+    expect(
+      validateStepConfig(
+        { id: 's5', kind: 'action', actionType: 'crm.flow.move_deal', config: { stageId: FLOW_A_ID } },
+        'hr.leave.approved',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's5', kind: 'action', actionType: 'crm.flow.move_deal', config: { stageId: FLOW_A_ID } },
+        'crm.deal.won',
+      ),
+    ).toBe(true);
+    expect(
+      validateStepConfig(
+        { id: 's6', kind: 'action', actionType: 'crm.quote.send_approved', config: { payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } } },
+        'crm.deal.won',
+      ),
+    ).toBe(false);
+
+    // Cleared conversationId on add_conversation_note is dropped during normalization so the engine falls back to trigger.conversation.id cleanly on conversation triggers (and is blocked on incompatible triggers).
+    const normalizedNoteSteps = normalizeStepsForSubmit([
+      {
+        id: 's7',
+        kind: 'action',
+        actionType: 'kernel.flow.add_conversation_note',
+        config: { conversationId: '   ', body: 'Internal triage note' },
+      },
+    ]);
+    expect(normalizedNoteSteps[0]?.config.conversationId).toBeUndefined();
+    expect(validateStepConfig(normalizedNoteSteps[0]!, 'kernel.conversation.inbound_received')).toBe(true);
+    expect(validateStepConfig(normalizedNoteSteps[0]!, 'crm.deal.won')).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's7', kind: 'action', actionType: 'kernel.flow.add_conversation_note', config: { conversationId: 'not-a-uuid', body: 'Note' } },
+        'kernel.conversation.inbound_received',
+      ),
+    ).toBe(false);
+
     const normalized = normalizeStepsForSubmit([
       {
         id: 's1',

@@ -1074,6 +1074,7 @@ export const vi = {
         messageBodyPlaceholder: 'Nhập nội dung cần gửi hoặc ghi chú nội bộ',
         calendarTitle: 'Tiêu đề chặn lịch',
         calendarTitlePlaceholder: 'Nghỉ phép (OOO)',
+        dealId: 'Mã cơ hội (UUID hoặc biến kích hoạt)',
         stageId: 'Mã giai đoạn cơ hội (UUID)',
         assigneeUserId: 'Mã thành viên phụ trách (UUID)',
         conversationId: 'Mã hội thoại (UUID hoặc biến kích hoạt)',
@@ -1101,7 +1102,7 @@ export const vi = {
         invalidNumber: 'Điều kiện số phải là giá trị số hợp lệ.',
         invalidList: 'Danh sách so sánh cần từ 1 đến 25 giá trị, ngăn cách bởi dấu phẩy.',
         invalidString: 'Vui lòng nhập giá trị so sánh cho điều kiện văn bản.',
-        stepConfigRequired: 'Bước {index, number} chưa đủ thông tin bắt buộc. Vui lòng điền đầy đủ trước khi lưu.',
+        stepConfigRequired: 'Bước {index, number} thiếu thông tin bắt buộc hoặc không tương thích với sự kiện kích hoạt đã chọn.',
       },
     },
     dryRun: {

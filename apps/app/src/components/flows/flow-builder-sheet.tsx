@@ -235,64 +235,94 @@ function buildProposalConfig(
   };
 }
 
-const UUID_OR_TOKEN_RE =
-  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{\{[^}]+\}\})$/i;
 const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TRIGGER_TOKEN_RE = /^\{\{trigger\.([a-zA-Z0-9_.]+)\}\}$/;
+const STEP_TOKEN_RE = /^\{\{steps\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_.]+)\}\}$/;
 
 function nonEmptyStr(val: unknown): boolean {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
-function uuidOrTokenStr(val: unknown): boolean {
-  return typeof val === 'string' && UUID_OR_TOKEN_RE.test(val.trim());
+function triggerFieldSet(triggerEvent: FlowTriggerEvent | undefined): Set<string> | null {
+  if (!triggerEvent) return null;
+  const meta = FLOW_TRIGGER_CATALOG[triggerEvent];
+  return meta ? new Set(meta.fields.map((f) => f.key)) : null;
+}
+
+function uuidOrCompatibleToken(val: unknown, triggerEvent?: FlowTriggerEvent): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (UUID_ONLY_RE.test(trimmed)) return true;
+  const triggerMatch = TRIGGER_TOKEN_RE.exec(trimmed);
+  if (triggerMatch) {
+    const allowed = triggerFieldSet(triggerEvent);
+    if (!allowed) return true;
+    return allowed.has(triggerMatch[1]!);
+  }
+  return STEP_TOKEN_RE.test(trimmed);
 }
 
 function uuidOnlyStr(val: unknown): boolean {
   return typeof val === 'string' && UUID_ONLY_RE.test(val.trim());
 }
 
-export function validateStepConfig(step: FlowStep): boolean {
+export function validateStepConfig(step: FlowStep, triggerEvent?: FlowTriggerEvent): boolean {
   const cfg = step.config;
   switch (step.actionType) {
     case 'kernel.flow.create_task':
       return nonEmptyStr(cfg.title);
     case 'projects.flow.create_task':
-      return uuidOrTokenStr(cfg.projectId) && nonEmptyStr(cfg.title);
+      return uuidOrCompatibleToken(cfg.projectId, triggerEvent) && nonEmptyStr(cfg.title);
     case 'projects.flow.create_project_from_template': {
       const trimmedBuiltinKey = typeof cfg.builtinKey === 'string' ? cfg.builtinKey.trim() : cfg.builtinKey;
-      return uuidOrTokenStr(cfg.templateId) || zBuiltinProjectTemplateKey.safeParse(trimmedBuiltinKey).success;
+      return (
+        uuidOrCompatibleToken(cfg.templateId, triggerEvent) ||
+        zBuiltinProjectTemplateKey.safeParse(trimmedBuiltinKey).success
+      );
     }
     case 'crm.flow.move_deal':
-      return uuidOrTokenStr(cfg.stageId);
+      return (
+        uuidOrCompatibleToken(cfg.stageId, triggerEvent) &&
+        uuidOrCompatibleToken(cfg.dealId ?? '{{trigger.deal.id}}', triggerEvent)
+      );
     case 'kernel.flow.assign_conversation':
       return (
-        (cfg.assigneeUserId === undefined ||
-          cfg.assigneeUserId === null ||
-          cfg.assigneeUserId === '' ||
-          uuidOrTokenStr(cfg.assigneeUserId)) &&
-        (cfg.conversationId === undefined || uuidOrTokenStr(cfg.conversationId))
+        uuidOrCompatibleToken(cfg.assigneeUserId, triggerEvent) &&
+        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent)
       );
     case 'kernel.flow.add_conversation_note':
-      return nonEmptyStr(cfg.body);
-    case 'kernel.calendar.leave_block_add':
-      return nonEmptyStr(cfg.title);
+      return (
+        nonEmptyStr(cfg.body) &&
+        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent)
+      );
+    case 'kernel.calendar.leave_block_add': {
+      if (!nonEmptyStr(cfg.title)) return false;
+      if (triggerEvent === undefined || triggerEvent === 'hr.leave.approved') return true;
+      const hasExplicitUser = uuidOrCompatibleToken(cfg.userId, triggerEvent);
+      const hasExplicitDates =
+        nonEmptyStr(cfg.startsAt) &&
+        nonEmptyStr(cfg.endsAt) &&
+        !Number.isNaN(Date.parse(String(cfg.startsAt))) &&
+        !Number.isNaN(Date.parse(String(cfg.endsAt)));
+      return hasExplicitUser && hasExplicitDates;
+    }
     case 'messenger.message.system_post':
-      return uuidOrTokenStr(cfg.channelId) && nonEmptyStr(cfg.body);
+      return uuidOrCompatibleToken(cfg.channelId, triggerEvent) && nonEmptyStr(cfg.body);
     case 'kernel.conversation.reply_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrTokenStr(p.conversationId) && nonEmptyStr(p.body);
+      return uuidOrCompatibleToken(p.conversationId, triggerEvent) && nonEmptyStr(p.body);
     }
     case 'crm.quote.send_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrTokenStr(p.quoteId ?? p.id);
+      return uuidOrCompatibleToken(p.quoteId ?? p.id, triggerEvent);
     }
     case 'crm.booking.zns_remind_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrTokenStr(p.bookingId);
+      return uuidOrCompatibleToken(p.bookingId, triggerEvent);
     }
     case 'crm.order.zns_notify_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrTokenStr(p.orderId);
+      return uuidOrCompatibleToken(p.orderId, triggerEvent);
     }
     case 'email.campaign.schedule_approved': {
       const p = readProposalPayload(cfg);
@@ -315,6 +345,8 @@ const TOP_LEVEL_ID_KEYS = [
   'legalEntityId',
 ] as const;
 
+const DROP_WHEN_BLANK_ID_KEYS = new Set<string>(['legalEntityId', 'conversationId', 'dealId']);
+
 const PAYLOAD_ID_KEYS = [
   'conversationId',
   'quoteId',
@@ -331,7 +363,7 @@ export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] 
     for (const key of TOP_LEVEL_ID_KEYS) {
       if (typeof cfg[key] === 'string') {
         const trimmed = (cfg[key] as string).trim();
-        if (key === 'legalEntityId' && trimmed.length === 0) {
+        if (DROP_WHEN_BLANK_ID_KEYS.has(key) && trimmed.length === 0) {
           delete cfg[key];
         } else {
           cfg[key] = trimmed;
@@ -748,30 +780,54 @@ function StepConfigFields({
 
     case 'crm.flow.move_deal':
       return (
-        <Field id={`step-${index}-stageId`} label={t('builder.fields.stageId')}>
-          {(ctrl) => (
-            <Input
-              {...ctrl}
-              value={readStr('stageId')}
-              placeholder={t('builder.fields.uuidPlaceholder')}
-              onChange={(e) => setStr('stageId', e.target.value)}
-            />
-          )}
-        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-dealId`} label={t('builder.fields.dealId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('dealId')}
+                placeholder="{{trigger.deal.id}}"
+                onChange={(e) => setStr('dealId', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-stageId`} label={t('builder.fields.stageId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('stageId')}
+                placeholder={t('builder.fields.uuidPlaceholder')}
+                onChange={(e) => setStr('stageId', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
       );
 
     case 'kernel.flow.assign_conversation':
       return (
-        <Field id={`step-${index}-assigneeUserId`} label={t('builder.fields.assigneeUserId')}>
-          {(ctrl) => (
-            <Input
-              {...ctrl}
-              value={readStr('assigneeUserId')}
-              placeholder={t('builder.fields.uuidPlaceholder')}
-              onChange={(e) => setStr('assigneeUserId', e.target.value)}
-            />
-          )}
-        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-convId`} label={t('builder.fields.conversationId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('conversationId')}
+                placeholder="{{trigger.conversation.id}}"
+                onChange={(e) => setStr('conversationId', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-assigneeUserId`} label={t('builder.fields.assigneeUserId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('assigneeUserId')}
+                placeholder={t('builder.fields.uuidPlaceholder')}
+                onChange={(e) => setStr('assigneeUserId', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
       );
 
     case 'kernel.notification.dispatch':
@@ -1037,7 +1093,7 @@ export function FlowBuilderSheet({
     const normalizedSteps = normalizeStepsForSubmit(steps);
     for (let i = 0; i < normalizedSteps.length; i += 1) {
       const step = normalizedSteps[i]!;
-      if (!validateStepConfig(step)) {
+      if (!validateStepConfig(step, triggerEvent)) {
         setValidationError(t('builder.errors.stepConfigRequired', { index: i + 1 }));
         return;
       }

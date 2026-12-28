@@ -1044,6 +1044,7 @@ export const en = {
         messageBodyPlaceholder: 'Enter the internal message or note text',
         calendarTitle: 'Calendar block title',
         calendarTitlePlaceholder: 'Leave (OOO)',
+        dealId: 'Deal ID (UUID or trigger token)',
         stageId: 'Target deal stage ID (UUID)',
         assigneeUserId: 'Assignee user ID (UUID)',
         conversationId: 'Conversation ID (UUID or trigger token)',
@@ -1071,7 +1072,7 @@ export const en = {
         invalidNumber: 'Numeric condition must be a valid number.',
         invalidList: 'List condition requires 1 to 25 comma-separated values.',
         invalidString: 'Please enter a comparison value for the text condition.',
-        stepConfigRequired: 'Step {index, number} is missing required configuration. Complete it before saving.',
+        stepConfigRequired: 'Step {index, number} is missing required configuration or is incompatible with the selected trigger.',
       },
     },
     dryRun: {

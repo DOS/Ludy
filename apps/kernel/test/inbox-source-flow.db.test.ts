@@ -175,6 +175,14 @@ suite('inbox source_flow_id attribution and filtering (#13542)', () => {
     );
     expect(filteredA.map((item) => item.id)).toEqual([flowPropA]);
 
+    // fromFlowOnly returns only flow-originated proposals within the org (excluding manual proposals).
+    const flowOnlyA = await rt.query<InboxItem[]>(
+      'kernel.inbox.list',
+      { status: 'pending', fromFlowOnly: true },
+      { orgId: orgA, actor: asOwner() },
+    );
+    expect(flowOnlyA.map((item) => item.id)).toEqual([flowPropA]);
+
     // Cross-org filter using Org B's flowId inside Org A returns empty list (zero leakage).
     const crossOrg = await rt.query<InboxItem[]>(
       'kernel.inbox.list',

@@ -239,7 +239,9 @@ import { zPersonalDataQuery } from './personal-data.ts';
 
 export const inboxContractParts = {
   inbox: {
-    list: oc.input(z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional() })).output(z.array(zInboxItem)),
+    list: oc
+      .input(z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }))
+      .output(z.array(zInboxItem)),
     // How many waiting things the list leaves out because their app is switched off for the org (ADR-0053, slice e).
     hidden: oc.input(z.object({})).output(z.object({ count: z.number().int().nonnegative() })),
     get: oc.input(z.object({ id: zId })).output(zInboxDetail),
