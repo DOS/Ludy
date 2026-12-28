@@ -289,7 +289,7 @@ export function CostingOverheadModal({
   const proposeMutation = useMutation({
     mutationFn: (vars: ProposeVars) => orpc.financeCosting.overheadPropose.call(vars.input),
     onSuccess: async (result, vars) => {
-      await queryClient.invalidateQueries({ queryKey: orpc.financeCosting.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeCosting.overheadPreview.key() });
       const cur = activeContextRef.current;
       if (
         !cur.open ||
@@ -370,6 +370,8 @@ export function CostingOverheadModal({
     ...orpc.financeCosting.overheadPreview.queryOptions({ input: previewInput }),
     enabled: canQueryServerPreview,
     retry: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => (query.state.data?.existingProposalId ? 30_000 : false),
   });
 
   const preview = previewQuery.data;
@@ -399,7 +401,12 @@ export function CostingOverheadModal({
   const liveManualPreview = useMemo(() => {
     if (method !== 'manual_pct' || !scopeMatchedPool) return null;
     if (manualSummary.isExact100 && !manualSummary.hasErrors && preview) return null;
-    return computeLiveManualAllocations(scopeMatchedPool.totalOverhead, currency, manualTargets);
+    return computeLiveManualAllocations(
+      scopeMatchedPool.totalOverhead,
+      currency,
+      manualTargets,
+      scopeMatchedPool.sourceAccounts,
+    );
   }, [method, scopeMatchedPool, manualSummary.isExact100, manualSummary.hasErrors, preview, currency, manualTargets]);
 
   const aiAvailability = useAiAvailability('finance', { enabled: open });
@@ -852,16 +859,29 @@ export function CostingOverheadModal({
             <Alert className="border-warning/50 bg-warning/10" role="status" data-testid="overhead-existing-proposal-warning">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs">{t('projects.overhead.existingProposalWarning')}</span>
-                {slug && (
-                  <Link
-                    to="/$slug/inbox/$id"
-                    params={{ slug, id: activeProposalId }}
-                    className="inline-flex min-h-11 items-center text-xs font-medium text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                    data-testid="overhead-open-existing-proposal"
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 pointer-coarse:min-h-11"
+                    disabled={previewQuery.isFetching}
+                    data-testid="overhead-refresh-existing-proposal"
+                    onClick={() => void previewQuery.refetch()}
                   >
-                    {t('projects.overhead.openExistingProposal')}
-                  </Link>
-                )}
+                    {t('projects.overhead.refreshPreview')}
+                  </Button>
+                  {slug && (
+                    <Link
+                      to="/$slug/inbox/$id"
+                      params={{ slug, id: activeProposalId }}
+                      className="inline-flex min-h-11 items-center text-xs font-medium text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                      data-testid="overhead-open-existing-proposal"
+                    >
+                      {t('projects.overhead.openExistingProposal')}
+                    </Link>
+                  )}
+                </div>
               </AlertDescription>
             </Alert>
           )}

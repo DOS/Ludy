@@ -5,6 +5,7 @@
 //   so allocated totals tie 100% to the source overhead pool with zero JS floating-point math.
 import {
   type CostObjectKind,
+  type CostingOverheadAccountPoolOut,
   type CostingOverheadMethod,
   type CostingOverheadPreviewOut,
   type CostingProjectPnlBucketOut,
@@ -330,6 +331,7 @@ export function computeLiveManualAllocations(
   totalOverhead: string,
   currency: string,
   targets: readonly OverheadManualTargetDraft[],
+  sourceAccounts?: readonly CostingOverheadAccountPoolOut[],
 ): LiveManualAllocationPreview | null {
   if (targets.length === 0) return null;
   let pool: DecimalNum;
@@ -350,10 +352,34 @@ export function computeLiveManualAllocations(
   if (weightSum.lte(ZERO)) return null;
 
   const decimals = minorUnitsForCurrency(currency);
-  const shares = allocatePoolExactClient(pool, weights, decimals);
+  // Mirror modules/finance/src/domain/costing-overhead.ts: allocate and round each source account
+  // pool separately before summing per target so multi-account rounding matches the server exactly.
+  const activePools: DecimalNum[] =
+    sourceAccounts && sourceAccounts.length > 0
+      ? sourceAccounts
+          .map((a) => {
+            try {
+              return money(a.amount);
+            } catch {
+              return ZERO;
+            }
+          })
+          .filter((a) => a.gt(ZERO))
+      : [pool];
+
+  const perTargetTotals = targets.map(() => ZERO);
+  let effectivePool = ZERO;
+  for (const accountPool of activePools) {
+    effectivePool = effectivePool.plus(accountPool);
+    const shares = allocatePoolExactClient(accountPool, weights, decimals);
+    for (let i = 0; i < targets.length; i += 1) {
+      perTargetTotals[i] = perTargetTotals[i]!.plus(shares[i] ?? ZERO);
+    }
+  }
+
   let totalAllocated = ZERO;
   const rows: LiveManualAllocationRow[] = targets.map((t, i) => {
-    const amount = shares[i] ?? ZERO;
+    const amount = perTargetTotals[i] ?? ZERO;
     totalAllocated = totalAllocated.plus(amount);
     const pct = weights[i]!.div(weightSum).times(ONE_HUNDRED);
     return {
@@ -364,7 +390,7 @@ export function computeLiveManualAllocations(
       totalAllocated: canonicalDecimal(amount),
     };
   });
-  const diff = pool.minus(totalAllocated);
+  const diff = effectivePool.minus(totalAllocated);
   return {
     rows,
     totalAllocated: canonicalDecimal(totalAllocated),

@@ -158,7 +158,7 @@ function renderWithI18n(node: React.ReactElement, locale: 'vi' | 'en' = 'vi'): s
   return renderToStaticMarkup(
     <QueryClientProvider client={testState.qc}>
       <I18nProvider>
-        <OrgCurrencyProvider value="VND">{node}</OrgCurrencyProvider>
+        <OrgCurrencyProvider currency="VND">{node}</OrgCurrencyProvider>
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -619,6 +619,24 @@ describe('Wave 30-4 Feature 3: Overhead allocation decimal.js math & modal state
     expect(tiePool?.reconciled).toBe(true);
     expect(tiePool?.totalAllocated).toBe('3');
     expect(tiePool?.rows.map((r) => r.totalAllocated)).toEqual(['0', '0', '1', '1', '1']);
+
+    // Multi-account rounding parity with server: two 0.01 USD accounts split 50/50
+    // allocate and round per account (0.01/0.00 each -> 0.02/0.00 total, not 0.01/0.01).
+    const multiPoolUsd = computeLiveManualAllocations(
+      '0.02',
+      'USD',
+      [
+        { key: 'a', kind: 'project', code: 'PRJ-A', id: null, manualPct: '50' },
+        { key: 'b', kind: 'project', code: 'PRJ-B', id: null, manualPct: '50' },
+      ],
+      [
+        { accountCode: '6100', amount: '0.01' },
+        { accountCode: '6200', amount: '0.01' },
+      ],
+    );
+    expect(multiPoolUsd?.reconciled).toBe(true);
+    expect(multiPoolUsd?.totalAllocated).toBe('0.02');
+    expect(multiPoolUsd?.rows.map((r) => r.totalAllocated)).toEqual(['0.02', '0']);
 
     // Note validation blocks reserved square brackets
     expect(validateOverheadNote('Q4 shared office')).toBe('ok');
