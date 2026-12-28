@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Tenant-scoped, read-only Ly Finance tool registry (Wave 67a, #7913).
-// Exposes a closed catalog of 10 read-only Finance queries executed strictly through
+// Exposes a closed catalog of 11 read-only Finance queries executed strictly through
 // Runtime.query() as the caller's UserActor + orgId (never Runtime.execute(), zero write tools).
 // Every tool output is bounded and passed through PiiShield before leaving this boundary.
 import { sql } from 'kysely';
@@ -9,8 +9,12 @@ import { createPiiShield, type PiiShield } from '@ludy/agent';
 import {
   zBudgetRollupPeriod,
   zCloseMonth,
+  zCostObjectCode,
+  zCostObjectKind,
+  zCostingProjectPnlPeriodKind,
   zExpenseVarianceMonth,
   zId,
+  zLedgerPeriod,
   zLocalDate,
   zOverviewRange,
   zVatPeriod,
@@ -27,6 +31,7 @@ export const LY_FINANCE_TOOL_NAMES = [
   'ly_month_close',
   'ly_expense_variance',
   'ly_budget_variance',
+  'ly_project_pnl',
   'ly_unusual_entries',
   'ly_employee_advances',
 ] as const;
@@ -38,6 +43,7 @@ export const LY_AGING_LIMIT_MAX = 25;
 export const LY_CASH_FORECAST_ITEMS_MAX = 10;
 export const LY_EXPENSE_VARIANCE_LIMIT_MAX = 8;
 export const LY_BUDGET_VARIANCE_LIMIT_MAX = 10;
+export const LY_PROJECT_PNL_LIMIT_MAX = 20;
 export const LY_UNUSUAL_ENTRIES_LIMIT_MAX = 12;
 export const LY_EMPLOYEE_ADVANCES_LIMIT_MAX = 25;
 
@@ -85,6 +91,15 @@ export const zLyBudgetVarianceInput = z.strictObject({
   period: zBudgetRollupPeriod,
   legalEntityId: zId.optional(),
   limit: z.number().int().min(1).max(LY_BUDGET_VARIANCE_LIMIT_MAX).default(LY_BUDGET_VARIANCE_LIMIT_MAX),
+});
+
+export const zLyProjectPnlInput = z.strictObject({
+  periodKind: zCostingProjectPnlPeriodKind.optional(),
+  period: zLedgerPeriod,
+  legalEntityId: zId.optional(),
+  kind: zCostObjectKind.optional(),
+  code: zCostObjectCode.optional(),
+  limit: z.number().int().min(1).max(LY_PROJECT_PNL_LIMIT_MAX).default(LY_PROJECT_PNL_LIMIT_MAX),
 });
 
 export const zLyUnusualEntriesInput = z.strictObject({
@@ -167,6 +182,13 @@ export const LY_FINANCE_TOOLS: Readonly<Record<LyFinanceToolName, LyFinanceToolD
     queries: ['finance.expense_budgets.rollup'],
     traceLabel: { vi: 'Kiểm tra chênh lệch ngân sách', en: 'Check budget variance' },
     inputSchema: zLyBudgetVarianceInput,
+  }),
+  ly_project_pnl: Object.freeze({
+    name: 'ly_project_pnl',
+    description: 'Read GL-reconciled Monthly, Quarterly, or YTD Project/Contract/Department P&L totals, target budget/gross-margin alerts, and tie-out status (bounded to top 20).',
+    queries: ['finance.costing.project_pnl'],
+    traceLabel: { vi: 'Đọc lãi/lỗ dự án & hợp đồng', en: 'Read project & contract P&L' },
+    inputSchema: zLyProjectPnlInput,
   }),
   ly_unusual_entries: Object.freeze({
     name: 'ly_unusual_entries',
@@ -634,6 +656,111 @@ async function runBudgetVariance(
   };
 }
 
+const PROJECT_PNL_SENTINEL_CODES = new Set(['UNASSIGNED', 'OTHER_ASSIGNED']);
+
+function projectPnlBucketSafe(raw: unknown, codeAliases: Map<string, string>): Record<string, unknown> {
+  const b = asRecord(raw);
+  const rawCode = typeof b['costObjectCode'] === 'string' ? b['costObjectCode'] : null;
+  let safeCode: string | null = null;
+  if (rawCode !== null) {
+    if (PROJECT_PNL_SENTINEL_CODES.has(rawCode)) {
+      safeCode = rawCode;
+    } else {
+      // User-entered costObjectCode may contain PII (e.g. customer name or HD-0901234567);
+      // replace with a deterministic per-call placeholder before leaving the boundary.
+      const existing = codeAliases.get(rawCode);
+      if (existing !== undefined) {
+        safeCode = existing;
+      } else {
+        safeCode = `[COST_OBJECT_${codeAliases.size + 1}]`;
+        codeAliases.set(rawCode, safeCode);
+      }
+    }
+  }
+  // Strictly PII-safe projection: omit free-text label (which may come from project names) and internal costObjectId.
+  return {
+    costObjectKind: b['costObjectKind'] ?? null,
+    costObjectCode: safeCode,
+    revenue: b['revenue'] ?? '0',
+    directCost: b['directCost'] ?? '0',
+    grossProfit: b['grossProfit'] ?? '0',
+    grossMarginPct: b['grossMarginPct'] ?? null,
+    opex: b['opex'] ?? '0',
+    netProfit: b['netProfit'] ?? '0',
+    netMarginPct: b['netMarginPct'] ?? null,
+    status: b['status'] ?? 'no_revenue',
+    entryCount: typeof b['entryCount'] === 'number' ? b['entryCount'] : 0,
+    targetBudget: b['targetBudget'] ?? null,
+    minGrossMarginPct: b['minGrossMarginPct'] ?? null,
+    budgetVariance: b['budgetVariance'] ?? null,
+    budgetUsedPct: b['budgetUsedPct'] ?? null,
+    marginVariancePct: b['marginVariancePct'] ?? null,
+    overBudget: b['overBudget'] === true,
+    lowMargin: b['lowMargin'] === true,
+    targetFlags: asArray(b['targetFlags']).filter((f) => typeof f === 'string'),
+    targetStatus: b['targetStatus'] ?? 'unconfigured',
+  };
+}
+
+async function runProjectPnl(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyProjectPnlInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.costing.project_pnl',
+    {
+      period: input.period,
+      ...optionalField('periodKind', input.periodKind),
+      ...optionalField('legalEntityId', legalEntityId),
+      ...optionalField('kind', input.kind),
+      ...optionalField('code', input.code),
+      limit: input.limit,
+    },
+    opts,
+  );
+  const rec = asRecord(raw);
+  const codeAliases = new Map<string, string>();
+  const allProjects = asArray(rec['projects']);
+  const slicedProjects = allProjects.slice(0, input.limit).map((row) => projectPnlBucketSafe(row, codeAliases));
+  const otherAssignedRaw = rec['otherAssigned'];
+  const otherAssigned =
+    otherAssignedRaw !== null && otherAssignedRaw !== undefined ? projectPnlBucketSafe(otherAssignedRaw, codeAliases) : null;
+  const unassignedRaw = rec['unassigned'];
+  const unassigned =
+    unassignedRaw !== null && unassignedRaw !== undefined ? projectPnlBucketSafe(unassignedRaw, codeAliases) : null;
+  const totalAssignedCount =
+    typeof rec['totalAssignedCount'] === 'number' ? rec['totalAssignedCount'] : slicedProjects.length;
+  const truncated = rec['truncated'] === true || allProjects.length > input.limit;
+
+  const payload = {
+    legalEntityId: rec['legalEntityId'] ?? legalEntityId ?? null,
+    periodKind: rec['periodKind'] ?? input.periodKind ?? null,
+    period: rec['period'] ?? input.period,
+    from: rec['from'] ?? null,
+    to: rec['to'] ?? null,
+    regime: rec['regime'] ?? null,
+    ...(typeof rec['currency'] === 'string' ? { currency: normalizeToolCurrency(rec['currency']) } : {}),
+    projects: slicedProjects,
+    otherAssigned,
+    unassigned,
+    totals: rec['totals'] ?? null,
+    tieOut: rec['tieOut'] ?? null,
+    targetAlertCounts: rec['targetAlertCounts'] ?? null,
+    totalAssignedCount,
+    truncated,
+  };
+
+  return {
+    payload,
+    rawFactsCount: slicedProjects.length,
+    truncated,
+    periodLabel: input.period,
+  };
+}
+
 async function runUnusualEntries(
   runner: LyFinanceQueryRunner,
   input: z.infer<typeof zLyUnusualEntriesInput>,
@@ -910,6 +1037,9 @@ export async function executeLyFinanceTool(
         break;
       case 'ly_budget_variance':
         rawOutput = await runBudgetVariance(runner, parsed.data as z.infer<typeof zLyBudgetVarianceInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_project_pnl':
+        rawOutput = await runProjectPnl(runner, parsed.data as z.infer<typeof zLyProjectPnlInput>, queryOpts, actorCtx.legalEntityId);
         break;
       case 'ly_unusual_entries':
         rawOutput = await runUnusualEntries(runner, parsed.data as z.infer<typeof zLyUnusualEntriesInput>, queryOpts, actorCtx.legalEntityId);
