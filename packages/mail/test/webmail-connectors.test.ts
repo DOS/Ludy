@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for @ludy/mail shared OAuth PKCE, RFC 5322 parsing, Gmail/Outlook, IMAP/SMTP SSRF, and Sandbox connectors (#13414).
+// Unit tests for @ludy/mail shared OAuth PKCE, RFC 5322 parsing, Gmail/Outlook, IMAP/SMTP SSRF, and Sandbox connectors (#13414, #13572).
+import { EventEmitter } from 'node:events';
+import type tls from 'node:tls';
 import { describe, expect, it } from 'vitest';
 import {
   LudyMailGmailConnector,
@@ -222,5 +224,267 @@ describe('@ludy/mail webmail connectors', () => {
       }),
     ).rejects.toMatchObject({ code: 'MAILBOX_SEND_INVALID' });
     expect(connectCalled).toBe(false);
+  });
+
+  it('skips Gmail DRAFT messages across initial sync, history sync, label updates, and pendingIds drain (#13572)', async () => {
+    const rawMsg = (subject: string) =>
+      Buffer.from(`From: user@example.com\r\nTo: peer@example.com\r\nSubject: ${subject}\r\n\r\nBody`, 'utf8').toString('base64url');
+    const seenUrls: string[] = [];
+
+    const mockRequest = async (url: string) => {
+      seenUrls.push(url);
+      if (url.endsWith('/labels')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'SENT', name: 'SENT', type: 'system' }, { id: 'DRAFT', name: 'DRAFT', type: 'system' }] }), 'utf8'),
+        };
+      }
+      if (url.endsWith('/profile')) {
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ historyId: '100' }), 'utf8') };
+      }
+      if (url.includes('/messages?')) {
+        // Initial list returns both an inbox message and a draft ID to prove getMessageRaw also filters DRAFT.
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ messages: [{ id: 'msg-inbox-1' }, { id: 'msg-draft-1' }, { id: 'msg-sent-1' }] }), 'utf8'),
+        };
+      }
+      if (url.includes('/history?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              historyId: '200',
+              history: [
+                {
+                  messagesAdded: [
+                    { message: { id: 'hist-draft-inline', labelIds: ['DRAFT'] } },
+                    { message: { id: 'hist-draft-nolabels' } },
+                    { message: { id: 'hist-inbox-2', labelIds: ['INBOX', 'UNREAD'] } },
+                  ],
+                  labelsAdded: [
+                    { message: { id: 'label-draft-inline', labelIds: ['DRAFT'] }, labelIds: ['STARRED'] },
+                    { message: { id: 'label-draft-minimal' }, labelIds: ['STARRED'] },
+                    { message: { id: 'label-inbox-existing' }, labelIds: ['STARRED'] },
+                  ],
+                },
+              ],
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('format=minimal')) {
+        if (url.includes('/label-draft-minimal?')) {
+          return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'label-draft-minimal', labelIds: ['DRAFT', 'STARRED'] }), 'utf8') };
+        }
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'label-inbox-existing', labelIds: ['INBOX', 'STARRED'] }), 'utf8') };
+      }
+      if (url.includes('/msg-draft-1?') || url.includes('/hist-draft-nolabels?') || url.includes('/pending-draft?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ id: 'draft-x', threadId: 'thr-draft', labelIds: ['DRAFT'], internalDate: '1700000000000', raw: rawMsg('Secret Draft') }), 'utf8'),
+        };
+      }
+      if (url.includes('/msg-sent-1?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ id: 'msg-sent-1', threadId: 'thr-sent', labelIds: ['SENT'], internalDate: '1700000001000', raw: rawMsg('Sent Note') }), 'utf8'),
+        };
+      }
+      const idMatch = /\/messages\/([^?]+)\?/.exec(url);
+      const id = idMatch?.[1] ?? 'msg-unknown';
+      return {
+        status: 200,
+        headers: {},
+        body: Buffer.from(JSON.stringify({ id, threadId: `thr-${id}`, labelIds: ['INBOX', 'UNREAD'], internalDate: '1700000002000', raw: rawMsg(`Inbox ${id}`) }), 'utf8'),
+      };
+    };
+
+    const gmail = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: mockRequest as never });
+
+    // 1) Initial sync excludes drafts in search query AND skips DRAFT-labeled messages returned by getMessageRaw.
+    const initial = await gmail.syncIncremental('access-tok', null, { maxMessages: 10 });
+    expect(seenUrls.some((u) => u.includes('/messages?') && decodeURIComponent(u).includes('-in:drafts'))).toBe(true);
+    expect(initial.upserts.map((m) => [m.providerMessageId, m.direction])).toEqual([
+      ['msg-inbox-1', 'inbound'],
+      ['msg-sent-1', 'outbound'],
+    ]);
+
+    // 2) History sync skips DRAFT messagesAdded (inline and without labelIds) and DRAFT label updates.
+    seenUrls.length = 0;
+    const hist = await gmail.syncIncremental('access-tok', '100', { maxMessages: 10 });
+    expect(seenUrls.some((u) => u.includes('/hist-draft-inline?'))).toBe(false);
+    expect(seenUrls.some((u) => u.includes('/label-draft-inline?'))).toBe(false);
+    expect(hist.upserts.map((m) => m.providerMessageId)).toEqual(['hist-inbox-2']);
+    expect(hist.flagUpdates.map((f) => f.providerMessageId)).toEqual(['label-inbox-existing']);
+
+    // 3) PendingIds drain skips DRAFT-labeled messages cleanly.
+    const pendingCursor = JSON.stringify({ mode: 'history', historyId: '200', pendingIds: ['pending-draft', 'pending-real'], targetHistoryId: '201' });
+    const drained = await gmail.syncIncremental('access-tok', pendingCursor, { maxMessages: 10 });
+    expect(drained.upserts.map((m) => m.providerMessageId)).toEqual(['pending-real']);
+    expect(drained.nextCursor).toBe('201');
+  });
+
+  it('bounds IMAP UID SEARCH across >13k-UID folders without overflowing the 65,536-byte line buffer and enforces maxRawBytes (#13572)', async () => {
+    const createMockImapSocket = (handler: (line: string, emit: (data: string) => void) => void) => {
+      const ee = new EventEmitter();
+      const commands: string[] = [];
+      let pending = '';
+      const emit = (data: string) => {
+        queueMicrotask(() => {
+          ee.emit('data', Buffer.from(data, 'utf8'));
+        });
+      };
+      const sock = Object.assign(ee, {
+        write(chunk: string) {
+          pending += chunk;
+          for (;;) {
+            const idx = pending.indexOf('\r\n');
+            if (idx === -1) break;
+            const line = pending.slice(0, idx);
+            pending = pending.slice(idx + 2);
+            commands.push(line);
+            handler(line, emit);
+          }
+          return true;
+        },
+        destroy() {
+          ee.emit('close');
+          return sock;
+        },
+      });
+      emit('* OK mock IMAP ready\r\n');
+      return { socket: sock as unknown as tls.TLSSocket, commands };
+    };
+
+    // Case 1: 15,000-message folder with EXISTS -> uses bounded sequence ranges (1:4000, 4001:8000, 8001:12000, 12001:15000).
+    const TOTAL_UIDS = 15_000;
+    const sampleBody = 'From: a@example.com\r\nTo: b@example.com\r\nSubject: Big Folder\r\n\r\nHello';
+    const seenSearchCriteria: string[] = [];
+    let maxServerLineBytes = 0;
+
+    const { socket: sock1 } = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* ${TOTAL_UIDS} EXISTS\r\n* OK [UIDVALIDITY 42]\r\n* OK [UIDNEXT ${TOTAL_UIDS + 1}]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        const criteria = rest.slice(1).join(' ');
+        seenSearchCriteria.push(criteria);
+        const rangeMatch = /^(\d+):(\d+)$/.exec(criteria);
+        expect(rangeMatch).not.toBeNull();
+        const start = Number(rangeMatch![1]);
+        const end = Number(rangeMatch![2]);
+        const uids: number[] = [];
+        for (let u = start; u <= end; u += 1) uids.push(u);
+        const searchLine = `* SEARCH ${uids.join(' ')}`;
+        maxServerLineBytes = Math.max(maxServerLineBytes, Buffer.byteLength(searchLine, 'utf8'));
+        emit(`${searchLine}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const arg = rest.slice(1).join(' ');
+        if (arg.includes('RFC822.SIZE')) {
+          const uids = rest[1]!.split(',').map(Number);
+          for (const u of uids) {
+            emit(`* ${u} FETCH (UID ${u} RFC822.SIZE ${Buffer.byteLength(sampleBody, 'utf8')})\r\n`);
+          }
+          emit(`${tag} OK FETCH completed\r\n`);
+        } else if (arg.includes('BODY.PEEK[]')) {
+          const uid = Number(rest[1]);
+          emit(`* ${uid} FETCH (UID ${uid} FLAGS (\\Seen) INTERNALDATE "01-Jan-2026 00:00:00 +0000" BODY[] {${Buffer.byteLength(sampleBody, 'utf8')}}\r\n${sampleBody}\r\n)\r\n${tag} OK FETCH completed\r\n`);
+        } else {
+          // Flag sweep
+          emit(`${tag} OK FETCH completed\r\n`);
+        }
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const knownUids: number[] = [];
+    for (let u = 1; u <= TOTAL_UIDS - 2; u += 1) knownUids.push(u);
+
+    const connector1 = new LudyMailImapSmtpConnector({
+      connectFn: (async () => sock1) as never,
+    });
+    const cfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 587 as const };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+
+    const res1 = await connector1.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 42, uidnext: TOTAL_UIDS - 1, highestmodseq: null, knownUids },
+      { maxMessages: 50 },
+    );
+
+    expect(seenSearchCriteria).toEqual(['1:4000', '4001:8000', '8001:12000', '12001:15000']);
+    expect(maxServerLineBytes).toBeLessThan(65_536);
+    expect(res1.deletedUids).toEqual([]);
+    expect(res1.upserts.map((m) => m.providerUid)).toEqual([14_999, 15_000]);
+    expect(res1.hasMore).toBe(false);
+
+    // Case 2: Server omits EXISTS & UIDNEXT and sends a >65,536-byte single `* SEARCH` line across TCP chunks.
+    const { socket: sock2 } = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* OK [UIDVALIDITY 99]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        const uids: number[] = [];
+        for (let u = 1; u <= 15_000; u += 1) uids.push(u);
+        const oversizedLine = `* SEARCH ${uids.join(' ')}\r\n`;
+        expect(Buffer.byteLength(oversizedLine, 'utf8')).toBeGreaterThan(65_536);
+        // Split across multiple chunks so the streaming parser handles mid-digit chunk boundaries.
+        const mid = 35_003;
+        emit(oversizedLine.slice(0, mid));
+        emit(oversizedLine.slice(mid));
+        emit(`${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const arg = rest.slice(1).join(' ');
+        if (arg.includes('RFC822.SIZE')) {
+          const uids = rest[1]!.split(',').map(Number);
+          for (const u of uids) emit(`* ${u} FETCH (UID ${u} RFC822.SIZE 1000)\r\n`);
+          emit(`${tag} OK FETCH completed\r\n`);
+        } else if (arg.includes('BODY.PEEK[]')) {
+          const uid = Number(rest[1]);
+          const body = `From: a@example.com\r\nSubject: U${uid}\r\n\r\n${'x'.repeat(960)}`;
+          emit(`* ${uid} FETCH (UID ${uid} FLAGS () BODY[] {${Buffer.byteLength(body, 'utf8')}}\r\n${body}\r\n)\r\n${tag} OK FETCH completed\r\n`);
+        } else {
+          emit(`${tag} OK FETCH completed\r\n`);
+        }
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector2 = new LudyMailImapSmtpConnector({
+      connectFn: (async () => sock2) as never,
+    });
+    const res2 = await connector2.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 99, uidnext: null, highestmodseq: null, knownUids: knownUids.slice(0, 14_995) },
+      { maxMessages: 50, maxRawBytes: 1_500 },
+    );
+
+    // Streaming parser parsed all 15,000 UIDs without overflowing MAX_LINE_BYTES, and maxRawBytes capped fetch at 1 message.
+    expect(res2.deletedUids).toEqual([]);
+    expect(res2.upserts.map((m) => m.providerUid)).toEqual([14_996]);
+    expect(res2.hasMore).toBe(true);
   });
 });

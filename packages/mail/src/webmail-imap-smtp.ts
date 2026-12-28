@@ -26,6 +26,11 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_LINE_BYTES = 65_536;
 const MAX_LITERAL_BYTES = 25 * 1024 * 1024;
 const MAX_LIST_FOLDERS = 200;
+// 4,000 max-width 32-bit UIDs (10 digits + space) fit in ~44 KiB, well under MAX_LINE_BYTES (65,536).
+const UID_SEARCH_CHUNK_SIZE = 4_000;
+const MAX_UID_SEARCH_CHUNKS = 128;
+const MAX_SEARCH_UIDS = UID_SEARCH_CHUNK_SIZE * MAX_UID_SEARCH_CHUNKS;
+const MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024;
 
 export type GuardedTlsConnectFn = typeof guardedTlsConnect;
 
@@ -173,6 +178,100 @@ class LineSocketReader {
     const out = Buffer.from(this.buffer.subarray(0, byteCount));
     this.buffer = this.buffer.subarray(byteCount);
     return out;
+  }
+
+  /**
+   * Reads a tagged IMAP UID SEARCH response, streaming oversized `* SEARCH ...` lines
+   * incrementally so folders whose servers ignore range bounds still parse safely without
+   * overflowing the 65,536-byte line buffer. Non-SEARCH lines keep the strict MAX_LINE_BYTES cap.
+   */
+  async readSearchTagged(tag: string, targetUids: Set<number>): Promise<{ status: string }> {
+    const tagPrefix = `${tag} `;
+    for (let i = 0; i < 1000; i += 1) {
+      for (;;) {
+        const nl = this.buffer.indexOf(0x0a);
+        if (nl !== -1 && nl <= MAX_LINE_BYTES) {
+          const end = nl > 0 && this.buffer[nl - 1] === 0x0d ? nl - 1 : nl;
+          const line = this.buffer.subarray(0, end).toString('utf8');
+          this.buffer = this.buffer.subarray(nl + 1);
+          if (line.startsWith(tagPrefix)) {
+            const rest = line.slice(tagPrefix.length);
+            const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
+            return { status };
+          }
+          const match = /^\* SEARCH(?:\s+(.*))?$/i.exec(line);
+          if (match?.[1]) {
+            for (const token of match[1].trim().split(/\s+/)) {
+              if (/^\d+$/.test(token)) {
+                const uid = Number(token);
+                if (uid > 0) {
+                  if (targetUids.size >= MAX_SEARCH_UIDS && !targetUids.has(uid)) {
+                    throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP UID SEARCH exceeded message limit');
+                  }
+                  targetUids.add(uid);
+                }
+              }
+            }
+          }
+          break;
+        }
+        if (nl > MAX_LINE_BYTES || this.buffer.length > MAX_LINE_BYTES) {
+          const prefix = this.buffer.subarray(0, 9).toString('ascii').toUpperCase();
+          if (prefix !== '* SEARCH ') {
+            throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server line exceeded size limit');
+          }
+          this.buffer = this.buffer.subarray(9);
+          let bytesConsumed = 9;
+          let token = '';
+          const flushToken = () => {
+            if (!token) return;
+            const uid = Number(token);
+            token = '';
+            if (uid > 0) {
+              if (targetUids.size >= MAX_SEARCH_UIDS && !targetUids.has(uid)) {
+                this.socket.destroy();
+                throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP UID SEARCH exceeded message limit');
+              }
+              targetUids.add(uid);
+            }
+          };
+          for (;;) {
+            const lineEnd = this.buffer.indexOf(0x0a);
+            const chunk = lineEnd !== -1 ? this.buffer.subarray(0, lineEnd) : this.buffer;
+            bytesConsumed += chunk.length;
+            if (bytesConsumed > MAX_SEARCH_LINE_BYTES) {
+              this.socket.destroy();
+              throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH response exceeded byte limit');
+            }
+            for (let b = 0; b < chunk.length; b += 1) {
+              const code = chunk[b]!;
+              if (code >= 0x30 && code <= 0x39) {
+                token += String.fromCharCode(code);
+                if (token.length > 10) {
+                  this.socket.destroy();
+                  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH UID token exceeded limit');
+                }
+              } else if (code === 0x20 || code === 0x09 || code === 0x0d) {
+                flushToken();
+              } else {
+                this.socket.destroy();
+                throw new DomainError('MAILBOX_PROTOCOL_INVALID', 503, 'Malformed IMAP SEARCH response');
+              }
+            }
+            if (lineEnd !== -1) {
+              flushToken();
+              this.buffer = this.buffer.subarray(lineEnd + 1);
+              break;
+            }
+            this.buffer = Buffer.alloc(0);
+            await this.waitMore();
+          }
+          break;
+        }
+        await this.waitMore();
+      }
+    }
+    throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
   }
 }
 
@@ -523,7 +622,7 @@ export class LudyMailImapSmtpConnector {
       knownUids: readonly number[];
       flagSweepOffset?: number;
     },
-    opts?: { maxMessages?: number; isSentFolder?: boolean },
+    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean },
   ): Promise<{
     state: WebmailFolderSyncState;
     upserts: WebmailSyncedRawMessage[];
@@ -576,10 +675,16 @@ export class LudyMailImapSmtpConnector {
         throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`);
       }
 
+      let existsCount: number | null = null;
       let uidvalidity: number | null = null;
       let uidnext: number | null = null;
       let highestmodseq: string | null = null;
       for (const line of examineRes.untagged) {
+        const ex = /^\*\s+(\d+)\s+EXISTS\b/i.exec(line);
+        if (ex?.[1]) {
+          const parsed = Number(ex[1]);
+          if (Number.isSafeInteger(parsed) && parsed >= 0) existsCount = parsed;
+        }
         const uv = /\[UIDVALIDITY\s+(\d+)\]/i.exec(line);
         if (uv?.[1]) uidvalidity = Number(uv[1]);
         const un = /\[UIDNEXT\s+(\d+)\]/i.exec(line);
@@ -592,22 +697,41 @@ export class LudyMailImapSmtpConnector {
         priorState.uidvalidity !== null && uidvalidity !== null && priorState.uidvalidity !== uidvalidity;
       const knownUidSet = new Set<number>(uidvalidityReset ? [] : priorState.knownUids);
 
-      const searchTag = nextTag();
-      socket.write(`${searchTag} UID SEARCH ALL\r\n`);
-      const searchRes = await readImapTagged(reader, searchTag);
-      if (searchRes.status !== 'OK') {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
-      }
-      const serverUids: number[] = [];
-      for (const line of searchRes.untagged) {
-        const match = /^\* SEARCH(?:\s+(.*))?$/i.exec(line);
-        if (!match?.[1]) continue;
-        for (const token of match[1].trim().split(/\s+/)) {
-          if (/^\d+$/.test(token)) serverUids.push(Number(token));
+      // Query UIDs in bounded windows so no single `* SEARCH ...` response line exceeds MAX_LINE_BYTES (65,536).
+      // Prefer sequence-number windows (`1:4000`, `4001:8000`, ...) using EXISTS (O(messages) even for sparse UIDs),
+      // falling back to bounded UID range chunks when EXISTS is omitted, or streaming SEARCH when neither is bounded.
+      const serverUidSet = new Set<number>();
+      const runUidSearch = async (criteria: string): Promise<void> => {
+        const searchTag = nextTag();
+        socket.write(`${searchTag} UID SEARCH ${criteria}\r\n`);
+        const searchRes = await reader.readSearchTagged(searchTag, serverUidSet);
+        if (searchRes.status !== 'OK') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
         }
+      };
+
+      if (existsCount !== null) {
+        if (existsCount > MAX_SEARCH_UIDS) {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP folder message count exceeded sync limit');
+        }
+        for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
+          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
+          await runUidSearch(`${start}:${end}`);
+        }
+      } else if (
+        uidnext !== null &&
+        uidnext > 1 &&
+        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_UID_SEARCH_CHUNKS
+      ) {
+        for (let start = 1; start < uidnext; start += UID_SEARCH_CHUNK_SIZE) {
+          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, uidnext - 1);
+          await runUidSearch(`UID ${start}:${end}`);
+        }
+      } else {
+        await runUidSearch('ALL');
       }
-      serverUids.sort((a, b) => a - b);
-      const serverUidSet = new Set<number>(serverUids);
+
+      const serverUids = [...serverUidSet].sort((a, b) => a - b);
 
       const deletedUids: number[] = [];
       for (const knownUid of knownUidSet) {
@@ -670,11 +794,26 @@ export class LudyMailImapSmtpConnector {
         }
       }
 
+      const maxRawBytes =
+        opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
+          ? Math.floor(opts.maxRawBytes)
+          : null;
       const upserts: WebmailSyncedRawMessage[] = [];
+      let accumulatedRawBytes = 0;
       let abortedEarly = false;
+      let stoppedForByteBudget = false;
       for (const uid of newUids) {
         const reportedSize = sizeByUid.get(uid) ?? null;
         const isOversized = reportedSize !== null && reportedSize > MAX_LITERAL_BYTES;
+        if (
+          maxRawBytes !== null &&
+          upserts.length > 0 &&
+          (accumulatedRawBytes >= maxRawBytes ||
+            (!isOversized && reportedSize !== null && accumulatedRawBytes + reportedSize > maxRawBytes))
+        ) {
+          stoppedForByteBudget = true;
+          break;
+        }
         const fetchTag = nextTag();
         const fetchItem = isOversized ? 'BODY.PEEK[HEADER]' : 'BODY.PEEK[]';
         socket.write(`${fetchTag} UID FETCH ${uid} (UID FLAGS INTERNALDATE ${fetchItem})\r\n`);
@@ -718,18 +857,21 @@ export class LudyMailImapSmtpConnector {
 
         const providerMessageId = `imap:${folderName}:${uidvalidity ?? 0}:${uid}`;
         if (isOversized) {
+          const stubBytes = buildOversizedMessageStub(rawBytes, reportedSize);
+          accumulatedRawBytes += stubBytes.byteLength;
           upserts.push({
             providerMessageId,
             providerThreadId: providerMessageId,
             providerFolderIds: [folderName],
             providerUid: uid,
-            rawRfc822: buildOversizedMessageStub(rawBytes, reportedSize),
+            rawRfc822: stubBytes,
             isRead,
             isFlagged,
             internalDate,
             direction: opts?.isSentFolder ? 'outbound' : 'inbound',
           });
         } else if (rawBytes) {
+          accumulatedRawBytes += rawBytes.byteLength;
           upserts.push({
             providerMessageId,
             providerThreadId: providerMessageId,
@@ -766,7 +908,7 @@ export class LudyMailImapSmtpConnector {
         deletedUids,
         flagUpdates,
         nextFlagSweepOffset,
-        hasMore: hasMore || abortedEarly,
+        hasMore: hasMore || abortedEarly || stoppedForByteBudget,
       };
     } finally {
       reader.dispose();
