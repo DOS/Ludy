@@ -254,3 +254,148 @@ export function buildExpenseVariance(
     moreFlagged: Math.max(0, flagged.length - EXPENSE_VARIANCE_MAX_LINES),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Cross-period recurring missing-supplier-bill flux check (#13400)
+// Flags suppliers billed in 3 consecutive prior months ('medium') or 2 consecutive
+// prior months ('low') that are absent in currentMonth, emitting explicit
+// 'missing_source' when required prior period snapshots are absent.
+// ---------------------------------------------------------------------------
+
+export interface SupplierBillSummary {
+  supplierKey: string;
+  supplierName?: string | null | undefined;
+  amount: string;
+}
+
+export interface SupplierBillPeriodSnapshot {
+  month: string;
+  bills: readonly SupplierBillSummary[];
+}
+
+export type MissingRecurringBillSeverity = 'medium' | 'low';
+
+export interface MissingRecurringSupplierBill {
+  supplierKey: string;
+  supplierName: string | null;
+  severity: MissingRecurringBillSeverity;
+  consecutivePriorPeriods: 2 | 3;
+  expectedAmount: string;
+  priorTotals: Readonly<Record<string, string>>;
+  missingMonth: string;
+}
+
+export interface MissingRecurringSupplierBillsResult {
+  currentMonth: string;
+  status: 'ok' | 'missing_source';
+  checkedPriorMonths: readonly [string, string, string];
+  missingSourceMonths: string[];
+  findings: MissingRecurringSupplierBill[];
+}
+
+/**
+ * Detects recurring supplier bills missing in `currentMonth` across up to 3 immediately preceding months:
+ * - Missing in currentMonth after 3 consecutive prior months billed -> severity 'medium'.
+ * - Missing in currentMonth after 2 consecutive prior months billed -> severity 'low'.
+ * - Missing snapshot for prev1 or prev2 -> status 'missing_source' (with missingSourceMonths listed).
+ * Uses exact decimal.js arithmetic throughout.
+ */
+export function detectMissingRecurringSupplierBills(input: {
+  currentMonth: string;
+  snapshots: readonly SupplierBillPeriodSnapshot[];
+  minAmount?: string | undefined;
+  bookCurrency?: string | undefined;
+}): MissingRecurringSupplierBillsResult {
+  const prev1 = addMonths(input.currentMonth, -1);
+  const prev2 = addMonths(input.currentMonth, -2);
+  const prev3 = addMonths(input.currentMonth, -3);
+  const checkedPriorMonths: readonly [string, string, string] = [prev3, prev2, prev1];
+  const bookCurrency = input.bookCurrency ?? 'VND';
+  const minAmount = input.minAmount !== undefined ? new Decimal(input.minAmount).abs() : ZERO;
+
+  const byMonth = new Map<string, Map<string, { total: DecimalValue; name: string | null }>>();
+  for (const snap of input.snapshots) {
+    const totals = byMonth.get(snap.month) ?? new Map<string, { total: DecimalValue; name: string | null }>();
+    for (const bill of snap.bills) {
+      const key = bill.supplierKey.trim();
+      if (key.length === 0) continue;
+      const amt = new Decimal(bill.amount);
+      const prev = totals.get(key);
+      const cleanedName = bill.supplierName?.trim() || null;
+      if (prev) {
+        prev.total = prev.total.plus(amt);
+        if (prev.name === null && cleanedName !== null) prev.name = cleanedName;
+      } else {
+        totals.set(key, { total: amt, name: cleanedName });
+      }
+    }
+    byMonth.set(snap.month, totals);
+  }
+
+  const missingSourceMonths = checkedPriorMonths.filter((m) => !byMonth.has(m));
+  if (!byMonth.has(prev1) || !byMonth.has(prev2)) {
+    return {
+      currentMonth: input.currentMonth,
+      status: 'missing_source',
+      checkedPriorMonths,
+      missingSourceMonths,
+      findings: [],
+    };
+  }
+
+  const currentMap = byMonth.get(input.currentMonth) ?? new Map<string, { total: DecimalValue; name: string | null }>();
+  const m1 = byMonth.get(prev1)!;
+  const m2 = byMonth.get(prev2)!;
+  const m3 = byMonth.get(prev3) ?? null;
+
+  const hasQualifyingBill = (entry: { total: DecimalValue } | undefined): boolean =>
+    entry !== undefined && entry.total.greaterThan(ZERO) && entry.total.greaterThanOrEqualTo(minAmount);
+
+  const findings: Array<MissingRecurringSupplierBill & { sortExpected: DecimalValue }> = [];
+  for (const [supplierKey, e1] of m1.entries()) {
+    if (!hasQualifyingBill(e1)) continue;
+    const e2 = m2.get(supplierKey);
+    if (!hasQualifyingBill(e2)) continue;
+    // If the supplier already has a positive bill in currentMonth, it is not missing.
+    const cur = currentMap.get(supplierKey);
+    if (cur !== undefined && cur.total.greaterThan(ZERO)) continue;
+
+    const e3 = m3?.get(supplierKey);
+    const hasThird = hasQualifyingBill(e3);
+    const consecutivePriorPeriods: 2 | 3 = hasThird ? 3 : 2;
+    const severity: MissingRecurringBillSeverity = hasThird ? 'medium' : 'low';
+
+    const priorAmounts: DecimalValue[] = hasThird ? [e3!.total, e2!.total, e1.total] : [e2!.total, e1.total];
+    const expected = averageOf(priorAmounts, bookCurrency);
+    const priorTotals: Record<string, string> = hasThird
+      ? { [prev3]: text(e3!.total), [prev2]: text(e2!.total), [prev1]: text(e1.total) }
+      : { [prev2]: text(e2!.total), [prev1]: text(e1.total) };
+
+    const supplierName = e1.name ?? e2!.name ?? e3?.name ?? null;
+    findings.push({
+      supplierKey,
+      supplierName,
+      severity,
+      consecutivePriorPeriods,
+      expectedAmount: text(expected),
+      priorTotals,
+      missingMonth: input.currentMonth,
+      sortExpected: expected,
+    });
+  }
+
+  findings.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'medium' ? -1 : 1;
+    const amtCmp = b.sortExpected.comparedTo(a.sortExpected);
+    if (amtCmp !== 0) return amtCmp;
+    return a.supplierKey.localeCompare(b.supplierKey);
+  });
+
+  return {
+    currentMonth: input.currentMonth,
+    status: 'ok',
+    checkedPriorMonths,
+    missingSourceMonths,
+    findings: findings.map(({ sortExpected: _sortExpected, ...rest }) => rest),
+  };
+}

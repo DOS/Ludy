@@ -396,6 +396,96 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
     expect(result.totalCandidateAmount).toBe('10000001');
     expect(result.reviewLabelVi).toBe(CIT_DECREE_441_REVIEW_LABEL_VI);
   });
+
+  it('suppresses purchase_document candidates with valid non-overdue deferred-payment contracts but never cash_voucher (#13400)', () => {
+    const resActive = evaluateCitDecree441Exceptions({
+      asOfDate: '2026-12-20',
+      purchases: [
+        {
+          id: 'doc-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '7000000',
+          partyId: 'hkd-1',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-01',
+          deferredDueDate: '2026-12-31',
+        },
+        {
+          id: 'voucher-cash-even-with-contract',
+          sourceKind: 'cash_voucher',
+          transactionDate: '2026-12-15',
+          amount: '6000000',
+          partyId: 'hkd-2',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-02',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resActive.purchaseCandidates.map((c) => c.id)).toEqual(['voucher-cash-even-with-contract']);
+
+    // Once due date has passed (2027-01-01), purchase_document candidate re-appears
+    const resOverdue = evaluateCitDecree441Exceptions({
+      asOfDate: '2027-01-01',
+      purchases: [
+        {
+          id: 'doc-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '7000000',
+          partyId: 'hkd-1',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-01',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resOverdue.purchaseCandidates.map((c) => c.id)).toEqual(['doc-deferred']);
+
+    // Same-day grouping keeps deferred 3M purchase_document in day total so unlinked 3M sibling flags same_day_total; TM is never suppressed
+    const resSameDay = evaluateCitDecree441Exceptions({
+      asOfDate: '2026-12-20',
+      purchases: [
+        {
+          id: 'sd-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '3000000',
+          partyId: 'hkd-3',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-SD',
+          deferredDueDate: '2026-12-31',
+        },
+        {
+          id: 'sd-unlinked',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '3000000',
+          partyId: 'hkd-3',
+          partyKind: 'household_business',
+        },
+        {
+          id: 'doc-cash-tm',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '6000000',
+          paymentMethod: 'TM',
+          partyId: 'hkd-4',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-TM',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resSameDay.purchaseCandidates.map((c) => [c.id, c.triggerReason])).toEqual([
+      ['doc-cash-tm', 'single'],
+      ['sd-unlinked', 'same_day_total'],
+    ]);
+  });
 });
 
 describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (#11958)', () => {
