@@ -60316,6 +60316,7 @@ export const vi = {
       EINVOICE_TAX_CODE_NEEDED: 'Hãy nhập mã số thuế cho pháp nhân này trước khi kết nối nhà cung cấp hóa đơn điện tử.',
       EINVOICE_TAX_CODE_MISMATCH: 'Mã số thuế người bán phải là mã số thuế của pháp nhân đã chọn.',
       EINVOICE_CONNECTION_EXISTS: 'Pháp nhân này đã có một kết nối với nhà cung cấp đó cho mã số thuế này.',
+      EINVOICE_LIFECYCLE_EXPORT_BLOCKED: 'Có hóa đơn đã hủy hoặc bị thay thế vẫn đang ghi sổ. Hãy đảo hoặc hủy chứng từ trước khi xuất PMKT.',
       EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Quá nhiều bản ghi lịch sử hóa đơn để kiểm tra đầy đủ trạng thái hủy/thay thế; hãy thu hẹp phạm vi chứng từ xuất.',
       EINVOICE_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối hóa đơn điện tử này.',
       EINVOICE_CONNECTION_LIVE: 'Hãy ngắt kết nối với nhà cung cấp trước khi xóa dòng này.',
@@ -63254,6 +63255,9 @@ export const vi = {
         record_test: 'Ghi kết quả kiểm tra kết nối hóa đơn điện tử',
         target: 'Kiểm tra pháp nhân và mã số thuế của kết nối hóa đơn điện tử',
         unlink: 'Ngắt kết nối nhà cung cấp hóa đơn điện tử',
+      },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Kiểm tra trạng thái hóa đơn điện tử trước khi xuất PMKT',
       },
       export_template: {
         create: 'Tạo mẫu xuất Excel tùy chỉnh',

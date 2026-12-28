@@ -60269,6 +60269,7 @@ export const en = {
       EINVOICE_TAX_CODE_NEEDED: 'Enter a tax code for this legal entity before connecting an e-invoice provider.',
       EINVOICE_TAX_CODE_MISMATCH: 'The seller\'s tax code must be the tax code of the legal entity you chose.',
       EINVOICE_CONNECTION_EXISTS: 'This legal entity already has a connection to that provider for this tax code.',
+      EINVOICE_LIFECYCLE_EXPORT_BLOCKED: 'One or more cancelled or replaced invoices still have active approved/posted vouchers. Reverse or void them before exporting.',
       EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Too many invoice lifecycle history rows to verify cancelled or replaced status completely. Narrow the exported voucher range.',
       EINVOICE_CONNECTION_NOT_FOUND: 'This e-invoice connection was not found.',
       EINVOICE_CONNECTION_LIVE: 'Disconnect from the provider before removing this row.',
@@ -63221,6 +63222,9 @@ export const en = {
         record_test: 'Record the result of an e-invoice connection test',
         target: 'Check the entity and tax code of an e-invoice connection',
         unlink: 'Disconnect an e-invoice provider',
+      },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Check e-invoice lifecycle status before accounting export',
       },
       export_template: {
         create: 'Create a custom Excel export template',
