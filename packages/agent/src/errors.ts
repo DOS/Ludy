@@ -4,6 +4,8 @@
 // and then throws a RetryError; the last attempt's error decides.
 import { APICallError, NoObjectGeneratedError, RetryError } from 'ai';
 
+export class AiNotConfiguredError extends Error {}
+
 export type AiErrorKind = 'auth' | 'rate_limit' | 'unavailable' | 'invalid_request' | 'timeout' | 'network' | 'unknown';
 
 export interface AiErrorInfo {
