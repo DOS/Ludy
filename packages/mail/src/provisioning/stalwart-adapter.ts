@@ -67,6 +67,14 @@ export interface StalwartProvisioningConfig {
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_RETRY_AFTER_SECONDS = 3600;
+// Stalwart principals do not expose a boolean `enabled` field; suspending/resuming toggles authentication
+// and send permissions via `disabledPermissions` addItem/removeItem so unrelated disabled permissions stay intact.
+export const STALWART_SUSPEND_PERMISSIONS = [
+  'authenticate',
+  'imap-authenticate',
+  'jmap-authenticate',
+  'smtp-send',
+] as const;
 const ALWAYS_LOCAL_HTTP_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const DEFAULT_DOCKER_HTTP_HOSTS: readonly string[] = ['stalwart', 'mailserver'];
 const ALWAYS_BLOCKED_HOSTS: ReadonlySet<string> = new Set([
@@ -634,9 +642,15 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
   async suspendMailbox(input: MailboxRefInput): Promise<MailboxStatusResult> {
     const parsed = parseProvisioningInput(zMailboxRefInput, input, this.provider);
-    const res = await this.request('PATCH', ['principal', parsed.address], [
-      { action: 'set', field: 'enabled', value: false },
-    ]);
+    const res = await this.request(
+      'PATCH',
+      ['principal', parsed.address],
+      STALWART_SUSPEND_PERMISSIONS.map((value) => ({
+        action: 'addItem',
+        field: 'disabledPermissions',
+        value,
+      })),
+    );
     if (res.status === 404) {
       throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
         httpStatus: 404,
@@ -657,9 +671,15 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
   async resumeMailbox(input: MailboxRefInput): Promise<MailboxStatusResult> {
     const parsed = parseProvisioningInput(zMailboxRefInput, input, this.provider);
-    const res = await this.request('PATCH', ['principal', parsed.address], [
-      { action: 'set', field: 'enabled', value: true },
-    ]);
+    const res = await this.request(
+      'PATCH',
+      ['principal', parsed.address],
+      STALWART_SUSPEND_PERMISSIONS.map((value) => ({
+        action: 'removeItem',
+        field: 'disabledPermissions',
+        value,
+      })),
+    );
     if (res.status === 404) {
       throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
         httpStatus: 404,
@@ -710,6 +730,17 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
   async transferMailbox(input: TransferMailboxInput): Promise<TransferMailboxResult> {
     const parsed = parseProvisioningInput(zTransferMailboxInput, input, this.provider);
+    const mode = parsed.mode ?? 'alias_and_suspend';
+    const suspendSource = parsed.suspendSource ?? mode !== 'archive_copy';
+    const addSourceAsAlias = parsed.addSourceAsAlias ?? mode !== 'archive_copy';
+    if (mode === 'archive_copy' || (!suspendSource && !addSourceAsAlias)) {
+      throw new ProvisioningError(
+        'BAD_REQUEST',
+        this.provider,
+        'Stalwart Admin API adapter does not copy mailbox messages directly; use alias_and_suspend or reassign_owner',
+      );
+    }
+
     const sourceLookup = await this.request('GET', ['principal', parsed.sourceAddress]);
     if (sourceLookup.status === 404) {
       throw new ProvisioningError(
@@ -740,9 +771,6 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       });
     }
 
-    const mode = parsed.mode ?? 'alias_and_suspend';
-    const suspendSource = parsed.suspendSource ?? mode !== 'archive_copy';
-    const addSourceAsAlias = parsed.addSourceAsAlias ?? mode !== 'archive_copy';
     const archiveFolderName = transferArchiveFolderName(parsed.sourceAddress);
 
     let sourceSuspended = false;

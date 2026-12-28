@@ -44,6 +44,8 @@ const RESERVED_TLDS: ReadonlySet<string> = new Set([
 
 // ASCII FQDN: at least two labels, each 1..63 chars, no leading/trailing hyphen, TLD starts with a letter (excludes IPv4).
 const ASCII_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+// DNS TXT/SPF target FQDN: permits leading/interior underscores in non-TLD labels (e.g. `_spf.google.com`).
+const ASCII_DNS_RECORD_DOMAIN_RE = /^(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 // Strict mailbox local part: 1..64 safe ASCII chars, no leading/trailing dot, no slashes/percent/whitespace/CRLF.
 const LOCAL_PART_RE = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 // DNS DKIM selector label: 1..63 chars, alphanumeric plus internal underscore/hyphen.
@@ -84,6 +86,38 @@ export function normalizeHostedDomain(raw: string): string | null {
   const lastDot = ascii.lastIndexOf('.');
   if (lastDot <= 0) return null;
   const tld = ascii.slice(lastDot + 1);
+  if (RESERVED_TLDS.has(tld)) return null;
+  return ascii;
+}
+
+/**
+ * Validates and normalizes a public DNS record target domain (such as an SPF `include:` target like `_spf.google.com`).
+ * Allows underscores in non-TLD labels while rejecting IP literals, wildcards, control/whitespace chars, and reserved TLDs.
+ */
+export function normalizeSpfIncludeDomain(raw: string): string | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 255) return null;
+  if (hasWhitespaceOrControl(raw)) return null;
+  if (raw.includes('*') || raw.includes('..') || /[/@:?#\\[\]%]/.test(raw)) return null;
+  const withoutTrailingDot = raw.endsWith('.') ? raw.slice(0, -1) : raw;
+  if (withoutTrailingDot.length === 0 || withoutTrailingDot.length > 253 || withoutTrailingDot.startsWith('.')) {
+    return null;
+  }
+  const labels = withoutTrailingDot.toLowerCase().split('.');
+  if (labels.length < 2) return null;
+  const asciiLabels: string[] = [];
+  for (const label of labels) {
+    if (label.length === 0 || label.length > 63) return null;
+    if (label.includes('_')) {
+      asciiLabels.push(label);
+    } else {
+      const converted = domainToASCII(label);
+      if (!converted) return null;
+      asciiLabels.push(converted);
+    }
+  }
+  const ascii = asciiLabels.join('.');
+  if (ascii.length > 253 || !ASCII_DNS_RECORD_DOMAIN_RE.test(ascii)) return null;
+  const tld = asciiLabels[asciiLabels.length - 1]!;
   if (RESERVED_TLDS.has(tld)) return null;
   return ascii;
 }
@@ -229,14 +263,18 @@ export interface ProvisionDomainResult {
   operatorActionHint?: string | undefined;
 }
 
-export const zCreateMailboxInput = z.strictObject({
-  domain: zHostedDomain,
-  localPart: zMailboxLocalPart,
-  displayName: zDisplayName.optional(),
-  quotaBytes: zMailboxQuotaBytes.optional(),
-  initialPassword: zInitialPassword.optional(),
-  idempotent: z.boolean().optional(),
-});
+export const zCreateMailboxInput = z
+  .strictObject({
+    domain: zHostedDomain,
+    localPart: zMailboxLocalPart,
+    displayName: zDisplayName.optional(),
+    quotaBytes: zMailboxQuotaBytes.optional(),
+    initialPassword: zInitialPassword.optional(),
+    idempotent: z.boolean().optional(),
+  })
+  .refine((v) => v.localPart.length + 1 + v.domain.length <= 254, {
+    message: 'Full mailbox address must not exceed 254 characters',
+  });
 export type CreateMailboxInput = z.input<typeof zCreateMailboxInput>;
 
 export interface CreateMailboxResult {

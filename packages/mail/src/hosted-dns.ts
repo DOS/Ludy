@@ -9,6 +9,7 @@ import {
   hasWhitespaceOrControl,
   normalizeDkimSelector,
   normalizeHostedDomain,
+  normalizeSpfIncludeDomain,
 } from './provisioning/types.ts';
 
 export const HOSTED_DNS_RECORD_STATUSES = ['verified', 'missing', 'mismatch'] as const;
@@ -79,6 +80,8 @@ export interface HostedDnsExpectedDmarc {
 
 export interface HostedDnsExpectedRecords {
   mx: HostedDnsExpectedMx | readonly HostedDnsExpectedMx[];
+  /** When false (default), fails MX verification if extra unrecognized MX records exist alongside expected ones. */
+  allowExtraMx?: boolean | undefined;
   spf?: HostedDnsExpectedSpf | undefined;
   dkim: HostedDnsExpectedDkim;
   dmarc?: HostedDnsExpectedDmarc | undefined;
@@ -179,6 +182,7 @@ function verifyMxAnswer(
   domain: string,
   expected: readonly { exchange: string; priority: number | undefined }[],
   answer: { ok: true; records: readonly DnsMxRecord[] } | { ok: false },
+  allowExtraMx: boolean,
 ): HostedDnsRecordCheck {
   if (!answer.ok) {
     return {
@@ -204,12 +208,19 @@ function verifyMxAnswer(
     priority: record.priority,
     exchange: normalizeDnsHostname(record.exchange),
   }));
-  const allMatched = expected.every((exp) =>
+  const allExpectedPresent = expected.every((exp) =>
     normalizedObserved.some(
       (obs) => obs.exchange === exp.exchange && (exp.priority === undefined || obs.priority === exp.priority),
     ),
   );
-  if (allMatched) {
+  const noUnexpectedObserved =
+    allowExtraMx ||
+    normalizedObserved.every((obs) =>
+      expected.some(
+        (exp) => obs.exchange === exp.exchange && (exp.priority === undefined || obs.priority === exp.priority),
+      ),
+    );
+  if (allExpectedPresent && noUnexpectedObserved) {
     return {
       recordType: 'MX',
       recordName: domain,
@@ -278,7 +289,10 @@ function verifySpfAnswer(
     };
   }
   const allIndex = tokens.findIndex((token) => SPF_ALL_RE.test(token));
-  const activeTokens = allIndex >= 0 ? tokens.slice(0, allIndex) : tokens;
+  // Per RFC 7208 section 6.1, `redirect=` is ignored whenever any `all` mechanism is present in the SPF record.
+  const rawActiveTokens = allIndex >= 0 ? tokens.slice(0, allIndex) : tokens;
+  const activeTokens =
+    allIndex >= 0 ? rawActiveTokens.filter((token) => !token.startsWith('redirect=')) : rawActiveTokens;
 
   if (expectedInclude !== null) {
     let matchedInclude = false;
@@ -518,9 +532,9 @@ export function buildExpectedHostedDnsRecords(
   }
   let spfInclude: string | null = null;
   if (expected.spf?.include !== undefined) {
-    spfInclude = normalizeHostedDomain(expected.spf.include);
+    spfInclude = normalizeSpfIncludeDomain(expected.spf.include);
     if (!spfInclude) {
-      throw new ProvisioningError('BAD_REQUEST', 'sandbox', 'Expected SPF include must be a valid public FQDN');
+      throw new ProvisioningError('BAD_REQUEST', 'sandbox', 'Expected SPF include must be a valid public DNS name');
     }
   }
   const minPolicy = expected.dmarc?.minPolicy ?? 'none';
@@ -538,17 +552,20 @@ export function buildExpectedHostedDnsRecords(
 
   const spfParts = ['v=spf1'];
   if (spfInclude) spfParts.push(`include:${spfInclude}`);
+  let hasRedirect = false;
   if (expected.spf?.mechanisms) {
     for (const mech of expected.spf.mechanisms) {
       const normalized = normalizeSpfMechanism(mech);
       if (!normalized) {
         throw new ProvisioningError('BAD_REQUEST', 'sandbox', 'Expected SPF mechanism contains invalid characters');
       }
+      if (normalized.startsWith('redirect=')) hasRedirect = true;
       spfParts.push(normalized);
     }
   }
   if (spfParts.length === 1) spfParts.push('mx');
-  spfParts.push('~all');
+  // Per RFC 7208 section 6.1, omit `~all` when `redirect=` is present because `all` disables redirect.
+  if (!hasRedirect) spfParts.push('~all');
 
   records.push(
     {
@@ -598,9 +615,9 @@ export async function verifyHostedMailDnsRecords(
   }
   let expectedSpfInclude: string | null = null;
   if (expected.spf?.include !== undefined) {
-    expectedSpfInclude = normalizeHostedDomain(expected.spf.include);
+    expectedSpfInclude = normalizeSpfIncludeDomain(expected.spf.include);
     if (!expectedSpfInclude) {
-      throw new ProvisioningError('BAD_REQUEST', 'sandbox', 'Expected SPF include must be a valid public FQDN');
+      throw new ProvisioningError('BAD_REQUEST', 'sandbox', 'Expected SPF include must be a valid public DNS name');
     }
   }
   const expectedSpfMechanisms: string[] = [];
@@ -631,7 +648,7 @@ export async function verifyHostedMailDnsRecords(
     resolver.readTxt(dmarcName),
   ]);
 
-  const mx = verifyMxAnswer(domain, expectedMx, mxAnswer);
+  const mx = verifyMxAnswer(domain, expectedMx, mxAnswer, expected.allowExtraMx ?? false);
   const spf = verifySpfAnswer(domain, expectedSpfInclude, expectedSpfMechanisms, spfAnswer);
   const dkim = verifyDkimAnswer(dkimName, expectedPublicKey, dkimAnswer);
   const dmarc = verifyDmarcAnswer(dmarcName, minDmarcPolicy, dmarcAnswer);
