@@ -2220,10 +2220,27 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
           { status: 200 },
         );
       }
-      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: '00000000-0000-7000-8000-000000000109',
+              coworkerKey: 'gm',
+              externalAgentId: 'ext-gm',
+              externalSessionId: 'sess-fresh',
+              title: 'Fresh thread',
+              archivedAt: null,
+              createdAt: '2026-12-02T00:00:00Z',
+              updatedAt: '2026-12-02T00:00:00Z',
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes('/events')) {
         return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
       }
-      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+      if (url.endsWith('/messages') && method === 'POST') {
         if (mode === 'http_rejected') {
           return new Response(
             JSON.stringify({
@@ -2235,7 +2252,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
         }
         if (mode === 'stream_not_found') {
           return sseResponse([
-            'event: session.error\ndata: {"type":"session.error","sessionId":"sess-err","code":"EXTERNAL_AGENT_NOT_FOUND","message":"not found","retryable":false}\n\n',
+            'event: session.error\ndata: {"type":"session.error","sessionId":"sess-fresh","code":"EXTERNAL_AGENT_NOT_FOUND","message":"not found","retryable":false}\n\n',
           ]);
         }
         return new Response(
@@ -2265,7 +2282,6 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
               canUseVy
               permissionsLoaded
               aiMeter={METER_OK}
-              activeThreadId={THREAD_GM_ID}
               onNewThread={onNewThread}
             />
           </I18nProvider>
@@ -2273,7 +2289,12 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       );
     });
 
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    await waitUntil(
+      () =>
+        Boolean(findByTestId(container, 'coworker-chat-input')) &&
+        Boolean(findByTestId(container, 'coworker-chat-empty')),
+      'composer ready and initial history hydrated',
+    );
 
     // Case 1: HTTP 422 EXTERNAL_AGENT_REJECTED renders recovery CTA; clicking it clears error & notifies onNewThread.
     await act(async () => {

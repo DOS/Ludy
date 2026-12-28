@@ -390,14 +390,6 @@ function sanitizeUpstreamCode(raw: string | null | undefined): string | null {
   return KNOWN_UPSTREAM_ERROR_CODES.has(cleaned) ? cleaned : 'unrecognized';
 }
 
-function isTurnRoute(route: string | undefined): boolean {
-  return (
-    route === 'POST /coworkers/:key/threads/:threadId/messages' ||
-    route === 'POST /coworkers/:key/threads/:threadId/messages (stream)' ||
-    route === 'POST /coworkers/:key/threads/:threadId/interrupt'
-  );
-}
-
 function logExternalAgentError(
   meta: {
     route: string;
@@ -429,7 +421,6 @@ function logExternalAgentError(
 
 function coworkerChatError(
   error: unknown,
-  route?: string,
 ): { domainError: unknown; retryAfterSeconds?: number } {
   if (error instanceof DomainError) return { domainError: error };
   if (error instanceof ExternalAgentNotConfiguredError) {
@@ -477,10 +468,7 @@ function coworkerChatError(
     }
     if (error.status === 409) {
       const normalizedCode = typeof error.errorCode === 'string' ? error.errorCode.trim().toLowerCase() : null;
-      const isTurnBusy =
-        (normalizedCode !== null && TURN_BUSY_UPSTREAM_CODES.has(normalizedCode)) ||
-        (normalizedCode === null && isTurnRoute(route));
-      if (isTurnBusy) {
+      if (normalizedCode !== null && TURN_BUSY_UPSTREAM_CODES.has(normalizedCode)) {
         const retryAfterSeconds =
           error.retryAfterMs !== null && Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
             ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(error.retryAfterMs / 1000)))
@@ -592,7 +580,7 @@ function respondError(
     { route, orgId: c.req.param('orgId'), coworkerKey: c.req.param('key') },
     error,
   );
-  const mapped = coworkerChatError(error, route);
+  const mapped = coworkerChatError(error);
   if (mapped.retryAfterSeconds !== undefined) {
     c.header('retry-after', String(mapped.retryAfterSeconds));
   }
@@ -1291,7 +1279,7 @@ export function mountCoworkerChatRoutes(
                     { route: 'POST /coworkers/:key/threads/:threadId/messages (stream)', orgId, coworkerKey },
                     streamError,
                   );
-                  const mapped = coworkerChatError(streamError, 'POST /coworkers/:key/threads/:threadId/messages (stream)');
+                  const mapped = coworkerChatError(streamError);
                   const errCode =
                     mapped.domainError instanceof DomainError
                       ? mapped.domainError.code
