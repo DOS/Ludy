@@ -235,6 +235,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_amis_match_check': FinanceMisaAmisMatchCheckTable;
   'ludy_finance.misa_amis_push': FinanceMisaAmisPushTable;
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
+  'ludy_finance.misa_master_catalog': FinanceMisaMasterCatalogTable;
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.owner_tax_confirmation': FinanceOwnerTaxConfirmationTable;
@@ -4925,6 +4926,21 @@ export interface FinanceMisaGoodsCodeTable {
   item_code: string;
   warehouse_code: string | null;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.misa_master_catalog */
+export interface FinanceMisaMasterCatalogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  catalog_slot: ColumnType<string, string, NotGranted>;
+  catalog_entries: ColumnType<unknown, string | undefined, string>;
+  entry_count: Generated<number>;
+  source_sha256: string | null;
+  sync_mode: Generated<string>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
