@@ -522,7 +522,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
-         VALUES ($1, $2, 'organization', '  NCC Guard   Test  ', '9900000030'),
+         VALUES ($1, $2, 'organization', '  NCC Guard   Test  ', '9900000031'),
                 ($1, $3, 'organization', '  KH Guard   Test  ', '9900000040')`,
         [org.orgId, vendorId, customerId],
       );
@@ -641,8 +641,8 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       filename: 'guard-13497-a.xlsx',
       legalEntityId: entityB,
       rows: [
-        { rowNo: 1, date: '05/01/2027', description: 'TT HD 9101 MST 9900000030', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-642-EXP' },
-        { rowNo: 2, date: '07/01/2027', description: 'TT HD 9101 MST 9900000030', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-331-OK' },
+        { rowNo: 1, date: '05/01/2027', description: 'TT HD 9101 MST 9900000031', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-642-EXP' },
+        { rowNo: 2, date: '07/01/2027', description: 'TT HD 9101 MST 9900000031', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-331-OK' },
         { rowNo: 3, date: '08/01/2027', description: 'THU HD 9201 MST 9900000040', moneyIn: '2200000', moneyOut: '', balance: '', reference: 'FT-131-OK' },
         { rowNo: 4, date: '09/01/2027', description: 'THU LAN 2 HD 9201 MST 9900000040', moneyIn: '2200000', moneyOut: '', balance: '', reference: 'FT-131-EXTRA' },
       ] satisfies BankStatementRow[],
@@ -660,7 +660,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         date: '2027-01-05',
         cashAccount: '1121',
         partyId: null,
-        description: 'TT HD 9101 MST 9900000030',
+        description: 'TT HD 9101 MST 9900000031',
         lines: [{ account: '6422', amount: '4400000' }],
         bankLineId: byRef['FT-642-EXP'],
         legalEntityId: entityB,
@@ -673,7 +673,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     expect(expPayload?.party).toEqual({
       id: vendorId,
       name: 'NCC Guard Test',
-      taxCode: '9900000030',
+      taxCode: '9900000031',
     });
     expect(expPayload?.matchedBy?.kind).toBe('suggested');
     expect(expPayload?.matchedBy?.invoice).toBeUndefined();
@@ -692,7 +692,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       filename: 'guard-13497-b.xlsx',
       legalEntityId: entityB,
       rows: [
-        { rowNo: 1, date: '06/01/2027', description: 'TT HD 9101 MST 9900000030', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-642-FORCED' },
+        { rowNo: 1, date: '06/01/2027', description: 'TT HD 9101 MST 9900000031', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-642-FORCED' },
       ] satisfies BankStatementRow[],
       idempotencyKey: randomUUID(),
     });
@@ -706,7 +706,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         date: '2027-01-06',
         cashAccount: '1121',
         partyId: vendorId,
-        description: 'TT HD 9101 MST 9900000030',
+        description: 'TT HD 9101 MST 9900000031',
         lines: [{ account: '6422', amount: '4400000' }],
         bankLineId: byRef['FT-642-FORCED'],
         matchedBy: { kind: 'suggested', reason: matchedReason, invoice: { series: '1C27TDD', number: '9101' } },
@@ -730,7 +730,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       filename: 'guard-13497-c.xlsx',
       legalEntityId: entityB,
       rows: [
-        { rowNo: 1, date: '09/01/2027', description: 'TT LAN 2 HD 9101 MST 9900000030', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-331-EXTRA' },
+        { rowNo: 1, date: '09/01/2027', description: 'TT LAN 2 HD 9101 MST 9900000031', moneyIn: '', moneyOut: '4400000', balance: '', reference: 'FT-331-EXTRA' },
       ] satisfies BankStatementRow[],
       idempotencyKey: randomUUID(),
     });
@@ -744,7 +744,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         date: '2027-01-07',
         cashAccount: '1121',
         partyId: null,
-        description: 'TT HD 9101 MST 9900000030',
+        description: 'TT HD 9101 MST 9900000031',
         lines: [{ account: '331', amount: '4400000' }],
         bankLineId: byRef['FT-331-OK'],
         legalEntityId: entityB,
@@ -803,10 +803,10 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       filename: 'guard-13497-d.xlsx',
       legalEntityId: entityB,
       rows: [
-        { rowNo: 1, date: '10/01/2027', description: 'TT HD 9103 MST 9900000030', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-NULL' },
-        { rowNo: 2, date: '11/01/2027', description: 'TT LAN 2 HD 9103 MST 9900000030', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-EXTRA' },
-        { rowNo: 3, date: '12/01/2027', description: 'TT HD 9104 MST 9900000030', moneyIn: '', moneyOut: '6600000', balance: '', reference: 'FT-SPLIT-EXP' },
-        { rowNo: 4, date: '13/01/2027', description: 'TT LAN 2 HD 9104 MST 9900000030', moneyIn: '', moneyOut: '6600000', balance: '', reference: 'FT-SPLIT-EXP-EXTRA' },
+        { rowNo: 1, date: '10/01/2027', description: 'TT HD 9103 MST 9900000031', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-NULL' },
+        { rowNo: 2, date: '11/01/2027', description: 'TT LAN 2 HD 9103 MST 9900000031', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-EXTRA' },
+        { rowNo: 3, date: '12/01/2027', description: 'TT HD 9104 MST 9900000031', moneyIn: '', moneyOut: '6600000', balance: '', reference: 'FT-SPLIT-EXP' },
+        { rowNo: 4, date: '13/01/2027', description: 'TT LAN 2 HD 9104 MST 9900000031', moneyIn: '', moneyOut: '6600000', balance: '', reference: 'FT-SPLIT-EXP-EXTRA' },
       ] satisfies BankStatementRow[],
       idempotencyKey: randomUUID(),
     });
@@ -820,7 +820,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         date: '2027-01-10',
         cashAccount: '1121',
         partyId: null,
-        description: 'TT HD 9103 MST 9900000030',
+        description: 'TT HD 9103 MST 9900000031',
         lines: [
           { account: '331', amount: '5000000' },
           { account: '6422', amount: '500000' },
@@ -848,7 +848,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         date: '2027-01-12',
         cashAccount: '1121',
         partyId: vendorId,
-        description: 'TT HD 9104 MST 9900000030',
+        description: 'TT HD 9104 MST 9900000031',
         lines: [
           { account: '331', amount: '6000000' },
           { account: '6422', amount: '600000' },
