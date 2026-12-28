@@ -195,6 +195,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.employee_advance': FinanceEmployeeAdvanceTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
+  'ludy_finance.expense_categorization_rule': FinanceExpenseCategorizationRuleTable;
   'ludy_finance.expense_claim': FinanceExpenseClaimTable;
   'ludy_finance.expense_claim_line': FinanceExpenseClaimLineTable;
   'ludy_finance.export_template': FinanceExportTemplateTable;
@@ -4223,6 +4224,37 @@ export interface FinanceExpenseBudgetTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   warning_pct: Generated<number>;
+}
+
+/** ludy_finance.expense_categorization_rule */
+export interface FinanceExpenseCategorizationRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  vendor_party_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  normalized_payee: ColumnType<string | null, string | null | undefined, NotGranted>;
+  keyword: ColumnType<string | null, string | null | undefined, NotGranted>;
+  match_label: ColumnType<string | null, string | null | undefined, NotGranted>;
+  regime: ColumnType<string, string, NotGranted>;
+  expense_account_code: string;
+  vat_rate_code: string | null;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
+  cost_object_id: string | null;
+  status: ColumnType<string, string | undefined, string>;
+  priority: ColumnType<number, number | undefined, number>;
+  evidence_count: ColumnType<number, number | undefined, number>;
+  source_kind: ColumnType<string, string | undefined, NotGranted>;
+  source_refs: ColumnType<unknown, string | undefined, string>;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  rejected_by: string | null;
+  rejected_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  disabled_by: string | null;
+  disabled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.expense_claim_line */

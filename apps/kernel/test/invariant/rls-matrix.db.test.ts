@@ -280,8 +280,7 @@ const PENDING_TABLES = new Set<string>([
   // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
   // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
   // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
-  // #13375 (Wave 31-2, step 0): self-learning expense categorization & costObject rules table (pending human approval by default). Lands before its migration.
-  'ludy_finance.expense_categorization_rule',
+  // #13375 (Wave 31-2, graduated from Step 0 #13382): ludy_finance.expense_categorization_rule graduated to active RLS checks.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -6579,8 +6578,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #13375 (Wave 31-2, step 0): self-learning expense categorization & costObject rules table.
-  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update granted mutable columns (priority, status, approval/rejection/disable metadata, target account/VAT/costObject), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  // #13375 (Wave 31-2, graduated from Step 0 #13382): self-learning expense categorization & costObject rules table.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update granted mutable metadata columns (status, priority, evidence_count, source_refs, approval/rejection/disable metadata), and delete; target account/VAT/costObject columns are immutable after insert; agent writes are refused by agent_write_guard.
   'ludy_finance.expense_categorization_rule': {
     update: { set: 'priority = priority', blindSet: 'priority = 50' },
     make: (o) => {
