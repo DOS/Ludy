@@ -11,6 +11,7 @@ import {
   type MisaCatalogResult,
   type MisaCatalogSlot,
 } from '@ludy/extract-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { readFirstSheet, serialToDate, type Sheet, type SheetCell, type XlsxLimits } from './xlsx.ts';
 
 export class MisaCatalogError extends Error {
@@ -39,6 +40,13 @@ const SLOT_LABELS: Readonly<Record<MisaCatalogSlot, string>> = {
 };
 
 const MAX_HEADER_SCAN_ROWS = 15;
+const MAX_MISA_CATALOG_BYTES = EXTRACT_LIMITS.maxMisaCatalogBytes;
+const MAX_MISA_CATALOG_MIB = MAX_MISA_CATALOG_BYTES / (1024 * 1024);
+const PLAIN_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const SCIENTIFIC_DECIMAL_RE = /^-?\d+(?:\.\d+)?[eE][+-]?\d{1,3}$/;
+const MAX_DECIMAL_EXPONENT = 30;
+const MAX_AMOUNT_CHARS = 40;
+const MAX_MANTISSA_SIGNIFICANT_DIGITS = 40;
 
 // Remove Vietnamese diacritics and collapse whitespace for resilient header matching.
 function foldHeader(raw: string): string {
@@ -67,9 +75,24 @@ function normalizeDecimalAmount(cell: SheetCell | undefined): string | null {
   if (!cell) return null;
   const cleaned = cell.value.trim().replace(/\s+/g, '');
   if (!cleaned) return null;
-  // Numeric Excel cell: Excel stores raw invariant decimal digits (never locale thousands separators).
+  // Numeric Excel cell: Excel stores raw invariant decimal digits or scientific notation (never locale thousands separators).
   if (cell.kind === 'number') {
-    return /^-?\d+(?:\.\d+)?$/.test(cleaned) ? cleaned : null;
+    if (PLAIN_DECIMAL_RE.test(cleaned)) {
+      return cleaned.length <= MAX_AMOUNT_CHARS ? cleaned : null;
+    }
+    if (SCIENTIFIC_DECIMAL_RE.test(cleaned)) {
+      const [mantissa = '', expStr = '0'] = cleaned.split(/[eE]/);
+      const sigDigits = mantissa.replace(/^-/, '').replace('.', '').replace(/^0+/, '').length;
+      const exp = Number(expStr);
+      if (!Number.isFinite(exp) || Math.abs(exp) > MAX_DECIMAL_EXPONENT || sigDigits > MAX_MANTISSA_SIGNIFICANT_DIGITS) {
+        return null;
+      }
+      const parsed = new Decimal(cleaned);
+      if (!parsed.isFinite()) return null;
+      const fixed = parsed.isZero() ? '0' : parsed.toFixed();
+      return fixed.length <= MAX_AMOUNT_CHARS ? fixed : null;
+    }
+    return null;
   }
   // Text cell: Vietnamese thousands grouping ("15.000", "1.250.000,50") takes precedence over plain dot decimal.
   if (/^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(cleaned)) {
@@ -89,12 +112,18 @@ function normalizeDecimalAmount(cell: SheetCell | undefined): string | null {
   return null;
 }
 
-function findColumn(headers: ReadonlyMap<number, string>, aliases: readonly string[], exclude: readonly number[] = []): number | null {
+function findColumn(
+  headers: ReadonlyMap<number, string>,
+  aliases: readonly string[],
+  exclude: readonly number[] = [],
+  exactOnly = false,
+): number | null {
   // Pass 1: exact normalized header match (highest precision).
   for (const [col, h] of headers) {
     if (exclude.includes(col)) continue;
     if (aliases.includes(h)) return col;
   }
+  if (exactOnly) return null;
   // Pass 2: bounded substring match only for multi-word unambiguous aliases (>= 6 chars).
   for (const [col, h] of headers) {
     if (exclude.includes(col)) continue;
@@ -106,6 +135,7 @@ function findColumn(headers: ReadonlyMap<number, string>, aliases: readonly stri
 interface DetectedHeader {
   slot: MisaCatalogSlot;
   headerRowIndex: number;
+  score: number;
   columns: {
     code: number | null;
     name: number | null;
@@ -123,7 +153,19 @@ interface DetectedHeader {
   };
 }
 
-function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: number): DetectedHeader | null {
+function countMatchedColumns(cols: ReadonlyArray<number | null>): number {
+  let count = 0;
+  for (const col of cols) {
+    if (col !== null) count += 1;
+  }
+  return count;
+}
+
+function matchHeaderRow(
+  headers: ReadonlyMap<number, string>,
+  rawHeaders: ReadonlyMap<number, string>,
+  headerRowIndex: number,
+): DetectedHeader | null {
   const partnerCode = findColumn(headers, ['ma doi tuong', 'ma nha cung cap', 'ma ncc', 'ma khach hang', 'ma kh', 'partner code']);
   const partnerName = findColumn(headers, ['ten doi tuong', 'ten nha cung cap', 'ten ncc', 'ten khach hang', 'ten kh', 'partner name']);
   const taxCode = findColumn(headers, ['ma so thue', 'mst', 'tax code']);
@@ -147,12 +189,14 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
 
   // Priority: general_ledger > accounts > items > partners > units (most specific header set first).
   if (debitAccount !== null && creditAccount !== null && amount !== null && (entryDate !== null || voucherNo !== null)) {
+    const description = findColumn(headers, ['dien giai', 'noi dung', 'description']);
     return {
       slot: 'general_ledger',
       headerRowIndex,
+      score: 50 + countMatchedColumns([entryDate, voucherNo, debitAccount, creditAccount, amount, description]),
       columns: {
         code: voucherNo,
-        name: findColumn(headers, ['dien giai', 'noi dung', 'description']),
+        name: description,
         taxCode: null,
         address: null,
         unit: null,
@@ -172,6 +216,7 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
     return {
       slot: 'accounts',
       headerRowIndex,
+      score: 40 + countMatchedColumns([accountCode, accountName, parentCode]),
       columns: {
         code: accountCode,
         name: accountName,
@@ -194,6 +239,7 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
     return {
       slot: 'items',
       headerRowIndex,
+      score: 30 + countMatchedColumns([itemCode, itemName, unit, warehouseCode, stockAccount]),
       columns: {
         code: itemCode,
         name: itemName,
@@ -216,6 +262,7 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
     return {
       slot: 'partners',
       headerRowIndex,
+      score: 20 + countMatchedColumns([partnerCode, partnerName, taxCode, address]),
       columns: {
         code: partnerCode,
         name: partnerName,
@@ -234,18 +281,31 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
     };
   }
 
-  const unitCode = findColumn(headers, ['ma don vi tinh', 'ma dvt', 'unit code']);
-  const unitName = findColumn(headers, ['ten don vi tinh', 'don vi tinh', 'dvt'], unitCode !== null ? [unitCode] : []);
-  if (unitCode !== null || unitName !== null) {
+  // Require exact header matches (and reject metadata notes like "Đơn vị tính: đồng" containing ':')
+  // so a sheet note row above the real table never preempts a full header row.
+  const unitCode = findColumn(headers, ['ma don vi tinh', 'ma dvt', 'unit code'], [], true);
+  const unitName = findColumn(
+    headers,
+    ['ten don vi tinh', 'don vi tinh', 'dvt', 'unit'],
+    unitCode !== null ? [unitCode] : [],
+    true,
+  );
+  const unitCodeValid = unitCode !== null && !(rawHeaders.get(unitCode) ?? '').includes(':');
+  const unitNameValid = unitName !== null && !(rawHeaders.get(unitName) ?? '').includes(':');
+  const resolvedUnitCode = unitCodeValid ? unitCode : null;
+  const resolvedUnitName = unitNameValid ? unitName : null;
+  if (resolvedUnitCode !== null || resolvedUnitName !== null) {
+    const bothMatched = resolvedUnitCode !== null && resolvedUnitName !== null;
     return {
       slot: 'units',
       headerRowIndex,
+      score: bothMatched ? 15 + 2 : 5,
       columns: {
-        code: unitCode ?? unitName,
-        name: unitName ?? unitCode,
+        code: resolvedUnitCode ?? resolvedUnitName,
+        name: resolvedUnitName ?? resolvedUnitCode,
         taxCode: null,
         address: null,
-        unit: unitName ?? unitCode,
+        unit: resolvedUnitName ?? resolvedUnitCode,
         warehouseCode: null,
         stockAccount: null,
         parentCode: null,
@@ -263,18 +323,26 @@ function matchHeaderRow(headers: ReadonlyMap<number, string>, headerRowIndex: nu
 
 function detectHeader(sheet: Sheet): DetectedHeader | null {
   const limit = Math.min(sheet.rows.length, MAX_HEADER_SCAN_ROWS);
+  let best: DetectedHeader | null = null;
   for (let i = 0; i < limit; i += 1) {
     const row = sheet.rows[i];
     if (!row) continue;
+    const rawHeaders = new Map<number, string>();
     const folded = new Map<number, string>();
     for (const [col, cell] of row.cells) {
-      const value = foldHeader(cellText(cell, sheet.date1904));
-      if (value) folded.set(col, value);
+      const raw = cellText(cell, sheet.date1904);
+      const value = foldHeader(raw);
+      if (value) {
+        rawHeaders.set(col, raw);
+        folded.set(col, value);
+      }
     }
-    const matched = matchHeaderRow(folded, i);
-    if (matched) return matched;
+    const matched = matchHeaderRow(folded, rawHeaders, i);
+    if (matched && (best === null || matched.score > best.score)) {
+      best = matched;
+    }
   }
-  return null;
+  return best;
 }
 
 function optSlice(value: string, max: number): string | null {
@@ -284,13 +352,16 @@ function optSlice(value: string, max: number): string | null {
 
 function decodeBase64Strict(encoded: string): Uint8Array {
   const clean = encoded.replace(/\s+/g, '');
+  if (clean.length > EXTRACT_LIMITS.maxMisaCatalogRequestBytes) {
+    throw new MisaCatalogError(`Dữ liệu tệp Excel danh mục MISA vượt quá giới hạn ${MAX_MISA_CATALOG_MIB} MB`);
+  }
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
     throw new MisaCatalogError('Dữ liệu tệp Excel mã hóa base64 không hợp lệ');
   }
   const buf = Buffer.from(clean, 'base64');
   if (buf.byteLength === 0) throw new MisaCatalogError('Tệp Excel danh mục MISA rỗng');
-  if (buf.byteLength > EXTRACT_LIMITS.maxPortalListBytes) {
-    throw new MisaCatalogError('Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
+  if (buf.byteLength > MAX_MISA_CATALOG_BYTES) {
+    throw new MisaCatalogError(`Tệp Excel danh mục MISA vượt quá giới hạn ${MAX_MISA_CATALOG_MIB} MB`);
   }
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }

@@ -152,9 +152,11 @@ export const EXTRACT_LIMITS = {
   maxMailContentIdChars: 255,
   maxMailSignatureMarkdownChars: 8_000,
   // MISA 5-catalog import (.xlsx envelope) and deterministic closing PDF dossier (#13401).
+  maxMisaCatalogBytes: 10 * MiB,
   maxMisaCatalogRequestBytes: Math.ceil((10 * MiB) / 3) * 4 + 16 * 1024,
   maxMisaCatalogRows: 20_000,
-  maxClosingDossierRequestBytes: 1 * MiB,
+  // 200 findings * 2,000 Vietnamese UTF-8 chars can exceed 1 MiB, so allow 2 MiB for the JSON envelope.
+  maxClosingDossierRequestBytes: 2 * MiB,
   maxClosingDossierPdfBytes: 5 * MiB,
 } as const;
 
@@ -1530,7 +1532,7 @@ export const zClosingDossierFinding = z.strictObject({
   findingKey: z.string().max(120),
   findingCode: z.string().max(80),
   disposition: z.string().max(60),
-  explanation: z.string().max(1000),
+  explanation: z.string().max(EXTRACT_LIMITS.maxStringChars),
   version: z.number().int().min(1),
 });
 

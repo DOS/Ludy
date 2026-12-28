@@ -57,4 +57,36 @@ describe('buildClosingDossierPayload', () => {
     expect(p1.findings.map((f) => f.findingCode)).toEqual(['CODE_A', 'CODE_B']);
     expect(p1.archiveHashes.map((h) => h.label)).toEqual(['brief', 'ledger']);
   });
+
+  it('preserves full 2000-character explanations and caps only beyond 2000 characters', () => {
+    const exact2000 = 'x'.repeat(2000);
+    const over2000 = `${exact2000}${'y'.repeat(100)}`;
+    const payload = buildClosingDossierPayload({
+      period: '2026-11',
+      periodFrom: '2026-11-01',
+      periodTo: '2026-11-30',
+      lockedThrough: '2026-11-30',
+      orgSlug: 'demo-org',
+      legalEntityName: 'Công ty Mẫu',
+      legalEntityTaxCode: '0312345678',
+      crossAudit: {
+        score: 95,
+        riskBand: 'low_risk',
+        hardBlockers: 0,
+        highCount: 0,
+        mediumCount: 0,
+        lowCount: 1,
+      },
+      findings: [
+        { findingKey: 'f1', findingCode: 'CODE_1', disposition: 'explained', explanation: exact2000, version: 1 },
+        { findingKey: 'f2', findingCode: 'CODE_2', disposition: 'explained', explanation: over2000, version: 1 },
+      ],
+      receipts: [],
+      archiveHashes: [],
+    });
+
+    expect(payload.findings[0]?.explanation.length).toBe(2000);
+    expect(payload.findings[0]?.explanation).toBe(exact2000);
+    expect(payload.findings[1]?.explanation.length).toBe(2000);
+  });
 });

@@ -5,6 +5,7 @@
 // - Mismatched slot uploads (detectedSlot !== expectedSlot) are rejected cleanly with MISA_CATALOG_SLOT_MISMATCH.
 // - Auto-maps stored catalog codes onto MISA/PMKT Excel exports (partner tax code then normalized name,
 //   item code then normalized name, unit normalized name, account exact code).
+import { createHash } from 'node:crypto';
 import { money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 
@@ -115,10 +116,26 @@ function normalizeEntry(
       : null;
   let entryKey: string;
   if (slot === 'general_ledger') {
-    const tuple = `${stripControls(raw.entryDate ?? '')}|${stripControls(raw.voucherNo ?? code)}|${stripControls(raw.debitAccount ?? '')}|${stripControls(raw.creditAccount ?? '')}|${amount ?? '0'}`;
+    // Never fall back to row-position-derived code (e.g. NKC-4) when voucherNo is absent.
+    // Include normalized description so partial re-imports of same-tuple lines with distinct memos stay stable.
+    const voucherKey = stripControls(raw.voucherNo ?? '').trim();
+    const descKey = normalizeCatalogText(stripControls(raw.name ?? ''));
+    const tuple = createHash('sha256')
+      .update(
+        JSON.stringify([
+          stripControls(raw.entryDate ?? '').trim(),
+          voucherKey,
+          stripControls(raw.debitAccount ?? '').trim(),
+          stripControls(raw.creditAccount ?? '').trim(),
+          amount ?? '0',
+          descKey,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 32);
     const occ = glTupleCounts ? (glTupleCounts.get(tuple) ?? 0) : occurrenceIndex;
     if (glTupleCounts) glTupleCounts.set(tuple, occ + 1);
-    entryKey = `${tuple}|#${occ}`;
+    entryKey = `gl:${tuple}#${occ}`;
   } else {
     // Always derive non-GL entryKey server-side from normalized code so caller-supplied keys cannot duplicate codes.
     entryKey = normalizeCatalogText(code) || `${slot}-${occurrenceIndex}`;

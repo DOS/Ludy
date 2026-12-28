@@ -64,7 +64,7 @@ export function buildClosingDossierPayload(input: ClosingDossierBuildInput): Clo
       findingKey: f.findingKey.slice(0, 120),
       findingCode: f.findingCode.slice(0, 80),
       disposition: f.disposition.slice(0, 60),
-      explanation: f.explanation.slice(0, 1000),
+      explanation: f.explanation.slice(0, 2000),
       version: f.version,
     }));
 

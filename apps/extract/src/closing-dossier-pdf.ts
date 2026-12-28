@@ -179,7 +179,18 @@ export async function renderClosingDossierPdfData(input: ClosingDossierPdfInput)
   // 3. Resolved / accepted findings
   await writeSectionTitle(`3. Phát hiện đã giải trình / chấp nhận (${input.findings.length})`);
   if (input.findings.length === 0) {
-    await writeWrapped('Không có phát hiện cần giải trình trong kỳ này.', { color: COLOR_MUTED, sizePt: 9.5 });
+    const totalAuditFindings =
+      input.crossAudit.hardBlockers +
+      input.crossAudit.highCount +
+      input.crossAudit.mediumCount +
+      input.crossAudit.lowCount;
+    const emptyFindingsText =
+      input.crossAudit.hardBlockers > 0
+        ? 'Chưa có giải trình hợp lệ (còn cảnh báo chặn chưa được xử lý hoặc đã mở lại).'
+        : totalAuditFindings > 0
+          ? 'Chưa có giải trình hợp lệ được ghi nhận cho các phát hiện đối chiếu trong kỳ này.'
+          : 'Không có phát hiện nào cần giải trình trong kỳ này.';
+    await writeWrapped(emptyFindingsText, { color: COLOR_MUTED, sizePt: 9.5 });
   } else {
     for (const f of input.findings) {
       await writeWrapped(
