@@ -593,7 +593,7 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
     return `${AUTHORITY}/authorize?${query.toString()}`;
   }
 
-  private async mutateGraph(method: 'POST' | 'PATCH' | 'DELETE', path: string, credential: MeetingPlatformCredential, body?: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; json: Json | null }> {
+  private async mutateGraph(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, credential: MeetingPlatformCredential, body?: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; json: Json | null }> {
     const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
     let response: Response;
     try {
@@ -670,9 +670,11 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
         payload.endDateTime = new Date(startMs + durationMin * 60_000).toISOString();
       }
     } else if (input.durationMinutes !== undefined) {
-      // Duration-only update: read existing startDateTime from Microsoft Graph so endDateTime is computed accurately.
-      const existing = await this.json(`${GRAPH}${path}`, credential, signal);
-      const existingStartMs = Date.parse(text(existing.startDateTime));
+      // Duration-only update: read existing startDateTime via bounded Graph call and map 404 to recording_gone.
+      const got = await this.mutateGraph('GET', path, credential, undefined, signal);
+      if (got.status === 404) throw new MeetingPlatformError('recording_gone');
+      if (got.status < 200 || got.status >= 300) throw statusError(got.status, innerCodeOf(got.json));
+      const existingStartMs = Date.parse(text(got.json?.startDateTime));
       if (!Number.isFinite(existingStartMs)) {
         throw new MeetingPlatformError('platform_refused', 'Microsoft Graph onlineMeeting has no valid startDateTime');
       }

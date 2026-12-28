@@ -3494,6 +3494,16 @@ export function createRpcHandler(
     if (await hasGoogleCalendarConferenceWriter()) {
       return { provider: 'google_meet', joinUrl: null, externalMeetingId: null, requestCalendarConference: true };
     }
+    if (matching && matching.status !== 'active') {
+      if (params.allowManualFallback) {
+        return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
+      }
+      throw new DomainError(
+        'MEETING_PLATFORM_EXPIRED',
+        409,
+        'Kết nối nền tảng họp đã hết hạn hoặc bị thu hồi quyền; hãy kết nối lại để tạo phòng họp tự động',
+      );
+    }
     if (matching && matching.status === 'active' && matching.canCreateMeetings === false) {
       if (params.allowManualFallback) {
         return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };

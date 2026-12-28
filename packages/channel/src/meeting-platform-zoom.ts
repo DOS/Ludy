@@ -497,7 +497,6 @@ export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatf
     if (input.startsAt !== undefined) payload.start_time = input.startsAt;
     if (input.durationMinutes !== undefined) payload.duration = Math.min(1440, Math.max(5, Math.round(input.durationMinutes)));
     if (input.timeZone !== undefined) payload.timezone = input.timeZone;
-    const bounded = this.boundedSignal(signal);
     const status = await this.callNoContent(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(input.externalMeetingId)}`, {
       method: 'PATCH',
       headers: {
@@ -506,10 +505,10 @@ export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatf
         accept: 'application/json',
       },
       body: JSON.stringify(payload),
-      signal: bounded,
+      signal: this.boundedSignal(signal),
     });
     if (status < 200 || status >= 300) throw statusError(status);
-    const body = await this.get(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(input.externalMeetingId)}`, credential, bounded);
+    const body = await this.get(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(input.externalMeetingId)}`, credential, this.boundedSignal(signal));
     return this.parseCreatedMeeting(body);
   }
 

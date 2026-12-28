@@ -75,9 +75,9 @@ describe('GoogleCalendarAdapter, a Google Meet with the event', () => {
     expect(await adapterOf(fetchImpl, sleeps).writeEvent(SECRET, { ...EVENT, conference: true })).toEqual({ ok: true, meetUrl: MEET });
     expect(calls.map((c) => c.route)).toEqual([POST, `GET ${ITEM}`, `GET ${ITEM}`]);
     expect(sleeps).toHaveLength(2);
-    // Still pending after the looks: written without a link, so the booking goes on with its fixed link.
+    // Still pending after the looks: written without a link and flagged meetPending so manual Meetings Hub events retry with bounded backoff.
     const stuck = google({ [POST]: [pending], [`GET ${ITEM}`]: [pending, pending] });
-    expect(await adapterOf(stuck.fetchImpl).writeEvent(SECRET, { ...EVENT, conference: true })).toEqual({ ok: true, meetUrl: null });
+    expect(await adapterOf(stuck.fetchImpl).writeEvent(SECRET, { ...EVENT, conference: true })).toEqual({ ok: true, meetUrl: null, meetPending: true });
   });
 
   it('on an event Google already has, changes it and reads the link from the answer, asking for the same request again', async () => {
