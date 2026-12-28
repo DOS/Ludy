@@ -219,13 +219,21 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
       eligibleApprovers: string[];
       payload?: Record<string, unknown>;
       createdAtOffset?: string;
+      requestedByGrant?: string | null;
     },
   ): Promise<string> {
     const id = randomUUID();
+    const grantId = opts.requestedByGrant ?? null;
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, tainted, created_at)
-         VALUES ($1, $2, $3, $4, 'pending', $5, $6::jsonb, $7::uuid[], '[]'::jsonb, true, now() + ($8::text)::interval)`,
+        `INSERT INTO ludy_kernel.proposal (
+           org_id, id, kind, command, status, title, payload, eligible_approvers, authors, tainted, created_at,
+           requested_by_grant, mcp_client_name, mcp_client_host
+         )
+         VALUES (
+           $1, $2, $3, $4, 'pending', $5, $6::jsonb, $7::uuid[], '[]'::jsonb, true, now() + ($8::text)::interval,
+           $9, $10, $11
+         )`,
         [
           orgId,
           id,
@@ -235,6 +243,9 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
           JSON.stringify(opts.payload ?? {}),
           opts.eligibleApprovers,
           opts.createdAtOffset ?? '0 seconds',
+          grantId,
+          grantId ? 'Slice2 Test MCP' : null,
+          grantId ? 'client.example.test' : null,
         ],
       ),
     );
@@ -1283,6 +1294,7 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
       payload: { conversationId: convId, body: 'old reply' },
       eligibleApprovers: [ownerA],
       createdAtOffset: '-2 minutes',
+      requestedByGrant: supGrant,
     });
     const newerReplyId = await insertPendingProposal(orgA, {
       kind: 'conversation_reply',
@@ -1291,13 +1303,8 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
       payload: { conversationId: convId, body: 'new reply' },
       eligibleApprovers: [ownerA],
       createdAtOffset: '-10 seconds',
+      requestedByGrant: supGrant,
     });
-    await admin((c) =>
-      c.query(
-        `UPDATE ludy_kernel.proposal SET requested_by_grant = $2 WHERE org_id = $1 AND id IN ($3, $4)`,
-        [orgA, supGrant, olderReplyId, newerReplyId],
-      ),
-    );
     await linkProposalToRun(orgA, supRunId, olderReplyId, 'sales');
 
     await workerRt.execute<{ sent: number }>(
@@ -1344,18 +1351,18 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
       eligibleApprovers: [ownerA],
     });
     await linkProposalToRun(orgA, agentRunId, agentApprovedId, 'marketing');
-    await admin((c) =>
-      c.query(
-        `UPDATE ludy_kernel.proposal SET status = 'executed', decided_at = now() WHERE org_id = $1 AND id = $2`,
-        [orgA, agentApprovedId],
-      ),
-    );
     const wc = createDbClient({ connectionString: workerUrl }, dbIds);
     await wc.connect();
     try {
       await wc.query('BEGIN');
       try {
         await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+        await wc.query(
+          `UPDATE ludy_kernel.proposal
+              SET status = 'approved', decided_at = now(), executed_command_id = $3
+            WHERE org_id = $1 AND id = $2`,
+          [orgA, agentApprovedId, randomUUID()],
+        );
         const res = await wc.query<{ settled: number }>(
           `SELECT ludy_kernel.vy_routine_run_settle_proposal($1::uuid, 'approved', 'system', NULL) AS settled`,
           [agentApprovedId],
