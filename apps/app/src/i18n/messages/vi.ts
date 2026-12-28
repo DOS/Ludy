@@ -769,6 +769,7 @@ export const vi = {
     untitledThread: 'Cuộc trò chuyện {index}',
     loadingThreads: 'Đang tải danh sách cuộc trò chuyện...',
     loadingHistory: 'Đang tải lịch sử trao đổi...',
+    syncingHistory: 'Đang cập nhật tin nhắn mới...',
     emptyHistory: 'Hãy đặt câu hỏi cho {name}. Mọi nội dung chỉ để tham khảo và không tự thay đổi dữ liệu.',
     disclaimer: 'AI chỉ tham khảo; chi tiền, gửi tin và ký số đều cần duyệt.',
     openApprovalInbox: 'Chờ duyệt →',

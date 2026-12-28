@@ -5,6 +5,12 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  VY_CACHED_EVENT_THREADS_MAX_PER_ORG,
+  clearLastActiveVyThreadIds,
+  readLastActiveVyThreadId,
+  writeLastActiveVyThreadId,
+} from '../src/lib/coworker-chat-cache.ts';
+import {
   QUERY_CACHE_BUILD_TAG,
   QUERY_CACHE_CHANNEL_NAME,
   QUERY_CACHE_DB_NAME,
@@ -2042,6 +2048,91 @@ describe('query-cache-idb security hardening (#13315)', () => {
     expect(sweptDisallowed).toBe(1);
     expect(fakeIdb.records.has('untouched-org-get')).toBe(false);
 
+    stop();
+  });
+
+  it('enforces a bounded 20-thread LRU cap on coworker-chat.events per org without evicting core org queries (#13507)', async () => {
+    const fakeIdb = createFakeIndexedDB();
+    const storage = makeAuthStorage('user-vy-lru');
+    let now = Date.now();
+    const deps = {
+      indexedDB: fakeIdb.factory,
+      storage,
+      now: () => now,
+      isIsolated: () => false,
+      pathname: () => '/acme/vy',
+    };
+
+    const qc = new QueryClient();
+    const stop = attachQueryCachePersister({
+      queryClient: qc,
+      getActiveOrgSlug: () => 'acme',
+      deps,
+    });
+
+    await fetchIntoCache(qc, [['me', 'get'], { type: 'query' }], {
+      userId: 'user-vy-lru',
+      orgs: [{ orgId: 'org-vy', slug: 'acme', name: 'Acme' }],
+    });
+    await fetchIntoCache(qc, ['coworker-chat', 'coworkers', 'org-vy'], {
+      enabled: true,
+      coworkers: [{ id: 'ent-1', coworkerKey: 'gm', status: 'active' }],
+    });
+    await fetchIntoCache(qc, ['coworker-chat', 'threads', 'org-vy', 'gm'], {
+      threads: [{ id: 'thread-23', coworkerKey: 'gm', title: 'Latest' }],
+    });
+    await flushAsync();
+
+    // Persist 23 distinct Vy threads in ascending timestamp order; only the 20 most recent must survive.
+    for (let i = 1; i <= 23; i += 1) {
+      now += 1_000;
+      await fetchIntoCache(qc, ['coworker-chat', 'events', 'org-vy', 'gm', `thread-${String(i).padStart(2, '0')}`], {
+        events: [
+          {
+            type: 'agent.message',
+            sessionId: `sess-${i}`,
+            messageId: `msg-${i}`,
+            role: 'coworker',
+            text: `Reply ${i}`,
+          },
+        ],
+        nextCursor: null,
+      });
+      await flushAsync();
+    }
+
+    const orgRecords = Array.from(fakeIdb.records.values()).filter((r) => r.orgScope === 'org-vy');
+    const eventRecords = orgRecords.filter((r) => classifyPersistableQuery(r.queryKey)?.path === 'coworker-chat.events');
+    const persistedThreadIds = eventRecords.map((r) => String(r.queryKey[4])).sort();
+
+    expect(eventRecords).toHaveLength(VY_CACHED_EVENT_THREADS_MAX_PER_ORG);
+    expect(persistedThreadIds).not.toContain('thread-01');
+    expect(persistedThreadIds).not.toContain('thread-02');
+    expect(persistedThreadIds).not.toContain('thread-03');
+    expect(persistedThreadIds).toContain('thread-04');
+    expect(persistedThreadIds).toContain('thread-23');
+
+    // Non-event Vy metadata queries in the same org must stay intact.
+    expect(orgRecords.some((r) => classifyPersistableQuery(r.queryKey)?.path === 'coworker-chat.coworkers')).toBe(true);
+    expect(orgRecords.some((r) => classifyPersistableQuery(r.queryKey)?.path === 'coworker-chat.threads')).toBe(true);
+
+    // Wiping or purging other users also clears Vy active-thread pointers alongside IDB entries.
+    const authUserA = makeAuthStorage('user-vy-lru');
+    const authUserB = makeAuthStorage('user-vy-other');
+    writeLastActiveVyThreadId('org-vy', 'thread-23', { authStorage: authUserA, isIsolated: () => false, pathname: () => '/acme/vy' });
+    writeLastActiveVyThreadId('org-vy', 'thread-other', { authStorage: authUserB, isIsolated: () => false, pathname: () => '/acme/vy' });
+    expect(readLastActiveVyThreadId('org-vy', { authStorage: authUserA, isIsolated: () => false, pathname: () => '/acme/vy' })).toBe('thread-23');
+
+    await purgeOtherUsersQueryCache({
+      keepUserFingerprint: fingerprintCacheUserId('user-vy-other'),
+      deps,
+    });
+    expect(readLastActiveVyThreadId('org-vy', { authStorage: authUserA, isIsolated: () => false, pathname: () => '/acme/vy' })).toBeNull();
+    expect(readLastActiveVyThreadId('org-vy', { authStorage: authUserB, isIsolated: () => false, pathname: () => '/acme/vy' })).toBe('thread-other');
+
+    await wipeQueryCache({ queryClient: qc, reason: 'logout', deps });
+    expect(readLastActiveVyThreadId('org-vy', { authStorage: authUserB, isIsolated: () => false, pathname: () => '/acme/vy' })).toBeNull();
+    clearLastActiveVyThreadIds();
     stop();
   });
 });

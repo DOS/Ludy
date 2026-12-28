@@ -739,6 +739,7 @@ export const en = {
     untitledThread: 'Conversation {index}',
     loadingThreads: 'Loading conversations...',
     loadingHistory: 'Loading conversation history...',
+    syncingHistory: 'Checking for new messages...',
     emptyHistory: 'Ask {name} a question. Replies are for reference only and never change records automatically.',
     disclaimer: 'AI is for reference only; money, messages, and signatures require approval.',
     openApprovalInbox: 'Approvals →',
