@@ -3,7 +3,7 @@
 // 1. DyTriageBadge: automatic safe internal lead intent + fit score (0-100) badge in the Inbox header
 //    with a compact rationale/tags popover (Owner Decision A2: internal write only; zero outbound sends).
 // 2. DyHelpReplyCard: org-scoped Help Center RAG cited reply draft above the Inbox reply composer with
-//    1-tap "Insert into reply" (human explicitly clicks Send) + deterministic AI-off quick-insert links.
+//    1-tap add-to-reply (human explicitly clicks Send) + deterministic AI-off quick-add links.
 // Strict coworker boundary (DESIGN.md 1.1): zero "Hỏi Dy" chatbot buttons or separate chat drawers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -68,7 +68,7 @@ function badgeVariantForTriage(
 
 /**
  * Formats a verified Dy Help Center reply draft with optional canonical citation URLs
- * ready to insert into the Inbox reply composer for human review and explicit Send.
+ * ready to add to the Inbox reply composer for human review and explicit Send.
  */
 export function formatDyHelpReplyInsert(args: {
   draft: string;
@@ -164,15 +164,11 @@ export function DyTriageBadge({
               'inline-flex items-center gap-1 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               TOUCH_BUTTON,
             )}
-            aria-label={t('triage.triggerLabel', {
-              intent: intentLabel,
-              score: String(triage.score),
-              tier: tierLabel,
-            })}
             data-testid="conversation-dy-triage-badge"
           />
         }
       >
+        <span className="sr-only">{t('triage.title')}: </span>
         <Badge variant={variant} className="gap-1.5 px-2.5 py-0.5 tabular-nums">
           <span>{intentLabel}</span>
           <span aria-hidden="true">·</span>
@@ -206,14 +202,14 @@ export function DyTriageBadge({
         {triage.tags.length > 0 && (
           <div className="flex flex-wrap gap-1" data-testid="conversation-dy-triage-tags">
             {triage.tags.map((tag) => (
-              <Badge key={tag} variant="outline" className="text-[11px] font-normal">
+              <Badge key={tag} variant="outline" className="text-xs font-normal">
                 {t(`triage.tag.${tag}`)}
               </Badge>
             ))}
           </div>
         )}
 
-        <p className="rounded-md border border-border bg-muted/40 px-2 py-1.5 text-[11px] text-muted-foreground">
+        <p className="rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
           {t('triage.internalOnlyNote')}
         </p>
 
@@ -258,7 +254,13 @@ export function DyHelpReplyCard({
   );
   const latestHumanOutboundSeq = detail.messages.reduce(
     (max, msg) =>
-      msg.direction === 'out' && !msg.removed && !msg.isAutoReply && msg.seq > max ? msg.seq : max,
+      msg.direction === 'out' &&
+      !msg.removed &&
+      !msg.isAutoReply &&
+      (msg.sendState == null || msg.sendState === 'sent') &&
+      msg.seq > max
+        ? msg.seq
+        : max,
     0,
   );
   const hasPendingCustomerMessage = latestInboundSeq > latestHumanOutboundSeq;

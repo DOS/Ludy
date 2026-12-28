@@ -223,12 +223,40 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
     expect(aiHtmlVi).toContain('AI đề xuất');
     expect(aiHtmlVi).not.toContain('Hỏi Dy');
 
-    // Hides card when staff has already replied to the customer's latest message
+    // Keeps card visible when the only outbound reply failed to send (customer still unanswered)
+    const failedOutboundDetail = {
+      ...sampleDetail(),
+      messages: [
+        ...sampleDetail().messages,
+        {
+          id: 'm2-failed',
+          seq: 2,
+          direction: 'out',
+          body: 'Dạ shop đã hỗ trợ ạ.',
+          removed: false,
+          isAutoReply: false,
+          sendState: 'failed',
+        },
+      ],
+    } as unknown as ConversationDetail;
+    expect(wrap(<DyHelpReplyCard detail={failedOutboundDetail} onInsert={() => true} />, 'vi')).toContain(
+      'data-testid="conversation-dy-help-reply-card"',
+    );
+
+    // Hides card when staff has successfully replied to the customer's latest message
     const answeredDetail = {
       ...sampleDetail(),
       messages: [
         ...sampleDetail().messages,
-        { id: 'm2', seq: 2, direction: 'out', body: 'Dạ shop đã hỗ trợ ạ.', removed: false, isAutoReply: false },
+        {
+          id: 'm2',
+          seq: 2,
+          direction: 'out',
+          body: 'Dạ shop đã hỗ trợ ạ.',
+          removed: false,
+          isAutoReply: false,
+          sendState: 'sent',
+        },
       ],
     } as unknown as ConversationDetail;
     expect(wrap(<DyHelpReplyCard detail={answeredDetail} onInsert={() => true} />, 'vi')).toBe('');

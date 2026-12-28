@@ -25089,7 +25089,6 @@ export const vi = {
     dyCskh: {
       triage: {
         title: 'Phân loại hội thoại tự động',
-        triggerLabel: 'Phân loại {intent}, điểm tiềm năng {score}/100 ({tier})',
         scoreChip: '{score}/100 · {tier}',
         intentHeading: 'Ý định',
         sourceAi: 'Phân loại bởi {sales} (AI)',
@@ -41266,6 +41265,8 @@ export const vi = {
       crm_quote_suggest: 'Gợi ý dòng hàng của báo giá từ lời khách và báo giá cũ',
       crm_chat_order_suggest: 'Gợi ý đơn hàng nháp từ tin nhắn Hộp thư (Chat Commerce)',
       crm_help_article_draft: 'Đề xuất bản nháp bài viết trợ giúp (FAQ) từ hội thoại Hộp thư',
+      crm_help_center_reply_draft: 'Nhờ {sales} soạn bản nháp trả lời Hộp thư có trích dẫn bài viết Trung tâm trợ giúp',
+      crm_lead_triage: 'Nhờ {sales} phân loại ý định và chấm điểm khách tiềm năng nội bộ trong Hộp thư',
       crm_order_payment_reminder: 'Nhờ {sales} soạn lời mở đầu và lời kết cho tin nhắc thanh toán đơn hàng kèm liên kết theo dõi',
       crm_loyalty_message_suggest: 'Nhờ {sales} soạn lời mở đầu và lời kết cho tin nhắn tri ân hoặc chúc mừng thăng hạng khách hàng thân thiết',
       crm_loyalty_campaign_suggest: 'Nhờ {marketing} soạn nháp tiêu đề và nội dung email tri ân khách hàng VIP và khách mua lại',
@@ -61765,6 +61766,12 @@ export const vi = {
         article_delete: 'Xóa vĩnh viễn bài viết trợ giúp',
         faq_extract_source: 'Đọc trích đoạn hội thoại và trạng thái AI để trích xuất bản nháp bài FAQ',
         inquiry_link: 'Gắn hội thoại Hộp thư với bản ghi đồng ý từ biểu mẫu Trung tâm trợ giúp',
+      },
+      dy_cskh: {
+        triage_save: 'Lưu phân loại ý định và chấm điểm tiềm năng nội bộ cho hội thoại',
+        help_rag_source: 'Đọc bài viết trợ giúp đã xuất bản của tổ chức và tin nhắn hội thoại để soạn bản nháp trả lời',
+        triage_source: 'Đọc trích đoạn hội thoại và trạng thái AI để phân loại khách tiềm năng nội bộ',
+        triage_get: 'Xem thông tin phân loại và chấm điểm tiềm năng nội bộ của hội thoại',
       },
       items: {
         last_sold_prices: 'Đọc giá bán gần nhất',
