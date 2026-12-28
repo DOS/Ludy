@@ -8,11 +8,13 @@
 //     Email unsubscriptions (`notUnsubscribedEmailSql`), and #13305 Email sequence pause guards
 //     (`isEmailSequenceGuardPaused`, `notSequenceGuardBlockedSql`, `partySequenceGuardBlocked`).
 //   * Keeps ADR-0031 module isolation: CRM never queries `ludy_email.*` directly.
+//   * Binds quote, activity, and linked conversation context strictly to the deal's current party cluster.
 // - Safe internal triage persistence (`crm.dy_cskh.stale_deals_triage`) via Runtime.execute()
 //   (`risk: 'R1'`, `sideEffect: 'internal'`) updating ONLY `ludy_crm.deal.dy_stale_triage` (never
-//   bumping `updated_at`), idempotent per `(dealId, activityWatermark, thresholdDays)`, zero auto-send.
+//   bumping `updated_at`), guarded by `version`, idempotent per `(dealId, activityWatermark, thresholdDays)`,
+//   zero outbound sends.
 import { sql } from 'kysely';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
   isEmailSequenceGuardPaused,
@@ -59,6 +61,7 @@ const DAY_MS = 86_400_000;
 
 const HIGH_VALUE_VND_MIN = new Decimal('10000000');
 const HIGH_VALUE_OTHER_MIN = new Decimal('500');
+const STALE_CANDIDATE_SCAN_CAP = 500;
 
 export const DY_DEAL_FOLLOWUP_ACTIVITIES_MAX = 5;
 export const DY_DEAL_FOLLOWUP_MESSAGES_MAX = 6;
@@ -95,6 +98,7 @@ export interface DyDealFollowupSource {
 
 interface RawStaleDealRow {
   deal_id: string;
+  version: number;
   title: string;
   party_id: string;
   party_name: string;
@@ -108,7 +112,12 @@ interface RawStaleDealRow {
   last_activity_at: Date | string;
   has_unanswered_quote: boolean;
   dy_stale_triage: unknown;
-  is_suppressed: boolean;
+  excluded_suppressed_count: number;
+}
+
+interface StaleDealCandidate {
+  item: DyStaleDealItem;
+  version: number;
 }
 
 function requireHumanAppUser(
@@ -160,9 +169,22 @@ function parseStoredDealTriage(raw: unknown): DyStaleDealTriage | null {
   return parsed.success ? parsed.data : null;
 }
 
+function currentStoredTriage(
+  raw: unknown,
+  lastActivityIso: string,
+  thresholdDays: number,
+): DyStaleDealTriage | null {
+  const parsed = parseStoredDealTriage(raw);
+  if (!parsed) return null;
+  if (parsed.activityWatermark !== lastActivityIso || parsed.thresholdDays !== thresholdDays) {
+    return null;
+  }
+  return parsed;
+}
+
 /** Deterministic high-value check using Decimal (never JS floats). */
 export function isHighValueDealAmount(amount: string, currency: string): boolean {
-  let dec: Decimal;
+  let dec: DecimalValue;
   try {
     dec = new Decimal(amount.trim());
   } catch {
@@ -270,16 +292,21 @@ async function loadStaleDealRows(
     scope: 'mine' | 'all';
     dealIds?: readonly string[] | undefined;
     limit: number;
+    pendingTriageFirst?: boolean | undefined;
   },
 ): Promise<{
-  eligibleItems: DyStaleDealItem[];
+  eligibleCandidates: StaleDealCandidate[];
   excludedSuppressedCount: number;
 }> {
+  if (options.dealIds !== undefined && options.dealIds.length === 0) {
+    return { eligibleCandidates: [], excludedSuppressedCount: 0 };
+  }
+
   const cutoff = new Date(options.now.getTime() - options.thresholdDays * DAY_MS);
   const today = vietnamToday(options.now);
   const scopeClause = options.scope === 'mine' ? sql`AND ${mineDealFilterSql(ctx)}` : sql``;
   const idsFilter =
-    options.dealIds && options.dealIds.length > 0
+    options.dealIds !== undefined
       ? sql`AND d.id = ANY(${[...options.dealIds]}::uuid[])`
       : sql``;
 
@@ -290,7 +317,9 @@ async function loadStaleDealRows(
     WITH open_deals AS (
       SELECT
         d.id AS deal_id,
+        d.version,
         d.title,
+        d.party_id AS raw_party_id,
         kp.id AS canonical_party_id,
         kp.name AS party_name,
         kp.email AS party_email,
@@ -331,18 +360,42 @@ async function loadStaleDealRows(
             (
               SELECT MAX(al.occurred_at)
               FROM ludy_crm.activity_log al
+              JOIN ludy_kernel.party alp
+                ON alp.org_id = al.org_id
+               AND alp.id = al.party_id
+               AND alp.erased_at IS NULL
               WHERE al.org_id = ${ctx.orgId}::uuid
                 AND al.deal_id = od.deal_id
                 AND al.deleted_at IS NULL
+                AND (
+                  alp.id = od.raw_party_id
+                  OR COALESCE(alp.duplicate_of, alp.id) = od.canonical_party_id
+                  OR alp.company_id = od.canonical_party_id
+                )
             ),
             od.updated_at
           ),
           COALESCE(
             (
-              SELECT MAX(COALESCE(q.sent_at, q.updated_at))
+              SELECT MAX(
+                GREATEST(
+                  COALESCE(q.sent_at, q.updated_at),
+                  COALESCE(q.customer_response_at, q.updated_at),
+                  q.updated_at
+                )
+              )
               FROM ludy_crm.quote q
+              JOIN ludy_kernel.party qp
+                ON qp.org_id = q.org_id
+               AND qp.id = q.party_id
+               AND qp.erased_at IS NULL
               WHERE q.org_id = ${ctx.orgId}::uuid
                 AND q.deal_id = od.deal_id
+                AND (
+                  qp.id = od.raw_party_id
+                  OR COALESCE(qp.duplicate_of, qp.id) = od.canonical_party_id
+                  OR qp.company_id = od.canonical_party_id
+                )
             ),
             od.updated_at
           ),
@@ -350,9 +403,24 @@ async function loadStaleDealRows(
             (
               SELECT COALESCE(c.last_message_at, c.last_inbound_at, c.opened_at)
               FROM ludy_kernel.conversation c
+              LEFT JOIN ludy_kernel.party cp
+                ON cp.org_id = c.org_id
+               AND cp.id = c.party_id
+               AND cp.erased_at IS NULL
               WHERE c.org_id = ${ctx.orgId}::uuid
                 AND c.id = od.source_conversation_id
                 AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
+                AND (
+                  c.party_id IS NULL
+                  OR (
+                    cp.id IS NOT NULL
+                    AND (
+                      cp.id = od.raw_party_id
+                      OR COALESCE(cp.duplicate_of, cp.id) = od.canonical_party_id
+                      OR cp.company_id = od.canonical_party_id
+                    )
+                  )
+                )
             ),
             od.updated_at
           )
@@ -360,17 +428,27 @@ async function loadStaleDealRows(
         EXISTS (
           SELECT 1
           FROM ludy_crm.quote q
+          JOIN ludy_kernel.party qp
+            ON qp.org_id = q.org_id
+           AND qp.id = q.party_id
+           AND qp.erased_at IS NULL
           WHERE q.org_id = ${ctx.orgId}::uuid
             AND q.deal_id = od.deal_id
             AND q.status = 'sent'
             AND q.customer_response_at IS NULL
             AND q.valid_until >= ${today}::date
+            AND (
+              qp.id = od.raw_party_id
+              OR COALESCE(qp.duplicate_of, qp.id) = od.canonical_party_id
+              OR qp.company_id = od.canonical_party_id
+            )
         ) AS has_unanswered_quote
       FROM open_deals od
     ),
     candidate_deals AS (
       SELECT
         od.deal_id,
+        od.version,
         od.title,
         od.canonical_party_id,
         od.party_name,
@@ -422,91 +500,178 @@ async function loadStaleDealRows(
        AND p.erased_at IS NULL
        AND p.id <> dp.canonical_party_id
        AND p.duplicate_of IS DISTINCT FROM dp.canonical_party_id
+    ),
+    classified AS (
+      SELECT
+        cd.deal_id,
+        cd.version,
+        cd.title,
+        cd.canonical_party_id AS party_id,
+        cd.party_name,
+        cd.party_email,
+        cd.stage_id,
+        cd.stage_name,
+        cd.amount,
+        cd.currency,
+        cd.expected_close,
+        cd.owner_user_id,
+        cd.last_activity_at,
+        cd.has_unanswered_quote,
+        cd.dy_stale_triage,
+        NOT (
+          NOT EXISTS (
+            SELECT 1
+            FROM party_members pm
+            JOIN ludy_kernel.mail_suppression ms
+              ON ms.org_id = ${ctx.orgId}::uuid
+             AND ms.lifted_at IS NULL
+             AND ms.scope IN ('all', 'followup', 'marketing')
+             AND pm.member_email IS NOT NULL
+             AND pg_catalog.btrim(pm.member_email) <> ''
+             AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
+            WHERE pm.canonical_party_id = cd.canonical_party_id
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM party_members pm
+            JOIN ludy_kernel.contact_point cp
+              ON cp.org_id = ${ctx.orgId}::uuid
+             AND cp.party_id = pm.member_party_id
+             AND cp.kind = 'email'
+             AND cp.erased_at IS NULL
+             AND cp.value_norm IS NOT NULL
+             AND pg_catalog.btrim(cp.value_norm) <> ''
+            JOIN ludy_kernel.mail_suppression ms
+              ON ms.org_id = ${ctx.orgId}::uuid
+             AND ms.lifted_at IS NULL
+             AND ms.scope IN ('all', 'followup', 'marketing')
+             AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
+            WHERE pm.canonical_party_id = cd.canonical_party_id
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM party_members pm
+            JOIN ludy_kernel.conversation c
+              ON c.org_id = ${ctx.orgId}::uuid
+             AND c.party_id = pm.member_party_id
+            JOIN ludy_kernel.conversation_identity ci
+              ON ci.org_id = ${ctx.orgId}::uuid
+             AND ci.id = c.identity_id
+             AND ci.provider = 'email'
+             AND ci.external_user_id IS NOT NULL
+             AND pg_catalog.btrim(ci.external_user_id) <> ''
+            JOIN ludy_kernel.mail_suppression ms
+              ON ms.org_id = ${ctx.orgId}::uuid
+             AND ms.lifted_at IS NULL
+             AND ms.scope IN ('all', 'followup', 'marketing')
+             AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+            WHERE pm.canonical_party_id = cd.canonical_party_id
+          )
+          ${emailUnsubPredicate}
+          ${seqGuardPredicate}
+        ) AS is_suppressed
+      FROM candidate_deals cd
+    ),
+    suppressed_tally AS (
+      SELECT COUNT(*) FILTER (WHERE is_suppressed)::int AS excluded_suppressed_count
+      FROM classified
     )
     SELECT
-      cd.deal_id,
-      cd.title,
-      cd.canonical_party_id AS party_id,
-      cd.party_name,
-      cd.party_email,
-      cd.stage_id,
-      cd.stage_name,
-      cd.amount,
-      cd.currency,
-      cd.expected_close,
-      cd.owner_user_id,
-      cd.last_activity_at,
-      cd.has_unanswered_quote,
-      cd.dy_stale_triage,
-      NOT (
-        NOT EXISTS (
-          SELECT 1
-          FROM party_members pm
-          JOIN ludy_kernel.mail_suppression ms
-            ON ms.org_id = ${ctx.orgId}::uuid
-           AND ms.lifted_at IS NULL
-           AND ms.scope IN ('all', 'followup', 'marketing')
-           AND pm.member_email IS NOT NULL
-           AND pg_catalog.btrim(pm.member_email) <> ''
-           AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
-          WHERE pm.canonical_party_id = cd.canonical_party_id
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM party_members pm
-          JOIN ludy_kernel.contact_point cp
-            ON cp.org_id = ${ctx.orgId}::uuid
-           AND cp.party_id = pm.member_party_id
-           AND cp.kind = 'email'
-           AND cp.erased_at IS NULL
-           AND cp.value_norm IS NOT NULL
-           AND pg_catalog.btrim(cp.value_norm) <> ''
-          JOIN ludy_kernel.mail_suppression ms
-            ON ms.org_id = ${ctx.orgId}::uuid
-           AND ms.lifted_at IS NULL
-           AND ms.scope IN ('all', 'followup', 'marketing')
-           AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
-          WHERE pm.canonical_party_id = cd.canonical_party_id
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM party_members pm
-          JOIN ludy_kernel.conversation c
-            ON c.org_id = ${ctx.orgId}::uuid
-           AND c.party_id = pm.member_party_id
-          JOIN ludy_kernel.conversation_identity ci
-            ON ci.org_id = ${ctx.orgId}::uuid
-           AND ci.id = c.identity_id
-           AND ci.provider = 'email'
-           AND ci.external_user_id IS NOT NULL
-           AND pg_catalog.btrim(ci.external_user_id) <> ''
-          JOIN ludy_kernel.mail_suppression ms
-            ON ms.org_id = ${ctx.orgId}::uuid
-           AND ms.lifted_at IS NULL
-           AND ms.scope IN ('all', 'followup', 'marketing')
-           AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
-          WHERE pm.canonical_party_id = cd.canonical_party_id
-        )
-        ${emailUnsubPredicate}
-        ${seqGuardPredicate}
-      ) AS is_suppressed
-    FROM candidate_deals cd
-    ORDER BY cd.last_activity_at ASC, cd.deal_id ASC
-    LIMIT ${Math.min(options.limit + 50, DY_STALE_DEALS_LIST_MAX + 50)}
+      c.deal_id,
+      c.version,
+      c.title,
+      c.party_id,
+      c.party_name,
+      c.party_email,
+      c.stage_id,
+      c.stage_name,
+      c.amount,
+      c.currency,
+      c.expected_close,
+      c.owner_user_id,
+      c.last_activity_at,
+      c.has_unanswered_quote,
+      c.dy_stale_triage,
+      st.excluded_suppressed_count
+    FROM classified c
+    CROSS JOIN suppressed_tally st
+    WHERE NOT c.is_suppressed
+    ORDER BY c.last_activity_at ASC, c.deal_id ASC
+    LIMIT ${STALE_CANDIDATE_SCAN_CAP}
   `.execute(ctx.trx);
 
-  let excludedSuppressedCount = 0;
-  const eligibleItems: DyStaleDealItem[] = [];
+  let excludedSuppressedCount = rows[0]?.excluded_suppressed_count ?? 0;
+
+  // When every stale candidate was suppressed, the filtered SELECT returns 0 rows; compute exact count cleanly.
+  if (rows.length === 0) {
+    const countRes = await sql<{ count: number }>`
+      WITH open_deals AS (
+        SELECT
+          d.id AS deal_id,
+          d.party_id AS raw_party_id,
+          kp.id AS canonical_party_id,
+          d.updated_at,
+          d.source_conversation_id
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s
+          ON s.org_id = d.org_id
+         AND s.id = d.stage_id
+        JOIN ludy_kernel.party p
+          ON p.org_id = d.org_id
+         AND p.id = d.party_id
+         AND p.erased_at IS NULL
+        JOIN ludy_kernel.party kp
+          ON kp.org_id = p.org_id
+         AND kp.id = COALESCE(p.duplicate_of, p.id)
+         AND kp.duplicate_of IS NULL
+         AND kp.erased_at IS NULL
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.closed_at IS NULL
+          AND s.kind = 'open'
+          ${scopeClause}
+          ${idsFilter}
+      )
+      SELECT COUNT(*)::int AS count
+      FROM open_deals od
+      WHERE GREATEST(
+        od.updated_at,
+        COALESCE(
+          (
+            SELECT MAX(al.occurred_at)
+            FROM ludy_crm.activity_log al
+            WHERE al.org_id = ${ctx.orgId}::uuid
+              AND al.deal_id = od.deal_id
+              AND al.deleted_at IS NULL
+          ),
+          od.updated_at
+        ),
+        COALESCE(
+          (
+            SELECT MAX(
+              GREATEST(
+                COALESCE(q.sent_at, q.updated_at),
+                COALESCE(q.customer_response_at, q.updated_at),
+                q.updated_at
+              )
+            )
+            FROM ludy_crm.quote q
+            WHERE q.org_id = ${ctx.orgId}::uuid
+              AND q.deal_id = od.deal_id
+          ),
+          od.updated_at
+        )
+      ) <= ${cutoff}::timestamptz
+    `.execute(ctx.trx);
+    excludedSuppressedCount = countRes.rows[0]?.count ?? 0;
+  }
+
+  const allCandidates: StaleDealCandidate[] = [];
 
   for (const row of rows) {
-    if (row.is_suppressed) {
-      excludedSuppressedCount += 1;
-      continue;
-    }
-    if (eligibleItems.length >= options.limit) continue;
     const expectedClose = row.expected_close === null ? null : dayOf(row.expected_close);
     const isOverdue = expectedClose !== null && expectedClose < today;
     const idleDays = idleDaysBetween(options.now, row.last_activity_at);
+    const lastActivityIso = isoOf(row.last_activity_at);
     const computed = computeStaleDealTriage({
       amount: row.amount,
       currency: row.currency,
@@ -515,41 +680,53 @@ async function loadStaleDealRows(
       isOverdue,
       hasUnansweredQuote: row.has_unanswered_quote,
     });
-    const storedTriage = parseStoredDealTriage(row.dy_stale_triage);
+    const storedTriage = currentStoredTriage(row.dy_stale_triage, lastActivityIso, options.thresholdDays);
 
-    eligibleItems.push({
-      dealId: row.deal_id,
-      title: row.title,
-      partyId: row.party_id,
-      partyName: row.party_name,
-      partyEmail: row.party_email,
-      stageId: row.stage_id,
-      stageName: row.stage_name,
-      amount: row.amount,
-      currency: row.currency,
-      expectedClose,
-      ownerUserId: row.owner_user_id,
-      lastActivityAt: isoOf(row.last_activity_at),
-      idleDays,
-      thresholdDays: options.thresholdDays,
-      isOverdue,
-      hasUnansweredQuote: row.has_unanswered_quote,
-      priority: computed.priority,
-      tags: computed.tags,
-      triage: storedTriage,
+    allCandidates.push({
+      version: row.version,
+      item: {
+        dealId: row.deal_id,
+        title: row.title,
+        partyId: row.party_id,
+        partyName: row.party_name,
+        partyEmail: row.party_email,
+        stageId: row.stage_id,
+        stageName: row.stage_name,
+        amount: row.amount,
+        currency: row.currency,
+        expectedClose,
+        ownerUserId: row.owner_user_id,
+        lastActivityAt: lastActivityIso,
+        idleDays,
+        thresholdDays: options.thresholdDays,
+        isOverdue,
+        hasUnansweredQuote: row.has_unanswered_quote,
+        priority: computed.priority,
+        tags: computed.tags,
+        triage: storedTriage,
+      },
     });
   }
 
-  // Deterministic order: highest priority first, then longest idle, then stable dealId.
+  // Deterministic order BEFORE applying final limit:
+  // When triaging batches, prioritize untriaged/changed rows first so batches > 50 advance cleanly.
   const priorityRank: Record<DyStaleDealPriority, number> = { high: 0, medium: 1, low: 2 };
-  eligibleItems.sort((a, b) => {
-    const pDiff = priorityRank[a.priority] - priorityRank[b.priority];
+  allCandidates.sort((a, b) => {
+    if (options.pendingTriageFirst) {
+      const aNeeds = a.item.triage === null ? 0 : 1;
+      const bNeeds = b.item.triage === null ? 0 : 1;
+      if (aNeeds !== bNeeds) return aNeeds - bNeeds;
+    }
+    const pDiff = priorityRank[a.item.priority] - priorityRank[b.item.priority];
     if (pDiff !== 0) return pDiff;
-    if (b.idleDays !== a.idleDays) return b.idleDays - a.idleDays;
-    return a.dealId.localeCompare(b.dealId);
+    if (b.item.idleDays !== a.item.idleDays) return b.item.idleDays - a.item.idleDays;
+    return a.item.dealId.localeCompare(b.item.dealId);
   });
 
-  return { eligibleItems, excludedSuppressedCount };
+  return {
+    eligibleCandidates: allCandidates.slice(0, options.limit),
+    excludedSuppressedCount,
+  };
 }
 
 async function isPartyMailSuppressed(
@@ -645,7 +822,7 @@ export const dyStaleDealsList = defineQuery({
 
     const limit = input.limit ?? DY_STALE_DEALS_LIST_MAX;
     const scope = input.scope ?? 'all';
-    const { eligibleItems, excludedSuppressedCount } = await loadStaleDealRows(ctx, {
+    const { eligibleCandidates, excludedSuppressedCount } = await loadStaleDealRows(ctx, {
       now,
       thresholdDays,
       scope,
@@ -657,7 +834,7 @@ export const dyStaleDealsList = defineQuery({
         thresholdDays,
         isDefaultThreshold: isDefault,
         emailGuardPaused: true,
-        excludedSuppressedCount: excludedSuppressedCount + eligibleItems.length,
+        excludedSuppressedCount: excludedSuppressedCount + eligibleCandidates.length,
         items: [],
       };
     }
@@ -667,7 +844,7 @@ export const dyStaleDealsList = defineQuery({
       isDefaultThreshold: isDefault,
       emailGuardPaused: false,
       excludedSuppressedCount,
-      items: eligibleItems,
+      items: eligibleCandidates.map((c) => c.item),
     };
   },
 });
@@ -750,7 +927,6 @@ export const dyDealFollowupSource = defineQuery({
 
     const language: 'vi' | 'en' = input.locale ?? (tenant.localization_pack === 'global' ? 'en' : 'vi');
     const channel: DyDealFollowupChannel = input.channel ?? (deal.canonical_party_email ? 'email' : 'chat');
-    const storedTriage = parseStoredDealTriage(deal.dy_stale_triage);
     const expectedClose = deal.expected_close === null ? null : dayOf(deal.expected_close);
 
     const makeBlocked = (
@@ -777,7 +953,7 @@ export const dyDealFollowupSource = defineQuery({
       aiStopped: gates.aiStopped,
       eligible: false,
       blockedReason,
-      triage: storedTriage,
+      triage: null,
       recentActivities: [],
       recentMessages: [],
       latestQuote: null,
@@ -818,7 +994,8 @@ export const dyDealFollowupSource = defineQuery({
       );
     }
 
-    // Load bounded recent activities, latest unanswered valid sent quote, and optional linked conversation messages.
+    // Load bounded recent activities, latest unanswered valid sent quote, and optional linked conversation messages,
+    // strictly scoped to the deal's CURRENT canonical party cluster so reassigning a deal never leaks old customer data.
     const [activityRes, quoteRes, convMsgRes] = await Promise.all([
       sql<{
         kind: string;
@@ -834,9 +1011,18 @@ export const dyDealFollowupSource = defineQuery({
           pg_catalog.left(al.summary, 320) AS summary,
           al.outcome
         FROM ludy_crm.activity_log al
+        JOIN ludy_kernel.party alp
+          ON alp.org_id = al.org_id
+         AND alp.id = al.party_id
+         AND alp.erased_at IS NULL
         WHERE al.org_id = ${ctx.orgId}::uuid
           AND al.deal_id = ${deal.deal_id}::uuid
           AND al.deleted_at IS NULL
+          AND (
+            alp.id = ${deal.party_id}::uuid
+            OR COALESCE(alp.duplicate_of, alp.id) = ${deal.canonical_party_id}::uuid
+            OR alp.company_id = ${deal.canonical_party_id}::uuid
+          )
         ORDER BY al.occurred_at DESC, al.id DESC
         LIMIT ${DY_DEAL_FOLLOWUP_ACTIVITIES_MAX}
       `.execute(ctx.trx),
@@ -846,6 +1032,7 @@ export const dyDealFollowupSource = defineQuery({
         currency: string;
         valid_until: Date | string;
         sent_at: Date | string | null;
+        customer_response_at: Date | string | null;
         updated_at: Date | string;
       }>`
         SELECT
@@ -854,13 +1041,23 @@ export const dyDealFollowupSource = defineQuery({
           q.currency,
           q.valid_until,
           q.sent_at,
+          q.customer_response_at,
           q.updated_at
         FROM ludy_crm.quote q
+        JOIN ludy_kernel.party qp
+          ON qp.org_id = q.org_id
+         AND qp.id = q.party_id
+         AND qp.erased_at IS NULL
         WHERE q.org_id = ${ctx.orgId}::uuid
           AND q.deal_id = ${deal.deal_id}::uuid
           AND q.status = 'sent'
           AND q.customer_response_at IS NULL
           AND q.valid_until >= ${today}::date
+          AND (
+            qp.id = ${deal.party_id}::uuid
+            OR COALESCE(qp.duplicate_of, qp.id) = ${deal.canonical_party_id}::uuid
+            OR qp.company_id = ${deal.canonical_party_id}::uuid
+          )
         ORDER BY COALESCE(q.sent_at, q.updated_at) DESC, q.id DESC
         LIMIT 1
       `.execute(ctx.trx),
@@ -871,12 +1068,27 @@ export const dyDealFollowupSource = defineQuery({
               pg_catalog.left(m.body, 360) AS body,
               m.sent_at
             FROM ludy_kernel.conversation c
+            LEFT JOIN ludy_kernel.party cp
+              ON cp.org_id = c.org_id
+             AND cp.id = c.party_id
+             AND cp.erased_at IS NULL
             JOIN ludy_kernel.conversation_message m
               ON m.org_id = c.org_id
              AND m.conversation_id = c.id
             WHERE c.org_id = ${ctx.orgId}::uuid
               AND c.id = ${deal.source_conversation_id}::uuid
               AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
+              AND (
+                c.party_id IS NULL
+                OR (
+                  cp.id IS NOT NULL
+                  AND (
+                    cp.id = ${deal.party_id}::uuid
+                    OR COALESCE(cp.duplicate_of, cp.id) = ${deal.canonical_party_id}::uuid
+                    OR cp.company_id = ${deal.canonical_party_id}::uuid
+                  )
+                )
+              )
               AND m.direction IN ('in', 'out')
               AND m.platform_removed_at IS NULL
               AND m.hidden_at IS NULL
@@ -888,7 +1100,9 @@ export const dyDealFollowupSource = defineQuery({
             ORDER BY m.seq DESC, m.id DESC
             LIMIT ${DY_DEAL_FOLLOWUP_MESSAGES_MAX}
           `.execute(ctx.trx)
-        : Promise.resolve({ rows: [] as Array<{ direction: string; body: string; sent_at: Date | string }> }),
+        : Promise.resolve({
+            rows: [] as Array<{ direction: string; body: string; sent_at: Date | string }>,
+          }),
     ]);
 
     const timestamps: number[] = [new Date(deal.updated_at).getTime()];
@@ -896,12 +1110,20 @@ export const dyDealFollowupSource = defineQuery({
     if (firstActivity) timestamps.push(new Date(firstActivity.occurred_at).getTime());
     const latestQuoteRow = quoteRes.rows[0];
     if (latestQuoteRow) {
-      timestamps.push(new Date(latestQuoteRow.sent_at ?? latestQuoteRow.updated_at).getTime());
+      timestamps.push(
+        new Date(latestQuoteRow.sent_at ?? latestQuoteRow.updated_at).getTime(),
+        new Date(latestQuoteRow.updated_at).getTime(),
+      );
+      if (latestQuoteRow.customer_response_at) {
+        timestamps.push(new Date(latestQuoteRow.customer_response_at).getTime());
+      }
     }
     const newestMsg = convMsgRes.rows[0];
     if (newestMsg) timestamps.push(new Date(newestMsg.sent_at).getTime());
     const lastActivityMs = Math.max(...timestamps.filter((t) => Number.isFinite(t)));
+    const lastActivityIso = new Date(lastActivityMs).toISOString();
     const idleDays = Math.max(0, Math.floor((now.getTime() - lastActivityMs) / DAY_MS));
+    const storedTriage = currentStoredTriage(deal.dy_stale_triage, lastActivityIso, threshold.thresholdDays);
 
     const recentActivities = activityRes.rows.map((a) => ({
       kind: a.kind,
@@ -911,14 +1133,19 @@ export const dyDealFollowupSource = defineQuery({
 
     const recentMessages = [...convMsgRes.rows]
       .reverse()
-      .filter((m): m is { direction: 'in' | 'out'; body: string; sent_at: Date | string } =>
-        m.direction === 'in' || m.direction === 'out',
+      .filter(
+        (m): m is { direction: 'in' | 'out'; body: string; sent_at: Date | string } =>
+          m.direction === 'in' || m.direction === 'out',
       )
       .map(({ direction, body }) => ({ direction, body }));
 
     const latestQuote = latestQuoteRow
       ? {
-          label: latestQuoteRow.number ? `#${latestQuoteRow.number}` : language === 'en' ? 'Current quote' : 'Báo giá gần nhất',
+          label: latestQuoteRow.number
+            ? `#${latestQuoteRow.number}`
+            : language === 'en'
+              ? 'Current quote'
+              : 'Báo giá gần nhất',
           total: latestQuoteRow.total,
           currency: latestQuoteRow.currency,
           validUntil: dayOf(latestQuoteRow.valid_until),
@@ -1020,12 +1247,29 @@ export const dyStaleDealsTriage = defineCommand({
       };
     }
 
-    const { eligibleItems } = await loadStaleDealRows(ctx, {
+    if (input.dealIds !== undefined && input.dealIds.length === 0) {
+      ctx.audit({
+        thresholdDays,
+        emailGuardPaused: false,
+        triagedCount: 0,
+        skippedCount: 0,
+      });
+      return {
+        thresholdDays,
+        emailGuardPaused: false,
+        triagedCount: 0,
+        skippedCount: 0,
+        items: [],
+      };
+    }
+
+    const { eligibleCandidates } = await loadStaleDealRows(ctx, {
       now: ctx.now,
       thresholdDays,
       scope: 'all',
       dealIds: input.dealIds,
       limit: DY_STALE_DEALS_TRIAGE_BATCH_MAX,
+      pendingTriageFirst: !input.force,
     });
 
     const triagedAt = ctx.now.toISOString();
@@ -1033,7 +1277,8 @@ export const dyStaleDealsTriage = defineCommand({
     let skippedCount = 0;
     const updatedItems: DyStaleDealItem[] = [];
 
-    for (const item of eligibleItems) {
+    for (const candidate of eligibleCandidates) {
+      const { item, version } = candidate;
       const existing = item.triage;
       const sameTriage =
         !input.force &&
@@ -1061,12 +1306,14 @@ export const dyStaleDealsTriage = defineCommand({
 
       // Intentionally updates ONLY `dy_stale_triage` and NEVER touches `updated_at`, so safe internal triage
       // never resets a deal's true activity watermark or suppresses #2381 stale next steps.
+      // Guarded by `version` so a concurrent deal edit/reassignment cannot be overwritten with stale triage.
       const res = await sql<{ id: string }>`
         UPDATE ludy_crm.deal
         SET dy_stale_triage = ${JSON.stringify(nextTriage)}::jsonb
         WHERE org_id = ${ctx.orgId}::uuid
           AND id = ${item.dealId}::uuid
           AND closed_at IS NULL
+          AND version = ${version}
         RETURNING id
       `.execute(ctx.trx);
 

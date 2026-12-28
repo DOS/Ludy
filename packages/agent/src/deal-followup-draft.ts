@@ -9,10 +9,14 @@
 //   URLs, contact details, HTML, stealth controls, prompt leaks, and autonomous send claims.
 // - 100% deterministic Vietnamese/English fallback (`buildDeterministicDealFollowupDraft`) when AI is off.
 import { generateText, Output } from 'ai';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
-import { agentCurrencyMinorUnits, normalizeAgentCurrency } from './currency.ts';
+import {
+  agentCurrencyMinorUnits,
+  formatNonVndAgentAmount,
+  normalizeAgentCurrency,
+} from './currency.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   escapePromptFences,
@@ -123,11 +127,15 @@ const cleanDraftBody = (value: string): string =>
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-/** Formats a decimal string amount strictly with Decimal / @ludy/l10n-vn money() (never JS floats). */
-export function formatGroundedDealAmount(amount: string, currency: string): string | null {
+/** Formats a decimal string amount strictly with Decimal / decimal-string grouping (never JS floats). */
+export function formatGroundedDealAmount(
+  amount: string,
+  currency: string,
+  language: 'vi' | 'en' = 'vi',
+): string | null {
   const trimmed = amount.trim();
   if (!trimmed) return null;
-  let dec: Decimal;
+  let dec: DecimalValue;
   try {
     dec = new Decimal(trimmed);
   } catch {
@@ -136,7 +144,7 @@ export function formatGroundedDealAmount(amount: string, currency: string): stri
   if (!dec.isFinite() || dec.lte(0)) return null;
   const code = normalizeAgentCurrency(currency);
   const scale = agentCurrencyMinorUnits(code);
-  const formatted = money(dec.toFixed(scale), { scale, locale: 'vi-VN' });
+  const formatted = formatNonVndAgentAmount(dec.toFixed(scale), code, language);
   return `${formatted} ${code}`;
 }
 
@@ -152,9 +160,9 @@ export function buildDeterministicDealFollowupDraft(
   const safeOrg = cleanSingleLine(input.orgName, 80);
   const safeDays = Math.max(0, Math.trunc(input.idleDays));
   const formattedQuote = input.latestQuote
-    ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency)
+    ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency, input.language)
     : null;
-  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency);
+  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency, input.language);
 
   if (input.language === 'en') {
     const subject =
@@ -215,9 +223,9 @@ export function buildDealFollowupDraftPrompt(
   const languageName = input.language === 'en' ? 'English' : 'Vietnamese';
   const channelLabel = input.channel === 'email' ? 'email' : 'chat message';
   const orgLabel = cleanSingleLine(input.orgName, 80);
-  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency);
+  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency, input.language);
   const formattedQuote = input.latestQuote
-    ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency)
+    ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency, input.language)
     : null;
 
   const system = [
@@ -296,20 +304,28 @@ export function buildDealFollowupDraftPrompt(
 }
 
 function buildGroundedNumericSources(input: DealFollowupDraftInput): string[] {
-  const sources: string[] = [
-    input.dealTitle,
-    input.stageName,
-    String(Math.max(0, Math.trunc(input.idleDays))),
-  ];
-  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency);
-  if (formattedDeal) {
-    sources.push(formattedDeal, input.amount.trim());
-  }
+  // Ground numbers and money tokens strictly against structured verified CRM fields (NOT free-text
+  // deal titles or stage names, so a title containing "900 USD" cannot authorize unverified prices).
+  const sources: string[] = [String(Math.max(0, Math.trunc(input.idleDays)))];
+  const formattedDealVi = formatGroundedDealAmount(input.amount, input.currency, 'vi');
+  const formattedDealEn = formatGroundedDealAmount(input.amount, input.currency, 'en');
+  if (formattedDealVi) sources.push(formattedDealVi, input.amount.trim());
+  if (formattedDealEn && formattedDealEn !== formattedDealVi) sources.push(formattedDealEn);
   if (input.expectedClose) sources.push(input.expectedClose);
   if (input.latestQuote) {
     sources.push(input.latestQuote.label, input.latestQuote.total, input.latestQuote.validUntil);
-    const formattedQuote = formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency);
-    if (formattedQuote) sources.push(formattedQuote);
+    const formattedQuoteVi = formatGroundedDealAmount(
+      input.latestQuote.total,
+      input.latestQuote.currency,
+      'vi',
+    );
+    const formattedQuoteEn = formatGroundedDealAmount(
+      input.latestQuote.total,
+      input.latestQuote.currency,
+      'en',
+    );
+    if (formattedQuoteVi) sources.push(formattedQuoteVi);
+    if (formattedQuoteEn && formattedQuoteEn !== formattedQuoteVi) sources.push(formattedQuoteEn);
   }
   return sources;
 }

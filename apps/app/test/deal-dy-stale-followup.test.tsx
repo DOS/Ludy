@@ -31,6 +31,10 @@ vi.mock('../src/lib/api.ts', () => ({
     },
   },
   orpc: {
+    chart: {
+      get: { queryOptions: () => ({ queryKey: ['chart', 'get'], queryFn: async () => null }) },
+      templates: { queryOptions: () => ({ queryKey: ['chart', 'templates'], queryFn: async () => [] }) },
+    },
     crm: {
       dyCskh: {
         staleDealsList: {
@@ -74,16 +78,16 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
 
   it('builds safe mailto: hrefs and rejects malformed or unsafe recipient addresses', () => {
     const href = buildSafeFollowupMailtoHref(
-      'lan@acme.vn',
+      'lan@example.com',
       'Trao đổi gói dịch vụ',
       'Chào chị Lan,\nBên mình gửi nhắc theo dõi.',
     );
-    expect(href).toContain('mailto:lan@acme.vn?');
+    expect(href).toContain('mailto:lan@example.com?');
     expect(href).toContain('subject=Trao%20%C4%91%E1%BB%95i%20g%C3%B3i%20d%E1%BB%8Bch%20v%E1%BB%A5');
     expect(href).toContain('body=');
 
-    expect(buildSafeFollowupMailtoHref('bad email@acme.vn', 'Sub', 'Body')).toBeNull();
-    expect(buildSafeFollowupMailtoHref('lan@acme.vn?bcc=evil@bad.test', 'Sub', 'Body')).toBeNull();
+    expect(buildSafeFollowupMailtoHref('bad email@example.com', 'Sub', 'Body')).toBeNull();
+    expect(buildSafeFollowupMailtoHref('lan@example.com?bcc=evil@example.com', 'Sub', 'Body')).toBeNull();
     expect(buildSafeFollowupMailtoHref(null, 'Sub', 'Body')).toBeNull();
   });
 
@@ -99,7 +103,7 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
           title: 'Gói ERP 2027',
           partyId: '22222222-2222-4222-8222-222222222222',
           partyName: 'Công ty Minh Anh',
-          partyEmail: 'lan@minhanh.vn',
+          partyEmail: 'lan@example.com',
           stageId: '33333333-3333-4333-8333-333333333333',
           stageName: 'Đã gửi báo giá',
           amount: '15000000',

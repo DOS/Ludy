@@ -218,6 +218,12 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
         // An app that is off for the org (ADR-0053) has nothing to do here: no call, no refusal row, no line in the log.
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
         raised += (await deps.runtime.execute<{ raised: number; closed: number }>('crm.next_step.raise', {}, { actor: STALE_ACTOR, orgId: row.org_id })).raised;
+        // Slice 2 (#13463): safe internal stale-deal priority/tag triage via Runtime.execute() (zero outbound sends).
+        try {
+          await deps.runtime.execute('crm.dy_cskh.stale_deals_triage', {}, { actor: STALE_ACTOR, orgId: row.org_id });
+        } catch (triageError) {
+          console.warn(`[crm-dy-stale-triage] org ${row.org_id.slice(0, 8)}`, triageError instanceof DomainError ? triageError.code : triageError instanceof Error ? triageError.name : 'error');
+        }
         orgs += 1;
       } catch (error) {
         console.warn(`[crm-deal-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');

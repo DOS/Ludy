@@ -51,7 +51,7 @@ function priorityBadgeVariant(
   return 'outline';
 }
 
-/** Builds a safe mailto: URI with URL-encoded subject and body for 1-tap human send. */
+/** Builds a safe mailto: URI with URL-encoded subject and full approved body for 1-tap human send. */
 export function buildSafeFollowupMailtoHref(
   email: string | null | undefined,
   subject: string | null | undefined,
@@ -61,9 +61,16 @@ export function buildSafeFollowupMailtoHref(
   if (!base) return null;
   const params: string[] = [];
   const trimmedSubject = subject?.trim();
-  if (trimmedSubject) params.push(`subject=${encodeURIComponent(trimmedSubject.slice(0, 160))}`);
+  if (trimmedSubject) {
+    // Code-point-safe slice avoids splitting UTF-16 surrogate pairs (emojis) before encodeURIComponent.
+    const safeSubject = Array.from(trimmedSubject).slice(0, 160).join('');
+    params.push(`subject=${encodeURIComponent(safeSubject)}`);
+  }
   const trimmedBody = body.trim();
-  if (trimmedBody) params.push(`body=${encodeURIComponent(trimmedBody.slice(0, 1_500))}`);
+  if (trimmedBody) {
+    const safeBody = Array.from(trimmedBody).slice(0, 1_800).join('');
+    params.push(`body=${encodeURIComponent(safeBody)}`);
+  }
   return params.length > 0 ? `${base}?${params.join('&')}` : base;
 }
 
@@ -132,7 +139,7 @@ export function DyStaleDealsBanner({
   if (!hasListApi || !data) return null;
 
   const { items, thresholdDays, emailGuardPaused, excludedSuppressedCount } = data;
-  if (items.length === 0 && !emailGuardPaused) return null;
+  if (items.length === 0 && !emailGuardPaused && !canManage) return null;
 
   const visibleItems: readonly DyStaleDealItem[] = expanded ? items : items.slice(0, 3);
   const effectiveThresholdInput = thresholdDraft ?? String(thresholdDays);
@@ -141,6 +148,56 @@ export function DyStaleDealsBanner({
     Number.isInteger(parsedDraft) &&
     parsedDraft >= DY_STALE_DEAL_DAYS_MIN &&
     parsedDraft <= DY_STALE_DEAL_DAYS_MAX;
+
+  if (items.length === 0 && !emailGuardPaused && canManage) {
+    return (
+      <section
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2 text-xs"
+        aria-label={t('banner.regionLabel')}
+        data-testid="dy-stale-deals-threshold-bar"
+      >
+        <span className="text-muted-foreground">
+          {t('banner.thresholdHint', { days: String(thresholdDays) })}
+        </span>
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!validDraft) return;
+            thresholdMutation.mutate(parsedDraft);
+          }}
+        >
+          <label htmlFor="dy-stale-threshold-input" className="text-muted-foreground">
+            {t('banner.thresholdLabel')}
+          </label>
+          <Input
+            id="dy-stale-threshold-input"
+            type="number"
+            inputMode="numeric"
+            min={DY_STALE_DEAL_DAYS_MIN}
+            max={DY_STALE_DEAL_DAYS_MAX}
+            value={effectiveThresholdInput}
+            onChange={(e) => setThresholdDraft(e.target.value)}
+            className={cn('w-20 text-center tabular-nums', PHONE_TARGET)}
+            data-testid="dy-stale-threshold-input"
+          />
+          <span className="text-muted-foreground">{t('banner.daysUnit')}</span>
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            disabled={!validDraft || parsedDraft === thresholdDays}
+            loading={thresholdMutation.isPending}
+            data-testid="dy-stale-threshold-save"
+          >
+            {t('banner.saveThreshold')}
+          </Button>
+        </form>
+        {thresholdMutation.error && <ErrorText>{errorMessage(thresholdMutation.error)}</ErrorText>}
+      </section>
+    );
+  }
 
   return (
     <ProposalSurface
@@ -263,7 +320,10 @@ export function DyStaleDealsBanner({
                   <button
                     type="button"
                     onClick={() => onOpenDeal(item.dealId)}
-                    className="truncate text-left text-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      'inline-flex items-center truncate text-left text-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      PHONE_TARGET,
+                    )}
                   >
                     {item.title}
                   </button>

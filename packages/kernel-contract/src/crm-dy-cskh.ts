@@ -232,7 +232,7 @@ export const zDyStaleDealItem = z.strictObject({
   dealId: zId,
   title: z.string().min(1).max(200),
   partyId: zId,
-  partyName: z.string().min(1).max(200),
+  partyName: z.string().min(1).max(300),
   partyEmail: z.string().max(320).nullable(),
   stageId: zId,
   stageName: z.string().min(1).max(120),
@@ -291,7 +291,7 @@ export type DyDealFollowupDraftInput = z.infer<typeof zDyDealFollowupDraftInput>
 export const zDyDealFollowupDraftResult = z.strictObject({
   dealId: zId,
   dealTitle: z.string().min(1).max(200),
-  partyName: z.string().min(1).max(200),
+  partyName: z.string().min(1).max(300),
   partyEmail: z.string().max(320).nullable(),
   amount: zDealAmount,
   currency: zDealCurrency,

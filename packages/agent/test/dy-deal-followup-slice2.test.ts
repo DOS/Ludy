@@ -67,6 +67,7 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
   it('formats exact decimal amounts without JS float math loss', () => {
     expect(formatGroundedDealAmount('15250000', 'VND')).toBe('15.250.000 VND');
     expect(formatGroundedDealAmount('1234567890123456.75', 'USD')).toBe('1.234.567.890.123.456,75 USD');
+    expect(formatGroundedDealAmount('2450.50', 'USD', 'en')).toBe('2,450.50 USD');
     expect(formatGroundedDealAmount('0', 'VND')).toBeNull();
     expect(formatGroundedDealAmount('-500', 'VND')).toBeNull();
     expect(formatGroundedDealAmount('not-a-number', 'VND')).toBeNull();
@@ -91,7 +92,7 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
     expect(enChat.subject).toBeNull();
     expect(enChat.draft).toContain('Hi Anh Nam');
     expect(enChat.draft).toContain('6 days');
-    expect(enChat.draft).toContain('2.450,50 USD');
+    expect(enChat.draft).toContain('2,450.50 USD');
   });
 
   it('fences untrusted deal fields, activity notes, and messages inside <<< >>> per ADR-0018', () => {
@@ -187,17 +188,32 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
         draft: 'Chào anh Nam, bên em nhắn hỏi thăm sau 6 ngày ạ.',
       }),
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Free-text deal title or stage name must NOT authorize unverified prices.
+    expect(
+      validateDealFollowupDraftOutput(
+        {
+          ...SAMPLE_DEAL_INPUT,
+          dealTitle: 'Gói ưu đãi 900 USD',
+          stageName: 'Báo giá 500 USD',
+        },
+        {
+          subject: 'Hỏi thăm cơ hội',
+          draft: 'Chào anh Nam, bên em chốt giá 900 USD cho anh nhé.',
+        },
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 
   it('meters crm.deal_followup_draft through withAiScope and propagates AiBudgetExhaustedError', async () => {
     const recorded: Array<{ feature: string; inputTokens: number; outputTokens: number }> = [];
     const allowMeter: AiMeter = {
       admit: async () => undefined,
-      record: async (call) => {
+      record: async (call, usage) => {
         recorded.push({
           feature: call.feature,
-          inputTokens: call.inputTokens,
-          outputTokens: call.outputTokens,
+          inputTokens: usage.inputTokens ?? 0,
+          outputTokens: usage.outputTokens ?? 0,
         });
       },
     };

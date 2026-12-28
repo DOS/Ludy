@@ -163,8 +163,8 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
       if (email) {
         contactPointId = randomUUID();
         await queryAdmin(
-          `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_raw, value_norm)
-           VALUES ($1, $2, $3, 'email', $4, lower(btrim($4)))`,
+          `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm)
+           VALUES ($1, $2, $3, 'email', lower(btrim($4)))`,
           [orgId, contactPointId, partyId, email],
         );
       }
@@ -428,7 +428,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     const unsubEventId = randomUUID();
     await queryAdmin(
       `INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence)
-       VALUES ($1, $2, $3, $4, 'opt_out', 'explicit', 'unsubscribe_link', '{}'::jsonb)`,
+       VALUES ($1, $2, $3, $4, 'opt_out', 'form', 'unsubscribe:one_click', '{}'::jsonb)`,
       [orgB.orgId, unsubEventId, partyUnsub.contactPointId, topicId],
     );
     await queryAdmin(
@@ -446,14 +446,37 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     });
     const sequenceId = randomUUID();
     await queryAdmin(
-      `INSERT INTO ludy_email.sequence (org_id, id, name, topic_id, status)
-       VALUES ($1, $2, 'Nurture', $3, 'active')`,
-      [orgB.orgId, sequenceId, topicId],
+      `INSERT INTO ludy_email.sequence (org_id, id, name, topic_id, status, approved_content_hash, approved_by, approved_at)
+       VALUES ($1, $2, 'Nurture', $3, 'active', repeat('a', 64), $4, now())`,
+      [orgB.orgId, sequenceId, topicId, orgB.owner],
     );
     await queryAdmin(
       `INSERT INTO ludy_email.sequence_enrollment (org_id, sequence_id, contact_point_id, status)
        VALUES ($1, $2, $3, 'paused')`,
       [orgB.orgId, sequenceId, partySeqPaused.contactPointId],
+    );
+
+    // Parent sequence paused (`sequence.status = 'paused'`) with enrollment still `active` (#13305).
+    const partyParentSeqPaused = await orgB.createParty(
+      'Khách chuỗi cha tạm dừng',
+      'parent-seq-paused@beta.test',
+    );
+    const dealParentSeqPaused = await orgB.createDeal({
+      title: 'Cơ hội chuỗi cha đang paused',
+      partyId: partyParentSeqPaused.partyId,
+      amount: '13000000',
+      daysAgo: 9,
+    });
+    const pausedParentSeqId = randomUUID();
+    await queryAdmin(
+      `INSERT INTO ludy_email.sequence (org_id, id, name, topic_id, status)
+       VALUES ($1, $2, 'Paused Nurture', $3, 'paused')`,
+      [orgB.orgId, pausedParentSeqId, topicId],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_email.sequence_enrollment (org_id, sequence_id, contact_point_id, status)
+       VALUES ($1, $2, $3, 'active')`,
+      [orgB.orgId, pausedParentSeqId, partyParentSeqPaused.contactPointId],
     );
 
     // PDPL erased party
@@ -469,7 +492,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
       [orgB.orgId, partyErased.partyId],
     );
 
-    // 1. Stale list in Org B returns ONLY dealEligible and counts the 3 suppressed/paused deals.
+    // 1. Stale list in Org B returns ONLY dealEligible and counts the 4 suppressed/paused deals.
     const listB = zDyStaleDealsListResult.parse(
       await rt.query<DyStaleDealsListResult>(
         'crm.dy_cskh.stale_deals_list',
@@ -479,7 +502,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(listB.thresholdDays).toBe(5);
     expect(listB.emailGuardPaused).toBe(false);
-    expect(listB.excludedSuppressedCount).toBe(3);
+    expect(listB.excludedSuppressedCount).toBe(4);
     expect(listB.items.map((i) => i.dealId)).toEqual([dealEligible]);
     expect(listB.items[0]?.priority).toBe('high');
     expect(listB.items[0]?.tags).toContain('stale-deal');
@@ -491,6 +514,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     expect(listB.items.map((i) => i.dealId)).not.toContain(dealSuppressed);
     expect(listB.items.map((i) => i.dealId)).not.toContain(dealUnsub);
     expect(listB.items.map((i) => i.dealId)).not.toContain(dealSeqPaused);
+    expect(listB.items.map((i) => i.dealId)).not.toContain(dealParentSeqPaused);
     expect(listB.items.map((i) => i.dealId)).not.toContain(dealErased);
 
     // 2. Cross-org deal_followup_source returns 404.
@@ -505,6 +529,17 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
         )
       ).status,
     ).toBe(404);
+
+    // Empty dealIds array must be a no-op (never silently widen to all org deals).
+    const emptyIdsTriage = zDyStaleDealsTriageResult.parse(
+      await rt.execute<DyStaleDealsTriageResult>(
+        'crm.dy_cskh.stale_deals_triage',
+        { dealIds: [], force: true },
+        { actor: asUser(orgB.member), orgId: orgB.orgId },
+      ),
+    );
+    expect(emptyIdsTriage.triagedCount).toBe(0);
+    expect(emptyIdsTriage.items).toEqual([]);
 
     // 3. Safe internal triage persists dy_stale_triage WITHOUT bumping deal.updated_at and is idempotent.
     const [beforeDeal] = await queryAdmin<{ updated_at: Date }>(
@@ -616,6 +651,13 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(seqPausedRes.blockedReason).toBe('guard_paused');
 
+    const parentSeqPausedRes = zDyDealFollowupDraftResult.parse(
+      await draftDealFollowupForDeal(rt, countingAi, orgB.orgId, asUser(orgB.owner), {
+        dealId: dealParentSeqPaused,
+      }),
+    );
+    expect(parentSeqPausedRes.blockedReason).toBe('guard_paused');
+
     const erasedRes = zDyDealFollowupDraftResult.parse(
       await draftDealFollowupForDeal(rt, countingAi, orgB.orgId, asUser(orgB.owner), {
         dealId: dealErased,
@@ -678,9 +720,9 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     // 1. Metered AI success records `crm.deal_followup_draft` usage and returns grounded subject + draft.
     const meteredFeatures: string[] = [];
     const okMeter: AiMeter = {
-      check: async () => {},
-      record: async (event) => {
-        meteredFeatures.push(event.feature);
+      admit: async () => {},
+      record: async (call) => {
+        meteredFeatures.push(call.feature);
       },
     };
     const aiOk = dyCskhAi(
@@ -703,7 +745,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
 
     const aiRes = zDyDealFollowupDraftResult.parse(
-      await withAiScope({ orgId: org.orgId, userId: org.owner, meter: okMeter }, () =>
+      await withAiScope({ orgId: org.orgId, meter: okMeter }, () =>
         draftDealFollowupForDeal(rt, aiOk, org.orgId, asUser(org.owner), {
           dealId,
           channel: 'email',
@@ -738,11 +780,13 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
 
     const refusedRes = zDyDealFollowupDraftResult.parse(
-      await draftDealFollowupForDeal(rt, aiFabricated, org.orgId, asUser(org.owner), {
-        dealId,
-        channel: 'email',
-        locale: 'vi',
-      }),
+      await withAiScope({ orgId: org.orgId, meter: okMeter }, () =>
+        draftDealFollowupForDeal(rt, aiFabricated, org.orgId, asUser(org.owner), {
+          dealId,
+          channel: 'email',
+          locale: 'vi',
+        }),
+      ),
     );
     expect(refusedRes.ai).toBe('refused');
     expect(refusedRes.tainted).toBe(false);
@@ -765,13 +809,13 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
 
     // 4. Budget exhaustion falls back cleanly without throwing.
     const exhaustedMeter: AiMeter = {
-      check: async () => {
-        throw new AiBudgetExhaustedError(100, 100);
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', null);
       },
       record: async () => {},
     };
     const budgetRes = zDyDealFollowupDraftResult.parse(
-      await withAiScope({ orgId: org.orgId, userId: org.owner, meter: exhaustedMeter }, () =>
+      await withAiScope({ orgId: org.orgId, meter: exhaustedMeter }, () =>
         draftDealFollowupForDeal(rt, aiOk, org.orgId, asUser(org.owner), {
           dealId,
           channel: 'email',
