@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { zCloseMonth } from './finance-month-close.ts';
-import { zCostObjectCode, zCostObjectKind, zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
+import { zCostObjectCode, zCostObjectKind, zCostObjectTag, zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
 
 export const COSTING_MARGIN_STATUSES = ['loss', 'thin', 'healthy', 'no_revenue'] as const;
 export const zCostingMarginStatus = z.enum(COSTING_MARGIN_STATUSES);
@@ -132,3 +132,115 @@ export const zCostingProjectPnlReport = z.object({
   truncated: z.boolean(),
 });
 export type CostingProjectPnlReportOut = z.infer<typeof zCostingProjectPnlReport>;
+
+// Wave 30-3 (Refs #13358): Overhead allocation engine (VN 641/642, Global 6100-6300 -> PKT proposal).
+export const COSTING_OVERHEAD_METHODS = ['revenue_share', 'direct_cost_share', 'manual_pct'] as const;
+export const zCostingOverheadMethod = z.enum(COSTING_OVERHEAD_METHODS);
+export type CostingOverheadMethod = z.infer<typeof zCostingOverheadMethod>;
+
+export const COSTING_OVERHEAD_TAG_PREFIX = '[OHA:';
+
+export function costingOverheadPeriodPrefix(month: string): string {
+  return `${COSTING_OVERHEAD_TAG_PREFIX}${month}:`;
+}
+
+export function costingOverheadKey(month: string, digest: string): string {
+  return `${COSTING_OVERHEAD_TAG_PREFIX}${month}:${digest.toLowerCase()}]`;
+}
+
+export const zCostingOverheadTargetInput = z.strictObject({
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  id: zId.nullable().optional(),
+  manualPct: z.string().regex(/^\d{1,3}(\.\d{1,4})?$/, 'percentage between 0 and 100').optional(),
+});
+export type CostingOverheadTargetInputContract = z.infer<typeof zCostingOverheadTargetInput>;
+
+export const zCostingOverheadPreviewInput = z.strictObject({
+  month: zCloseMonth,
+  method: zCostingOverheadMethod,
+  legalEntityId: zId.optional(),
+  targets: z.array(zCostingOverheadTargetInput).min(1).max(40).optional(),
+  note: z.string().trim().max(120).optional(),
+});
+export type CostingOverheadPreviewInput = z.infer<typeof zCostingOverheadPreviewInput>;
+
+export const zCostingOverheadProposeInput = zCostingOverheadPreviewInput;
+export type CostingOverheadProposeInput = z.infer<typeof zCostingOverheadProposeInput>;
+
+export const zCostingOverheadAccountPool = z.object({
+  accountCode: z.string(),
+  amount: zMoney,
+});
+export type CostingOverheadAccountPoolOut = z.infer<typeof zCostingOverheadAccountPool>;
+
+export const zCostingOverheadAllocationLine = z.object({
+  costObjectKind: zCostObjectKind,
+  costObjectCode: z.string(),
+  costObjectId: zId.nullable(),
+  basisAmount: zMoney,
+  weightPct: z.string(),
+  totalAllocated: zMoney,
+  byAccount: z.array(zCostingOverheadAccountPool),
+});
+export type CostingOverheadAllocationLineOut = z.infer<typeof zCostingOverheadAllocationLine>;
+
+export const zCostingOverheadProposalLine = z.object({
+  account: z.string(),
+  debit: zMoney,
+  credit: zMoney,
+  memo: z.string(),
+  costObject: zCostObjectTag.nullable(),
+});
+export type CostingOverheadProposalLineOut = z.infer<typeof zCostingOverheadProposalLine>;
+
+export const zCostingOverheadPreviewOut = z.object({
+  month: zCloseMonth,
+  from: zLocalDate,
+  to: zLocalDate,
+  postingDate: zLocalDate,
+  legalEntityId: zId,
+  regime: zAccountingRegime,
+  currency: z.string(),
+  minorUnits: z.number().int().min(0).max(4),
+  method: zCostingOverheadMethod,
+  periodLocked: z.boolean(),
+  lockedThrough: zLocalDate.nullable(),
+  idempotencyTag: z.string(),
+  digest: z.string(),
+  existingProposalId: zId.nullable(),
+  existingEntryId: zId.nullable(),
+  sourceAccounts: z.array(zCostingOverheadAccountPool),
+  totalOverhead: zMoney,
+  totalAllocated: zMoney,
+  tieOutDiff: zMoney,
+  reconciled: z.boolean(),
+  totalBasis: zMoney,
+  allocations: z.array(zCostingOverheadAllocationLine),
+  journalLines: z.array(zCostingOverheadProposalLine),
+  voucherDescription: z.string(),
+  lineCount: z.number().int().positive(),
+});
+export type CostingOverheadPreviewOut = z.infer<typeof zCostingOverheadPreviewOut>;
+
+export const zCostingOverheadProposeOut = z.object({
+  proposalId: zId,
+  replayed: z.boolean(),
+  idempotencyTag: z.string(),
+  preview: zCostingOverheadPreviewOut,
+});
+export type CostingOverheadProposeOut = z.infer<typeof zCostingOverheadProposeOut>;
+
+export const zCostingOverheadNoteAsk = zCostingOverheadPreviewInput.extend({
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type CostingOverheadNoteAsk = z.infer<typeof zCostingOverheadNoteAsk>;
+
+export const zCostingOverheadNoteOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  note: z.string(),
+  fallback: z.boolean(),
+  tainted: z.literal(true),
+  disclaimer: z.string(),
+});
+export type CostingOverheadNoteOut = z.infer<typeof zCostingOverheadNoteOut>;

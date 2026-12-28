@@ -24,6 +24,7 @@ import {
   CitEvidenceSummaryCoworker,
   TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  CostingAllocationNoteCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
@@ -2495,6 +2496,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    costingAllocationNote: new CostingAllocationNoteCoworker(STUB_CONFIG, async () => ({
+      output: {
+        note:
+          'Kỳ 2026-10, vui lòng rà soát 100.000.000 VND từ 2 tài khoản chi phí chung phân bổ cho 2 đối tượng: tỷ trọng cao nhất 60.00% (60.000.000 VND), thấp nhất 40.00% (40.000.000 VND), chênh lệch 20.00 điểm %.',
       },
       usage: zeroUsage,
     })),

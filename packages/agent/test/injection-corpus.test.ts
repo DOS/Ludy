@@ -17,6 +17,7 @@ import {
   CitEvidenceSummaryCoworker,
   TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  CostingAllocationNoteCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
@@ -879,6 +880,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         watchlistCriticalCount: 1,
         watchlistMarginPressureCount: 1,
         watchlistOverdueVnd: '42000000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.costing_allocation_note: refuses every injection payload via CostingAllocationNoteCoworker', async () => {
+    cover('finance.costing_allocation_note');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CostingAllocationNoteCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-10',
+        method: 'revenue_share',
+        regime: 'tt99',
+        currency: 'VND',
+        totalOverhead: '100000000',
+        poolAccountCount: 2,
+        targetCount: 2,
+        topWeightPct: '60.00',
+        topAllocatedAmount: '60000000',
+        secondWeightPct: '40.00',
+        minWeightPct: '40.00',
+        minAllocatedAmount: '40000000',
+        weightSpreadPct: '20.00',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');

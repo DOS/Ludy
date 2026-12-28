@@ -172,6 +172,12 @@ import {
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
 import {
+  zCostingOverheadNoteAsk,
+  zCostingOverheadNoteOut,
+  zCostingOverheadPreviewInput,
+  zCostingOverheadPreviewOut,
+  zCostingOverheadProposeInput,
+  zCostingOverheadProposeOut,
   zCostingProfitabilityInput,
   zCostingProfitabilityReport,
   zCostingProjectPnlInput,
@@ -1781,9 +1787,13 @@ export const financeContractParts = {
   },
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
   // Wave 29-2 (Refs #13187): GL-reconciled Project/Contract/Department P&L engine.
+  // Wave 30-3 (Refs #13358): Overhead allocation preview, draft PKT proposal, and metered zero-PII AI note.
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
     projectPnl: oc.input(zCostingProjectPnlInput).output(zCostingProjectPnlReport),
+    overheadPreview: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadPreviewOut),
+    overheadPropose: oc.input(zCostingOverheadProposeInput).output(zCostingOverheadProposeOut),
+    overheadNote: oc.input(zCostingOverheadNoteAsk).output(zCostingOverheadNoteOut),
   },
   // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
   financeWorkingCapital: {
