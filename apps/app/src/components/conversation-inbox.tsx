@@ -46,6 +46,7 @@ import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
+import { DyHelpReplyCard, DyTriageBadge } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
@@ -2668,6 +2669,13 @@ export function ConversationThread({
                       <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} data-testid="conversation-status">
                         {t(`status.${c.status}`)}
                       </Badge>
+                      {installedModules()?.includes('crm') && (
+                        <DyTriageBadge
+                          conversation={c}
+                          canWrite={canWriteThread}
+                          paused={paused || hideThreadContent || aiState === 'pending'}
+                        />
+                      )}
                       {c.marketplaceOrderNo && (
                         <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
                           {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
@@ -2952,6 +2960,7 @@ export function ConversationThread({
               detail={data}
               seen={seen ?? c.lastSeq}
               masked={Boolean(effectiveError)}
+              paused={paused}
               enableNotes
               members={members}
               userId={userId}
@@ -3400,6 +3409,7 @@ export function ReplyBox({
   detail,
   seen,
   masked = false,
+  paused = false,
   enableNotes = false,
   members = [],
   userId = null,
@@ -3409,6 +3419,7 @@ export function ReplyBox({
   detail: ConversationDetail;
   seen: number;
   masked?: boolean;
+  paused?: boolean;
   enableNotes?: boolean;
   members?: readonly Member[];
   userId?: string | null;
@@ -3762,6 +3773,22 @@ export function ReplyBox({
                 timerRef.current?.markActivity(Date.now());
                 setText(next.text);
                 setFrom({});
+              }}
+            />
+          )}
+          {installedModules()?.includes('crm') && (
+            <DyHelpReplyCard
+              detail={detail}
+              paused={paused}
+              onInsert={(suggested) => {
+                const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                setInsertTooLong(!next.fits);
+                if (!next.fits) return false;
+                timerRef.current?.markActivity(Date.now());
+                setText(next.text);
+                setFrom({});
+                replyInputRef.current?.focus();
+                return true;
               }}
             />
           )}
