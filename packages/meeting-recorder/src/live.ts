@@ -502,16 +502,17 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     })();
     return halted;
   };
+  const recorderState = () => live.state;
   return {
     pause() {
       try {
         if (abandoned || halted !== null) return;
-        if (live.state !== 'recording') {
+        if (recorderState() !== 'recording') {
           pauseResumeBroken = true;
           return;
         }
         live.pause();
-        if (live.state !== 'paused') {
+        if (recorderState() !== 'paused') {
           pauseResumeBroken = true;
         }
         paused = true;
@@ -524,12 +525,12 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     resume() {
       try {
         if (abandoned || halted !== null) return;
-        if (live.state !== 'paused') {
+        if (recorderState() !== 'paused') {
           pauseResumeBroken = true;
           return;
         }
         live.resume();
-        if (live.state !== 'recording') {
+        if (recorderState() !== 'recording') {
           pauseResumeBroken = true;
         }
         paused = false;

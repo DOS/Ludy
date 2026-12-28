@@ -14,8 +14,8 @@
 // with TRANSCRIBE_OFF. A kill switch or a spent budget refuses with the kernel's AI_BUDGET_EXHAUSTED, as for every use of Vy. The audit rows and the
 // event carry ids and counts, never text.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import {
+  zPostCallOwnerInput,
   zTranscribeCancel,
   zTranscribeRunRef,
   zTranscribeStart,
@@ -234,10 +234,6 @@ export interface PostCallMeetingOwner {
   meetingId: string;
   recorderUserId: string;
 }
-
-const zPostCallOwnerInput = zTranscribeRunRef.extend({
-  requireUnused: z.boolean().optional(),
-});
 
 // Worker-only authoritative lookup of the meeting's recorder (#13450): resolves recorder_user_id
 // directly from ludy_meetings.meeting via scalar-only SECURITY DEFINER meeting_post_call_owner (never trusting event payloads).

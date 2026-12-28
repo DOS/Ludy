@@ -892,6 +892,8 @@ export type TranscribeStatus = z.infer<typeof zTranscribeStatus>;
 export const zTranscriptCopy = z.strictObject({ meetingId: zId, runId: zId });
 // A meeting, for the recorder's transcription status.
 export const zTranscribeRunRef = z.strictObject({ meetingId: zId });
+// Worker-only lookup of a meeting's authoritative recorder for post-call private transcription (#13450).
+export const zPostCallOwnerInput = z.strictObject({ meetingId: zId, requireUnused: z.boolean().optional() });
 // What a transcription run stores in its result row: a compact JSON, `{"v":1,"p":[speakers],"s":[[start,end,speaker index,text],...]}`. A result row holds at
 // most 100000 characters (a database check), which is about an hour and a half of speech; a longer meeting fails with TRANSCRIPT_TOO_LONG, never a cut transcript.
 export const zTranscriptResult = z.strictObject({
