@@ -74,7 +74,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, SocialApiKeyListResult, SocialApiKeyRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -758,9 +758,12 @@ import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftHelpArticleForConversation, helpCenterFaqAi } from './help-center-ai.ts';
 import {
+  draftDealFollowupForDeal,
   draftHelpCenterReplyForConversation,
   dyCskhAi,
+  listStaleDealsForWorkspace,
   triageConversationForInbox,
+  triageStaleDealsForWorkspace,
 } from './dy-cskh-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
@@ -2466,7 +2469,9 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const dyCskhCoworker = dyCskhAi(
-    conversationReader?.draftHelpCenterReply || conversationReader?.classifyLeadTriage
+    conversationReader?.draftHelpCenterReply ||
+      conversationReader?.classifyLeadTriage ||
+      conversationReader?.draftDealFollowup
       ? {
           ...(conversationReader.draftHelpCenterReply
             ? { draftHelpCenterReply: conversationReader.draftHelpCenterReply.bind(conversationReader) }
@@ -2474,8 +2479,12 @@ export function createRpcHandler(
           ...(conversationReader.classifyLeadTriage
             ? { classifyLeadTriage: conversationReader.classifyLeadTriage.bind(conversationReader) }
             : {}),
+          ...(conversationReader.draftDealFollowup
+            ? { draftDealFollowup: conversationReader.draftDealFollowup.bind(conversationReader) }
+            : {}),
         }
       : null,
+    suggestionBudget(),
     suggestionBudget(),
     suggestionBudget(),
   );
@@ -7656,6 +7665,29 @@ export function createRpcHandler(
             runtime.query('crm.dy_cskh.triage_get', input, { actor, orgId }),
           ),
         ),
+        staleThresholdGet: os.crm.dyCskh.staleThresholdGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query('crm.dy_cskh.stale_threshold_get', input, { actor, orgId }),
+          ),
+        ),
+        staleThresholdSet: os.crm.dyCskh.staleThresholdSet.handler(
+          crmCommand('crm.dy_cskh.stale_threshold_set'),
+        ),
+        staleDealsList: os.crm.dyCskh.staleDealsList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            listStaleDealsForWorkspace(runtime, orgId, actor, input),
+          ),
+        ),
+        staleDealsTriage: os.crm.dyCskh.staleDealsTriage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            triageStaleDealsForWorkspace(runtime, orgId, actor, input),
+          ),
+        ),
+        dealFollowupDraft: os.crm.dyCskh.dealFollowupDraft.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftDealFollowupForDeal(runtime, dyCskhCoworker, orgId, actor, input),
+          ),
+        ),
       },
       orderReturns: {
         list: os.crm.orderReturns.list.handler(({ context, input }) =>
@@ -9200,6 +9232,45 @@ export function createRpcHandler(
         get: os.social.calendarFeed.get.handler(socialQuery('social.calendar_feed.get')),
         create: os.social.calendarFeed.create.handler(socialCommand('social.calendar_feed.create')),
         revoke: os.social.calendarFeed.revoke.handler(socialCommand('social.calendar_feed.revoke')),
+      },
+      apiKeys: {
+        list: os.social.apiKeys.list.handler(({ context }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được khóa API Social');
+            return runtime.query<SocialApiKeyListResult>('social.api_key.list', {}, { actor, orgId });
+          }),
+        ),
+        create: os.social.apiKeys.create.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được khóa API Social');
+            const secret = `ludy_sk_${randomBytes(32).toString('base64url')}`;
+            const keyPrefix = secret.slice(0, 16);
+            const keySha256 = sha256Hex(secret);
+            const apiKey = await runtime.execute<SocialApiKeyRecord>(
+              'social.api_key.create',
+              {
+                name: input.name,
+                keyPrefix,
+                keySha256,
+                scopes: input.scopes,
+                ...(input.allowedChannelSetIds !== undefined ? { allowedChannelSetIds: input.allowedChannelSetIds } : {}),
+                expiresAt: input.expiresAt ?? null,
+              },
+              { actor, orgId },
+            );
+            return { apiKey, secret };
+          }),
+        ),
+        revoke: os.social.apiKeys.revoke.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới thu hồi được khóa API Social');
+            return runtime.execute<SocialApiKeyRecord>('social.api_key.revoke', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            });
+          }),
+        ),
       },
       calendarNotes: {
         list: os.social.calendarNotes.list.handler(socialQuery('social.calendar_note.list')),

@@ -25,6 +25,7 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DyStaleDealsBanner } from '../components/deal-dy-stale-followup.tsx';
 import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
 import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
@@ -658,6 +659,11 @@ export function DealsPage() {
         />
       ) : (
         <>
+          <DyStaleDealsBanner
+            canEdit={canEdit}
+            canManage={canManage}
+            onOpenDeal={openDealDetail}
+          />
           {!noDeals && (
             <DealFilterBar
               bar={bar}

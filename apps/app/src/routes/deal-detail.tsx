@@ -36,6 +36,7 @@ import { DealConversations, refreshDeals, type Member } from '../components/deal
 import { DealPropertyRail, safeMailtoHref } from '../components/deal-property-rail.tsx';
 import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
+import { DyDealFollowupCard } from '../components/deal-dy-stale-followup.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
@@ -566,6 +567,12 @@ export function DealDetailPage() {
             />
             <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
+            <DyDealFollowupCard
+              key={`dy-deal-followup-${deal.id}`}
+              dealId={deal.id}
+              stageKind={deal.stageKind}
+              canEdit={canEdit}
+            />
           </div>
 
           <Tabs value={tab} onValueChange={(v) => selectTab(v as DealDetailTab)}>

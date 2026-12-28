@@ -252,6 +252,10 @@ const NOT_SHOWN: Record<string, string> = {
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',
+  // External Social API v1 edge refusals (#13453): answered on /api/v1/social/* to API key callers, never shown in the authenticated SPA.
+  COVER_NEEDS_VIDEO: 'external social api v1',
+  IDEMPOTENCY_KEY_MISMATCH: 'external social api v1',
+  SOCIAL_QUERY_TOKEN_FORBIDDEN: 'external social api v1',
   // 2-Way Sales Rep Mailbox Sync & Ludy Mail connector internal refusals (#13111, #13414): raised only inside background worker sync/send/revoke or low-level IMAP/SMTP connector guards, never returned to the SPA.
   CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
   CREDENTIAL_REQUIRED: 'rep mailbox connect contract',

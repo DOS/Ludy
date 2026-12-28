@@ -576,6 +576,17 @@ export function rowHasAllowanceChanges(row: Pick<RawLifecycleChangeRow, 'allowan
   return Array.isArray(row.allowance_changes) && row.allowance_changes.length > 0;
 }
 
+function normalizeAllowanceId(id: string | null | undefined): string | null {
+  return id === null || id === undefined ? null : id.toLowerCase();
+}
+
+function normalizeAllowanceChange(
+  item: HrPerformanceCompAllowanceChange,
+): HrPerformanceCompAllowanceChange {
+  const allowanceId = normalizeAllowanceId(item.allowanceId);
+  return item.op === 'upsert' ? { ...item, allowanceId } : { ...item, allowanceId };
+}
+
 function parseStoredAllowanceChanges(raw: unknown): HrPerformanceCompAllowanceChange[] {
   const parsed = zHrPerformanceCompAllowanceChangeList.safeParse(raw);
   if (!parsed.success) {
@@ -585,7 +596,7 @@ function parseStoredAllowanceChanges(raw: unknown): HrPerformanceCompAllowanceCh
       'Danh sách thay đổi phụ cấp định kỳ không hợp lệ',
     );
   }
-  return parsed.data;
+  return parsed.data.map(normalizeAllowanceChange);
 }
 
 async function hasAppliedOtherAllowanceSuccessor(
@@ -596,6 +607,7 @@ async function hasAppliedOtherAllowanceSuccessor(
   allowanceId: string,
   successorFrom: string,
 ): Promise<boolean> {
+  const normalizedAllowanceId = allowanceId.toLowerCase();
   const { rows } = await sql<{ found: number }>`
     SELECT 1 AS found
       FROM ludy_hr.employee_lifecycle_change c
@@ -608,7 +620,7 @@ async function hasAppliedOtherAllowanceSuccessor(
          SELECT 1
            FROM pg_catalog.jsonb_array_elements(c.allowance_changes) AS elem
           WHERE elem ->> 'op' = 'upsert'
-            AND elem ->> 'allowanceId' = ${allowanceId}
+            AND pg_catalog.lower(elem ->> 'allowanceId') = ${normalizedAllowanceId}
             AND elem ->> 'effectiveFrom' = ${successorFrom}
        )
      LIMIT 1
@@ -646,13 +658,14 @@ export async function validateAllowanceChangesForOrg(
 
   for (const item of items) {
     if (item.op === 'deactivate') {
+      const allowanceId = normalizeAllowanceId(item.allowanceId);
       const effTo = item.effectiveTo ?? defaultDeactivateTo;
-      if (item.allowanceId) {
+      if (allowanceId) {
         const existing = await trx
           .selectFrom('ludy_hr.recurring_allowance')
           .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active', 'effective_to'])
           .where('org_id', '=', orgId)
-          .where('id', '=', item.allowanceId)
+          .where('id', '=', allowanceId)
           .executeTakeFirst();
         if (
           !existing ||
@@ -666,6 +679,7 @@ export async function validateAllowanceChangesForOrg(
             'Không tìm thấy khoản phụ cấp định kỳ cần ngưng hiệu lực',
           );
         }
+        const existingId = existing.id.toLowerCase();
         const existingTo = existing.effective_to !== null ? iso(existing.effective_to) : null;
         if (!existing.active || (existingTo !== null && existingTo < effTo)) {
           let alreadySatisfied = false;
@@ -678,7 +692,7 @@ export async function validateAllowanceChangesForOrg(
                   orgId,
                   legalEntityId,
                   employeeId,
-                  existing.id,
+                  existingId,
                   dayAfterIso(existingTo),
                 ));
               alreadySatisfied = !superseded;
@@ -719,7 +733,7 @@ export async function validateAllowanceChangesForOrg(
                   orgId,
                   legalEntityId,
                   employeeId,
-                  existing.id,
+                  existingId,
                   successorFrom,
                 )
               : (await trx
@@ -741,10 +755,10 @@ export async function validateAllowanceChangesForOrg(
             );
           }
         }
-        deactivatingIds.add(existing.id);
-        const prev = deactivatingIdCutoff.get(existing.id);
+        deactivatingIds.add(existingId);
+        const prev = deactivatingIdCutoff.get(existingId);
         if (prev === undefined || effTo < prev) {
-          deactivatingIdCutoff.set(existing.id, effTo);
+          deactivatingIdCutoff.set(existingId, effTo);
         }
       } else {
         const prev = deactivatingCodeCutoff.get(item.code);
@@ -761,7 +775,7 @@ export async function validateAllowanceChangesForOrg(
       }
       normalized.push({
         op: 'deactivate',
-        allowanceId: item.allowanceId ?? null,
+        allowanceId,
         code: item.code,
         effectiveTo: effTo,
       });
@@ -770,6 +784,7 @@ export async function validateAllowanceChangesForOrg(
 
   for (const item of items) {
     if (item.op !== 'upsert') continue;
+    const allowanceId = normalizeAllowanceId(item.allowanceId);
     if (item.code !== 'other') {
       if (seenUpsertCodes.has(item.code)) {
         throw new DomainError(
@@ -780,15 +795,15 @@ export async function validateAllowanceChangesForOrg(
       }
       seenUpsertCodes.add(item.code);
     }
-    if (item.allowanceId) {
-      if (seenUpsertAllowanceIds.has(item.allowanceId)) {
+    if (allowanceId) {
+      if (seenUpsertAllowanceIds.has(allowanceId)) {
         throw new DomainError(
           'HR_ALLOWANCE_DUPLICATE_ACTIVE',
           422,
           'Không thể cập nhật trùng cùng một khoản phụ cấp định kỳ trong một đề xuất',
         );
       }
-      seenUpsertAllowanceIds.add(item.allowanceId);
+      seenUpsertAllowanceIds.add(allowanceId);
     }
 
     assertCurrencyPrecision(item.amount, currency, `Phụ cấp ${item.code}`);
@@ -859,8 +874,8 @@ export async function validateAllowanceChangesForOrg(
         }
       | undefined;
 
-    if (item.allowanceId) {
-      if (deactivatingIds.has(item.allowanceId)) {
+    if (allowanceId) {
+      if (deactivatingIds.has(allowanceId)) {
         throw new DomainError(
           'HR_ALLOWANCE_CONFLICT',
           422,
@@ -871,7 +886,7 @@ export async function validateAllowanceChangesForOrg(
         .selectFrom('ludy_hr.recurring_allowance')
         .select(['id', 'code', 'legal_entity_id', 'employee_id', 'active', 'effective_from', 'effective_to'])
         .where('org_id', '=', orgId)
-        .where('id', '=', item.allowanceId)
+        .where('id', '=', allowanceId)
         .executeTakeFirst();
       if (
         !existing ||
@@ -906,7 +921,7 @@ export async function validateAllowanceChangesForOrg(
     }): { active: boolean; effectiveFrom: string | null; effectiveTo: string | null } => {
       const rf = r.effective_from !== null ? iso(r.effective_from) : null;
       let rt = r.effective_to !== null ? iso(r.effective_to) : null;
-      const byIdCutoff = deactivatingIdCutoff.get(r.id);
+      const byIdCutoff = deactivatingIdCutoff.get(r.id.toLowerCase());
       const byCodeCutoff = deactivatingCodeCutoff.get(item.code);
       const cutoffs = [byIdCutoff, byCodeCutoff].filter((c): c is string => c !== undefined).sort();
       if (cutoffs.length > 0) {
@@ -998,7 +1013,7 @@ export async function validateAllowanceChangesForOrg(
 
     normalized.push({
       op: 'upsert',
-      allowanceId: item.allowanceId ?? null,
+      allowanceId,
       code: item.code,
       label: item.label.trim(),
       amount: amountStr,
@@ -2473,13 +2488,13 @@ async function assertNoConflictingScheduledAllowanceChanges(
     if (!parsedOther.success) continue;
     const rowBoundary = `${resolvePayrollEffectiveMonth(iso(row.effective_on)).payrollEffectiveMonth}-01`;
     for (const item of items) {
+      const itemAllowanceId = normalizeAllowanceId(item.allowanceId);
       for (const other of parsedOther.data) {
+        const otherAllowanceId = normalizeAllowanceId(other.allowanceId);
         const sameAllowanceId =
-          item.allowanceId !== null &&
-          item.allowanceId !== undefined &&
-          other.allowanceId !== null &&
-          other.allowanceId !== undefined &&
-          item.allowanceId === other.allowanceId;
+          itemAllowanceId !== null &&
+          otherAllowanceId !== null &&
+          itemAllowanceId === otherAllowanceId;
         const involvesDeactivate = item.op === 'deactivate' || other.op === 'deactivate';
         if (sameAllowanceId && (item.code === 'other' || involvesDeactivate)) {
           throw conflictErr();
@@ -2489,8 +2504,8 @@ async function assertNoConflictingScheduledAllowanceChanges(
         }
         if (
           item.code === other.code &&
-          ((item.op === 'deactivate' && (item.allowanceId === null || item.allowanceId === undefined)) ||
-            (other.op === 'deactivate' && (other.allowanceId === null || other.allowanceId === undefined)))
+          ((item.op === 'deactivate' && itemAllowanceId === null) ||
+            (other.op === 'deactivate' && otherAllowanceId === null))
         ) {
           throw conflictErr();
         }

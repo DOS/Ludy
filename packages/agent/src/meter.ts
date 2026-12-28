@@ -61,6 +61,8 @@ export const AI_FEATURES = {
   'crm.help_center_reply_draft': 'crm',
   // Dy operational coworker automatic safe internal lead intent classification, fit score (0-100), rationale, and tagging (#13371, Dy CSKH & Sales Slice 1): Owner Decision A2 safe internal write via Runtime.execute(), zero outbound sends, deterministic AI-off fallback.
   'crm.lead_triage': 'crm',
+  // Dy operational coworker stale-deal personalized follow-up draft generator (#13463, Dy CSKH & Sales Slice 2): ADR-0018 fenced deal/activity/quote context, fail-closed Zod + anti-fabrication price/discount/link guards, 100% deterministic VI/EN AI-off fallback, strictly human-in-the-loop (zero auto-send).
+  'crm.deal_followup_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
