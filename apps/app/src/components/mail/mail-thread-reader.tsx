@@ -71,6 +71,7 @@ export interface MailThreadReaderProps {
   onRequestAiDraft?: (() => void) | undefined;
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
+  onEditDraft?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -108,6 +109,7 @@ export function MailThreadReader({
   onRequestAiDraft,
   onCloseComposer,
   onResendAmbiguous,
+  onEditDraft,
   overrideContent,
   className,
 }: MailThreadReaderProps) {
@@ -561,6 +563,26 @@ export function MailThreadReader({
 
                 {expanded && (
                   <div className="border-t border-border px-4 py-3">
+                    {message.status === 'draft' &&
+                      canSend &&
+                      onEditDraft &&
+                      composerDraft?.draftId !== message.id && (
+                        <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
+                          <span className="text-xs text-muted-foreground">
+                            Bản nháp đã lưu trên máy chủ.
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onEditDraft(message.id)}
+                            data-testid={`mail-resume-draft-${message.id}`}
+                            className="max-md:min-h-11"
+                          >
+                            Tiếp tục soạn
+                          </Button>
+                        </div>
+                      )}
                     <MailMessageFrame
                       message={message}
                       onAllowRemoteImagesChange={onAllowRemoteImagesChange}

@@ -29,7 +29,6 @@ import { Separator } from '@ludy/ui/components/separator';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import { brandVars } from '../../i18n/brand.ts';
 import { rememberOAuthAttempt } from '../../lib/oauth.ts';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
@@ -419,13 +418,13 @@ export function MailSettingsDialog({
         data-testid="mail-settings-dialog"
       >
         <DialogHeader>
-          <DialogTitle>{t('settingsTitle', brandVars())}</DialogTitle>
-          <DialogDescription>{t('emptyDescription', brandVars())}</DialogDescription>
+          <DialogTitle>{t('settingsTitle')}</DialogTitle>
+          <DialogDescription>{t('emptyDescription')}</DialogDescription>
         </DialogHeader>
 
         <div
           role="tablist"
-          aria-label={t('settingsTitle', brandVars())}
+          aria-label={t('settingsTitle')}
           className="flex flex-wrap gap-1 border-b border-border pb-2"
         >
           {(

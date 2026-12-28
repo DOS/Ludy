@@ -189,28 +189,28 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     // Preview origin validator accepts /api/mail/message-preview when configured with allowedPathname
     // and rejects mismatched paths or untrusted origins.
     expect(
-      isAllowedEmailPreviewOriginUrl(
-        '/api/mail/message-preview?ticket=abc',
-        'https://app.ludy.test',
-        '',
-        '/api/mail/message-preview',
-      ),
+      isAllowedEmailPreviewOriginUrl('/api/mail/message-preview?ticket=abc', {
+        userContentUrl: null,
+        serverOrigin: '',
+        pageOrigin: 'https://app.ludy.test',
+        allowedPathname: '/api/mail/message-preview',
+      }),
     ).toBe(true);
     expect(
-      isAllowedEmailPreviewOriginUrl(
-        '/api/email/preview?ticket=abc',
-        'https://app.ludy.test',
-        '',
-        '/api/mail/message-preview',
-      ),
+      isAllowedEmailPreviewOriginUrl('/api/email/preview?ticket=abc', {
+        userContentUrl: null,
+        serverOrigin: '',
+        pageOrigin: 'https://app.ludy.test',
+        allowedPathname: '/api/mail/message-preview',
+      }),
     ).toBe(false);
     expect(
-      isAllowedEmailPreviewOriginUrl(
-        'https://evil.example/api/mail/message-preview?ticket=abc',
-        'https://app.ludy.test',
-        '',
-        '/api/mail/message-preview',
-      ),
+      isAllowedEmailPreviewOriginUrl('https://evil.example/api/mail/message-preview?ticket=abc', {
+        userContentUrl: null,
+        serverOrigin: '',
+        pageOrigin: 'https://app.ludy.test',
+        allowedPathname: '/api/mail/message-preview',
+      }),
     ).toBe(false);
   });
 

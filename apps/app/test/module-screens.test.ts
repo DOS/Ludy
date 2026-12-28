@@ -460,7 +460,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger'), ...addresses('mail')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/acme/vy');
     }
@@ -471,7 +471,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/vy');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/vy');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger', 'mail'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);

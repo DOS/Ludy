@@ -8,7 +8,6 @@ import type { MailMailboxScope, MailOAuthProvider } from '@ludy/kernel-contract'
 import { Card } from '@ludy/ui/components/card';
 import { takeMailOAuthScope } from '../components/mail/mail-settings-dialog.tsx';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { brandVars } from '../i18n/brand.ts';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
 import { takeOAuthAttempt } from '../lib/oauth.ts';
 
@@ -77,7 +76,7 @@ export function MailOAuthCallbackPage() {
       className="text-sm font-medium text-primary hover:underline"
       data-testid="mail-oauth-back-link"
     >
-      {t('oauthBack', brandVars())}
+      {t('oauthBack')}
     </Link>
   ) : (
     <Link
@@ -85,15 +84,15 @@ export function MailOAuthCallbackPage() {
       className="text-sm font-medium text-primary hover:underline"
       data-testid="mail-oauth-back-link"
     >
-      {t('oauthBack', brandVars())}
+      {t('oauthBack')}
     </Link>
   );
 
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
       <Card className="block w-full max-w-md space-y-4 p-6">
-        <ScreenTitle name={t('oauthTitle', brandVars())} />
-        <h1 className="text-lg font-semibold text-foreground">{t('oauthTitle', brandVars())}</h1>
+        <ScreenTitle name={t('oauthTitle')} />
+        <h1 className="text-lg font-semibold text-foreground">{t('oauthTitle')}</h1>
         {callback?.kind === 'cancelled' && (
           <p className="text-sm text-muted-foreground">{t('oauthCancelled')}</p>
         )}

@@ -90,6 +90,7 @@ export interface MailWorkspaceProps {
   onTogglePin?: (() => void) | undefined;
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
+  onEditDraft?: ((messageId: string) => void) | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -253,6 +254,7 @@ export function MailWorkspace({
   onTogglePin,
   onComposerFieldChange,
   onResendAmbiguous,
+  onEditDraft,
   readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
@@ -775,6 +777,7 @@ export function MailWorkspace({
           onRequestAiDraft={onRequestAiDraft}
           onCloseComposer={handleCloseComposer}
           onResendAmbiguous={onResendAmbiguous}
+          onEditDraft={onEditDraft}
           overrideContent={readerOverrideSlot}
         />
       </div>

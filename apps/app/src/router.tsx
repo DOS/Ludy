@@ -1005,7 +1005,7 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social'): boolean {
+function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social' | 'mail'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
   } catch {

@@ -48,8 +48,7 @@ import type {
   MailDraftConflict,
   MailSyncStatus,
 } from '../components/mail/types.ts';
-import { ScreenTitle, Spinner } from '../components/ui.tsx';
-import { brandVars } from '../i18n/brand.ts';
+import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { client, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
@@ -120,6 +119,9 @@ export function MailPage() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<MailComposerDraft | null>(null);
+  const composerSessionIdRef = useRef(0);
+  const savePendingRef = useRef(false);
+  const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
   const autoMarkedReadRef = useRef<Set<string>>(new Set());
@@ -230,12 +232,18 @@ export function MailPage() {
 
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
-    if (search.thread && mergedContractThreads.some((item) => item.id === search.thread)) {
-      return search.thread;
+    if (search.thread) {
+      if (mergedContractThreads.some((item) => item.id === search.thread)) {
+        return search.thread;
+      }
+      // Keep deep-linked thread while still loading, paginated, or filtered by search;
+      // otherwise avoid querying foreign/nonexistent thread IDs and fall back to the first thread.
+      if (!threadsQuery.isSuccess || nextCursor !== null || debouncedSearch.length > 0) {
+        return search.thread;
+      }
     }
-    if (search.thread) return search.thread;
     return mergedContractThreads[0]?.id ?? null;
-  }, [attachmentsViewActive, mergedContractThreads, search.thread]);
+  }, [attachmentsViewActive, debouncedSearch.length, mergedContractThreads, nextCursor, search.thread, threadsQuery.isSuccess]);
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
@@ -286,11 +294,8 @@ export function MailPage() {
     try {
       const res = await client.mail.messagePreviewTicket({ messageId, allowRemoteImages });
       if (isSafePreviewUrl(res.previewUrl) && isTrustedMailPreviewUrl(res.previewUrl)) {
-        const parsedExpiry = Date.parse(res.expiresAt);
-        requestedPreviewExpiryRef.current.set(
-          key,
-          Number.isFinite(parsedExpiry) ? parsedExpiry : Date.now() + 240_000,
-        );
+        const ttlMs = Math.max(30, res.expiresInSeconds) * 1000;
+        requestedPreviewExpiryRef.current.set(key, Date.now() + ttlMs);
         setPreviewUrls((prev) => ({ ...prev, [key]: res.previewUrl }));
       } else {
         requestedPreviewExpiryRef.current.delete(key);
@@ -380,7 +385,12 @@ export function MailPage() {
   const toggleStarMutation = useMutation({
     mutationFn: ({ threadId, flagged }: { threadId: string; flagged: boolean }) =>
       client.mail.threadSetFlagged({ threadId, flagged }),
-    onSuccess: () => invalidateMailQueries(),
+    onSuccess: (_, { threadId, flagged }) => {
+      setExtraThreads((prev) =>
+        prev.map((item) => (item.id === threadId ? { ...item, isFlagged: flagged } : item)),
+      );
+      invalidateMailQueries();
+    },
     onError: (err) => setActionError(errorMessage(err)),
   });
 
@@ -388,7 +398,13 @@ export function MailPage() {
     mutationFn: async (threadIds: string[]) => {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: true })));
     },
-    onSuccess: () => invalidateMailQueries(),
+    onSuccess: (_, threadIds) => {
+      const idSet = new Set(threadIds);
+      setExtraThreads((prev) =>
+        prev.map((item) => (idSet.has(item.id) ? { ...item, unreadCount: 0 } : item)),
+      );
+      invalidateMailQueries();
+    },
     onError: (err) => setActionError(errorMessage(err)),
   });
 
@@ -396,7 +412,11 @@ export function MailPage() {
     mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'archive' | 'trash' }) => {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind })));
     },
-    onSuccess: () => invalidateMailQueries(),
+    onSuccess: (_, { threadIds }) => {
+      const idSet = new Set(threadIds);
+      setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
+      invalidateMailQueries();
+    },
     onError: (err) => setActionError(errorMessage(err)),
   });
 
@@ -410,20 +430,31 @@ export function MailPage() {
     onError: (err) => setActionError(errorMessage(err)),
   });
 
-  // Auto-mark unread thread as read when opened by a writer/sender/manager.
+  // Auto-mark unread thread as read only when the reader pane is actually visible
+  // (explicitly selected via search.thread or desktop >= 1024px split view).
   useEffect(() => {
     const thread = threadDetailQuery.data?.thread;
     if (!thread || thread.unreadCount === 0) return;
     if (!activeMailbox || activeMailbox.callerRole === 'viewer') return;
+    const isDesktopReaderVisible =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(min-width: 1024px)').matches;
+    if (!isDesktopReaderVisible && search.thread !== thread.id) return;
     if (autoMarkedReadRef.current.has(thread.id)) return;
     autoMarkedReadRef.current.add(thread.id);
     void client.mail
       .threadMarkRead({ threadId: thread.id, read: true })
-      .then(() => invalidateMailQueries())
+      .then(() => {
+        setExtraThreads((prev) =>
+          prev.map((item) => (item.id === thread.id ? { ...item, unreadCount: 0 } : item)),
+        );
+        invalidateMailQueries();
+      })
       .catch(() => {
         autoMarkedReadRef.current.delete(thread.id);
       });
-  }, [activeMailbox, invalidateMailQueries, threadDetailQuery.data?.thread]);
+  }, [activeMailbox, invalidateMailQueries, search.thread, threadDetailQuery.data?.thread]);
 
   // Save draft helper (used for manual save, debounced auto-save, overwrite, and pre-send freeze).
   const saveDraftMutation = useMutation({
@@ -433,6 +464,7 @@ export function MailPage() {
       applySignature = false,
     }: {
       draft: MailComposerDraft;
+      sessionId: number;
       ignoreExpectedVersion?: boolean;
       applySignature?: boolean;
     }) => {
@@ -464,7 +496,7 @@ export function MailPage() {
           contentId: null,
         }));
 
-      return client.mail.draftSave({
+      const promise = client.mail.draftSave({
         mailboxId: activeMailboxId,
         ...(draft.draftId ? { messageId: draft.draftId } : {}),
         ...(draft.mode !== 'new' && activeThreadId ? { threadId: activeThreadId } : {}),
@@ -479,8 +511,20 @@ export function MailPage() {
         ...(!ignoreExpectedVersion && draft.draftId ? { expectedDraftVersion: draft.draftVersion } : {}),
         ...(draft.draftId || attachmentsPayload.length > 0 ? { attachments: attachmentsPayload } : {}),
       });
+      inFlightSavePromiseRef.current = promise;
+      try {
+        return await promise;
+      } finally {
+        if (inFlightSavePromiseRef.current === promise) {
+          inFlightSavePromiseRef.current = null;
+        }
+      }
     },
     onSuccess: (res, vars) => {
+      if (vars.sessionId !== composerSessionIdRef.current) {
+        invalidateMailQueries();
+        return;
+      }
       setComposerConflict(null);
       setActionError(null);
       setComposerDraft((prev) => {
@@ -504,7 +548,8 @@ export function MailPage() {
       }
       invalidateMailQueries();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (vars.sessionId !== composerSessionIdRef.current) return;
       const msg = errorMessage(err);
       const conflict = extractDraftConflict(err, msg);
       if (conflict) {
@@ -514,12 +559,19 @@ export function MailPage() {
       }
     },
   });
+  savePendingRef.current = saveDraftMutation.isPending;
 
   const sendMessageMutation = useMutation({
     mutationFn: async (payload: MailComposerSendPayload) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (inFlightSavePromiseRef.current) {
+        await inFlightSavePromiseRef.current.catch(() => undefined);
+      }
+      const sessionId = composerSessionIdRef.current;
+      const latest = latestDraftRef.current;
       const draftToSave: MailComposerDraft = {
-        draftId: payload.draftId ?? null,
+        draftId: latest?.draftId ?? payload.draftId ?? null,
         mode: payload.mode,
         replyToMessageId: payload.replyToMessageId ?? null,
         to: payload.to,
@@ -529,12 +581,13 @@ export function MailPage() {
         bodyText: payload.bodyText,
         attachments: payload.attachments,
         signatureId: payload.signatureId,
-        draftVersion: payload.expectedDraftVersion,
-        draftContentHash: payload.expectedContentHash,
-        visibility: composerDraft?.visibility ?? 'author_only',
+        draftVersion: latest?.draftId ? latest.draftVersion : payload.expectedDraftVersion,
+        draftContentHash: latest?.draftId ? latest.draftContentHash : payload.expectedContentHash,
+        visibility: latest?.visibility ?? composerDraft?.visibility ?? 'author_only',
       };
       const saved = await saveDraftMutation.mutateAsync({
         draft: draftToSave,
+        sessionId,
         ignoreExpectedVersion: false,
         applySignature: true,
       });
@@ -546,6 +599,7 @@ export function MailPage() {
     },
     onSuccess: () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      composerSessionIdRef.current += 1;
       setPendingSend(null);
       setComposerDraft(null);
       latestDraftRef.current = null;
@@ -571,7 +625,7 @@ export function MailPage() {
     (nextDraft: MailComposerDraft) => {
       latestDraftRef.current = nextDraft;
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-      if (composerConflict || saveDraftMutation.isPending || sendMessageMutation.isPending) return;
+      if (composerConflict || sendMessageMutation.isPending) return;
       const hasContent =
         nextDraft.to.length > 0 ||
         nextDraft.cc.length > 0 ||
@@ -579,11 +633,18 @@ export function MailPage() {
         nextDraft.subject.trim().length > 0 ||
         nextDraft.bodyText.trim().length > 0;
       if (!hasContent) return;
-      autosaveTimerRef.current = setTimeout(() => {
+      const sessionId = composerSessionIdRef.current;
+      const runAutosave = () => {
+        if (sessionId !== composerSessionIdRef.current) return;
         const snapshot = latestDraftRef.current;
         if (!snapshot || composerConflict) return;
-        saveDraftMutation.mutate({ draft: snapshot });
-      }, AUTOSAVE_DEBOUNCE_MS);
+        if (savePendingRef.current) {
+          autosaveTimerRef.current = setTimeout(runAutosave, 500);
+          return;
+        }
+        saveDraftMutation.mutate({ draft: snapshot, sessionId });
+      };
+      autosaveTimerRef.current = setTimeout(runAutosave, AUTOSAVE_DEBOUNCE_MS);
     },
     [composerConflict, saveDraftMutation, sendMessageMutation.isPending],
   );
@@ -631,11 +692,13 @@ export function MailPage() {
       }
       const currentDraft = latestDraftRef.current ?? composerDraft;
       if (!currentDraft) return;
+      const sessionId = composerSessionIdRef.current;
       try {
         let messageId = currentDraft.draftId;
         let draftVersion = currentDraft.draftVersion;
         if (!messageId) {
-          const saved = await saveDraftMutation.mutateAsync({ draft: currentDraft });
+          const saved = await saveDraftMutation.mutateAsync({ draft: currentDraft, sessionId });
+          if (sessionId !== composerSessionIdRef.current) return;
           messageId = saved.message.id;
           draftVersion = saved.draftVersion;
         }
@@ -649,6 +712,7 @@ export function MailPage() {
           contentBase64,
           expectedDraftVersion: draftVersion,
         });
+        if (sessionId !== composerSessionIdRef.current) return;
         setComposerConflict(null);
         setComposerDraft((prev) => {
           if (!prev) return prev;
@@ -735,9 +799,9 @@ export function MailPage() {
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="flex h-[calc(100dvh-var(--shell-topbar-h))] items-center justify-center bg-background">
+      <div className="flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
         <ScreenTitle name={t('pageTitle')} />
-        <Spinner />
+        <PageSkeleton />
       </div>
     );
   }
@@ -790,9 +854,9 @@ export function MailPage() {
               <div className="inline-flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
                 <NavIcon name="mail" className="size-5" />
               </div>
-              <h1 className="text-xl font-semibold text-foreground">{t('emptyTitle', brandVars())}</h1>
+              <h1 className="text-xl font-semibold text-foreground">{t('emptyTitle')}</h1>
               <p className="text-sm leading-relaxed text-muted-foreground">
-                {t('emptyDescription', brandVars())}
+                {t('emptyDescription')}
               </p>
             </div>
 
@@ -833,7 +897,7 @@ export function MailPage() {
                   variant={isPinned ? 'secondary' : 'ghost'}
                   aria-pressed={isPinned}
                   aria-label={
-                    isPinned ? t('unpinFromRailAria', brandVars()) : t('pinToRailAria', brandVars())
+                    isPinned ? t('unpinFromRailAria') : t('pinToRailAria')
                   }
                   onClick={() => togglePin(MAIL_NAV_PATH)}
                   data-testid="mail-empty-pin-rail-btn"
@@ -878,6 +942,8 @@ export function MailPage() {
           isPinned={isPinned}
           onTogglePin={togglePin ? () => togglePin(MAIL_NAV_PATH) : undefined}
           onSelectMailbox={(mailboxId) => {
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            composerSessionIdRef.current += 1;
             setComposerDraft(null);
             latestDraftRef.current = null;
             setComposerConflict(null);
@@ -902,24 +968,46 @@ export function MailPage() {
             moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash' });
           }}
           onComposerDraftChange={(draft) => {
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            composerSessionIdRef.current += 1;
             setComposerDraft(draft);
             latestDraftRef.current = draft;
             if (!draft) {
               setComposerConflict(null);
-              if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             }
+          }}
+          onEditDraft={(messageId) => {
+            const serverDraft = threadDetailQuery.data?.messages.find(
+              (m) => m.id === messageId && m.status === 'draft',
+            );
+            if (!serverDraft) return;
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            composerSessionIdRef.current += 1;
+            const next = mapServerDraftToComposer(
+              serverDraft,
+              serverDraft.inReplyTo ? 'reply' : 'new',
+              signatures[0]?.id ?? null,
+              composerSessionIdRef.current,
+            );
+            setComposerConflict(null);
+            setComposerDraft(next);
+            latestDraftRef.current = next;
           }}
           onComposerFieldChange={handleComposerFieldChange}
           onSaveDraft={(draft) => {
             if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             latestDraftRef.current = draft;
-            saveDraftMutation.mutate({ draft });
+            saveDraftMutation.mutate({ draft, sessionId: composerSessionIdRef.current });
           }}
           onReloadDraft={() => void handleReloadDraft()}
           onOverwriteDraft={(draft) => {
             if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             latestDraftRef.current = draft;
-            saveDraftMutation.mutate({ draft, ignoreExpectedVersion: true });
+            saveDraftMutation.mutate({
+              draft,
+              sessionId: composerSessionIdRef.current,
+              ignoreExpectedVersion: true,
+            });
           }}
           onAttachFiles={() => fileInputRef.current?.click()}
           onRemoveAttachment={(attachmentId) => {
@@ -933,10 +1021,11 @@ export function MailPage() {
             setComposerDraft(next);
             if (next.draftId && !composerConflict) {
               if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-              saveDraftMutation.mutate({ draft: next });
+              saveDraftMutation.mutate({ draft: next, sessionId: composerSessionIdRef.current });
             }
           }}
           onSendEmail={(payload) => {
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             setPendingSend(payload);
           }}
           onResendAmbiguous={(messageId, sendAttempt) => {
