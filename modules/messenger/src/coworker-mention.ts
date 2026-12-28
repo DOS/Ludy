@@ -22,10 +22,10 @@ const EMAIL_OR_IDENT_BEFORE_RE = /[\p{L}\p{N}._%+-]/u;
 const IDENT_AFTER_RE = /[\p{L}\p{N}_]/u;
 const DOMAIN_CHAR_RE = /[\p{L}\p{N}]/u;
 
-interface AliasEntry {
-  key: MessengerCoworkerKey;
-  raw: string;
-  normalized: string;
+interface ScanCandidate {
+  readonly kind: 'human' | 'coworker';
+  readonly key: MessengerCoworkerKey | null;
+  readonly normalized: string;
 }
 
 function normalizeAlias(value: string): string {
@@ -109,22 +109,35 @@ export function stripMarkdownCode(body: string): string {
   return out.join('');
 }
 
-function buildAliasEntries(
+function buildScanCandidates(
   keys: readonly MessengerCoworkerKey[],
   customNames?: CoworkerCustomNames,
   excludeNames?: ReadonlySet<string>,
-): AliasEntry[] {
-  // Custom org names take precedence on collision over default roster names.
-  const entries: AliasEntry[] = [];
+): ScanCandidate[] {
+  const candidates: ScanCandidate[] = [];
   const seenNormalized = new Set<string>();
 
+  // 1. Validated human teammate mentions take precedence on exact alias collisions AND
+  //    participate in longest-first matching so multi-word human names like "@Ly Nguyễn"
+  //    consume the full span before shorter coworker aliases like "ly" can match.
+  if (excludeNames) {
+    for (const rawHuman of excludeNames) {
+      const normalized = normalizeAlias(rawHuman);
+      if (normalized.length > 0 && !seenNormalized.has(normalized)) {
+        seenNormalized.add(normalized);
+        candidates.push({ kind: 'human', key: null, normalized });
+      }
+    }
+  }
+
+  // 2. Custom org names take precedence on collision over default roster names.
   for (const key of keys) {
     const custom = customNames?.[key];
     if (typeof custom === 'string') {
       const normalized = normalizeAlias(custom);
-      if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
+      if (normalized.length > 0 && !seenNormalized.has(normalized)) {
         seenNormalized.add(normalized);
-        entries.push({ key, raw: custom.trim(), normalized });
+        candidates.push({ kind: 'coworker', key, normalized });
       }
     }
   }
@@ -132,15 +145,37 @@ function buildAliasEntries(
   for (const key of keys) {
     const fallback = COWORKER_ROSTER[key];
     const normalized = normalizeAlias(fallback);
-    if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
+    if (normalized.length > 0 && !seenNormalized.has(normalized)) {
       seenNormalized.add(normalized);
-      entries.push({ key, raw: fallback, normalized });
+      candidates.push({ kind: 'coworker', key, normalized });
     }
   }
 
-  // Longest normalized alias first so multi-word custom names match before shorter prefixes.
-  entries.sort((a, b) => b.normalized.length - a.normalized.length);
-  return entries;
+  // Longest normalized candidate first so multi-word human/custom names match before shorter prefixes.
+  candidates.sort((a, b) => b.normalized.length - a.normalized.length);
+  return candidates;
+}
+
+function matchNormalizedAliasAt(lower: string, start: number, normalized: string): number {
+  let srcIdx = start;
+  let patIdx = 0;
+  while (patIdx < normalized.length) {
+    const pCh = normalized[patIdx]!;
+    if (pCh === ' ') {
+      let wsCount = 0;
+      while (srcIdx < lower.length && (lower[srcIdx] === ' ' || lower[srcIdx] === '\t')) {
+        srcIdx += 1;
+        wsCount += 1;
+      }
+      if (wsCount === 0) return -1;
+      patIdx += 1;
+      continue;
+    }
+    if (srcIdx >= lower.length || lower[srcIdx] !== pCh) return -1;
+    srcIdx += 1;
+    patIdx += 1;
+  }
+  return srcIdx;
 }
 
 function isValidMentionStart(text: string, atIndex: number): boolean {
@@ -172,8 +207,8 @@ function scanCoworkerMentions(
   customNames?: CoworkerCustomNames,
   excludeNames?: ReadonlySet<string>,
 ): MatchedSpan[] {
-  const aliases = buildAliasEntries(keys, customNames, excludeNames);
-  if (aliases.length === 0) return [];
+  const candidates = buildScanCandidates(keys, customNames, excludeNames);
+  if (candidates.length === 0) return [];
 
   const nfc = source.normalize('NFC');
   const lower = nfc.toLowerCase();
@@ -182,20 +217,21 @@ function scanCoworkerMentions(
 
   while (i < nfc.length) {
     if (nfc[i] === '@' && isValidMentionStart(nfc, i)) {
-      let matched: AliasEntry | null = null;
+      let matched: ScanCandidate | null = null;
       let matchEnd = -1;
-      for (const alias of aliases) {
-        const candidateEnd = i + 1 + alias.normalized.length;
-        if (candidateEnd <= lower.length && lower.slice(i + 1, candidateEnd) === alias.normalized) {
-          if (isValidMentionEnd(nfc, candidateEnd)) {
-            matched = alias;
-            matchEnd = candidateEnd;
-            break;
-          }
+      for (const candidate of candidates) {
+        const candidateEnd = matchNormalizedAliasAt(lower, i + 1, candidate.normalized);
+        if (candidateEnd > i + 1 && isValidMentionEnd(nfc, candidateEnd)) {
+          matched = candidate;
+          matchEnd = candidateEnd;
+          break;
         }
       }
       if (matched && matchEnd > i) {
-        spans.push({ key: matched.key, start: i, end: matchEnd });
+        // Suppress matched human teammate mention spans so e.g. "@Ly Nguyễn" never triggers coworker "Ly".
+        if (matched.kind === 'coworker' && matched.key !== null) {
+          spans.push({ key: matched.key, start: i, end: matchEnd });
+        }
         i = matchEnd;
         continue;
       }
@@ -255,10 +291,11 @@ export function extractCoworkerPrompt(
   body: string,
   coworkerKey: MessengerCoworkerKey,
   customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
 ): string {
   const nfc = body.normalize('NFC');
   const stripped = stripMarkdownCode(nfc);
-  const targetSpans = scanCoworkerMentions(stripped, [coworkerKey], customNames);
+  const targetSpans = scanCoworkerMentions(stripped, [coworkerKey], customNames, excludeNames);
   if (targetSpans.length === 0) return nfc.trim();
 
   const cleaned = removeSpansPreservingText(nfc, targetSpans);
@@ -277,13 +314,14 @@ export function extractCoworkerSegment(
   body: string,
   coworkerKey: MessengerCoworkerKey,
   customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
 ): string {
   const nfc = body.normalize('NFC');
   const stripped = stripMarkdownCode(nfc);
-  const allSpans = scanCoworkerMentions(stripped, MESSENGER_COWORKER_KEYS, customNames);
+  const allSpans = scanCoworkerMentions(stripped, MESSENGER_COWORKER_KEYS, customNames, excludeNames);
   const distinctKeys = new Set(allSpans.map((s) => s.key));
   if (distinctKeys.size <= 1) {
-    return extractCoworkerPrompt(body, coworkerKey, customNames);
+    return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
   }
 
   const segments: string[] = [];
@@ -294,7 +332,7 @@ export function extractCoworkerSegment(
     const endPos = nextOther ? nextOther.start : nfc.length;
     const rawSlice = nfc.slice(span.end, endPos);
     const localStripped = stripMarkdownCode(rawSlice);
-    const localSelfSpans = scanCoworkerMentions(localStripped, [coworkerKey], customNames);
+    const localSelfSpans = scanCoworkerMentions(localStripped, [coworkerKey], customNames, excludeNames);
     const cleaned = removeSpansPreservingText(rawSlice, localSelfSpans)
       .replace(/^[,;:\-\s]+/, '')
       .replace(/[,;:\-\s]+$/, '')
