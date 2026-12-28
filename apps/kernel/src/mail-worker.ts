@@ -18,7 +18,6 @@ import {
   DomainError,
   EgressError,
   mailKey,
-  parseSealed,
   type BlobStore,
   type CredentialBroker,
   type Runtime,
@@ -92,12 +91,11 @@ const MAIL_SWEEP_BATCH_LIMIT = 50;
 const OAUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
 const MAX_HTML_READ_BYTES = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_READ_BYTES = 25 * 1024 * 1024;
-const SYNC_APPLY_CHUNK_SIZE = 50;
+const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
+const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
 
-const AUTH_FAILURE_CODES = new Set(['OAUTH_EXPIRED', 'OAUTH_REFRESH_FAILED', 'MAILBOX_AUTH_FAILED']);
 const DEFINITE_SEND_FAILURE_CODES = new Set([
   'OAUTH_EXPIRED',
-  'OAUTH_REFRESH_FAILED',
   'MAILBOX_AUTH_FAILED',
   'MAILBOX_SEND_INVALID',
   'MAIL_INVALID_RECIPIENT',
@@ -107,6 +105,15 @@ const DEFINITE_SEND_FAILURE_CODES = new Set([
   'MAILBOX_INACTIVE',
   'MAIL_STORAGE_KEY_FORBIDDEN',
 ]);
+
+function isPermanentAuthError(error: unknown): boolean {
+  if (!(error instanceof DomainError)) return false;
+  if (error.code === 'OAUTH_EXPIRED' || error.code === 'MAILBOX_AUTH_FAILED') return true;
+  if (error.code === 'OAUTH_REFRESH_FAILED') {
+    return error.status === 400 || error.status === 401 || error.status === 403;
+  }
+  return false;
+}
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -133,14 +140,13 @@ function unsealMailboxSecret(
   if (!ctx.credential || !broker || broker.id === 'none') {
     return null;
   }
-  const sealed = parseSealed(ctx.credential.envelope);
-  const plain = broker.open(sealed, mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider));
-  try {
-    const parsedJson: unknown = JSON.parse(plain.toString('utf8'));
-    return zWebmailSecret.parse(parsedJson);
-  } finally {
-    plain.fill(0);
-  }
+  const envelope = Buffer.from(ctx.credential.envelope, 'base64');
+  const plain = broker.open(
+    { keyId: ctx.credential.keyId, envelope },
+    mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider),
+  );
+  const parsedJson: unknown = JSON.parse(plain);
+  return zWebmailSecret.parse(parsedJson);
 }
 
 function sealMailboxSecret(
@@ -149,17 +155,15 @@ function sealMailboxSecret(
   ctx: MailMailboxWorkerContextView,
   secret: WebmailSecret,
 ): { keyId: string; envelope: string; tokenExpiresAt: string | null } {
-  const bytes = Buffer.from(JSON.stringify(secret), 'utf8');
-  try {
-    const sealed = broker.seal(bytes, mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider));
-    return {
-      keyId: sealed.keyId,
-      envelope: sealed.envelope,
-      tokenExpiresAt: secret.kind === 'oauth' ? secret.expiresAt : null,
-    };
-  } finally {
-    bytes.fill(0);
-  }
+  const sealed = broker.seal(
+    JSON.stringify(secret),
+    mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider),
+  );
+  return {
+    keyId: sealed.keyId,
+    envelope: sealed.envelope.toString('base64'),
+    tokenExpiresAt: secret.kind === 'oauth' ? secret.expiresAt : null,
+  };
 }
 
 function needsOAuthRefresh(secret: WebmailOAuthSecret, nowMs = Date.now()): boolean {
@@ -270,7 +274,7 @@ async function extractAndStoreRawMessage(
     return null;
   }
 
-  const mail = extracted.mail;
+  const mail = extracted.message;
   let sanitizedHtmlKey: string | null = null;
   if (mail.sanitizedHtml && mail.sanitizedHtml.length > 0) {
     const htmlBytes = Buffer.from(mail.sanitizedHtml, 'utf8');
@@ -280,7 +284,7 @@ async function extractAndStoreRawMessage(
   }
 
   const attachments: MailSyncApplyInput['messages'][number]['attachments'] = [];
-  for (const att of mail.attachments) {
+  for (const att of mail.attachments.slice(0, 50)) {
     if (att.truncated || !att.contentBase64) continue;
     const bytes = Buffer.from(att.contentBase64, 'base64');
     const actualSha = sha256Hex(bytes);
@@ -293,43 +297,48 @@ async function extractAndStoreRawMessage(
     const storageKey = mailKey(orgId, actualSha);
     await deps.store.put(storageKey, bytes, att.contentType);
     attachments.push({
-      filename: att.filename,
-      contentType: att.contentType,
+      filename: att.filename.slice(0, 512),
+      contentType: att.contentType.slice(0, 255),
       sizeBytes: bytes.byteLength,
       sha256: actualSha,
       storageKey,
       isInline: att.isInline,
-      contentId: att.contentId,
+      contentId: att.contentId ? att.contentId.slice(0, 512) : null,
       invoiceCandidate: isInvoiceCandidateAttachment(att.filename, att.contentType),
     });
   }
 
-  const fromAddress = (mail.from?.address ?? mailboxEmail).trim().toLowerCase();
+  const fromAddress = (mail.from?.address ?? mailboxEmail).trim().toLowerCase().slice(0, 320);
   const direction =
     rawMsg.direction ??
     (fromAddress === mailboxEmail.trim().toLowerCase() ? 'outbound' : 'inbound');
 
+  const normAddr = (a: { address: string; name: string | null }) => ({
+    email: a.address.trim().toLowerCase().slice(0, 320),
+    name: a.name ? a.name.slice(0, 200) : null,
+  });
+
   return {
-    providerMessageId: rawMsg.providerMessageId,
-    providerThreadId: rawMsg.providerThreadId,
-    providerFolderIds: rawMsg.providerFolderIds,
+    providerMessageId: rawMsg.providerMessageId.slice(0, 512),
+    providerThreadId: rawMsg.providerThreadId.slice(0, 512),
+    providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
     providerUid: rawMsg.providerUid ?? null,
-    rfcMessageId: mail.messageId,
-    inReplyTo: mail.inReplyTo,
-    referencesIds: mail.references,
+    rfcMessageId: mail.messageId ? mail.messageId.slice(0, 512) : null,
+    inReplyTo: mail.inReplyTo ? mail.inReplyTo.slice(0, 512) : null,
+    referencesIds: mail.references.slice(0, 100).map((r) => r.slice(0, 512)),
     direction,
     fromAddress,
-    fromName: mail.from?.name ?? null,
-    toAddresses: mail.to.map((a) => ({ email: a.address, name: a.name })),
-    ccAddresses: mail.cc.map((a) => ({ email: a.address, name: a.name })),
-    bccAddresses: mail.bcc.map((a) => ({ email: a.address, name: a.name })),
-    subject: mail.subject ?? '',
-    bodyText: mail.bodyText ?? '',
+    fromName: mail.from?.name ? mail.from.name.slice(0, 200) : null,
+    toAddresses: mail.to.slice(0, 100).map(normAddr),
+    ccAddresses: mail.cc.slice(0, 100).map(normAddr),
+    bccAddresses: mail.bcc.slice(0, 100).map(normAddr),
+    subject: (mail.subject ?? '').slice(0, 1000),
+    bodyText: (mail.bodyText ?? '').slice(0, 200_000),
     sanitizedHtmlKey,
     hasRemoteImages: mail.hasRemoteImages,
     isRead: rawMsg.isRead,
     isFlagged: rawMsg.isFlagged,
-    labels: rawMsg.labels ?? [],
+    labels: (rawMsg.labels ?? []).slice(0, 50).map((l) => l.slice(0, 100)),
     sentAt: mail.sentAt ?? rawMsg.internalDate ?? null,
     attachments,
   };
@@ -376,7 +385,7 @@ async function syncSingleMailbox(
       activeSecret = fresh.secret;
       refreshedCredential = fresh.refreshedCredential;
     } catch (error) {
-      if (error instanceof DomainError && AUTH_FAILURE_CODES.has(error.code)) {
+      if (isPermanentAuthError(error)) {
         await deps.runtime.execute(
           'mail.sync.apply',
           { mailboxId, mailboxStatus: 'needs_reauth' },
@@ -428,25 +437,26 @@ async function syncSingleMailbox(
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
 
-      let foldersToSync = stateView.folders.filter((f) =>
-        ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind),
-      );
       const discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
       const discoveredById = new Map(discovered.map((f) => [f.providerFolderId, f]));
-      if (foldersToSync.length === 0) {
-        foldersToSync = discovered
-          .filter((f) => ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind))
-          .slice(0, 6)
-          .map((f) => ({
-            folderId: '',
+      const stateByProviderId = new Map(stateView.folders.map((f) => [f.providerFolderId, f]));
+      // Always sync discovered IMAP folders (merging any saved UID/MODSEQ state), ignoring synthetic local-only
+      // folders (e.g. DRAFTS/SENT created before first sync) that do not exist on the IMAP server.
+      const foldersToSync = discovered
+        .filter((f) => ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind))
+        .slice(0, 6)
+        .map((f) => {
+          const prev = stateByProviderId.get(f.providerFolderId);
+          return {
+            folderId: prev?.folderId ?? '',
             providerFolderId: f.providerFolderId,
             kind: f.kind,
-            imapUidvalidity: null,
-            imapUidnext: null,
-            imapHighestmodseq: null,
-            knownUids: [],
-          }));
-      }
+            imapUidvalidity: prev?.imapUidvalidity ?? null,
+            imapUidnext: prev?.imapUidnext ?? null,
+            imapHighestmodseq: prev?.imapHighestmodseq ?? null,
+            knownUids: prev?.knownUids ?? [],
+          };
+        });
 
       const upserts: WebmailSyncedRawMessage[] = [];
       const deletedProviderUids: Array<{ providerFolderId: string; uid: number }> = [];
@@ -504,7 +514,7 @@ async function syncSingleMailbox(
       return;
     }
   } catch (error) {
-    if (error instanceof DomainError && AUTH_FAILURE_CODES.has(error.code)) {
+    if (isPermanentAuthError(error)) {
       await deps.runtime.execute(
         'mail.sync.apply',
         { mailboxId, mailboxStatus: 'needs_reauth' },
@@ -522,10 +532,26 @@ async function syncSingleMailbox(
     if (item) parsedMessages.push(item);
   }
 
-  // Apply folders, deletions, flag updates, and parsed messages via Runtime.execute in bounded chunks.
-  const totalChunks = Math.max(1, Math.ceil(parsedMessages.length / SYNC_APPLY_CHUNK_SIZE));
+  // Apply folders, deletions, flag updates, and parsed messages via Runtime.execute in bounded chunks
+  // (all arrays obey zMailSyncApplyInput caps; nextCursor is committed strictly on the final chunk).
+  const delIds = batch.deletedProviderMessageIds;
+  const delUids = batch.deletedProviderUids ?? [];
+  const flagUpds = batch.flagUpdates;
+  const totalChunks = Math.max(
+    1,
+    Math.ceil(parsedMessages.length / SYNC_APPLY_MESSAGE_CHUNK_SIZE),
+    Math.ceil(delIds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(delUids.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(flagUpds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+  );
   for (let i = 0; i < totalChunks; i += 1) {
-    const chunk = parsedMessages.slice(i * SYNC_APPLY_CHUNK_SIZE, (i + 1) * SYNC_APPLY_CHUNK_SIZE);
+    const msgChunk = parsedMessages.slice(
+      i * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+    );
+    const delIdChunk = delIds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
+    const delUidChunk = delUids.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
+    const flagChunk = flagUpds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
     const isFirst = i === 0;
     const isLast = i === totalChunks - 1;
     await deps.runtime.execute(
@@ -533,10 +559,10 @@ async function syncSingleMailbox(
       {
         mailboxId,
         folders: isFirst ? folderApplyItems : [],
-        messages: chunk,
-        deletedProviderMessageIds: isFirst ? batch.deletedProviderMessageIds : [],
-        deletedProviderUids: isFirst ? (batch.deletedProviderUids ?? []) : [],
-        flagUpdates: isFirst ? batch.flagUpdates : [],
+        messages: msgChunk,
+        deletedProviderMessageIds: delIdChunk,
+        deletedProviderUids: delUidChunk,
+        flagUpdates: flagChunk,
         ...(isLast && batch.nextCursor !== undefined ? { nextCursor: batch.nextCursor } : {}),
         ...(isFirst && refreshedCredential ? { refreshedCredential } : {}),
       },
@@ -575,6 +601,9 @@ export async function runMailSyncJob(deps: MailSyncWorkerDeps, job: MailSyncJob)
 function classifySendError(error: unknown): { outcome: 'failed' | 'ambiguous'; errorCode: string } {
   if (error instanceof EgressError && error.code === 'blocked') {
     return { outcome: 'failed', errorCode: 'EGRESS_BLOCKED' };
+  }
+  if (isPermanentAuthError(error)) {
+    return { outcome: 'failed', errorCode: (error as DomainError).code };
   }
   if (error instanceof DomainError && DEFINITE_SEND_FAILURE_CODES.has(error.code)) {
     return { outcome: 'failed', errorCode: error.code };
@@ -718,10 +747,15 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
 
   try {
     if (plan.sanitizedHtmlKey) {
-      if (!plan.sanitizedHtmlKey.toLowerCase().startsWith(orgMailPrefix)) {
+      const keyLower = plan.sanitizedHtmlKey.toLowerCase();
+      const expectedSha = keyLower.startsWith(orgMailPrefix) ? keyLower.slice(orgMailPrefix.length) : '';
+      if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
         throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa lưu trữ HTML không hợp lệ');
       }
       const htmlBytes = await deps.store.get(plan.sanitizedHtmlKey, null, MAX_HTML_READ_BYTES);
+      if (sha256Hex(htmlBytes) !== expectedSha) {
+        throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Nội dung HTML không khớp mã băm');
+      }
       bodyHtml = Buffer.from(htmlBytes).toString('utf8');
     }
 
@@ -762,6 +796,9 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       inReplyTo: plan.inReplyTo,
       references: plan.referencesIds,
       attachments: loadedAttachments,
+      // Gmail API & Graph API accept Bcc in raw MIME and strip it server-side before delivery;
+      // SMTP receives Bcc strictly via envelope RCPT TO and must never emit a Bcc header.
+      includeBccHeader: ctx.provider === 'gmail' || ctx.provider === 'outlook',
     });
   } catch (error) {
     const classified = classifySendError(error);

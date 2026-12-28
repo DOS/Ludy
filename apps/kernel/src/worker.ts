@@ -2106,7 +2106,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sign = deps.runtime.installed('sign');
   const ads = deps.runtime.installed('ads');
   const email = deps.runtime.installed('email');
-  const mail = deps.runtime.installed('mail');
+  const ludyMail = deps.runtime.installed('mail');
   const hr = deps.runtime.installed('hr');
   const projects = deps.runtime.installed('projects');
   // A cron job of a module left out (#1471): a schedule a run with the module saved stays in pg-boss, which would queue
@@ -4876,7 +4876,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
   const mailProviders = deps.channels?.mailProviders;
-  if (mail && mailProviders) {
+  if (ludyMail && mailProviders) {
     await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       await runMailSyncJob(
@@ -4907,7 +4907,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.mailSync);
   }
-  if (mail) {
+  if (ludyMail) {
     await boss.work<MailRevokeJob>(QUEUES.mailRevoke, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       await runMailRevokeJob({ runtime: deps.runtime }, job.data);
@@ -6863,7 +6863,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 });
               }
               // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes even while Mail is off.
-              if (mail && row.type === 'kernel.member.removed') {
+              if (ludyMail && row.type === 'kernel.member.removed') {
                 const userId = String(row.payload.userId ?? row.payload.user_id ?? '');
                 if (userId) {
                   await boss.send(
@@ -7876,7 +7876,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 );
               }
               if (
-                mail &&
+                ludyMail &&
                 (row.type === 'mail.mailbox.connected' ||
                   row.type === 'mail.mailbox.sync_requested' ||
                   row.type === 'mail.mailbox.disconnect_requested')
@@ -7894,16 +7894,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
-              if (mail && row.type === 'mail.message.send_queued') {
+              if (ludyMail && row.type === 'mail.message.send_queued') {
                 const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
                 const externalCallKey = typeof row.payload.externalCallKey === 'string' ? row.payload.externalCallKey : messageId;
                 if (!messageId) return null;
+                // retryLimit 2 is strictly reconcile-only after a crash: mail.message.begin_send sees external_call.state = 'started'
+                // and returns action = 'reconcile_only', guaranteeing 0 duplicate provider sends while settling crashed sends (#13487).
                 return boss.send(
                   QUEUES.mailSend,
                   { orgId: row.org_id, messageId } satisfies MailSendJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.mailSend, externalCallKey),
-                    retryLimit: 0,
+                    retryLimit: 2,
+                    retryDelay: 30,
+                    retryBackoff: true,
                   },
                 );
               }

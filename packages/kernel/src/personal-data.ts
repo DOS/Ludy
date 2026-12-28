@@ -14220,6 +14220,8 @@ export const personalDataErase = defineCommand({
 
     // Ludy Mail (#13487, ADR-0071): redact accessible shared and own-mailbox rows under RLS
     // (other users' private mailboxes remain strictly hidden per ADR-0071).
+    // Clears sanitized_html_key whenever a message is redacted so /api/mail/message-preview never serves stale PII,
+    // and invalidates draft_version/draft_content_hash + reverts queued->draft so erased content cannot send without fresh approval.
     {
       const fromMatch = columnMatch('email', probe, sql.ref('m.from_address'));
       if (fromMatch) {
@@ -14227,6 +14229,11 @@ export const personalDataErase = defineCommand({
           UPDATE ludy_mail.message m
              SET from_address = 'redacted@erased.invalid',
                  from_name = NULL,
+                 sanitized_html_key = NULL,
+                 draft_version = CASE WHEN m.status IN ('draft', 'queued') THEN m.draft_version + 1 ELSE m.draft_version END,
+                 draft_content_hash = CASE WHEN m.status IN ('draft', 'queued') THEN NULL ELSE m.draft_content_hash END,
+                 status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                 external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
                  updated_at = ${ctx.now}
            WHERE m.org_id = ${ctx.orgId}::uuid
              AND ${fromMatch}
@@ -14254,12 +14261,14 @@ export const personalDataErase = defineCommand({
             ),
             '[]'::jsonb
           )`;
+        const msgFromNamePred = sql`m.from_name IS NOT NULL AND ${freeTextMatch(probe, sql.ref('m.from_name'))}`;
         const msgToPred = freeTextMatch(probe, sql.ref('m.to_addresses'));
         const msgCcPred = freeTextMatch(probe, sql.ref('m.cc_addresses'));
         const msgBccPred = freeTextMatch(probe, sql.ref('m.bcc_addresses'));
         const msgSubjPred = freeTextMatch(probe, sql.ref('m.subject'));
         const msgBodyPred = freeTextMatch(probe, sql.ref('m.body_text'));
         const { rows: msgRedacted } = await sql<{
+          from_name_hit: boolean;
           to_hit: boolean;
           cc_hit: boolean;
           bcc_hit: boolean;
@@ -14268,6 +14277,7 @@ export const personalDataErase = defineCommand({
         }>`
           WITH matched AS (
             SELECT m.org_id, m.id,
+                   (${msgFromNamePred}) AS from_name_hit,
                    (${msgToPred}) AS to_hit,
                    (${msgCcPred}) AS cc_hit,
                    (${msgBccPred}) AS bcc_hit,
@@ -14275,20 +14285,27 @@ export const personalDataErase = defineCommand({
                    (${msgBodyPred}) AS body_hit
               FROM ludy_mail.message m
              WHERE m.org_id = ${ctx.orgId}::uuid
-               AND (${msgToPred} OR ${msgCcPred} OR ${msgBccPred} OR ${msgSubjPred} OR ${msgBodyPred})
+               AND (${msgFromNamePred} OR ${msgToPred} OR ${msgCcPred} OR ${msgBccPred} OR ${msgSubjPred} OR ${msgBodyPred})
              FOR UPDATE
           )
           UPDATE ludy_mail.message m
-             SET to_addresses = CASE WHEN matched.to_hit THEN ${redactAddrArray(sql.ref('m.to_addresses'))} ELSE m.to_addresses END,
+             SET from_name = CASE WHEN matched.from_name_hit THEN NULL ELSE m.from_name END,
+                 to_addresses = CASE WHEN matched.to_hit THEN ${redactAddrArray(sql.ref('m.to_addresses'))} ELSE m.to_addresses END,
                  cc_addresses = CASE WHEN matched.cc_hit THEN ${redactAddrArray(sql.ref('m.cc_addresses'))} ELSE m.cc_addresses END,
                  bcc_addresses = CASE WHEN matched.bcc_hit THEN ${redactAddrArray(sql.ref('m.bcc_addresses'))} ELSE m.bcc_addresses END,
                  subject = CASE WHEN matched.subj_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.subject'), REDACTED_MARK)}, 1000) ELSE m.subject END,
                  body_text = CASE WHEN matched.body_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.body_text'), REDACTED_MARK)}, 200000) ELSE m.body_text END,
+                 sanitized_html_key = NULL,
+                 draft_version = CASE WHEN m.status IN ('draft', 'queued') THEN m.draft_version + 1 ELSE m.draft_version END,
+                 draft_content_hash = CASE WHEN m.status IN ('draft', 'queued') THEN NULL ELSE m.draft_content_hash END,
+                 status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                 external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
                  updated_at = ${ctx.now}
             FROM matched
            WHERE m.org_id = matched.org_id
              AND m.id = matched.id
-          RETURNING matched.to_hit, matched.cc_hit, matched.bcc_hit, matched.subj_hit, matched.body_hit`.execute(ctx.trx);
+          RETURNING matched.from_name_hit, matched.to_hit, matched.cc_hit, matched.bcc_hit, matched.subj_hit, matched.body_hit`.execute(ctx.trx);
+        add('ludy_mail.message.from_name', msgRedacted.filter((r) => r.from_name_hit).length);
         add('ludy_mail.message.to_addresses', msgRedacted.filter((r) => r.to_hit).length);
         add('ludy_mail.message.cc_addresses', msgRedacted.filter((r) => r.cc_hit).length);
         add('ludy_mail.message.bcc_addresses', msgRedacted.filter((r) => r.bcc_hit).length);
@@ -14337,13 +14354,26 @@ export const personalDataErase = defineCommand({
         add('ludy_mail.thread.ai_action_items', thrRedacted.filter((r) => r.act_hit).length);
 
         const attFilePred = freeTextMatch(probe, sql.ref('a.filename'));
-        const { rows: attRedacted } = await sql<{ id: string }>`
+        const { rows: attRedacted } = await sql<{ id: string; message_id: string }>`
           UPDATE ludy_mail.message_attachment a
              SET filename = COALESCE(NULLIF(pg_catalog.left(${freeTextRedact(probe, sql.ref('a.filename'), REDACTED_MARK)}, 512), ''), ${REDACTED_MARK})
            WHERE a.org_id = ${ctx.orgId}::uuid
              AND ${attFilePred}
-           RETURNING a.id`.execute(ctx.trx);
+           RETURNING a.id, a.message_id`.execute(ctx.trx);
         add('ludy_mail.message_attachment.filename', attRedacted.length);
+        if (attRedacted.length > 0) {
+          const affectedMsgIds = [...new Set(attRedacted.map((r) => r.message_id))];
+          await sql`
+            UPDATE ludy_mail.message m
+               SET draft_version = m.draft_version + 1,
+                   draft_content_hash = NULL,
+                   status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                   external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
+                   updated_at = ${ctx.now}
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND m.id = ANY(${affectedMsgIds}::uuid[])
+               AND m.status IN ('draft', 'queued')`.execute(ctx.trx);
+        }
       }
     }
 

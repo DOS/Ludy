@@ -251,10 +251,10 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     await store.put(htmlKey, htmlBytes, 'text/html; charset=utf-8');
 
     const sandbox = new LudyMailSandboxConnector();
-    sandbox.enqueueInbound(`${orgA.orgId}:${mailbox.id}`, {
+    sandbox.enqueueInbound(mailbox.id, {
       providerMessageId: 'sb-prev-1',
       providerThreadId: 'sb-thr-prev-1',
-      providerFolderId: 'INBOX',
+      providerFolderIds: ['INBOX'],
       isRead: false,
       isFlagged: false,
       rawRfc822: Buffer.from(
@@ -267,21 +267,28 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
       async extract(kind) {
         expect(kind).toBe('mail_mime');
         return {
-          status: 'ok',
-          warnings: [],
-          data: {
-            from: { email: 'alice@partner.test', name: 'Alice' },
-            to: [{ email: 'inbox-a@mail2b.test', name: null }],
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'alice@partner.test', name: 'Alice' },
+            to: [{ address: 'inbox-a@mail2b.test', name: null }],
             cc: [],
+            bcc: [],
+            replyTo: [],
             subject: 'Invoice Preview',
-            rfcMessageId: '<prev-1@partner.test>',
+            messageId: '<prev-1@partner.test>',
             inReplyTo: null,
             references: [],
             sentAt: new Date().toISOString(),
             bodyText: 'Plain text',
             sanitizedHtml,
             hasRemoteImages: true,
+            strippedTrackingPixels: 0,
             attachments: [],
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
           },
         } as never;
       },
@@ -301,17 +308,18 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
 
     const listed = await api.query<MailThreadListResult>(
       'mail.thread.list',
-      { mailboxId: mailbox.id, folderKind: 'inbox' },
+      { mailboxId: mailbox.id, folder: 'inbox' },
       { actor: asUser(ownerA), orgId: orgA.orgId },
     );
     expect(listed.items.length).toBe(1);
-    const detail = await api.query<{ messages: Array<{ id: string; sanitizedHtmlKey: string | null }> }>(
+    const detail = await api.query<{ messages: Array<{ id: string; hasSanitizedHtml: boolean; hasRemoteImages: boolean }> }>(
       'mail.thread.get',
       { threadId: listed.items[0]!.id },
       { actor: asUser(ownerA), orgId: orgA.orgId },
     );
     const msgId = detail.messages[0]!.id;
-    expect(detail.messages[0]!.sanitizedHtmlKey).toBe(htmlKey);
+    expect(detail.messages[0]!.hasSanitizedHtml).toBe(true);
+    expect(detail.messages[0]!.hasRemoteImages).toBe(true);
 
     const tokenA = await tokenFor(ownerA);
     const tokenB = await tokenFor(ownerB);
@@ -335,7 +343,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     const defaultPreview = await app.request(defaultUrl.pathname + defaultUrl.search);
     expect(defaultPreview.status).toBe(200);
     expect(defaultPreview.headers.get('content-security-policy')).toBe(
-      "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors https://books.example.com",
+      "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://books.example.com",
     );
     expect(defaultPreview.headers.get('x-content-type-options')).toBe('nosniff');
     expect(defaultPreview.headers.get('referrer-policy')).toBe('no-referrer');
@@ -359,7 +367,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     const optInPreview = await app.request(optInUrl.pathname + optInUrl.search);
     expect(optInPreview.status).toBe(200);
     expect(optInPreview.headers.get('content-security-policy')).toBe(
-      "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors https://books.example.com",
+      "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://books.example.com",
     );
 
     // Invalid ticket returns 401; cross-org user cannot mint a ticket; turning Mail off invalidates minted ticket.
@@ -407,13 +415,17 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     expect(v1.draftVisibility).toBe('author_only');
     expect(v1.draftContentHash).toBe(
       computeDraftContentHash({
-        toAddresses: [{ email: 'buyer@client.test', name: 'Buyer' }],
-        ccAddresses: [],
-        bccAddresses: [],
+        mailboxId: mailbox.id,
+        threadId: v1.threadId,
+        to: [{ email: 'buyer@client.test', name: 'Buyer' }],
+        cc: [],
+        bcc: [],
         subject: 'Quote v1',
         bodyText: 'Initial price 100',
         sanitizedHtmlKey: null,
-        attachmentIds: [],
+        inReplyTo: null,
+        referencesIds: [],
+        attachments: [],
       }),
     );
 
@@ -421,7 +433,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
       'mail.draft.save',
       {
         mailboxId: mailbox.id,
-        messageId: v1.messageId,
+        messageId: v1.message.id,
         toAddresses: [{ email: 'buyer@client.test', name: 'Buyer' }],
         subject: 'Quote v2',
         bodyText: 'Updated price 200',
@@ -435,7 +447,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     await expect(
       api.execute(
         'mail.message.send',
-        { messageId: v2.messageId, expectedDraftVersion: 1, expectedContentHash: v2.draftContentHash },
+        { messageId: v2.message.id, expectedDraftVersion: 1, expectedContentHash: v2.draftContentHash },
         { actor: asUser(owner), orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ status: 409, code: 'DRAFT_CONFLICT' });
@@ -444,7 +456,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     await expect(
       api.execute(
         'mail.message.send',
-        { messageId: v2.messageId, expectedDraftVersion: 2, expectedContentHash: v1.draftContentHash },
+        { messageId: v2.message.id, expectedDraftVersion: 2, expectedContentHash: v1.draftContentHash },
         { actor: asUser(owner), orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ status: 409, code: 'DRAFT_CONFLICT' });
@@ -484,14 +496,14 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     await expect(
       api.execute(
         'mail.message.send',
-        { messageId: v2.messageId, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
+        { messageId: v2.message.id, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
         { actor: agentActor, orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       api.execute(
         'mail.message.send',
-        { messageId: v2.messageId, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
+        { messageId: v2.message.id, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
         { actor: sysActor, orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -499,36 +511,35 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     // Human queues attempt 1 successfully.
     const queued = await api.execute<MailMessageSendResult>(
       'mail.message.send',
-      { messageId: v2.messageId, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
+      { messageId: v2.message.id, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
       { actor: asUser(owner), orgId: org.orgId },
     );
     expect(queued.status).toBe('queued');
     expect(queued.sendAttempt).toBe(1);
-    expect(queued.externalCallKey).toBe(`mail_send:${v2.messageId}:1`);
+    expect(queued.externalCallKey).toBe(`mail_send:${v2.message.id}:1`);
 
     // Simulate a worker crash after external_call transitioned to 'started' (before record_send ran).
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, request_hash, state, calls)
-         VALUES ($1, $2, 'mail', 'mail_send', 'send', 'unsafe', $3, 'started', 1)`,
-        [org.orgId, queued.externalCallKey, v2.draftContentHash],
+         VALUES ($1, $2, 'mail', 'mail_send', 'send', 'reconcile_only', $3, 'started', 1)`,
+        [org.orgId, queued.externalCallKey, `sha256:${v2.draftContentHash}`],
       );
     });
 
     // Run mail-send worker with default SandboxConnector (supportsSentLookup = false):
     // MUST NOT call provider sendRaw (0 duplicates) and MUST transition message to 'ambiguous'.
     const sandbox = new LudyMailSandboxConnector({ supportsSentLookup: false });
-    const crashResult = await runMailSendJob(
+    await runMailSendJob(
       {
         runtime: workerRuntime,
         store,
         broker,
         mailProviders: { imapSmtp: new LudyMailImapSmtpConnector(), sandbox },
       },
-      { orgId: org.orgId, messageId: v2.messageId },
+      { orgId: org.orgId, messageId: v2.message.id },
     );
-    expect(crashResult.outcome).toBe('ambiguous');
-    expect(sandbox.sentMessages(`${org.orgId}:${mailbox.id}`).length).toBe(0);
+    expect(sandbox.sentMessages(mailbox.id).length).toBe(0);
 
     const afterCrash = await api.query<{ messages: Array<{ id: string; status: string }> }>(
       'mail.thread.get',
@@ -539,29 +550,38 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
 
     // Agents are hard-refused from mail.message.resend_ambiguous too.
     await expect(
-      api.execute('mail.message.resend_ambiguous', { messageId: v2.messageId }, { actor: agentActor, orgId: org.orgId }),
+      api.execute(
+        'mail.message.resend_ambiguous',
+        { messageId: v2.message.id, expectedSendAttempt: 1 },
+        { actor: agentActor, orgId: org.orgId },
+      ),
     ).rejects.toMatchObject({ status: 403 });
 
     // Explicit human-only resend_ambiguous queues attempt 2, which sends once cleanly.
     const requeued = await api.execute<MailMessageSendResult>(
       'mail.message.resend_ambiguous',
-      { messageId: v2.messageId },
+      { messageId: v2.message.id, expectedSendAttempt: 1 },
       { actor: asUser(owner), orgId: org.orgId },
     );
     expect(requeued.sendAttempt).toBe(2);
-    expect(requeued.externalCallKey).toBe(`mail_send:${v2.messageId}:2`);
+    expect(requeued.externalCallKey).toBe(`mail_send:${v2.message.id}:2`);
 
-    const sendResult = await runMailSendJob(
+    await runMailSendJob(
       {
         runtime: workerRuntime,
         store,
         broker,
         mailProviders: { imapSmtp: new LudyMailImapSmtpConnector(), sandbox },
       },
-      { orgId: org.orgId, messageId: v2.messageId },
+      { orgId: org.orgId, messageId: v2.message.id },
     );
-    expect(sendResult.outcome).toBe('sent');
-    expect(sandbox.sentMessages(`${org.orgId}:${mailbox.id}`).length).toBe(1);
+    expect(sandbox.sentMessages(mailbox.id).length).toBe(1);
+    const afterResend = await api.query<{ messages: Array<{ id: string; status: string }> }>(
+      'mail.thread.get',
+      { threadId: v2.threadId },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(afterResend.messages[0]?.status).toBe('sent');
   });
 
   it('isolates author_only draft threads and prevents draft metadata leakage onto existing shared threads', async () => {
@@ -596,7 +616,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
 
     const ownerDraftList = await api.query<MailThreadListResult>(
       'mail.thread.list',
-      { mailboxId: sharedBox.id, folderKind: 'drafts' },
+      { mailboxId: sharedBox.id, folder: 'drafts' },
       { actor: asUser(owner), orgId: org.orgId },
     );
     expect(ownerDraftList.items.some((t) => t.id === privateDraft.threadId)).toBe(false);
@@ -604,13 +624,13 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     const ownerRawRows = await asTenantUser(org.orgId, owner.userId, async (c) => ({
       thread: (await c.query('SELECT 1 FROM ludy_mail.thread WHERE id = $1', [privateDraft.threadId])).rowCount ?? 0,
       tf: (await c.query('SELECT 1 FROM ludy_mail.thread_folder WHERE thread_id = $1', [privateDraft.threadId])).rowCount ?? 0,
-      msg: (await c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [privateDraft.messageId])).rowCount ?? 0,
+      msg: (await c.query('SELECT 1 FROM ludy_mail.message WHERE id = $1', [privateDraft.message.id])).rowCount ?? 0,
     }));
     expect(ownerRawRows).toEqual({ thread: 0, tf: 0, msg: 0 });
 
     const senderDraftList = await api.query<MailThreadListResult>(
       'mail.thread.list',
-      { mailboxId: sharedBox.id, folderKind: 'drafts' },
+      { mailboxId: sharedBox.id, folder: 'drafts' },
       { actor: asUser(sender), orgId: org.orgId },
     );
     expect(senderDraftList.items.some((t) => t.id === privateDraft.threadId)).toBe(true);
@@ -734,8 +754,8 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     });
     expect(canManage).toBe(false);
 
-    const sealedShared = broker.seal(Buffer.from('{"kind":"imap_smtp"}'), mailCredentialBinding(org.orgId, sharedBox.id));
-    const sealedPrivate = broker.seal(Buffer.from('{"kind":"imap_smtp"}'), mailCredentialBinding(org.orgId, privateBox.id));
+    const sealedShared = broker.seal('{"kind":"imap_smtp"}', mailCredentialBinding(org.orgId, sharedBox.id, 'imap_smtp'));
+    const sealedPrivate = broker.seal('{"kind":"imap_smtp"}', mailCredentialBinding(org.orgId, privateBox.id, 'imap_smtp'));
 
     await expect(
       asTenantUser(org.orgId, downgraded.userId, (c) =>
@@ -745,7 +765,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
           sealedShared.envelope,
         ]),
       ),
-    ).rejects.toThrow(/MAILBOX_ACCESS_DENIED/);
+    ).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
 
     await expect(
       asTenantUser(org.orgId, downgraded.userId, (c) =>
@@ -755,13 +775,13 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
           sealedPrivate.envelope,
         ]),
       ),
-    ).rejects.toThrow(/MAILBOX_ACCESS_DENIED/);
+    ).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
 
     await expect(
       asTenantUser(org.orgId, downgraded.userId, (c) =>
         c.query('SELECT ludy_mail.mailbox_credential_drop($1::uuid)', [sharedBox.id]),
       ),
-    ).rejects.toThrow(/MAILBOX_ACCESS_DENIED/);
+    ).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
 
     // Commands refuse downgraded viewer.
     await expect(
@@ -789,7 +809,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
       api.execute(
         'mail.message.send',
         {
-          messageId: preDraft.messageId,
+          messageId: preDraft.message.id,
           expectedDraftVersion: preDraft.draftVersion,
           expectedContentHash: preDraft.draftContentHash,
         },
@@ -818,7 +838,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
       username: 'leaver@mail2b.test',
       password: 'app-password-secret',
     });
-    const sealed = broker.seal(Buffer.from(secretPayload, 'utf8'), mailCredentialBinding(org.orgId, mailboxId));
+    const sealed = broker.seal(secretPayload, mailCredentialBinding(org.orgId, mailboxId, 'imap_smtp'));
 
     await api.execute(
       'mail.mailbox.connect',
@@ -851,11 +871,10 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     // Turn Mail app OFF before member revocation runs (ADR-0053 runsWhenOff keeping duty).
     await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asUser(owner), orgId: org.orgId });
 
-    const revokeOutcome = await runMailRevokeJob(
+    await runMailRevokeJob(
       { runtime: workerRuntime },
       { orgId: org.orgId, userId: leaver.userId },
     );
-    expect(revokeOutcome.disconnectedCount).toBe(1);
 
     const afterState = await withAdmin(async (c) => {
       const cred = await c.query<{ n: number }>(

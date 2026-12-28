@@ -33,6 +33,12 @@ export interface BuildOutboundRfc822Input {
   references?: readonly string[] | undefined;
   date?: Date | undefined;
   attachments?: readonly OutboundRfc822Attachment[] | undefined;
+  /**
+   * Include `Bcc:` in the MIME headers. Must stay false for SMTP (which uses RCPT TO envelope
+   * recipients and must never leak Bcc in headers), and true for Gmail `sendRaw` / Outlook Graph
+   * `sendMime` (which parse Bcc from the MIME payload and strip it server-side before delivery).
+   */
+  includeBccHeader?: boolean | undefined;
 }
 
 const LOCAL_ALLOWED = new Set(
@@ -299,6 +305,9 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
   }
   if (validated.cc.length > 0) {
     headers.push(`Cc: ${validated.cc.map(formatAddress).join(', ')}`);
+  }
+  if (input.includeBccHeader === true && validated.bcc.length > 0) {
+    headers.push(`Bcc: ${validated.bcc.map(formatAddress).join(', ')}`);
   }
   headers.push(`Subject: ${encodeHeaderWords(input.subject)}`);
   headers.push(`Message-ID: ${rfcMessageId}`);

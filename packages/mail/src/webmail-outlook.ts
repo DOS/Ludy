@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail Microsoft 365 / Outlook Graph OAuth 2.0 PKCE connector (#13414, ADR-0071).
 // All outbound calls go strictly through @ludy/kernel-runtime guardedRequest on official Microsoft hosts.
-import { DomainError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
+import { DomainError, EgressError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
 import {
   assertAllowedOAuthMailboxUrl,
   extractBareEmail,
@@ -369,22 +369,34 @@ export class LudyMailOutlookConnector {
   private async getMessageMime(accessToken: string, providerMessageId: string): Promise<Uint8Array | null> {
     const url = `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(providerMessageId)}/$value`;
     const validated = assertAllowedOAuthMailboxUrl('outlook', url);
-    const res = await this.requestFn(
-      validated.toString(),
-      {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          'user-agent': 'Ludy-Mail/1',
+    let res: Awaited<ReturnType<MailboxRequestFn>>;
+    try {
+      res = await this.requestFn(
+        validated.toString(),
+        {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            'user-agent': 'Ludy-Mail/1',
+          },
         },
-      },
-      {
-        timeoutMs: 20_000,
-        maxBytes: 25 * 1024 * 1024,
-        maxRedirects: 0,
-        ...this.egressOverrides,
-      },
-    );
+        {
+          timeoutMs: 20_000,
+          maxBytes: 25 * 1024 * 1024,
+          overLimit: 'fail',
+          httpsOnly: true,
+          maxRedirects: 0,
+          hostAllowed: (host) => host.toLowerCase() === 'graph.microsoft.com',
+          ...this.egressOverrides,
+        },
+      );
+    } catch (error) {
+      if (error instanceof EgressError && error.code === 'too_large') {
+        console.warn(`[mail-outlook] skipping oversized MIME message ${providerMessageId.slice(0, 16)} (>25 MiB)`);
+        return null;
+      }
+      throw error;
+    }
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
     if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300) {
@@ -416,18 +428,23 @@ export class LudyMailOutlookConnector {
     const upserts: WebmailSyncedRawMessage[] = [];
     const deletedProviderMessageIds: string[] = [];
     const flagUpdates: WebmailFlagUpdate[] = [];
-    const nextDeltaByFolder: Record<string, string> = {};
+    // Preserve existing cursors for every folder so a capped pass never resets or skips untouched folders.
+    const nextDeltaByFolder: Record<string, string> = { ...deltaByFolder };
 
     const syncFolders = folders
       .filter((f) => f.kind === 'inbox' || f.kind === 'sent' || f.kind === 'archive' || f.kind === 'trash' || f.kind === 'spam')
       .slice(0, 6);
 
     for (const folder of syncFolders) {
+      if (upserts.length >= maxMessages) break;
+
       let url: string | undefined =
         deltaByFolder[folder.providerFolderId] ??
         `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
 
       for (let page = 0; page < 5 && url; page += 1) {
+        if (upserts.length >= maxMessages) break;
+
         const validated = assertAllowedOAuthMailboxUrl('outlook', url);
         if (validated.hostname.toLowerCase() !== 'graph.microsoft.com') {
           throw new DomainError('MAILBOX_HOST_BLOCKED', 400, 'Microsoft Graph delta link must target graph.microsoft.com');
@@ -457,8 +474,9 @@ export class LudyMailOutlookConnector {
         );
         if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
         if (res.status === 410) {
-          // Expired deltaLink -> reset and re-fetch from scratch on next pass.
+          // Expired deltaLink -> reset and re-fetch from scratch.
           delete deltaByFolder[folder.providerFolderId];
+          delete nextDeltaByFolder[folder.providerFolderId];
           url = `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
           continue;
         }
@@ -466,36 +484,46 @@ export class LudyMailOutlookConnector {
           throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph delta failed (HTTP ${res.status})`);
         }
 
+        let pageIncomplete = false;
         for (const item of res.data?.value ?? []) {
           if (!item.id) continue;
           if (item['@removed']) {
             deletedProviderMessageIds.push(item.id);
             continue;
           }
+          if (upserts.length >= maxMessages) {
+            // Do not advance this folder's cursor past unfetched items; next sync pass resumes from this page.
+            pageIncomplete = true;
+            break;
+          }
           const isRead = item.isRead === true;
           const isFlagged = item.flag?.flagStatus === 'flagged';
-          if (upserts.length < maxMessages) {
-            const mimeBytes = await this.getMessageMime(accessToken, item.id);
-            if (mimeBytes) {
-              upserts.push({
-                providerMessageId: item.id,
-                providerThreadId: item.conversationId ?? item.id,
-                providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
-                rawRfc822: mimeBytes,
-                isRead,
-                isFlagged,
-                internalDate: item.receivedDateTime ?? null,
-                direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
-              });
-              continue;
-            }
+          const mimeBytes = await this.getMessageMime(accessToken, item.id);
+          if (mimeBytes) {
+            upserts.push({
+              providerMessageId: item.id,
+              providerThreadId: item.conversationId ?? item.id,
+              providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
+              rawRfc822: mimeBytes,
+              isRead,
+              isFlagged,
+              internalDate: item.receivedDateTime ?? null,
+              direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
+            });
+          } else {
+            flagUpdates.push({
+              providerMessageId: item.id,
+              isRead,
+              isFlagged,
+              providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
+            });
           }
-          flagUpdates.push({
-            providerMessageId: item.id,
-            isRead,
-            isFlagged,
-            providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
-          });
+        }
+
+        if (pageIncomplete) {
+          // Persist the current page URL (when validated) so the next pass resumes here without advancing past unfetched rows.
+          nextDeltaByFolder[folder.providerFolderId] = validated.toString();
+          break;
         }
 
         if (typeof res.data?.['@odata.deltaLink'] === 'string') {
@@ -505,7 +533,14 @@ export class LudyMailOutlookConnector {
           }
           url = undefined;
         } else if (typeof res.data?.['@odata.nextLink'] === 'string') {
-          url = res.data['@odata.nextLink'];
+          const nextValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.nextLink']);
+          if (nextValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
+            // Save @odata.nextLink immediately so hitting the 5-page cap or maxMessages resumes at the next page.
+            nextDeltaByFolder[folder.providerFolderId] = nextValidated.toString();
+            url = nextValidated.toString();
+          } else {
+            url = undefined;
+          }
         } else {
           url = undefined;
         }
@@ -518,7 +553,7 @@ export class LudyMailOutlookConnector {
       upserts,
       deletedProviderMessageIds,
       flagUpdates,
-      nextCursor: serializedCursor.length <= 4096 ? serializedCursor : null,
+      nextCursor: serializedCursor.length <= 4096 ? serializedCursor : cursor,
     };
   }
 

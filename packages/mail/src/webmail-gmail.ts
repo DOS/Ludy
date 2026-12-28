@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail Gmail OAuth 2.0 PKCE connector (#13414, ADR-0071).
 // All outbound calls go strictly through @ludy/kernel-runtime guardedRequest on official Google hosts.
-import { DomainError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
+import { DomainError, EgressError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
 import {
   extractBareEmail,
   providerOAuthJsonRequest,
@@ -334,23 +334,47 @@ export class LudyMailGmailConnector {
   }
 
   private async getMessageRaw(accessToken: string, providerMessageId: string): Promise<WebmailSyncedRawMessage | null> {
-    const res = await providerOAuthJsonRequest<{
-      id?: string;
-      threadId?: string;
-      labelIds?: string[];
-      internalDate?: string;
-      raw?: string;
-    }>(
-      'gmail',
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(providerMessageId)}?format=raw`,
-      {
-        method: 'GET',
-        headers: { authorization: `Bearer ${accessToken}` },
-      },
-      this.requestFn,
-      this.egressOverrides,
-      'Ludy-Mail/1',
-    );
+    let res: {
+      status: number;
+      data: {
+        id?: string;
+        threadId?: string;
+        labelIds?: string[];
+        internalDate?: string;
+        raw?: string;
+      } | null;
+    };
+    try {
+      res = await providerOAuthJsonRequest<{
+        id?: string;
+        threadId?: string;
+        labelIds?: string[];
+        internalDate?: string;
+        raw?: string;
+      }>(
+        'gmail',
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(providerMessageId)}?format=raw`,
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${accessToken}` },
+        },
+        this.requestFn,
+        {
+          timeoutMs: 25_000,
+          // Gmail raw MIME JSON embeds base64url (~1.34x raw size); cap at 36 MiB (~25 MiB MIME) so valid attachments succeed.
+          maxBytes: 36 * 1024 * 1024,
+          overLimit: 'fail',
+          ...this.egressOverrides,
+        },
+        'Ludy-Mail/1',
+      );
+    } catch (error) {
+      if (error instanceof EgressError && error.code === 'too_large') {
+        console.warn(`[mail-gmail] skipping oversized message ${providerMessageId.slice(0, 16)} (>36 MiB JSON)`);
+        return null;
+      }
+      throw error;
+    }
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
     if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300 || !res.data?.id || !res.data.raw) {
@@ -380,17 +404,81 @@ export class LudyMailGmailConnector {
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
     const folders = await this.listFolders(accessToken);
 
+    interface GmailStructuredCursor {
+      historyId: string;
+      pendingIds?: string[];
+      pageToken?: string;
+      targetHistoryId?: string;
+    }
+
+    let parsedCursor: GmailStructuredCursor | null = null;
+    if (cursor) {
+      if (/^\d+$/.test(cursor)) {
+        parsedCursor = { historyId: cursor };
+      } else {
+        try {
+          const obj = JSON.parse(cursor) as Partial<GmailStructuredCursor>;
+          if (obj && typeof obj === 'object' && typeof obj.historyId === 'string' && /^\d+$/.test(obj.historyId)) {
+            parsedCursor = {
+              historyId: obj.historyId,
+              ...(Array.isArray(obj.pendingIds) ? { pendingIds: obj.pendingIds.filter((x): x is string => typeof x === 'string') } : {}),
+              ...(typeof obj.pageToken === 'string' && obj.pageToken.length > 0 ? { pageToken: obj.pageToken } : {}),
+              ...(typeof obj.targetHistoryId === 'string' && /^\d+$/.test(obj.targetHistoryId) ? { targetHistoryId: obj.targetHistoryId } : {}),
+            };
+          }
+        } catch {
+          parsedCursor = null;
+        }
+      }
+    }
+
+    // Drain any buffered pendingIds from a prior capped pass before advancing historyId.
+    if (parsedCursor?.pendingIds && parsedCursor.pendingIds.length > 0) {
+      const batchIds = parsedCursor.pendingIds.slice(0, maxMessages);
+      const remainingIds = parsedCursor.pendingIds.slice(maxMessages);
+      const upserts: WebmailSyncedRawMessage[] = [];
+      for (const id of batchIds) {
+        const fetched = await this.getMessageRaw(accessToken, id);
+        if (fetched) upserts.push(fetched);
+      }
+      let resumedCursor: string;
+      if (remainingIds.length > 0) {
+        resumedCursor = JSON.stringify({
+          historyId: parsedCursor.historyId,
+          pendingIds: remainingIds,
+          ...(parsedCursor.pageToken ? { pageToken: parsedCursor.pageToken } : {}),
+          ...(parsedCursor.targetHistoryId ? { targetHistoryId: parsedCursor.targetHistoryId } : {}),
+        });
+      } else if (parsedCursor.pageToken) {
+        resumedCursor = JSON.stringify({
+          historyId: parsedCursor.historyId,
+          pageToken: parsedCursor.pageToken,
+          ...(parsedCursor.targetHistoryId ? { targetHistoryId: parsedCursor.targetHistoryId } : {}),
+        });
+      } else {
+        resumedCursor = parsedCursor.targetHistoryId ?? parsedCursor.historyId;
+      }
+      return {
+        folders,
+        upserts,
+        deletedProviderMessageIds: [],
+        flagUpdates: [],
+        nextCursor: resumedCursor.length <= 4096 ? resumedCursor : parsedCursor.historyId,
+      };
+    }
+
     const addedIds = new Set<string>();
     const deletedIds = new Set<string>();
     const flagUpdatesMap = new Map<string, WebmailFlagUpdate>();
-    let nextCursor: string | null = null;
-    let needsFullSync = !cursor || !/^\d+$/.test(cursor);
+    let latestHistoryId: string | null = parsedCursor?.targetHistoryId ?? null;
+    let remainingPageToken: string | undefined;
+    let needsFullSync = !parsedCursor;
 
-    if (!needsFullSync && cursor) {
-      let pageToken: string | undefined;
+    if (!needsFullSync && parsedCursor) {
+      let pageToken: string | undefined = parsedCursor.pageToken;
       for (let page = 0; page < 10; page += 1) {
         const params = new URLSearchParams({
-          startHistoryId: cursor,
+          startHistoryId: parsedCursor.historyId,
           maxResults: '100',
         });
         params.append('historyTypes', 'messageAdded');
@@ -427,7 +515,7 @@ export class LudyMailGmailConnector {
         if (histRes.status < 200 || histRes.status >= 300) {
           throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail history sync failed (HTTP ${histRes.status})`);
         }
-        if (histRes.data?.historyId) nextCursor = String(histRes.data.historyId);
+        if (histRes.data?.historyId) latestHistoryId = String(histRes.data.historyId);
         for (const item of histRes.data?.history ?? []) {
           for (const added of item.messagesAdded ?? []) {
             if (added.message?.id) {
@@ -456,7 +544,10 @@ export class LudyMailGmailConnector {
           }
         }
         pageToken = histRes.data?.nextPageToken;
-        if (!pageToken) break;
+        if (!pageToken || addedIds.size >= maxMessages) {
+          remainingPageToken = pageToken;
+          break;
+        }
       }
     }
 
@@ -464,6 +555,7 @@ export class LudyMailGmailConnector {
       addedIds.clear();
       deletedIds.clear();
       flagUpdatesMap.clear();
+      remainingPageToken = undefined;
       const profileRes = await providerOAuthJsonRequest<{ historyId?: string }>(
         'gmail',
         'https://gmail.googleapis.com/gmail/v1/users/me/profile',
@@ -477,7 +569,7 @@ export class LudyMailGmailConnector {
       );
       if (profileRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
       if (profileRes.status >= 200 && profileRes.status < 300 && profileRes.data?.historyId) {
-        nextCursor = String(profileRes.data.historyId);
+        latestHistoryId = String(profileRes.data.historyId);
       }
 
       const listRes = await providerOAuthJsonRequest<{
@@ -502,10 +594,26 @@ export class LudyMailGmailConnector {
       }
     }
 
+    const allAddedIds = [...addedIds];
+    const fetchIds = allAddedIds.slice(0, maxMessages);
+    const overflowIds = allAddedIds.slice(maxMessages);
     const upserts: WebmailSyncedRawMessage[] = [];
-    for (const id of [...addedIds].slice(0, maxMessages)) {
+    for (const id of fetchIds) {
       const fetched = await this.getMessageRaw(accessToken, id);
       if (fetched) upserts.push(fetched);
+    }
+
+    let finalCursor: string | null = latestHistoryId ?? parsedCursor?.historyId ?? cursor;
+    if (!needsFullSync && parsedCursor && (overflowIds.length > 0 || remainingPageToken)) {
+      const structured: GmailStructuredCursor = {
+        historyId: parsedCursor.historyId,
+        ...(overflowIds.length > 0 ? { pendingIds: overflowIds } : {}),
+        ...(remainingPageToken ? { pageToken: remainingPageToken } : {}),
+        ...(latestHistoryId ? { targetHistoryId: latestHistoryId } : {}),
+      };
+      const serialized = JSON.stringify(structured);
+      // If structured cursor overflows 4096 bytes, keep previous historyId so no messages are ever skipped.
+      finalCursor = serialized.length <= 4096 ? serialized : parsedCursor.historyId;
     }
 
     return {
@@ -513,7 +621,7 @@ export class LudyMailGmailConnector {
       upserts,
       deletedProviderMessageIds: [...deletedIds],
       flagUpdates: [...flagUpdatesMap.values()],
-      nextCursor: nextCursor ?? cursor,
+      nextCursor: finalCursor,
     };
   }
 

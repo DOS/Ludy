@@ -283,6 +283,23 @@ export const mailDraftSave = defineCommand({
 
     if (input.sanitizedHtmlKey) {
       assertOrgMailStorageKey(ctx.orgId, input.sanitizedHtmlKey);
+      // Security: a draft may only reference a sanitized HTML blob already stored on a message in this same mailbox
+      // (produced by apps/extract mail_mime), preventing cross-mailbox blob reads or unsanitized attachment smuggling.
+      const htmlOwned = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('sanitized_html_key', '=', input.sanitizedHtmlKey.toLowerCase())
+        .limit(1)
+        .executeTakeFirst();
+      if (!htmlOwned) {
+        throw new DomainError(
+          'MAIL_STORAGE_KEY_FORBIDDEN',
+          403,
+          'Nội dung HTML bản nháp phải thuộc tệp đã được làm sạch trong cùng hộp thư',
+        );
+      }
     }
 
     if (input.attachments !== undefined) {
@@ -292,6 +309,35 @@ export const mailDraftSave = defineCommand({
       let totalBytes = 0;
       for (const att of input.attachments) {
         assertOrgMailStorageKey(ctx.orgId, att.storageKey, att.sha256);
+        const keyLower = att.storageKey.toLowerCase();
+        const shaLower = att.sha256.toLowerCase();
+        const inMailbox = await ctx.trx
+          .selectFrom('ludy_mail.message_attachment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('storage_key', '=', keyLower)
+          .where('sha256', '=', shaLower)
+          .limit(1)
+          .executeTakeFirst();
+        if (!inMailbox) {
+          const inOrgFiles = await ctx.trx
+            .selectFrom('ludy_kernel.file')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('storage_key', '=', keyLower)
+            .where('sha256', '=', shaLower)
+            .where('erased_at', 'is', null)
+            .limit(1)
+            .executeTakeFirst();
+          if (!inOrgFiles) {
+            throw new DomainError(
+              'MAIL_STORAGE_KEY_FORBIDDEN',
+              403,
+              'Tệp đính kèm không thuộc hộp thư hoặc tệp đã tải lên của tổ chức',
+            );
+          }
+        }
         totalBytes += att.sizeBytes;
         if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
           throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
@@ -910,8 +956,9 @@ export const mailMessageBeginSend = defineCommand({
     }
 
     // First attempt for this external_call_key: claim `started` inside the transaction BEFORE any provider call.
-    const requestHash =
+    const rawHash =
       msg.draft_content_hash ?? createHash('sha256').update(msg.external_call_key, 'utf8').digest('hex');
+    const requestHash = rawHash.startsWith('sha256:') ? rawHash : `sha256:${rawHash}`;
 
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -921,7 +968,7 @@ export const mailMessageBeginSend = defineCommand({
         module: 'mail',
         target: 'mail_send',
         step: 'send',
-        retry_safety: 'unsafe',
+        retry_safety: 'reconcile_only',
         request_hash: requestHash,
         state: 'started',
         calls: 1,
@@ -986,18 +1033,34 @@ export const mailMessageRecordSend = defineCommand({
     }
 
     const callState = input.outcome === 'sent' ? 'succeeded' : input.outcome;
+    // external_call_finished CHECK requires finished_at IS NOT NULL iff state IN ('succeeded', 'failed').
+    const callFinishedAt = callState === 'succeeded' || callState === 'failed' ? ctx.now : null;
     await ctx.trx
       .updateTable('ludy_kernel.external_call')
       .set({
         state: callState,
         external_ref: input.providerMessageId ?? null,
         error_code: input.errorCode ?? null,
-        finished_at: ctx.now,
+        finished_at: callFinishedAt,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', input.externalCallKey)
+      .where('state', '=', 'started')
       .execute();
+
+    // Prevent a stale attempt (e.g. attempt 1 finishing late after resend_ambiguous bumped attempt 2)
+    // from overwriting the current attempt's state on ludy_mail.message.
+    if (
+      msg.external_call_key !== input.externalCallKey ||
+      (msg.status !== 'sending' && msg.status !== 'queued')
+    ) {
+      const safeStatus =
+        msg.status === 'sent' || msg.status === 'ambiguous' || msg.status === 'failed'
+          ? msg.status
+          : input.outcome;
+      return { messageId: msg.id, status: safeStatus };
+    }
 
     let nextFolderId = msg.folder_id;
     if (input.outcome === 'sent') {
@@ -1037,6 +1100,36 @@ export const mailMessageRecordSend = defineCommand({
           }),
         )
         .execute();
+
+      // If no other drafts remain on this thread, detach it from the Drafts folder.
+      const remainingDraft = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', msg.mailbox_id)
+        .where('thread_id', '=', msg.thread_id)
+        .where('status', '=', 'draft')
+        .limit(1)
+        .executeTakeFirst();
+      if (!remainingDraft) {
+        const draftsFolder = await ctx.trx
+          .selectFrom('ludy_mail.folder')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', msg.mailbox_id)
+          .where('kind', '=', 'drafts')
+          .limit(1)
+          .executeTakeFirst();
+        if (draftsFolder) {
+          await ctx.trx
+            .deleteFrom('ludy_mail.thread_folder')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', msg.mailbox_id)
+            .where('folder_id', '=', draftsFolder.id)
+            .where('thread_id', '=', msg.thread_id)
+            .execute();
+        }
+      }
 
       if (input.providerThreadId) {
         const thread = await ctx.trx

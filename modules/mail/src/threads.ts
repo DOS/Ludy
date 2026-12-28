@@ -285,46 +285,117 @@ export async function recomputeThreadMetadata(
   mailboxId: string,
   threadId: string,
 ): Promise<void> {
-  const messages = await ctx.trx
+  // Compute counts in SQL without pulling 200 KB body_text blobs for every message in long threads.
+  const counts = await ctx.trx
     .selectFrom('ludy_mail.message')
     .select([
-      'id',
-      'status',
-      'draft_visibility',
-      'draft_author_user_id',
-      'from_address',
-      'from_name',
-      'to_addresses',
-      'cc_addresses',
-      'subject',
-      'body_text',
-      'is_read',
-      'sent_at',
-      'created_at',
+      sql<number>`pg_catalog.count(*)::int`.as('total_count'),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+        'shared_count',
+      ),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' AND NOT is_read)::int`.as('unread_count'),
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
     .where('thread_id', '=', threadId)
-    .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
-    .orderBy('id', 'asc')
+    .executeTakeFirst();
+
+  const totalCount = counts?.total_count ?? 0;
+  if (totalCount === 0) {
+    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread_folder')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .execute();
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('id', '=', threadId)
+      .execute();
+    return;
+  }
+
+  const sharedCount = counts?.shared_count ?? 0;
+  const isPrivateDraftOnly = sharedCount === 0;
+  const visibleCount = isPrivateDraftOnly ? totalCount : sharedCount;
+  const unreadCount = isPrivateDraftOnly ? 0 : (counts?.unread_count ?? 0);
+
+  // Fetch only the latest visible message (with a bounded 400-char body slice) for snippet & timestamp.
+  let latestQuery = ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select([
+      'id',
+      'subject',
+      'draft_author_user_id',
+      'sent_at',
+      'created_at',
+      sql<string>`pg_catalog.left(body_text, 400)`.as('body_prefix'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId);
+
+  if (!isPrivateDraftOnly) {
+    latestQuery = latestQuery.where((eb) =>
+      eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+    );
+  }
+
+  const latest = await latestQuery
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+
+  if (!latest) return;
+
+  let subject = latest.subject;
+  if (!subject) {
+    let firstSubjQuery = ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('subject')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .where('subject', '<>', '');
+    if (!isPrivateDraftOnly) {
+      firstSubjQuery = firstSubjQuery.where((eb) =>
+        eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+      );
+    }
+    const firstSubj = await firstSubjQuery
+      .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    subject = firstSubj?.subject ?? '';
+  }
+
+  // Bounded participant scan (latest 50 visible messages, header columns only, zero body_text).
+  let partQuery = ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select(['from_address', 'from_name', 'to_addresses', 'cc_addresses'])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId);
+  if (!isPrivateDraftOnly) {
+    partQuery = partQuery.where((eb) =>
+      eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+    );
+  }
+  const partRows = await partQuery
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(50)
     .execute();
 
-  if (messages.length === 0) return;
-
-  const sharedMessages = messages.filter(
-    (m) => m.status !== 'draft' || m.draft_visibility === 'shared',
-  );
-
-  // Determine source messages for thread metadata: never leak author_only draft fields into a shared thread.
-  const isPrivateDraftOnly = sharedMessages.length === 0;
-  const source = isPrivateDraftOnly ? messages : sharedMessages;
-  const latest = source[source.length - 1]!;
-  const privateAuthorId = isPrivateDraftOnly ? (latest.draft_author_user_id ?? null) : null;
-
   const participantMap = new Map<string, { email: string; name: string | null }>();
-  for (const m of source) {
+  for (let idx = partRows.length - 1; idx >= 0; idx -= 1) {
+    const m = partRows[idx]!;
     const fromEmail = m.from_address.trim().toLowerCase();
-    if (fromEmail && !participantMap.has(fromEmail)) {
+    if (fromEmail && !participantMap.has(fromEmail) && participantMap.size < 100) {
       participantMap.set(fromEmail, { email: fromEmail, name: m.from_name ?? null });
     }
     for (const addr of [...parseAddressList(m.to_addresses), ...parseAddressList(m.cc_addresses)]) {
@@ -335,32 +406,42 @@ export async function recomputeThreadMetadata(
     }
   }
 
-  const sourceIds = source.map((m) => m.id);
-  const attStats = await ctx.trx
-    .selectFrom('ludy_mail.message_attachment')
+  // Compute attachment stats via SQL join against visible messages (no unbounded IN list).
+  let attQuery = ctx.trx
+    .selectFrom('ludy_mail.message_attachment as a')
+    .innerJoin('ludy_mail.message as m', (join) =>
+      join
+        .onRef('m.org_id', '=', 'a.org_id')
+        .onRef('m.mailbox_id', '=', 'a.mailbox_id')
+        .onRef('m.id', '=', 'a.message_id'),
+    )
     .select([
       sql<number>`pg_catalog.count(*)::int`.as('cnt'),
-      sql<boolean>`COALESCE(pg_catalog.bool_or(invoice_candidate), false)`.as('has_inv'),
+      sql<boolean>`COALESCE(pg_catalog.bool_or(a.invoice_candidate), false)`.as('has_inv'),
     ])
-    .where('org_id', '=', ctx.orgId)
-    .where('mailbox_id', '=', mailboxId)
-    .where('message_id', 'in', sourceIds)
-    .executeTakeFirst();
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.mailbox_id', '=', mailboxId)
+    .where('m.thread_id', '=', threadId);
+  if (!isPrivateDraftOnly) {
+    attQuery = attQuery.where((eb) =>
+      eb.or([eb('m.status', '<>', 'draft'), eb('m.draft_visibility', '=', 'shared')]),
+    );
+  }
+  const attStats = await attQuery.executeTakeFirst();
 
-  const unreadCount = source.filter((m) => m.status !== 'draft' && !m.is_read).length;
+  const privateAuthorId = isPrivateDraftOnly ? (latest.draft_author_user_id ?? null) : null;
   const lastMessageAt = latest.sent_at ?? latest.created_at;
-  const subject = (latest.subject || source[0]!.subject || '').slice(0, 1000);
-  const snippet = makeSnippet(latest.body_text);
+  const snippet = makeSnippet(latest.body_prefix);
   const participantsJson = JSON.stringify([...participantMap.values()].slice(0, 100));
 
   await ctx.trx
     .updateTable('ludy_mail.thread')
     .set({
-      subject,
+      subject: subject.slice(0, 1000),
       snippet,
       participants: participantsJson,
       last_message_at: lastMessageAt,
-      message_count: source.length,
+      message_count: visibleCount,
       unread_count: unreadCount,
       has_attachments: (attStats?.cnt ?? 0) > 0,
       has_invoice_candidate: attStats?.has_inv === true,

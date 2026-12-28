@@ -65,7 +65,7 @@ export function mailPreviewCsp(frameAncestors: readonly string[], allowRemoteIma
 
 /** Derives the domain-separated HMAC signing key for Ludy Mail preview tickets. */
 export function mailPreviewTicketKey(secret: string): Buffer {
-  if (typeof secret !== 'string' || secret.length === 0) {
+  if (typeof secret !== 'string' || secret.trim().length === 0) {
     throw new RangeError('Mail preview ticket secret must be a non-empty string');
   }
   return createHmac('sha256', secret).update('ludy-mail-preview-ticket-v1', 'utf8').digest();

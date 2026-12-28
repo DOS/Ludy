@@ -2138,7 +2138,7 @@ export function createHttpApp(deps: HttpDeps) {
     } catch {
       // Fall through to AUTH_JWT_SECRET check below.
     }
-    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.length > 0) {
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.trim().length > 0) {
       return mailPreviewTicketKey(config.AUTH_JWT_SECRET);
     }
     return null;
@@ -11494,12 +11494,17 @@ export function createHttpApp(deps: HttpDeps) {
 
       let htmlBody: string;
       if (source.sanitizedHtmlKey) {
+        const keyLower = source.sanitizedHtmlKey.toLowerCase();
         const expectedPrefix = `mail/${payload.orgId.toLowerCase()}/`;
-        if (!source.sanitizedHtmlKey.toLowerCase().startsWith(expectedPrefix)) {
+        const expectedSha = keyLower.startsWith(expectedPrefix) ? keyLower.slice(expectedPrefix.length) : '';
+        if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
           return refused();
         }
         try {
           const bytes = await store.get(source.sanitizedHtmlKey, null, 2 * 1024 * 1024);
+          if (sha256Hex(bytes) !== expectedSha) {
+            return refused();
+          }
           htmlBody = Buffer.from(bytes).toString('utf8');
         } catch (error) {
           if (error instanceof BlobNotFoundError) {

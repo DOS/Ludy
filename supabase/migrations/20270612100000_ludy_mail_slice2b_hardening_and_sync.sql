@@ -365,13 +365,14 @@ TO ludy_tenant;
 
 -- mailbox_account: prevent downgraded org viewers from inserting new private mailboxes directly
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.mailbox_account;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.mailbox_account AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
       scope = 'private'
       AND ludy_kernel.ctx_actor_type() = 'user'
-      AND ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = mailbox_account.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND owner_user_id = (SELECT ludy_kernel.ctx_user_id())
     )
     OR (scope = 'shared' AND ludy_mail.can_manage_shared_mailbox(org_id, id))
@@ -379,11 +380,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.mailbox_account AS RESTRICT
 
 -- folder: refuse writes by downgraded org viewers
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.folder AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
@@ -402,11 +404,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.folder AS RESTRICTIVE FOR I
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.folder AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
@@ -426,7 +429,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.folder AS RESTRICTIVE FOR U
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
@@ -445,11 +448,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.folder AS RESTRICTIVE FOR U
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.folder AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(folder.org_id, folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(folder.org_id, folder.mailbox_id)
@@ -480,11 +484,12 @@ CREATE POLICY mailbox_visibility_select ON ludy_mail.thread AS RESTRICTIVE FOR S
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
@@ -507,11 +512,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread AS RESTRICTIVE FOR I
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.thread AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
@@ -535,7 +541,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread AS RESTRICTIVE FOR U
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
@@ -558,11 +564,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread AS RESTRICTIVE FOR U
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread.org_id, thread.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread.org_id, thread.mailbox_id)
@@ -598,11 +605,12 @@ CREATE POLICY mailbox_visibility_select ON ludy_mail.thread_folder AS RESTRICTIV
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread_folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_folder AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
@@ -627,11 +635,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_folder AS RESTRICTIV
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread_folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_folder AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
@@ -657,7 +666,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_folder AS RESTRICTIV
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
@@ -682,11 +691,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_folder AS RESTRICTIV
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread_folder;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread_folder AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_folder.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_folder.org_id, thread_folder.mailbox_id)
@@ -712,11 +722,12 @@ CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread_folder AS RESTRICTIV
 
 -- message: refuse writes by downgraded org viewers
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.message;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.message AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
@@ -740,11 +751,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.message AS RESTRICTIVE FOR 
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.message;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.message AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
@@ -769,7 +781,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.message AS RESTRICTIVE FOR 
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
@@ -793,11 +805,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.message AS RESTRICTIVE FOR 
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.message;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.message AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message.org_id, message.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message.org_id, message.mailbox_id)
@@ -822,11 +835,12 @@ CREATE POLICY mailbox_visibility_delete ON ludy_mail.message AS RESTRICTIVE FOR 
 
 -- message_attachment: refuse writes by downgraded org viewers
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.message_attachment;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.message_attachment AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message_attachment.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
@@ -851,11 +865,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.message_attachment AS RESTR
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.message_attachment;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.message_attachment AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message_attachment.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
@@ -881,7 +896,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.message_attachment AS RESTR
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message_attachment.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
@@ -906,11 +921,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.message_attachment AS RESTR
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.message_attachment;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.message_attachment AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = message_attachment.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(message_attachment.org_id, message_attachment.mailbox_id)
@@ -948,11 +964,12 @@ CREATE POLICY mailbox_visibility_select ON ludy_mail.thread_link AS RESTRICTIVE 
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_insert ON ludy_mail.thread_link;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_link AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_link.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
@@ -977,11 +994,12 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.thread_link AS RESTRICTIVE 
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_update ON ludy_mail.thread_link;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_link AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_link.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
@@ -1007,7 +1025,7 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_link AS RESTRICTIVE 
   WITH CHECK (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_link.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)
@@ -1032,11 +1050,12 @@ CREATE POLICY mailbox_visibility_update ON ludy_mail.thread_link AS RESTRICTIVE 
   );
 
 DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.thread_link;
+-- migration-lint: cross-module #13487 RLS policy verifies active non-viewer membership in ludy_kernel.tenant_member
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.thread_link AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL)
     OR (
-      ludy_kernel.ctx_role() IS DISTINCT FROM 'viewer'
+      EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = thread_link.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN ('owner', 'admin', 'member'))
       AND ludy_mail.can_read_mailbox(thread_link.org_id, thread_link.mailbox_id)
       AND (
         ludy_mail.can_manage_shared_mailbox(thread_link.org_id, thread_link.mailbox_id)

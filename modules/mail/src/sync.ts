@@ -302,21 +302,37 @@ export const mailSyncApply = defineCommand({
           .execute();
       }
 
-      const existingMsg = await ctx.trx
+      let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select('id')
+        .select(['id', 'thread_id'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
         .executeTakeFirst();
 
+      // Reconcile Outlook/SMTP outbound sent rows (stored with RFC Message-ID at send time)
+      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows.
+      if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
+        existingMsg = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(['id', 'thread_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('status', '=', 'sent')
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .executeTakeFirst();
+      }
+
       let messageId: string;
+      let effectiveThreadId = threadRow.id;
       if (existingMsg) {
         messageId = existingMsg.id;
+        effectiveThreadId = existingMsg.thread_id;
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
             folder_id: primaryFolderId,
+            provider_message_id: msg.providerMessageId,
             is_read: msg.isRead,
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
             sanitized_html_key: msg.sanitizedHtmlKey ?? null,
@@ -395,7 +411,7 @@ export const mailSyncApply = defineCommand({
             org_id: ctx.orgId,
             mailbox_id: mailbox.id,
             folder_id: fid,
-            thread_id: threadRow.id,
+            thread_id: effectiveThreadId,
             last_message_at: sentAt,
           })
           .onConflict((oc) =>
@@ -406,7 +422,10 @@ export const mailSyncApply = defineCommand({
           .execute();
       }
 
-      affectedThreads.add(threadRow.id);
+      affectedThreads.add(effectiveThreadId);
+      if (effectiveThreadId !== threadRow.id) {
+        affectedThreads.add(threadRow.id);
+      }
       upserted += 1;
     }
 
@@ -491,13 +510,42 @@ export const mailSyncApply = defineCommand({
         for (const pfid of upd.providerFolderIds) {
           newFolderIds.push(await resolveOrCreateFolderId(pfid));
         }
+        // Update this message's primary folder, then compute the thread's folder union across sibling messages
+        // so changing one message's labels never drops another message's folder (e.g. Sent or Drafts).
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({ folder_id: newFolderIds[0]!, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.id)
+          .execute();
+
+        const siblingFolders = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select('folder_id')
+          .distinct()
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', target.thread_id)
+          .where('id', '<>', target.id)
+          .execute();
+
+        const unionFolderIds = [...new Set([...siblingFolders.map((r) => r.folder_id), ...newFolderIds])];
+        const threadRowForTs = await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select('last_message_at')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.thread_id)
+          .executeTakeFirst();
+        const threadTs = threadRowForTs?.last_message_at ?? ctx.now;
+
         await ctx.trx
           .deleteFrom('ludy_mail.thread_folder')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('thread_id', '=', target.thread_id)
+          .where('folder_id', 'not in', unionFolderIds)
           .execute();
-        for (const fid of newFolderIds) {
+        for (const fid of unionFolderIds) {
           await ctx.trx
             .insertInto('ludy_mail.thread_folder')
             .values({
@@ -505,7 +553,7 @@ export const mailSyncApply = defineCommand({
               mailbox_id: mailbox.id,
               folder_id: fid,
               thread_id: target.thread_id,
-              last_message_at: ctx.now,
+              last_message_at: threadTs,
             })
             .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doNothing())
             .execute();
