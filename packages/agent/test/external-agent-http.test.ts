@@ -15,6 +15,7 @@ import {
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   UNMETERED,
   buildClientAssertionJwt,
+  createAgentProvisioningHttpClient,
   createExternalAgentHttpClient,
   parseExternalAgentEnv,
   parseExternalAgentStreamEvent,
@@ -990,5 +991,126 @@ describe('createExternalAgentHttpClient', () => {
         'm1',
       ),
     ).toThrow(ExternalAgentStreamError);
+  });
+});
+
+describe('createAgentProvisioningHttpClient optional wake metadata (#13531)', () => {
+  it('parses optional snake_case and camelCase wake_url / wake_secret on active provisioning responses', async () => {
+    const { privateKey } = makeEcKeyPair();
+    const snakeVal = 'test-snake-wake-value-0001';
+    const camelVal = 'test-camel-wake-value-0002';
+    const pendingVal = 'test-pending-wake-value-0003';
+    const badVal = 'test-bad\r\nwake-value-0004';
+    const responses = [
+      {
+        agent_id: 'agent-snake-1',
+        grant_id: '11111111-1111-4111-8111-111111111111',
+        status: 'active',
+        wake_url: 'https://wake.dosclaw.example/hooks/vy',
+        wake_secret: snakeVal,
+      },
+      {
+        agent_id: 'agent-camel-2',
+        grant_id: '22222222-2222-4222-8222-222222222222',
+        status: 'active',
+        wakeUrl: 'https://wake.dosclaw.example/hooks/ly',
+        wakeSecret: camelVal,
+      },
+      {
+        agent_id: 'agent-no-wake-3',
+        grant_id: '33333333-3333-4333-8333-333333333333',
+        status: 'active',
+      },
+      {
+        agent_id: 'agent-pending-4',
+        status: 'pending',
+        wake_url: 'https://wake.dosclaw.example/hooks/pending',
+        wake_secret: pendingVal,
+      },
+      {
+        agent_id: 'agent-bad-wake-5',
+        grant_id: '55555555-5555-4555-8555-555555555555',
+        status: 'active',
+        wake_url: 'https://wake.dosclaw.example/hooks/bad\nline',
+        wake_secret: badVal,
+      },
+      {
+        agent_id: 'agent-entitle-6',
+        grant_id: '66666666-6666-4666-8666-666666666666',
+        status: 'active',
+        wake_url: 'https://wake.dosclaw.example/hooks/entitle',
+        wake_secret: snakeVal,
+      },
+    ];
+    let idx = 0;
+
+    const client = createAgentProvisioningHttpClient(
+      {
+        gatewayUrl: 'https://gateway.example.test',
+        clientId: 'c1',
+        keyId: 'k1',
+        privateKeyPem: privateKey,
+      },
+      {
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.endsWith('/v1/apps/oauth/token')) {
+            return new Response(JSON.stringify({ access_token: 'tok-prov', expires_in: 300 }), { status: 200 });
+          }
+          const body = responses[idx++];
+          return new Response(JSON.stringify(body), { status: 200 });
+        },
+      },
+    );
+
+    const snake = await client.provisionOrgDefault({ orgId: 'org-1', coworkerKey: 'gm' });
+    expect(snake).toEqual({
+      externalAgentId: 'agent-snake-1',
+      externalGrantId: '11111111-1111-4111-8111-111111111111',
+      status: 'active',
+      wakeUrl: 'https://wake.dosclaw.example/hooks/vy',
+      wakeSecret: snakeVal,
+    });
+
+    const camel = await client.provisionOrgDefault({ orgId: 'org-2', coworkerKey: 'finance' });
+    expect(camel).toEqual({
+      externalAgentId: 'agent-camel-2',
+      externalGrantId: '22222222-2222-4222-8222-222222222222',
+      status: 'active',
+      wakeUrl: 'https://wake.dosclaw.example/hooks/ly',
+      wakeSecret: camelVal,
+    });
+
+    const noWake = await client.provisionOrgDefault({ orgId: 'org-3', coworkerKey: 'sales' });
+    expect(noWake).toEqual({
+      externalAgentId: 'agent-no-wake-3',
+      externalGrantId: '33333333-3333-4333-8333-333333333333',
+      status: 'active',
+    });
+
+    const pending = await client.provisionOrgDefault({ orgId: 'org-4', coworkerKey: 'marketing' });
+    expect(pending).toEqual({
+      externalAgentId: 'agent-pending-4',
+      externalGrantId: null,
+      status: 'active',
+    });
+
+    const badWake = await client.provisionOrgDefault({ orgId: 'org-5', coworkerKey: 'gm' });
+    expect(badWake).toEqual({
+      externalAgentId: 'agent-bad-wake-5',
+      externalGrantId: '55555555-5555-4555-8555-555555555555',
+      status: 'active',
+    });
+
+    const entitled = await client.setEntitlement({ orgId: 'org-6', coworkerKey: 'finance', status: 'active' });
+    expect(entitled).toEqual({
+      orgId: 'org-6',
+      coworkerKey: 'finance',
+      status: 'active',
+      externalAgentId: 'agent-entitle-6',
+      externalGrantId: '66666666-6666-4666-8666-666666666666',
+      wakeUrl: 'https://wake.dosclaw.example/hooks/entitle',
+      wakeSecret: snakeVal,
+    });
   });
 });

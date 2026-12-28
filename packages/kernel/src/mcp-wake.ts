@@ -30,7 +30,7 @@ import {
   zProjectAutomationTriggerEvent,
   type McpWakeView,
 } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/db';
+import { ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
 
 // Every role: the database decides whose wake-up it is (an owner or admin's for a company grant; a member's alone for their own member-bound grant), ADR-0051 slice 3c.
@@ -562,5 +562,44 @@ export const mcpWakeSalesTargets = defineQuery({
   },
 });
 
-export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets, mcpWakeProposalDecidedTargets];
+// System/worker-only zero-touch wake auto-bind for provisioned coworker company grants (#13531, #7289 follow-through).
+// The plaintext secret is sealed via CredentialBroker in apps/kernel before reaching this command; the definer verifies
+// the grant is an active standing company grant in this org and inserts only when no manual owner wake exists.
+export const coworkerProvisionBindWake = defineCommand({
+  name: 'kernel.coworker.provision.bind_wake',
+  input: z.strictObject({
+    coworkerKey: z.enum(ORG_COWORKER_KEYS).default('gm'),
+    grantId: zMcpWakeGrantRef.shape.grantId,
+    url: z.string().min(12).max(2048),
+    credential: zMcpWakeCredential,
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ grantId: string; bound: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới gắn địa chỉ đánh thức tự động');
+    }
+    if (mcpWakeUrlProblem(input.url) !== null) {
+      throw new DomainError('INVALID', 422, 'Địa chỉ nhận phải là https, dùng tên miền công khai, cổng 443, không kèm tài khoản');
+    }
+    const url = new URL(input.url);
+    const { rows } = await sql<{ bound: boolean }>`
+      SELECT ludy_kernel.coworker_provision_bind_wake(
+        ${input.coworkerKey}::text,
+        ${input.grantId}::uuid,
+        ${url.href},
+        ${sealedOf(input.credential)}::jsonb,
+        ${input.credential.hint}
+      ) AS bound`
+      .execute(ctx.trx)
+      .catch(wakeSystemError);
+    const bound = rows[0]?.bound === true;
+    // Record ids and receiver host only; never log or audit the URL path or sealed secret.
+    ctx.audit({ coworker_key: input.coworkerKey, grantId: input.grantId, host: url.hostname, bound });
+    return { grantId: input.grantId, bound };
+  },
+});
+
+export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets, mcpWakeProposalDecidedTargets, coworkerProvisionBindWake];
 export const mcpWakeQueries = [mcpWakeGet, mcpWakeDelivery, mcpWakeTarget, mcpWakeLinePlan, mcpWakeSalesTargets];

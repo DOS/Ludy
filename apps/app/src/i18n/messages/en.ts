@@ -41146,7 +41146,9 @@ export const en = {
         proposal: {
           approve: 'Approved a proposal',
           approve_many: 'Approved several proposals',
+          approve_run_batch: 'Batch-approved routine run proposals',
           reject: 'Rejected a proposal',
+          reject_run_batch: 'Batch-rejected routine run proposals',
           edit: 'Edited a proposal',
           request: 'Asked for a proposal',
           resubmit: 'Sent a proposal back for approval',
@@ -58441,6 +58443,7 @@ export const en = {
       PROPOSAL_DECIDED: 'This proposal was already decided.',
       PROPOSAL_EXPIRED: 'This proposal waited too long for approval and expired, so it can no longer be decided.',
       PROPOSAL_NOT_EXPIRED: 'Only an expired proposal can be asked for again.',
+      PROPOSAL_NOT_IN_RUN: 'One or more proposals do not belong to this routine run or are not visible to you.',
       PROPOSAL_RESUBMITTED: 'This proposal was already asked for again.',
       PROPOSAL_SUPERSEDED: 'This document already has a newer proposal; open that one.',
       NOT_RESUBMITTABLE: 'This proposal cannot be asked for again; make a new one.',
@@ -66364,10 +66367,14 @@ export const en = {
           create: 'Create an approval proposal for an AI coworker action requested in Messenger',
         },
         provision: {
+          bind_wake: "Automatically bind a provisioned AI coworker's wake webhook (provisioning sweep)",
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
           notify: "Tell an organization's owners and admins that its Gm agent keeps failing to be made or ended, and take the notice back once it works (provisioning sweep)",
           reconcile_due: "Check whether a booting AI coworker is still due for grant reconciliation before calling the gateway (provisioning sweep)",
           removal_due: "Check whether an organization's Gm agent is still due for removal before deleting it at the gateway (provisioning sweep)",
+        },
+        readiness: {
+          list: "Read live readiness states of the organization's AI coworkers",
         },
         thread: {
           archive: 'Archive an AI coworker conversation thread',
@@ -66508,9 +66515,11 @@ export const en = {
       proposal: {
         approve: 'Approve a proposal',
         approve_many: 'Approve several proposals',
+        approve_run_batch: 'Batch-approve proposals for a routine run',
         edit: 'Edit a proposal',
         expire: 'Expire a proposal',
         reject: 'Reject a proposal',
+        reject_run_batch: 'Batch-reject proposals for a routine run',
         remind: 'Remind about a proposal',
         request: 'Request a proposal',
         request_from_flow: 'Queue an approval proposal from an automation flow (system)',
@@ -66754,12 +66763,16 @@ export const en = {
           enable: 'Enable a paused or halted scheduled routine',
           finish_run: 'Record the completion outcome of a scheduled routine run (system)',
           get: 'View a scheduled routine',
+          halt_for_coworker: 'Halt scheduled routines when an AI coworker is disabled or revoked (system)',
           halt_system: 'Halt a scheduled routine because of permission or kill-switch changes (system)',
           link_proposal_system: 'Link a proposal to a scheduled routine run (system)',
           list: 'List scheduled routines',
           pause: 'Pause a scheduled routine',
           reclaim_stale: 'Reclaim a queued, timed-out, or stale scheduled routine run (system)',
           record_step: 'Record an activity step on a scheduled routine run (system)',
+          run: {
+            proposals: 'List linked proposals for a scheduled routine run for batch review',
+          },
           run_detail: 'View detail, steps, and proposals of a scheduled routine run',
           run_now: 'Trigger an immediate or dry-run execution of a scheduled routine',
           runs: {

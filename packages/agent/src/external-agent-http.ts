@@ -1169,10 +1169,14 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 const PROVISION_SCOPE = 'agents:provision';
 const PROVISION_NAME_MAX_CHARS = 64;
 const PROVISION_EXTERNAL_ID_MAX_CHARS = 128;
+const PROVISION_WAKE_URL_MAX_CHARS = 2048;
+const PROVISION_WAKE_SECRET_MAX_CHARS = 512;
 
 interface ProvisionedAgent {
   agentId: string;
   grantId?: string | undefined;
+  wakeUrl?: string | undefined;
+  wakeSecret?: string | undefined;
   status: string;
 }
 
@@ -1190,6 +1194,19 @@ function readOptionalProvisionId(record: Record<string, unknown>, keys: readonly
   return undefined;
 }
 
+function readOptionalWakeField(record: Record<string, unknown>, keys: readonly string[], maxChars: number): string | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val !== 'string') continue;
+    const trimmed = val.trim();
+    if (trimmed === '' || trimmed.length > maxChars || hasAsciiControlChars(trimmed)) {
+      return undefined;
+    }
+    return trimmed;
+  }
+  return undefined;
+}
+
 function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
   const status = readOptionalString(raw, 'status') ?? 'provisioning';
   const agentId = readOptionalProvisionId(raw, ['agent_id', 'agentId'], 'agent_id');
@@ -1199,9 +1216,18 @@ function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
     }
     throw new ExternalAgentHttpError(502, 'Provisioning endpoint response missing agent_id', { retryable: false });
   }
-  // A pending or gone agent has no active grant to wire; omit any grant_id in those states.
-  const grantId = status === 'pending' || status === 'gone' ? undefined : readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id');
-  return { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
+  // A pending or gone agent has no active grant or wake target to wire; omit in those states.
+  const active = status !== 'pending' && status !== 'gone';
+  const grantId = active ? readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id') : undefined;
+  const wakeUrl = active ? readOptionalWakeField(raw, ['wake_url', 'wakeUrl'], PROVISION_WAKE_URL_MAX_CHARS) : undefined;
+  const wakeSecret = active ? readOptionalWakeField(raw, ['wake_secret', 'wakeSecret'], PROVISION_WAKE_SECRET_MAX_CHARS) : undefined;
+  return {
+    agentId,
+    ...(grantId !== undefined ? { grantId } : {}),
+    ...(wakeUrl !== undefined ? { wakeUrl } : {}),
+    ...(wakeSecret !== undefined ? { wakeSecret } : {}),
+    status,
+  };
 }
 
 export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfig, deps: ExternalAgentHttpDeps = {}): AgentProvisioningPort & { close(): void } {
@@ -1382,7 +1408,13 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       const role = resolveProvisionRole(input.coworkerKey);
       const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
       // Prefer the active grant_id returned by the gateway (#7289); fall back to any caller-supplied grantId or null when omitted.
-      return { externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.grantId ?? null, status: 'active' };
+      return {
+        externalAgentId: agent.agentId,
+        externalGrantId: agent.grantId ?? input.grantId ?? null,
+        status: 'active',
+        ...(agent.wakeUrl !== undefined ? { wakeUrl: agent.wakeUrl } : {}),
+        ...(agent.wakeSecret !== undefined ? { wakeSecret: agent.wakeSecret } : {}),
+      };
     },
 
     async setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult> {
@@ -1390,7 +1422,13 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       const base = { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status };
       if (input.status === 'active') {
         const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
-        return { ...base, externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.externalGrantId ?? null };
+        return {
+          ...base,
+          externalAgentId: agent.agentId,
+          externalGrantId: agent.grantId ?? input.externalGrantId ?? null,
+          ...(agent.wakeUrl !== undefined ? { wakeUrl: agent.wakeUrl } : {}),
+          ...(agent.wakeSecret !== undefined ? { wakeSecret: agent.wakeSecret } : {}),
+        };
       }
       if (input.status === 'suspended') {
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
