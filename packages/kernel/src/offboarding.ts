@@ -163,6 +163,8 @@ export const EXPORT_TABLES = {
   'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
+  // Self-learning expense categorization & costObject rules (#13375, Wave 31-2).
+  'finance.expense_categorization_rule': { from: 'ludy_finance.expense_categorization_rule', omit: [] },
   // Universal multi-file intake batches, items, and Tier 1.5 learned classification rules (Wave 66a, #7989).
   'finance.intake_batch': { from: 'ludy_finance.intake_batch', omit: [] },
   'finance.intake_classification_rule': { from: 'ludy_finance.intake_classification_rule', omit: [] },
