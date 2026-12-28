@@ -982,8 +982,8 @@ export const vi = {
         summary: 'Khi chưa có đề xuất tự động, gửi thông báo nội bộ và tạo việc đối chiếu khoản thu.',
       },
       hr_leave_calendar_block: {
-        title: 'Duyệt nghỉ phép -> Chặn lịch nội bộ & báo trưởng nhóm',
-        summary: 'Tự động chặn lịch vắng mặt nội bộ trên Lịch chung và gửi thông báo cho quản lý.',
+        title: 'Duyệt nghỉ phép -> Chặn lịch nội bộ & báo quản trị viên',
+        summary: 'Tự động chặn lịch vắng mặt nội bộ trên Lịch chung và gửi thông báo cho chủ sở hữu cùng quản trị viên.',
       },
       meeting_minutes_followup_tasks: {
         title: 'Xuất biên bản họp -> Tạo việc theo dõi',

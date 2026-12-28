@@ -467,7 +467,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'crm',
     batchEligible: false,
-    defaultConfig: { payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } },
+    defaultConfig: { payload: { quoteId: '', via: 'link' } },
   },
   'crm.booking.zns_remind_approved': {
     actionType: 'crm.booking.zns_remind_approved',
@@ -546,9 +546,9 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
 };
 
 // Proposal actions backed by merged Slice 1b FLOW_PROPOSAL_PREPARERS & approval policies that can be fully configured in the linear builder.
+// Note: crm.quote.send_approved requires a draft quote and is excluded until a draft-quote trigger lands (Slice 2).
 export const BUILDER_EXECUTABLE_PROPOSAL_ACTIONS: readonly FlowProposalAction[] = [
   'kernel.conversation.reply_approved',
-  'crm.quote.send_approved',
   'crm.booking.zns_remind_approved',
   'crm.order.zns_notify_approved',
   'email.campaign.schedule_approved',

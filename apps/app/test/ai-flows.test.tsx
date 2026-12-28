@@ -765,7 +765,21 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
         'crm.deal.won',
       ),
     ).toBe(false);
-    // Step tokens must reference an earlier step ID and inline trigger tokens must exist on the selected trigger.
+    // crm.quote.send_approved requires a draft quote so it is not offered in the linear builder and rejects {{trigger.quote.id}} on crm.quote.accepted.
+    expect((BUILDER_EXECUTABLE_PROPOSAL_ACTIONS as readonly string[]).includes('crm.quote.send_approved')).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's6', kind: 'action', actionType: 'crm.quote.send_approved', config: { payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } } },
+        'crm.quote.accepted',
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's6', kind: 'action', actionType: 'crm.quote.send_approved', config: { payload: { quoteId: FLOW_A_ID, via: 'link' } } },
+        'crm.quote.accepted',
+      ),
+    ).toBe(true);
+    // Step tokens must reference an earlier step ID and inline trigger tokens (including spaced or unknown-namespace tokens) must be valid.
     expect(
       validateStepConfig(
         { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up {{steps.s3.text}}' } },
@@ -782,7 +796,14 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     ).toBe(true);
     expect(
       validateStepConfig(
-        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Deal {{trigger.quote.total}}' } },
+        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Deal {{ trigger.quote.total }}' } },
+        'crm.deal.won',
+        new Set(),
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Deal {{deal.id}}' } },
         'crm.deal.won',
         new Set(),
       ),

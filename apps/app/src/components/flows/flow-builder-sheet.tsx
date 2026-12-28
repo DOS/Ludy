@@ -240,9 +240,9 @@ function buildProposalConfig(
 }
 
 const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TRIGGER_TOKEN_RE = /^\{\{trigger\.([a-zA-Z0-9_.]+)\}\}$/;
-const STEP_TOKEN_RE = /^\{\{steps\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_.]+)\}\}$/;
-const INLINE_TOKEN_RE = /\{\{([a-zA-Z0-9_.-]+)\}\}/g;
+const TRIGGER_TOKEN_RE = /^\{\{\s*trigger\.([a-zA-Z0-9_.]+)\s*\}\}$/;
+const STEP_TOKEN_RE = /^\{\{\s*steps\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_.]+)\s*\}\}$/;
+const INLINE_TOKEN_RE = /\{\{([^{}]*)\}\}/g;
 const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function nonEmptyStr(val: unknown): boolean {
@@ -292,16 +292,19 @@ function allInlineTokensValid(
   if (typeof val !== 'string' || !val.includes('{{')) return true;
   const allowedTriggerFields = triggerFieldSet(triggerEvent);
   for (const match of val.matchAll(INLINE_TOKEN_RE)) {
-    const token = match[1]!;
+    const token = match[1]!.trim();
     if (token.startsWith('trigger.')) {
       const field = token.slice('trigger.'.length);
+      if (field.length === 0) return false;
       if (allowedTriggerFields && !allowedTriggerFields.has(field)) return false;
     } else if (token.startsWith('steps.')) {
       const rest = token.slice('steps.'.length);
       const dot = rest.indexOf('.');
-      if (dot <= 0) return false;
+      if (dot <= 0 || dot === rest.length - 1) return false;
       const stepId = rest.slice(0, dot);
       if (priorStepIds && !priorStepIds.has(stepId)) return false;
+    } else {
+      return false;
     }
   }
   return true;
@@ -366,7 +369,15 @@ export function validateStepConfig(
     }
     case 'crm.quote.send_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrCompatibleToken(p.quoteId ?? p.id, triggerEvent, priorStepIds);
+      const rawQuoteId = p.quoteId ?? p.id;
+      if (
+        triggerEvent === 'crm.quote.accepted' &&
+        typeof rawQuoteId === 'string' &&
+        /^\{\{\s*trigger\.quote\.id\s*\}\}$/.test(rawQuoteId.trim())
+      ) {
+        return false;
+      }
+      return uuidOrCompatibleToken(rawQuoteId, triggerEvent, priorStepIds);
     }
     case 'crm.booking.zns_remind_approved': {
       const p = readProposalPayload(cfg);

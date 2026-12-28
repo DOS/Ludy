@@ -952,8 +952,8 @@ export const en = {
         summary: 'When no proposal exists yet, notifies finance and creates an internal reconciliation task.',
       },
       hr_leave_calendar_block: {
-        title: 'HR leave approved -> Internal OOO block & lead alert',
-        summary: 'Blocks the employee internal calendar and notifies the team lead automatically.',
+        title: 'HR leave approved -> Internal OOO block & admin notice',
+        summary: 'Blocks the employee internal calendar and notifies owners and admins automatically.',
       },
       meeting_minutes_followup_tasks: {
         title: 'Meeting minutes published -> Create follow-up tasks',
