@@ -75,6 +75,9 @@ export const STALWART_SUSPEND_PERMISSIONS = [
   'jmap-authenticate',
   'smtp-send',
 ] as const;
+// Stalwart v0.15+ does not auto-assign the `user` role on POST /api/principal; assign it explicitly so
+// newly created mailboxes can authenticate and send/receive mail.
+export const STALWART_MAILBOX_DEFAULT_ROLES = ['user'] as const;
 const ALWAYS_LOCAL_HTTP_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const DEFAULT_DOCKER_HTTP_HOSTS: readonly string[] = ['stalwart', 'mailserver'];
 const ALWAYS_BLOCKED_HOSTS: ReadonlySet<string> = new Set([
@@ -438,7 +441,65 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
         { httpStatus: response.status, secrets: allSecrets },
       );
     }
+
+    // Stalwart management endpoints (e.g. v0.15.4) can return JSON `{ error: "fieldAlreadyExists" | "notFound" | ... }`
+    // with HTTP 200. Normalize embedded JSON errors before callers treat a 2xx response as success.
+    if (response.status >= 200 && response.status < 300) {
+      const apiError = this.extractApiErrorCode(json);
+      if (apiError !== null) {
+        if (
+          apiError === 'fieldalreadyexists' ||
+          apiError === 'alreadyexists' ||
+          apiError === 'duplicate' ||
+          apiError === 'conflict'
+        ) {
+          return { status: 409, json, retryAfterMs };
+        }
+        if (apiError === 'notfound') {
+          return { status: 404, json, retryAfterMs };
+        }
+        if (apiError === 'unauthorized' || apiError === 'unauthenticated' || apiError === 'forbidden') {
+          throw new ProvisioningError('AUTH_FAILED', this.provider, 'Stalwart admin API authentication failed', {
+            httpStatus: response.status,
+            secrets: allSecrets,
+          });
+        }
+        if (apiError === 'toomanyrequests' || apiError === 'ratelimited') {
+          throw new ProvisioningError('RATE_LIMITED', this.provider, 'Stalwart admin API rate limit exceeded', {
+            httpStatus: response.status,
+            retryAfterMs,
+            secrets: allSecrets,
+          });
+        }
+        if (
+          apiError === 'badrequest' ||
+          apiError === 'invalidinput' ||
+          apiError === 'validationerror' ||
+          apiError === 'invalidparameter' ||
+          apiError === 'fieldmissing' ||
+          apiError === 'invalidvalue'
+        ) {
+          throw new ProvisioningError('BAD_REQUEST', this.provider, 'Stalwart admin API rejected request payload', {
+            httpStatus: response.status,
+            secrets: allSecrets,
+          });
+        }
+        throw new ProvisioningError('UNREACHABLE', this.provider, 'Stalwart admin API returned an error response', {
+          httpStatus: response.status,
+          secrets: allSecrets,
+        });
+      }
+    }
+
     return { status: response.status, json, retryAfterMs };
+  }
+
+  private extractApiErrorCode(payload: unknown): string | null {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const rawError = (payload as Record<string, unknown>).error;
+    if (typeof rawError !== 'string') return null;
+    const normalized = rawError.trim().toLowerCase();
+    return normalized.length > 0 ? normalized : null;
   }
 
   private extractPrincipalRecord(payload: unknown): Record<string, unknown> | null {
@@ -520,6 +581,7 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
         type: 'individual',
         name: address,
         emails: [address],
+        roles: [...STALWART_MAILBOX_DEFAULT_ROLES],
         ...(parsed.displayName ? { description: parsed.displayName } : {}),
         ...(parsed.quotaBytes !== undefined ? { quota: parsed.quotaBytes } : {}),
         ...(parsed.initialPassword ? { secrets: [parsed.initialPassword] } : {}),
@@ -528,12 +590,14 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
     );
     if (res.status === 409) {
       // Distinguish idempotent retry of an existing mailbox principal from a cross-mailbox alias conflict.
+      // Verify the returned principal's primary `name` equals `address` because Stalwart may also resolve aliases.
       if (idempotent) {
         const inspect = await this.request('GET', ['principal', address], undefined, extraSecrets);
         if (inspect.status >= 200 && inspect.status < 300) {
           const rec = this.extractPrincipalRecord(inspect.json);
           const principalType = typeof rec?.type === 'string' ? rec.type.toLowerCase() : null;
-          if (principalType === null || principalType === 'individual') {
+          const principalName = typeof rec?.name === 'string' ? rec.name.trim().toLowerCase() : null;
+          if ((principalType === null || principalType === 'individual') && principalName === address) {
             return {
               provider: this.provider,
               address,
@@ -733,11 +797,11 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
     const mode = parsed.mode ?? 'alias_and_suspend';
     const suspendSource = parsed.suspendSource ?? mode !== 'archive_copy';
     const addSourceAsAlias = parsed.addSourceAsAlias ?? mode !== 'archive_copy';
-    if (mode === 'archive_copy' || (!suspendSource && !addSourceAsAlias)) {
+    if (mode !== 'alias_and_suspend' || (!suspendSource && !addSourceAsAlias)) {
       throw new ProvisioningError(
         'BAD_REQUEST',
         this.provider,
-        'Stalwart Admin API adapter does not copy mailbox messages directly; use alias_and_suspend or reassign_owner',
+        'Stalwart Admin API adapter only supports alias_and_suspend transfers; archive_copy and reassign_owner must be handled outside the Admin API',
       );
     }
 

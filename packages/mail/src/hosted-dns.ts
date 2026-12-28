@@ -127,8 +127,9 @@ const DMARC_POLICY_RANK: Readonly<Record<HostedDmarcPolicy, number>> = {
 };
 
 const SPF_ALL_RE = /^[+?~-]?all$/;
+// Per RFC 7208 sections 5.3-5.5, `a` and `mx` accept optional `:<domain-spec>` and/or `/<cidr>`, and `ptr` accepts optional `:<domain-spec>`.
 const SPF_ALLOW_MECHANISM_RE =
-  /^(?:\+?(?:ip4:.+|ip6:.+|include:.+|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?:[:/]|$)|exists:.+)|redirect=.+)$/;
+  /^(?:\+?(?:ip4:.+|ip6:.+|include:.+|a(?:[:/].+)?|mx(?:[:/].+)?|ptr(?::.+)?|exists:.+)|redirect=.+)$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function normalizeExpectedMxList(

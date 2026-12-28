@@ -178,6 +178,30 @@ describe('verifyHostedMailDnsRecords', () => {
     expect(relaxedRes.allVerified).toBe(true);
   });
 
+  it('accepts RFC 7208 domain and CIDR suffixes on default SPF a/mx/ptr mechanisms when expected.spf is omitted', async () => {
+    for (const spfRecord of ['v=spf1 mx:example.org -all', 'v=spf1 a/24 -all', 'v=spf1 mx:mail.example.org/24 ~all']) {
+      const { resolver } = mockResolver({
+        mx: { 'example.com': { ok: true, records: [{ priority: 10, exchange: 'mail.example.net' }] } },
+        txt: {
+          'example.com': { ok: true, values: [spfRecord] },
+          'sel1._domainkey.example.com': { ok: true, values: [`v=DKIM1; p=${SAMPLE_DKIM_KEY}`] },
+          '_dmarc.example.com': { ok: true, values: ['v=DMARC1; p=none'] },
+        },
+      });
+
+      const res = await verifyHostedMailDnsRecords(
+        'example.com',
+        {
+          mx: { exchange: 'mail.example.net', priority: 10 },
+          dkim: { selector: 'sel1', publicKey: SAMPLE_DKIM_KEY },
+        },
+        resolver,
+      );
+      expect(res.records.spf.status, spfRecord).toBe('verified');
+      expect(res.allVerified, spfRecord).toBe(true);
+    }
+  });
+
   it('normalizes IDNA Vietnamese domains to punycode before querying DNS', async () => {
     const punycode = 'xn--cngty-6ta.vn';
     const { resolver, mxCalls, txtCalls } = mockResolver({

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ExternalImapMailboxProvisioningAdapter,
   ProvisioningError,
+  STALWART_MAILBOX_DEFAULT_ROLES,
   STALWART_SUSPEND_PERMISSIONS,
   SandboxMailboxProvisioningAdapter,
   StalwartMailboxProvisioningAdapter,
@@ -270,9 +271,13 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
       // 3. createMailbox 409 idempotent + GET confirms existing individual principal -> already_exists with real id
       .mockResolvedValueOnce(jsonResponse(409, { error: 'conflict' }))
       .mockResolvedValueOnce(jsonResponse(200, { data: { id: 'mbx-99', type: 'individual', name: 'alice@example.com' } }))
-      // 4. createMailbox 409 idempotent + GET returns 404 (owned as alias on another mailbox) -> MAILBOX_ALREADY_EXISTS
+      // 4. createMailbox 409 idempotent + GET resolves to another principal holding address as alias -> MAILBOX_ALREADY_EXISTS
       .mockResolvedValueOnce(jsonResponse(409, { error: 'conflict' }))
-      .mockResolvedValueOnce(jsonResponse(404, {}))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          data: { id: 'mbx-other', type: 'individual', name: 'owner@example.com', emails: ['owner@example.com', 'sales@example.com'] },
+        }),
+      )
       // 5. createMailbox 409 non-idempotent -> MAILBOX_ALREADY_EXISTS
       .mockResolvedValueOnce(jsonResponse(409, { error: 'conflict' }))
       // 6. addAlias 409 + GET principal shows alias already owned by same mailbox -> already_exists
@@ -337,12 +342,35 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
       fetch: fetchMock,
     });
 
-    // Fail closed when archive_copy is requested without a JMAP copy worker
+    // Verify createMailbox assigns default Stalwart `user` role so mailbox can authenticate and send/receive
+    const created = await adapter.createMailbox({
+      domain: 'example.com',
+      localPart: 'newuser',
+      displayName: 'New User',
+      initialPassword: 'initial-password-demo-123',
+    });
+    expect(created).toMatchObject({ status: 'active', address: 'newuser@example.com', externalId: '42' });
+    expect(calls[0]?.body).toMatchObject({
+      type: 'individual',
+      name: 'newuser@example.com',
+      emails: ['newuser@example.com'],
+      roles: [...STALWART_MAILBOX_DEFAULT_ROLES],
+    });
+    calls.length = 0;
+
+    // Fail closed when archive_copy or reassign_owner is requested on Stalwart Admin API
     await expect(
       adapter.transferMailbox({
         sourceAddress: 'resigned@example.com',
         targetAddress: 'manager@example.com',
         mode: 'archive_copy',
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      adapter.transferMailbox({
+        sourceAddress: 'resigned@example.com',
+        targetAddress: 'manager@example.com',
+        mode: 'reassign_owner',
       }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(calls).toHaveLength(0);
@@ -385,5 +413,50 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
     ).toMatchObject({ status: 'removed' });
     expect(await adapter.deleteMailbox({ address: 'resigned@example.com' })).toMatchObject({ status: 'deleted' });
     expect(await adapter.deleteMailbox({ address: 'gone@example.com' })).toMatchObject({ status: 'not_found' });
+  });
+
+  it('normalizes Stalwart HTTP 200 JSON error responses (fieldAlreadyExists, notFound, unauthorized, internalError)', async () => {
+    const secretToken = 'operator-token-http200-error-check';
+    const fetchMock = vi
+      .fn<StalwartFetchFn>()
+      // 1. HTTP 200 { error: 'fieldAlreadyExists' } on non-idempotent createMailbox -> MAILBOX_ALREADY_EXISTS
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'fieldAlreadyExists', item: 'emails' }))
+      // 2. HTTP 200 { error: 'fieldAlreadyExists' } on idempotent provisionDomain -> already_exists
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'fieldAlreadyExists' }))
+      // 3. HTTP 200 { error: 'notFound' } on suspendMailbox -> MAILBOX_NOT_FOUND
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'notFound' }))
+      // 4. HTTP 200 { error: 'notFound' } on idempotent deleteMailbox -> not_found
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'notFound' }))
+      // 5. HTTP 200 { error: 'unauthorized' } -> AUTH_FAILED (secret redacted)
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'unauthorized', details: `Bad token ${secretToken}` }))
+      // 6. HTTP 200 { error: 'internalError' } -> UNREACHABLE
+      .mockResolvedValueOnce(jsonResponse(200, { error: 'internalError' }));
+
+    const adapter = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: secretToken },
+      fetch: fetchMock,
+    });
+
+    await expect(
+      adapter.createMailbox({ domain: 'example.com', localPart: 'dup', idempotent: false }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_ALREADY_EXISTS' });
+    expect(await adapter.provisionDomain({ domain: 'example.com' })).toMatchObject({ status: 'already_exists' });
+    await expect(adapter.suspendMailbox({ address: 'missing@example.com' })).rejects.toMatchObject({
+      code: 'MAILBOX_NOT_FOUND',
+    });
+    expect(await adapter.deleteMailbox({ address: 'missing@example.com' })).toMatchObject({ status: 'not_found' });
+
+    let authErr: unknown;
+    try {
+      await adapter.provisionDomain({ domain: 'example.com' });
+    } catch (error) {
+      authErr = error;
+    }
+    expect(authErr).toBeInstanceOf(ProvisioningError);
+    expect((authErr as ProvisioningError).code).toBe('AUTH_FAILED');
+    expect((authErr as ProvisioningError).message).not.toContain(secretToken);
+
+    await expect(adapter.provisionDomain({ domain: 'example.com' })).rejects.toMatchObject({ code: 'UNREACHABLE' });
   });
 });
