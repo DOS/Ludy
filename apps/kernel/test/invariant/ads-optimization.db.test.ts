@@ -536,7 +536,53 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(byId.get(scaleSub.approvalProposalId)).toMatchObject({ command: 'ads.budget.raise', status: 'pending' });
     expect(byId.get(rotateSub.approvalProposalId)).toMatchObject({ command: 'ads.campaign.launch', status: 'pending' });
 
-    // 5. Reset guardrails back to defaults
+    // 5. Exclude already-paused live launch on re-evaluation (no duplicate pause proposal or phantom savings)
+    const bleederAdSetId = (
+      await rows<{ id: string }>(
+        `SELECT id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`,
+        [o.orgId, bleeder.launchId],
+      )
+    )[0]?.id as string;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, requested_by, settled_at)
+         VALUES ($1, $2, $3, $4, $5, 'pause', 'ad_set', 'ad_set', $6, 'applied', $7, pg_catalog.now())`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, bleeder.launchId, bleederAdSetId, o.owner],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+    const afterPauseEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(afterPauseEval.proposals.find((p) => p.launchId === bleeder.launchId)).toBeUndefined();
+
+    // 6. Account with result_kind = NULL and only { clicks: '50' } never counts clicks as conversions or emits winner/bleeder proposals
+    await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId]);
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign winner',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 50,
+      reach: 3500,
+      results: { clicks: '50' },
+    });
+    const clicksOnlyEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(clicksOnlyEval.proposals).toHaveLength(0);
+
+    // 7. Reset guardrails back to defaults
     const reset = await rt.execute<AdsOptimizationStateView>(
       'ads.optimization.guardrails_set',
       { adAccountId: o.accountId },

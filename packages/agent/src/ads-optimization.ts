@@ -101,6 +101,10 @@ export interface AdsOptimizationCampaignInput {
   currentDailyBudget: string | null;
   hasManageableObject: boolean;
   canRotateCreative?: boolean | undefined;
+  /** False when the live launch's campaign or ad set is already paused/archived or has a pause queued. */
+  isDeliveryActive?: boolean | undefined;
+  /** True when a budget change is already queued or unclear on this live launch. */
+  hasQueuedBudgetChange?: boolean | undefined;
   windowDays: readonly AdsOptimizationDaySample[];
   baselineDays: readonly AdsOptimizationDaySample[];
   existingDraftCopy?: {
@@ -132,6 +136,8 @@ export interface AdsOptimizationEvalInput {
   canSeeCaps: boolean;
   orgDailyCaps: readonly string[];
   orgMonthlyCaps: readonly string[];
+  /** False when account result_kind is unset and no conversion key appears across the window. */
+  hasConversionTracking?: boolean | undefined;
   campaigns: readonly AdsOptimizationCampaignInput[];
 }
 
@@ -488,6 +494,7 @@ function computeBlockedReason(params: {
 export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput): AdsOptimizationDeterministicEval {
   const decimals = currencyDecimals(input.currency);
   const isVndCurrency = (input.currency ?? 'VND').trim().toUpperCase() === 'VND';
+  const hasConversionTracking = input.hasConversionTracking !== false;
   const windowKey = `${input.windowFrom}_${input.windowTo}`;
   const targetCpa = parseNonNegDecimal(input.guardrails.targetCpaVnd);
   const cpaAlertMultiplier = parseNonNegDecimal(input.guardrails.cpaAlertMultiplier);
@@ -708,147 +715,162 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       });
     };
 
-    // Rule 1: Zero-result bleeder (VND-denominated stop-loss guardrail applies only to VND accounts)
-    if (isVndCurrency && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
-      isZeroResultBleeder = true;
-      isBleeder = true;
-      campaignStatus = 'bleeder';
-      bleederCount++;
-      const dailyImpact = currentBudgetDec ?? spendVelocity;
-      pushProposal({
-        actionKind: 'pause_bleeder',
-        priority: 'high',
-        reasonCode: 'zero_result_bleeder',
-        proposedDailyBudget: '0',
-        projectedDailyDec: dailyImpact,
-        impactDirection: 'savings',
-      });
-    } else if (isVndCurrency && cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
-      // Rule 2: CPA guardrail breach (VND-denominated guardrail applies only to VND accounts)
-      isBleeder = true;
-      campaignStatus = 'bleeder';
-      bleederCount++;
-      if (cpaDec.gte(cpaSevereLimit) || !currentBudgetDec || currentBudgetDec.lte(minDailyFloor)) {
+    const isDeliveryActive = camp.isDeliveryActive !== false;
+    const hasQueuedBudgetChange = camp.hasQueuedBudgetChange === true;
+
+    // Skip all optimization proposals and savings/reinvest math for campaigns whose live delivery
+    // objects are already paused, archived, or have a pause change queued.
+    if (isDeliveryActive) {
+      // Rule 1: Zero-result bleeder (requires VND currency + active conversion tracking)
+      if (isVndCurrency && hasConversionTracking && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
+        isZeroResultBleeder = true;
+        isBleeder = true;
+        campaignStatus = 'bleeder';
+        bleederCount++;
         const dailyImpact = currentBudgetDec ?? spendVelocity;
         pushProposal({
           actionKind: 'pause_bleeder',
           priority: 'high',
-          reasonCode: 'cpa_over_guardrail',
+          reasonCode: 'zero_result_bleeder',
           proposedDailyBudget: '0',
           projectedDailyDec: dailyImpact,
           impactDirection: 'savings',
         });
-      } else {
-        const lowered = Decimal.max(minDailyFloor, currentBudgetDec.times(new D('0.70'))).toDecimalPlaces(
-          decimals,
-          Decimal.ROUND_DOWN,
-        );
-        const dailyImpact = Decimal.max(ZERO, currentBudgetDec.minus(lowered));
-        if (dailyImpact.gt(0)) {
+      } else if (isVndCurrency && hasConversionTracking && cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
+        // Rule 2: CPA guardrail breach (requires VND currency + active conversion tracking)
+        isBleeder = true;
+        campaignStatus = 'bleeder';
+        bleederCount++;
+        if (cpaDec.gte(cpaSevereLimit) || !currentBudgetDec || currentBudgetDec.lte(minDailyFloor)) {
+          const dailyImpact = currentBudgetDec ?? spendVelocity;
           pushProposal({
-            actionKind: 'lower_budget',
+            actionKind: 'pause_bleeder',
             priority: 'high',
             reasonCode: 'cpa_over_guardrail',
-            proposedDailyBudget: formatMoneyDown(lowered, decimals),
+            proposedDailyBudget: '0',
             projectedDailyDec: dailyImpact,
             impactDirection: 'savings',
           });
-        }
-      }
-    } else if (
-      roasDec !== null &&
-      minRoas.gt(0) &&
-      roasDec.lt(minRoas) &&
-      (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gt(0))
-    ) {
-      // Rule 3: ROAS below guardrail
-      isBleeder = true;
-      campaignStatus = 'bleeder';
-      bleederCount++;
-      if (!currentBudgetDec || currentBudgetDec.lte(minDailyFloor)) {
-        const dailyImpact = currentBudgetDec ?? spendVelocity;
-        pushProposal({
-          actionKind: 'pause_bleeder',
-          priority: 'medium',
-          reasonCode: 'roas_below_guardrail',
-          proposedDailyBudget: '0',
-          projectedDailyDec: dailyImpact,
-          impactDirection: 'savings',
-        });
-      } else {
-        const lowered = Decimal.max(minDailyFloor, currentBudgetDec.times(new D('0.75'))).toDecimalPlaces(
-          decimals,
-          Decimal.ROUND_DOWN,
-        );
-        const dailyImpact = Decimal.max(ZERO, currentBudgetDec.minus(lowered));
-        if (dailyImpact.gt(0)) {
-          pushProposal({
-            actionKind: 'lower_budget',
-            priority: 'medium',
-            reasonCode: 'roas_below_guardrail',
-            proposedDailyBudget: formatMoneyDown(lowered, decimals),
-            projectedDailyDec: dailyImpact,
-            impactDirection: 'savings',
-          });
-        }
-      }
-    }
-
-    // Rule 4: Creative fatigue detection (CTR decay and/or high frequency)
-    if (fatigueSeverity === 'fatigued' && !isZeroResultBleeder) {
-      fatiguedCount++;
-      if (campaignStatus === 'healthy') campaignStatus = 'fatigued';
-      const reasonCode: OptimizationReasonCode =
-        ctrFatigued && freqFatigued
-          ? 'creative_fatigue_combined'
-          : ctrFatigued
-            ? 'creative_fatigue_ctr_drop'
-            : 'creative_fatigue_high_frequency';
-      const dailyAtRisk = currentBudgetDec ?? spendVelocity;
-      pushProposal({
-        actionKind: 'rotate_creative',
-        priority: ctrFatigued && freqFatigued ? 'high' : 'medium',
-        reasonCode,
-        proposedDailyBudget: currentBudgetStr,
-        projectedDailyDec: dailyAtRisk,
-        impactDirection: 'refresh',
-        creativeRefreshVariants: buildDeterministicRefreshVariants(
-          cleanName,
-          input.provider,
-          input.language,
-          camp.existingDraftCopy,
-        ),
-      });
-    }
-
-    // Rule 5: Winner scale-up (strictly requires non-bleeder, non-fatigued, min results, and known daily budget)
-    if (!isBleeder && fatigueSeverity !== 'fatigued' && results.gte(input.guardrails.minResultsForScale) && currentBudgetDec) {
-      const roasWinner = roasDec !== null && scaleWinnerRoas.gt(0) && roasDec.gte(scaleWinnerRoas);
-      const cpaWinner = isVndCurrency && cpaDec !== null && cpaWinnerThreshold.gt(0) && cpaDec.lte(cpaWinnerThreshold);
-      if (roasWinner || cpaWinner) {
-        winnerCount++;
-        campaignStatus = 'winner';
-        const multiplier = new D(1).plus(maxScaleStepPct.div(HUNDRED));
-        let nextBudget = currentBudgetDec.times(multiplier).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
-        let capExceeded = false;
-        if (strictestDailyCap !== null && nextBudget.gt(strictestDailyCap)) {
-          if (strictestDailyCap.gt(currentBudgetDec)) {
-            nextBudget = strictestDailyCap;
-          } else {
-            capExceeded = true;
+        } else if (!hasQueuedBudgetChange) {
+          const lowered = Decimal.max(minDailyFloor, currentBudgetDec.times(new D('0.70'))).toDecimalPlaces(
+            decimals,
+            Decimal.ROUND_DOWN,
+          );
+          const dailyImpact = Decimal.max(ZERO, currentBudgetDec.minus(lowered));
+          if (dailyImpact.gt(0)) {
+            pushProposal({
+              actionKind: 'lower_budget',
+              priority: 'high',
+              reasonCode: 'cpa_over_guardrail',
+              proposedDailyBudget: formatMoneyDown(lowered, decimals),
+              projectedDailyDec: dailyImpact,
+              impactDirection: 'savings',
+            });
           }
         }
-        const delta = Decimal.max(ZERO, nextBudget.minus(currentBudgetDec));
-        if (delta.gt(0) || capExceeded) {
+      } else if (
+        roasDec !== null &&
+        minRoas.gt(0) &&
+        roasDec.lt(minRoas) &&
+        (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gt(0))
+      ) {
+        // Rule 3: ROAS below guardrail
+        isBleeder = true;
+        campaignStatus = 'bleeder';
+        bleederCount++;
+        if (!currentBudgetDec || currentBudgetDec.lte(minDailyFloor)) {
+          const dailyImpact = currentBudgetDec ?? spendVelocity;
           pushProposal({
-            actionKind: 'scale_winner',
+            actionKind: 'pause_bleeder',
             priority: 'medium',
-            reasonCode: roasWinner ? 'winner_roas_efficiency' : 'winner_cpa_efficiency',
-            proposedDailyBudget: formatMoneyDown(nextBudget, decimals),
-            projectedDailyDec: delta,
-            impactDirection: 'reinvest',
-            capExceeded,
+            reasonCode: 'roas_below_guardrail',
+            proposedDailyBudget: '0',
+            projectedDailyDec: dailyImpact,
+            impactDirection: 'savings',
           });
+        } else if (!hasQueuedBudgetChange) {
+          const lowered = Decimal.max(minDailyFloor, currentBudgetDec.times(new D('0.75'))).toDecimalPlaces(
+            decimals,
+            Decimal.ROUND_DOWN,
+          );
+          const dailyImpact = Decimal.max(ZERO, currentBudgetDec.minus(lowered));
+          if (dailyImpact.gt(0)) {
+            pushProposal({
+              actionKind: 'lower_budget',
+              priority: 'medium',
+              reasonCode: 'roas_below_guardrail',
+              proposedDailyBudget: formatMoneyDown(lowered, decimals),
+              projectedDailyDec: dailyImpact,
+              impactDirection: 'savings',
+            });
+          }
+        }
+      }
+
+      // Rule 4: Creative fatigue detection (CTR decay and/or high frequency)
+      if (fatigueSeverity === 'fatigued' && !isZeroResultBleeder) {
+        fatiguedCount++;
+        if (campaignStatus === 'healthy') campaignStatus = 'fatigued';
+        const reasonCode: OptimizationReasonCode =
+          ctrFatigued && freqFatigued
+            ? 'creative_fatigue_combined'
+            : ctrFatigued
+              ? 'creative_fatigue_ctr_drop'
+              : 'creative_fatigue_high_frequency';
+        const dailyAtRisk = currentBudgetDec ?? spendVelocity;
+        pushProposal({
+          actionKind: 'rotate_creative',
+          priority: ctrFatigued && freqFatigued ? 'high' : 'medium',
+          reasonCode,
+          proposedDailyBudget: currentBudgetStr,
+          projectedDailyDec: dailyAtRisk,
+          impactDirection: 'refresh',
+          creativeRefreshVariants: buildDeterministicRefreshVariants(
+            cleanName,
+            input.provider,
+            input.language,
+            camp.existingDraftCopy,
+          ),
+        });
+      }
+
+      // Rule 5: Winner scale-up (strictly requires active delivery, non-bleeder, non-fatigued,
+      // conversion tracking, no queued budget change, min results, and known daily budget)
+      if (
+        !isBleeder &&
+        !hasQueuedBudgetChange &&
+        hasConversionTracking &&
+        fatigueSeverity !== 'fatigued' &&
+        results.gte(input.guardrails.minResultsForScale) &&
+        currentBudgetDec
+      ) {
+        const roasWinner = roasDec !== null && scaleWinnerRoas.gt(0) && roasDec.gte(scaleWinnerRoas);
+        const cpaWinner = isVndCurrency && cpaDec !== null && cpaWinnerThreshold.gt(0) && cpaDec.lte(cpaWinnerThreshold);
+        if (roasWinner || cpaWinner) {
+          winnerCount++;
+          campaignStatus = 'winner';
+          const multiplier = new D(1).plus(maxScaleStepPct.div(HUNDRED));
+          let nextBudget = currentBudgetDec.times(multiplier).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+          let capExceeded = false;
+          if (strictestDailyCap !== null && nextBudget.gt(strictestDailyCap)) {
+            if (strictestDailyCap.gt(currentBudgetDec)) {
+              nextBudget = strictestDailyCap;
+            } else {
+              capExceeded = true;
+            }
+          }
+          const delta = Decimal.max(ZERO, nextBudget.minus(currentBudgetDec));
+          if (delta.gt(0) || capExceeded) {
+            pushProposal({
+              actionKind: 'scale_winner',
+              priority: 'medium',
+              reasonCode: roasWinner ? 'winner_roas_efficiency' : 'winner_cpa_efficiency',
+              proposedDailyBudget: formatMoneyDown(nextBudget, decimals),
+              projectedDailyDec: delta,
+              impactDirection: 'reinvest',
+              capExceeded,
+            });
+          }
         }
       }
     }

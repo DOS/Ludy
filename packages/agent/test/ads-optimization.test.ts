@@ -443,6 +443,50 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       projectedDailyImpact: '20.00',
     });
   });
+
+  it('skips CPA/zero-result/winner proposals when conversion tracking is unset or delivery is already paused', () => {
+    const unsetRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        hasConversionTracking: false,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_clicks_only',
+            campaignName: 'Clicks Only No Result Kind',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '350000', results: '0', impressions: '3000', clicks: '50', reach: '2500' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(unsetRes.proposals).toHaveLength(0);
+
+    const pausedRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_already_paused',
+            campaignName: 'Already Paused Bleeder',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            isDeliveryActive: false,
+            windowDays: [
+              { day: '2026-12-25', spend: '350000', results: '0', impressions: '2500', clicks: '15', reach: '1800' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(pausedRes.proposals).toHaveLength(0);
+    expect(pausedRes.summary.bleederCount).toBe(0);
+    expect(pausedRes.summary.projectedDailySavings).toBe('0');
+  });
 });
 
 describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
