@@ -13238,7 +13238,14 @@ export function createRpcHandler(
         }),
       ),
       // A person marks one hit as reviewed: an audited, idempotent command that touches no ledger table.
-      review: os.financeUnusualEntries.review.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.unusual_entries.review', input, { actor, orgId }))),
+      review: os.financeUnusualEntries.review.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.execute('finance.unusual_entries.review', input, { actor, orgId });
+          // Invalidate cached crossAudit reports immediately so unusual_* counts and risk score stay fresh.
+          monthEndReportCache.invalidate(orgId, undefined, input.legalEntityId);
+          return result;
+        }),
+      ),
     },
     financeQuarterSummary: {
       get: os.financeQuarterSummary.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceQuarterSummary>('finance.quarter_summary', input, { actor, orgId }))),

@@ -20,6 +20,7 @@ import type {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
+  SERVER_FINDING_CODE_ALIASES,
   buildBalanceFluxRows,
   computeDecimalDelta,
   countFindingsBySeverity,
@@ -297,9 +298,28 @@ describe('vn-compliance-flux pure helpers (#13541)', () => {
     expect(filterComplianceFindings(SAMPLE_AUDIT.findings, 'high').map((f) => f.code)).toEqual([
       'cash_voucher_above_threshold',
     ]);
-    expect(filterComplianceFindings(SAMPLE_AUDIT.findings, 'all', '181-2025').map((f) => f.code)).toEqual([
+    expect(filterComplianceFindings(SAMPLE_AUDIT.findings, 'all', '181-2025', '2026-11').map((f) => f.code)).toEqual([
       'cash_voucher_above_threshold',
     ]);
+    expect(filterComplianceFindings(SAMPLE_AUDIT.findings, 'all', '181/2025', '2026-11').map((f) => f.code)).toEqual([
+      'cash_voucher_above_threshold',
+    ]);
+    expect(filterComplianceFindings(SAMPLE_AUDIT.findings, 'all', 'Điều 26', '2026-11').map((f) => f.code)).toEqual([
+      'cash_voucher_above_threshold',
+    ]);
+  });
+
+  it('maps every aliased server tax-risk code and payroll payable code to localized EN/VI copy', () => {
+    const enCodes = en.financeMonthEndHub.crossAudit.findingCodes as Record<string, string>;
+    const viCodes = viMessages.financeMonthEndHub.crossAudit.findingCodes as Record<string, string>;
+    for (const [serverCode, i18nKey] of Object.entries(SERVER_FINDING_CODE_ALIASES)) {
+      expect(enCodes[i18nKey], `en missing ${serverCode} -> ${i18nKey}`).toBeTruthy();
+      expect(viCodes[i18nKey], `vi missing ${serverCode} -> ${i18nKey}`).toBeTruthy();
+    }
+    expect(en.vnComplianceFlux.findingCodes.payroll_334_unpaid_balance).toContain('334');
+    expect(viMessages.vnComplianceFlux.findingCodes.payroll_334_unpaid_balance).toContain('334');
+    expect(en.vnComplianceFlux.findingCodes.payroll_338_outstanding_payable).toContain('338');
+    expect(viMessages.vnComplianceFlux.findingCodes.payroll_338_outstanding_payable).toContain('338');
   });
 
   it('builds exact decimal.js balance flux rows and unusual deltas without float drift', () => {
@@ -410,6 +430,48 @@ describe('VnComplianceFluxPanel SSR rendering (#13541)', () => {
       unusual: { ...SAMPLE_UNUSUAL, empty: true, hits: [], reviewed: 0 },
     });
     expect(emptyBooksHtml).toContain('No posted entries this period');
+  });
+
+  it('renders errorHint on KPI cards instead of loadingHint when a query fails', async () => {
+    cache.current.clear();
+    cache.current.setQueryData(['org', 'get'], {
+      slug: 'acme',
+      role: 'owner',
+      baseCurrency: 'VND',
+      countryCode: 'VN',
+      localizationPack: 'vietnam',
+      permissions: [],
+    });
+    cache.current
+      .getQueryCache()
+      .build(cache.current, { queryKey: ['financeMonthEnd', 'crossAudit'] })
+      .setState({ status: 'error', error: new Error('boom'), fetchStatus: 'idle' });
+    cache.current
+      .getQueryCache()
+      .build(cache.current, { queryKey: ['financeExpenseVariance', 'get'] })
+      .setState({ status: 'error', error: new Error('boom'), fetchStatus: 'idle' });
+    cache.current
+      .getQueryCache()
+      .build(cache.current, { queryKey: ['financeUnusualEntries', 'get'] })
+      .setState({ status: 'error', error: new Error('boom'), fetchStatus: 'idle' });
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <QueryClientProvider client={cache.current}>
+            <VnComplianceFluxPanel slug="acme" today={TODAY} />
+          </QueryClientProvider>
+        </IntlProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute,
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+    await router.load();
+    const html = renderToString(<RouterProvider router={router} />);
+    expect(html).toContain('Not available');
+    expect(html).not.toContain('Loading figures');
   });
 
   it('renders loading skeletons and clean empty states safely', async () => {

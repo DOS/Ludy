@@ -59,6 +59,7 @@ import { toast } from '../../lib/toast.ts';
 import { accountText, canReviewEntries, detailKind } from '../../lib/unusual-entries.ts';
 import {
   COMPLIANCE_SEVERITY_FILTERS,
+  SERVER_FINDING_CODE_ALIASES,
   buildBalanceFluxRows,
   computeDecimalDelta,
   countFindingsBySeverity,
@@ -137,20 +138,6 @@ function unusualRuleBadgeVariant(rule: UnusualEntryRule): 'destructive' | 'warni
 function formatMonthLabel(month: string): string {
   return `${month.slice(5, 7)}/${month.slice(0, 4)}`;
 }
-
-const SERVER_FINDING_CODE_ALIASES: Readonly<Record<string, string>> = {
-  vat_rate_split_estimate: 'rate_split_warnings',
-  input_vat_133_mismatch: 'vat_133_input_mismatch',
-  output_vat_3331_mismatch: 'vat_3331_output_mismatch',
-  bank_112_balance_mismatch: 'bank_balance_mismatch',
-  negative_cash_111_days: 'negative_cash_days',
-  bank_statement_balance_break: 'bank_balance_breaks',
-  open_staff_advances_141: 'open_staff_advances',
-  manual_bank_112_vouchers: 'manual_bank_vouchers',
-  payroll_334_debit_overpayment: 'payroll_334_debit_balance',
-  payroll_338_debit_overpayment: 'payroll_338_debit_balance',
-  stock_156_ledger_mismatch: 'stock_156_inventory_mismatch',
-};
 
 function ComplianceFindingLabel({ finding }: { finding: TaxRiskFindingContract }) {
   const t = useTranslations('vnComplianceFlux');
@@ -723,8 +710,8 @@ export function VnComplianceFluxPanel({
   const allFindings = audit?.findings ?? [];
   const severityCounts = useMemo(() => countFindingsBySeverity(allFindings), [allFindings]);
   const filteredFindings = useMemo(
-    () => filterComplianceFindings(allFindings, severityFilter, search),
-    [allFindings, severityFilter, search],
+    () => filterComplianceFindings(allFindings, severityFilter, search, month),
+    [allFindings, severityFilter, search, month],
   );
   const fluxRows = useMemo(() => buildBalanceFluxRows(variance), [variance]);
   const months = useMemo(() => pickerMonths(today), [today]);

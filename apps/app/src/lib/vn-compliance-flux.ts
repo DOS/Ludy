@@ -6,7 +6,26 @@ import type {
   TaxRiskFindingContract,
   TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
-import { Decimal, resolveNonCashPaymentLegalRefId, type LegalCitationId } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  resolveLegalCitation,
+  resolveNonCashPaymentLegalRefId,
+  type LegalCitationId,
+} from '@ludy/l10n-vn';
+
+export const SERVER_FINDING_CODE_ALIASES: Readonly<Record<string, string>> = {
+  vat_rate_split_estimate: 'rate_split_warnings',
+  input_vat_133_mismatch: 'vat_133_input_mismatch',
+  output_vat_3331_mismatch: 'vat_3331_output_mismatch',
+  bank_112_balance_mismatch: 'bank_balance_mismatch',
+  negative_cash_111_days: 'negative_cash_days',
+  bank_statement_balance_break: 'bank_balance_breaks',
+  open_staff_advances_141: 'open_staff_advances',
+  manual_bank_112_vouchers: 'manual_bank_vouchers',
+  payroll_334_debit_overpayment: 'payroll_334_debit_balance',
+  payroll_338_debit_overpayment: 'payroll_338_debit_balance',
+  stock_156_ledger_mismatch: 'stock_156_inventory_mismatch',
+};
 
 export const COMPLIANCE_SEVERITY_FILTERS = ['all', 'high', 'medium', 'low'] as const;
 export type ComplianceSeverityFilter = (typeof COMPLIANCE_SEVERITY_FILTERS)[number];
@@ -50,19 +69,33 @@ const SEVERITY_RANK: Readonly<Record<TaxRiskSeverityContract, number>> = {
   low: 2,
 };
 
+function citationSearchText(legalRefId: string | null | undefined, asOfDate: string): string {
+  if (!legalRefId || legalRefId.trim().length === 0) return '';
+  try {
+    const resolved = resolveLegalCitation(legalRefId, asOfDate);
+    return `${resolved.citation.shortCode} ${resolved.citation.titleVi} ${resolved.citation.titleEn}`;
+  } catch {
+    return '';
+  }
+}
+
 export function filterComplianceFindings<
-  T extends Pick<TaxRiskFindingContract, 'pair' | 'code' | 'severity' | 'legalRefId'>,
+  T extends Pick<TaxRiskFindingContract, 'pair' | 'code' | 'severity' | 'legalRefId' | 'asOfDate'>,
 >(
   findings: readonly T[],
   severityFilter: ComplianceSeverityFilter,
   query = '',
+  month?: string,
 ): T[] {
   const needle = query.trim().toLowerCase();
   return [...findings]
     .filter((item) => {
       if (severityFilter !== 'all' && item.severity !== severityFilter) return false;
       if (!needle) return true;
-      const haystack = `${item.code} ${item.pair} ${item.legalRefId ?? ''}`.toLowerCase();
+      const asOfDate = resolveComplianceCitationDate(item, month ?? '2026-01');
+      const citationId = resolveComplianceCitationId(item, asOfDate);
+      const citationText = citationSearchText(citationId, asOfDate);
+      const haystack = `${item.code} ${item.pair} ${item.legalRefId ?? ''} ${citationText}`.toLowerCase();
       return haystack.includes(needle);
     })
     .sort((a, b) => {
