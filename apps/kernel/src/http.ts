@@ -517,11 +517,13 @@ import {
   SOCIAL_API_V1_KEY_MEDIA_PER_MINUTE,
   SOCIAL_API_V1_KEY_READ_PER_MINUTE,
   SOCIAL_API_V1_KEY_WRITE_PER_MINUTE,
+  authenticateSocialApiV1Media,
   runSocialApiV1ChannelSetsList,
   runSocialApiV1ChannelsList,
   runSocialApiV1MediaUpload,
   runSocialApiV1PostCreate,
   runSocialApiV1PostGet,
+  type SocialApiV1AuthContext,
   type SocialApiV1MediaBodySource,
   type SocialApiV1Outcome,
 } from './social-api-v1.ts';
@@ -6213,6 +6215,40 @@ export function createHttpApp(deps: HttpDeps) {
       return !Number.isFinite(len) || len > MAX_UPLOAD_BYTES;
     };
 
+    const socialApiV1MediaPreAuth = new WeakMap<Context, SocialApiV1AuthContext>();
+
+    // Mirror /api/files (#432): authenticate the Bearer key, check social:media scope + per-key rate limit,
+    // and acquire the concurrency slot BEFORE Hono's bodyLimit reads any chunked request body into RAM.
+    const socialApiV1MediaPreAuthSlot: MiddlewareHandler = async (c, next) => {
+      try {
+        const authRes = await authenticateSocialApiV1Media(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyMediaLimit.take(hash),
+          (hash) => socialApiV1KeyMediaLimit.peek(hash),
+        );
+        if (authRes.status !== 'ok') return replySocialApiV1NonOk(c, authRes);
+
+        const videoStream = isSocialApiV1VideoStream(c);
+        const contentLen = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
+        const slotPool = videoStream || !Number.isFinite(contentLen) || contentLen > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
+        const release = slotPool.tryAcquire(`social-api:${authRes.data.keyId}`);
+        if (!release) {
+          c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
+          return problem(c, new DomainError('UPLOAD_BUSY', 503, 'Server is busy processing uploads; please retry shortly'));
+        }
+        socialApiV1MediaPreAuth.set(c, authRes.data);
+        try {
+          await next();
+        } finally {
+          release();
+        }
+      } catch (error) {
+        return problem(c, error);
+      }
+    };
+
     const socialApiV1MediaBodyLimit: MiddlewareHandler = (c, next) =>
       isSocialApiV1VideoStream(c) ? next() : socialApiV1BufferedMediaBodyLimit(c, next);
 
@@ -6248,8 +6284,9 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/v1/social/media', socialApiV1Guard, socialApiV1MediaBodyLimit, async (c) => {
+    app.post('/api/v1/social/media', socialApiV1Guard, socialApiV1MediaPreAuthSlot, socialApiV1MediaBodyLimit, async (c) => {
       try {
+        const preAuth = socialApiV1MediaPreAuth.get(c);
         const ct = c.req.header('content-type') ?? '';
         const rawFilename = c.req.query('filename');
         const fallbackFilename =
@@ -6260,9 +6297,6 @@ export function createHttpApp(deps: HttpDeps) {
               : 'media';
 
         const videoStream = isSocialApiV1VideoStream(c);
-        const contentLen = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
-        const slotPool = videoStream || !Number.isFinite(contentLen) || contentLen > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
-
         let bodySource: SocialApiV1MediaBodySource;
         if (videoStream) {
           const hasTransferEncoding = c.req.header('transfer-encoding') !== undefined;
@@ -6315,7 +6349,8 @@ export function createHttpApp(deps: HttpDeps) {
         const res = await runSocialApiV1MediaUpload(runtime, socialApiV1Billing, store, c.req.header('authorization'), bodySource, {
           socialVideoMaxBytes,
           uploadLimitBytes: socialApiV1UploadLimitBytes,
-          acquireSlot: (keyId) => slotPool.tryAcquire(`social-api:${keyId}`),
+          billingSnapshot: deps.billingSnapshot,
+          preAuth,
           limitKey: (hash) => socialApiV1KeyMediaLimit.take(hash),
           peekLimitKey: (hash) => socialApiV1KeyMediaLimit.peek(hash),
         });

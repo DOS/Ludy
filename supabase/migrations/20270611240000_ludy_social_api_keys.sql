@@ -460,7 +460,7 @@ BEGIN
         'clientApproval', COALESCE(cp.client_approval, false),
         'approvalsRequired', COALESCE(cp.approvals_required, 1)
       )
-      ORDER BY cc.created_at ASC, cc.id ASC
+      ORDER BY cc.connected_at ASC, cc.id ASC
     ),
     '[]'::jsonb
   )
@@ -542,7 +542,18 @@ BEGIN
       pg_catalog.jsonb_build_object(
         'id', cs.id,
         'name', cs.name,
-        'connectionIds', pg_catalog.to_jsonb(cs.connection_ids)
+        'connectionIds', COALESCE(
+          (
+            SELECT pg_catalog.jsonb_agg(u.cid ORDER BY u.ord ASC)
+            FROM pg_catalog.unnest(cs.connection_ids) WITH ORDINALITY AS u(cid, ord)
+            JOIN ludy_kernel.channel_connection cc
+              ON cc.org_id = v_ak.org_id
+             AND cc.id = u.cid
+             AND cc.status <> 'revoked'
+             AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+          ),
+          '[]'::jsonb
+        )
       )
       ORDER BY pg_catalog.lower(cs.name) ASC, cs.id ASC
     ),
@@ -735,6 +746,7 @@ BEGIN
   SELECT
     ak.org_id,
     ak.id AS key_id,
+    ak.key_prefix,
     ak.scopes,
     ak.created_by,
     ak.last_used_at,
@@ -821,6 +833,17 @@ BEGIN
   ON CONFLICT (org_id, sha256) DO NOTHING
   RETURNING id INTO v_file_id;
 
+  DELETE FROM ludy_kernel.org_storage_reservation
+  WHERE org_id = v_ak.org_id
+    AND id = (
+      SELECT r.id
+      FROM ludy_kernel.org_storage_reservation r
+      WHERE r.org_id = v_ak.org_id
+        AND (r.sha256 = p_sha256 OR (r.sha256 IS NULL AND r.size_bytes = p_size_bytes))
+      ORDER BY (r.sha256 IS NOT DISTINCT FROM p_sha256) DESC, r.created_at ASC
+      LIMIT 1
+    );
+
   IF v_file_id IS NULL THEN
     SELECT f.id, f.source, f.content_type, f.size_bytes, f.image_width, f.image_height, f.duration_ms
     INTO v_existing
@@ -852,6 +875,36 @@ BEGIN
       'durationMs', v_existing.duration_ms
     );
   END IF;
+
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  )
+  VALUES (
+    v_ak.org_id,
+    'system',
+    NULL,
+    'social.api_v1.media.upload',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'kernel.file',
+    v_file_id,
+    p_sha256,
+    pg_catalog.jsonb_build_object(
+      'apiKeyId', v_ak.key_id,
+      'keyPrefix', v_ak.key_prefix,
+      'contentType', p_content_type,
+      'sizeBytes', p_size_bytes
+    )
+  );
 
   RETURN pg_catalog.jsonb_build_object(
     'status', 'ok',
@@ -976,7 +1029,16 @@ BEGIN
         'message', 'API key is not permitted to target this channel set'
       );
     END IF;
-    SELECT cs.connection_ids
+    SELECT COALESCE(ARRAY(
+      SELECT u.cid
+      FROM pg_catalog.unnest(cs.connection_ids) WITH ORDINALITY AS u(cid, ord)
+      JOIN ludy_kernel.channel_connection cc
+        ON cc.org_id = v_ak.org_id
+       AND cc.id = u.cid
+       AND cc.status <> 'revoked'
+       AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+      ORDER BY u.ord ASC
+    ), ARRAY[]::uuid[])
     INTO v_set_conns
     FROM ludy_social.channel_set cs
     WHERE cs.org_id = v_ak.org_id AND cs.id = p_channel_set_id;
@@ -1030,6 +1092,10 @@ BEGIN
     END IF;
   END IF;
 
+  PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+    pg_catalog.hashtextextended('ludy_social.review_check:' || v_ak.org_id::text, 0)
+  );
+
   SELECT
     pg_catalog.count(*)::integer,
     COALESCE(
@@ -1052,13 +1118,22 @@ BEGIN
         COALESCE(cp.four_eyes, false)
         OR COALESCE(cp.client_approval, false)
         OR COALESCE(cp.approvals_required, 1) > 1
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_social.review_check rc
+          WHERE rc.org_id = v_ak.org_id
+            AND (rc.channel_connection_id IS NULL OR rc.channel_connection_id = cc.id)
+        )
       ),
       false
     )
   INTO v_found_channels, v_channels, v_blocked_policy
   FROM pg_catalog.unnest(v_target_conns) WITH ORDINALITY AS t(cid, ord)
   JOIN ludy_kernel.channel_connection cc
-    ON cc.org_id = v_ak.org_id AND cc.id = t.cid AND cc.status <> 'revoked'
+    ON cc.org_id = v_ak.org_id
+   AND cc.id = t.cid
+   AND cc.status <> 'revoked'
+   AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
   LEFT JOIN ludy_social.channel_policy cp
     ON cp.org_id = cc.org_id AND cp.channel_connection_id = cc.id;
 
@@ -1070,7 +1145,7 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'forbidden',
       'code', 'SOCIAL_APPROVAL_POLICY_BLOCKED',
-      'message', 'Direct API publishing is refused for channels requiring human approval (four-eyes, client approval, or multi-approver policy)'
+      'message', 'Direct API publishing is refused for channels requiring human approval (four-eyes, client approval, multi-approver policy, or mandatory review checklist)'
     );
   END IF;
 
@@ -1100,7 +1175,30 @@ BEGIN
     INTO v_found_media, v_media, v_archived_media
     FROM pg_catalog.unnest(v_media_ids) WITH ORDINALITY AS m(fid, ord)
     JOIN ludy_kernel.file f
-      ON f.org_id = v_ak.org_id AND f.id = m.fid AND f.source = 'social'
+      ON f.org_id = v_ak.org_id
+     AND f.id = m.fid
+     AND f.source = 'social'
+     AND (
+       v_ak.allowed_channel_set_ids IS NULL
+       OR NOT (
+         EXISTS (
+           SELECT 1 FROM ludy_social.post_variant pv
+           WHERE pv.org_id = f.org_id
+             AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+             AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_social.post_media pm
+           WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_social.post_variant pv2
+           WHERE pv2.org_id = f.org_id
+             AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+             AND pv2.channel_connection_id = ANY (v_allowed_conns)
+         )
+       )
+     )
     LEFT JOIN ludy_social.media_archive ma
       ON ma.org_id = f.org_id AND ma.file_id = f.id;
 
@@ -1118,7 +1216,30 @@ BEGIN
     FROM ludy_kernel.file f
     LEFT JOIN ludy_social.media_archive ma
       ON ma.org_id = f.org_id AND ma.file_id = f.id
-    WHERE f.org_id = v_ak.org_id AND f.id = p_cover_file_id AND f.source = 'social';
+    WHERE f.org_id = v_ak.org_id
+      AND f.id = p_cover_file_id
+      AND f.source = 'social'
+      AND (
+        v_ak.allowed_channel_set_ids IS NULL
+        OR NOT (
+          EXISTS (
+            SELECT 1 FROM ludy_social.post_variant pv
+            WHERE pv.org_id = f.org_id
+              AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+              AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_social.post_media pm
+            WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_social.post_variant pv2
+            WHERE pv2.org_id = f.org_id
+              AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+              AND pv2.channel_connection_id = ANY (v_allowed_conns)
+          )
+        )
+      );
 
     IF NOT FOUND THEN
       RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'MEDIA_NOT_FOUND', 'httpStatus', 404, 'message', 'Cover image file not found');
@@ -1266,10 +1387,6 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Between 1 and 20 variants are required');
   END IF;
 
-  IF p_publish_mode = 'schedule' AND (p_scheduled_at IS NULL OR p_scheduled_at <= v_now) THEN
-    RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'SCHEDULE_IN_PAST', 'httpStatus', 422, 'message', 'scheduledAt must be a future timestamp when publishMode is schedule');
-  END IF;
-
   IF v_ak.last_used_at IS NULL OR v_ak.last_used_at < v_now - interval '30 seconds' THEN
     UPDATE ludy_social.api_key
     SET last_used_at = v_now,
@@ -1296,6 +1413,10 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing_idem.response);
   END IF;
 
+  IF p_publish_mode = 'schedule' AND (p_scheduled_at IS NULL OR p_scheduled_at <= v_now) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'SCHEDULE_IN_PAST', 'httpStatus', 422, 'message', 'scheduledAt must be a future timestamp when publishMode is schedule');
+  END IF;
+
   IF v_ak.allowed_channel_set_ids IS NOT NULL THEN
     SELECT COALESCE(ARRAY(
       SELECT DISTINCT cid
@@ -1307,13 +1428,37 @@ BEGIN
     INTO v_allowed_conns;
   END IF;
 
-  -- Defense-in-depth re-check of cover and media ownership before writing.
+  -- Defense-in-depth re-check of cover and media ownership + channel-scope visibility before writing.
   IF p_cover_file_id IS NOT NULL THEN
     SELECT EXISTS (
       SELECT 1
       FROM ludy_kernel.file f
       LEFT JOIN ludy_social.media_archive ma ON ma.org_id = f.org_id AND ma.file_id = f.id
-      WHERE f.org_id = v_ak.org_id AND f.id = p_cover_file_id AND f.source = 'social' AND ma.id IS NULL
+      WHERE f.org_id = v_ak.org_id
+        AND f.id = p_cover_file_id
+        AND f.source = 'social'
+        AND ma.id IS NULL
+        AND (
+          v_ak.allowed_channel_set_ids IS NULL
+          OR NOT (
+            EXISTS (
+              SELECT 1 FROM ludy_social.post_variant pv
+              WHERE pv.org_id = f.org_id
+                AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_social.post_media pm
+              WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_social.post_variant pv2
+              WHERE pv2.org_id = f.org_id
+                AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                AND pv2.channel_connection_id = ANY (v_allowed_conns)
+            )
+          )
+        )
     ) INTO v_cover_ok;
     IF NOT v_cover_ok THEN
       RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'MEDIA_NOT_FOUND', 'httpStatus', 404, 'message', 'Cover image file not found or archived');
@@ -1328,7 +1473,31 @@ BEGIN
         SELECT 1
         FROM ludy_kernel.file f
         LEFT JOIN ludy_social.media_archive ma ON ma.org_id = f.org_id AND ma.file_id = f.id
-        WHERE f.org_id = v_ak.org_id AND f.id = v_media_id AND f.source = 'social' AND ma.id IS NULL
+        WHERE f.org_id = v_ak.org_id
+          AND f.id = v_media_id
+          AND f.source = 'social'
+          AND ma.id IS NULL
+          AND (
+            v_ak.allowed_channel_set_ids IS NULL
+            OR NOT (
+              EXISTS (
+                SELECT 1 FROM ludy_social.post_variant pv
+                WHERE pv.org_id = f.org_id
+                  AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                  AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_social.post_media pm
+                WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_social.post_variant pv2
+                WHERE pv2.org_id = f.org_id
+                  AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                  AND pv2.channel_connection_id = ANY (v_allowed_conns)
+              )
+            )
+          )
       ) INTO v_media_ok;
       IF NOT v_media_ok THEN
         RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'MEDIA_NOT_FOUND', 'httpStatus', 404, 'message', 'Media file not found or archived');
@@ -1336,7 +1505,11 @@ BEGIN
     END LOOP;
   END IF;
 
-  -- Defense-in-depth re-check of every target channel and approval policy under lock.
+  PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+    pg_catalog.hashtextextended('ludy_social.review_check:' || v_ak.org_id::text, 0)
+  );
+
+  -- Defense-in-depth re-check of every target channel, approval policy, and review checklist under lock.
   FOR v_item IN SELECT value FROM pg_catalog.jsonb_array_elements(p_variants)
   LOOP
     v_conn_id := (v_item ->> 'connectionId')::uuid;
@@ -1354,7 +1527,13 @@ BEGIN
       cc.status,
       COALESCE(cp.four_eyes, false) AS four_eyes,
       COALESCE(cp.client_approval, false) AS client_approval,
-      COALESCE(cp.approvals_required, 1) AS approvals_required
+      COALESCE(cp.approvals_required, 1) AS approvals_required,
+      EXISTS (
+        SELECT 1
+        FROM ludy_social.review_check rc
+        WHERE rc.org_id = v_ak.org_id
+          AND (rc.channel_connection_id IS NULL OR rc.channel_connection_id = cc.id)
+      ) AS has_checklist
     INTO v_conn_row
     FROM ludy_kernel.channel_connection cc
     LEFT JOIN ludy_social.channel_policy cp
@@ -1362,6 +1541,7 @@ BEGIN
     WHERE cc.org_id = v_ak.org_id
       AND cc.id = v_conn_id
       AND cc.status <> 'revoked'
+      AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
     FOR SHARE OF cc;
 
     IF NOT FOUND OR v_conn_row.provider IS DISTINCT FROM v_provider THEN
@@ -1369,7 +1549,7 @@ BEGIN
     END IF;
 
     IF p_publish_mode IN ('schedule', 'immediate')
-       AND (v_conn_row.four_eyes OR v_conn_row.client_approval OR v_conn_row.approvals_required > 1) THEN
+       AND (v_conn_row.four_eyes OR v_conn_row.client_approval OR v_conn_row.approvals_required > 1 OR v_conn_row.has_checklist) THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'forbidden',
         'code', 'SOCIAL_APPROVAL_POLICY_BLOCKED',

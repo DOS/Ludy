@@ -8,6 +8,11 @@
 // idempotent post creation, and streaming video uploads respecting SOCIAL_VIDEO_MAX_BYTES.
 import { sql } from 'kysely';
 import {
+  resolveSoftHardQuota,
+  type ResourceQuotaSnapshotReader,
+  type ResourceQuotasSnapshot,
+} from '@ludy/kernel';
+import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   zSocialApiKeyScope,
@@ -42,6 +47,7 @@ import {
   findBannedInTexts,
   isDiscordForum,
   isProvider,
+  isValidTimeZone,
   linkCardThumbOf,
   mediaKindOf,
   postTypeOf,
@@ -173,12 +179,37 @@ export interface SocialApiV1PostCreateResult {
   variants: SocialApiV1PostCreateVariant[];
 }
 
+export interface SocialApiV1AuthContext {
+  keySha256: string;
+  orgId: string;
+  orgSlug: string;
+  keyId: string;
+}
+
+export type SocialApiV1BillingSnapshotPort = (
+  orgId: string,
+) => Promise<
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
+  | { readonly kind: 'fresh' | 'stale'; readonly snapshot: { readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined } }
+>;
+
 export type SocialApiV1Outcome<T> =
   | { status: 'unauthorized' }
   | { status: 'not_found' }
   | { status: 'forbidden'; requiredScope?: SocialApiKeyScope | undefined; code?: string | undefined; message?: string | undefined }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'ok'; data: T; replayed?: boolean | undefined };
+
+function toQuotaReader(port: SocialApiV1BillingSnapshotPort | undefined): ResourceQuotaSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId) => {
+    const res = await port(orgId);
+    if (res.kind !== 'fresh' && res.kind !== 'stale') return res;
+    if (!res.snapshot.quotas) return { kind: 'self_host' };
+    return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
+  };
+}
 
 function toErrorStatus(status: number | undefined): ErrorStatus {
   if (
@@ -304,6 +335,26 @@ async function authenticateApiKey(
   return { status: 'ok', keySha256, orgId: row.orgId, orgSlug: row.orgSlug, keyId: row.keyId };
 }
 
+export async function authenticateSocialApiV1Media(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<SocialApiV1Outcome<SocialApiV1AuthContext>> {
+  const auth = await authenticateApiKey(runtime, billing, authHeader, 'social:media', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+  return {
+    status: 'ok',
+    data: {
+      keySha256: auth.keySha256,
+      orgId: auth.orgId,
+      orgSlug: auth.orgSlug,
+      keyId: auth.keyId,
+    },
+  };
+}
+
 export async function runSocialApiV1ChannelsList(
   runtime: Runtime,
   billing: SignBilling,
@@ -376,25 +427,44 @@ export async function runSocialApiV1MediaUpload(
   options: {
     socialVideoMaxBytes: number;
     uploadLimitBytes: string;
-    acquireSlot: (keyId: string) => (() => void) | null;
+    billingSnapshot?: SocialApiV1BillingSnapshotPort | undefined;
+    preAuth?: SocialApiV1AuthContext | undefined;
+    acquireSlot?: ((keyId: string) => (() => void) | null) | undefined;
     limitKey?: SignTokenLimiterFn | undefined;
     peekLimitKey?: SignTokenLimiterFn | undefined;
   },
 ): Promise<SocialApiV1Outcome<SocialApiV1MediaResult>> {
-  const auth = await authenticateApiKey(
-    runtime,
-    billing,
-    authHeader,
-    'social:media',
-    options.limitKey,
-    options.peekLimitKey,
-  );
+  const auth = options.preAuth
+    ? { status: 'ok' as const, ...options.preAuth }
+    : await authenticateApiKey(
+        runtime,
+        billing,
+        authHeader,
+        'social:media',
+        options.limitKey,
+        options.peekLimitKey,
+      );
   if (auth.status !== 'ok') return auth;
 
-  const release = options.acquireSlot(auth.keyId);
+  const release = options.acquireSlot ? options.acquireSlot(auth.keyId) : () => undefined;
   if (!release) {
     throw new DomainError('UPLOAD_BUSY', 503, 'Server is busy processing uploads; please retry shortly');
   }
+
+  const admitStorageQuota = async (sizeBytes: number, sha256?: string) => {
+    const storageQuota = await resolveSoftHardQuota(toQuotaReader(options.billingSnapshot), auth.orgId, 'storageBytes');
+    if (!storageQuota) return;
+    await runtime.execute(
+      'social.api_key.storage_admit',
+      {
+        sizeBytes,
+        ...(sha256 ? { sha256 } : {}),
+        hardBytes: storageQuota.hard,
+        softBytes: storageQuota.soft,
+      },
+      { actor: { type: 'system', component: 'social-api-v1' }, orgId: auth.orgId },
+    );
+  };
 
   try {
     if (bodySource.kind === 'video_stream') {
@@ -456,6 +526,7 @@ export async function runSocialApiV1MediaUpload(
           throw new DomainError('UNSUPPORTED_TYPE', 415, `${filename}: only video/mp4, video/quicktime, image/jpeg, and image/png are accepted`);
         }
 
+        await admitStorageQuota(declaredLength);
         const admit = await runtime.orgless(async (db) => {
           const { rows } = await sql<{ out: RawSqlActionResult }>`
             SELECT ludy_social.api_key_media_admit(
@@ -495,7 +566,8 @@ export async function runSocialApiV1MediaUpload(
             throw new DomainError('BAD_REQUEST', 400, `Upload body size (${total}) did not match declared Content-Length (${declaredLength})`);
           }
           const probed = probe.finish();
-          if (!probed.contentType) {
+          const contentType = probed.contentType;
+          if (!contentType) {
             throw new DomainError('UNSUPPORTED_TYPE', 415, `${filename}: only video/mp4, video/quicktime, image/jpeg, and image/png are accepted`);
           }
           if (probed.moovTooLarge) {
@@ -510,13 +582,13 @@ export async function runSocialApiV1MediaUpload(
           if (probed.durationMs > MAX_SOCIAL_VIDEO_MS) {
             throw new DomainError('VIDEO_TOO_LONG', 422, `${filename}: video exceeds the 3-hour maximum duration`);
           }
-          const stored = await write.commit(({ sha256 }) => fileKey(auth.orgId, sha256), probed.contentType);
+          const stored = await write.commit(({ sha256 }) => fileKey(auth.orgId, sha256), contentType);
           const recorded = await runtime.orgless(async (db) => {
             const { rows } = await sql<{ out: RawSqlActionResult }>`
               SELECT ludy_social.api_key_media_record(
                 ${auth.keySha256}::text,
-                ${safeFilename(filename, probed.contentType)}::text,
-                ${probed.contentType}::text,
+                ${safeFilename(filename, contentType)}::text,
+                ${contentType}::text,
                 ${stored.size}::bigint,
                 ${stored.sha256}::text,
                 ${stored.key}::text,
@@ -597,6 +669,7 @@ export async function runSocialApiV1MediaUpload(
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(auth.orgId, sha256);
 
+    await admitStorageQuota(bytes.byteLength, sha256);
     const admit = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ out: RawSqlActionResult }>`
         SELECT ludy_social.api_key_media_admit(
@@ -721,19 +794,19 @@ export async function runSocialApiV1PostCreate(
     throw new DomainError('VALIDATION', 422, 'At least one target channel is required via channelSetId or connectionIds');
   }
 
-  const mediaFileIds = input.mediaFileIds ?? [];
+  const mediaFileIds = (input.mediaFileIds ?? []).map((id) => id.toLowerCase());
   if (new Set(mediaFileIds).size !== mediaFileIds.length) {
     throw new DomainError('VALIDATION', 422, 'Duplicate mediaFileIds are not allowed');
   }
 
-  if (input.publishMode === 'schedule') {
-    if (!input.scheduledAt) {
-      throw new DomainError('SCHEDULE_IN_PAST', 422, 'scheduledAt is required when publishMode is schedule');
-    }
-    if (Date.parse(input.scheduledAt) <= Date.now()) {
-      throw new DomainError('SCHEDULE_IN_PAST', 422, 'scheduledAt must be in the future');
-    }
-  } else if (input.publishMode === 'immediate' && input.scheduledAt) {
+  if (input.timeZone !== undefined && !isValidTimeZone(input.timeZone)) {
+    throw new DomainError('VALIDATION', 422, 'Invalid IANA timeZone');
+  }
+
+  if (input.publishMode === 'schedule' && !input.scheduledAt) {
+    throw new DomainError('SCHEDULE_IN_PAST', 422, 'scheduledAt is required when publishMode is schedule');
+  }
+  if (input.publishMode === 'immediate' && input.scheduledAt) {
     throw new DomainError('VALIDATION', 422, 'scheduledAt must not be set when publishMode is immediate');
   }
 
@@ -787,6 +860,10 @@ export async function runSocialApiV1PostCreate(
     return { status: 'ok', replayed: true, data: preflight.response };
   }
   if (preflight.status === 'error') throwActionError(preflight);
+
+  if (input.publishMode === 'schedule' && (!input.scheduledAt || Date.parse(input.scheduledAt) <= Date.now())) {
+    throw new DomainError('SCHEDULE_IN_PAST', 422, 'scheduledAt must be in the future');
+  }
 
   const channels = Array.isArray(preflight.channels) ? preflight.channels : [];
   const mediaList = Array.isArray(preflight.media) ? preflight.media : [];
@@ -931,7 +1008,7 @@ export async function runSocialApiV1PostCreate(
           const blocked = matches.filter((m) => m.level === 'block');
           if (blocked.length > 0) {
             throw new DomainError(
-              'BANNED_WORDS_BLOCKED',
+              'BANNED_WORDS',
               422,
               `Post contains blocked phrase(s) for ${provider}`,
               { provider, connectionId: ch.id, phrases: blocked.map((m) => m.phrase) },

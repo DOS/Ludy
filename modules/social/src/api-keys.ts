@@ -6,6 +6,11 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  countActiveOrgStorageBytes,
+  reserveOrgStorageBytes,
+  storageQuotaExceededError,
+} from '@ludy/kernel';
+import {
   SOCIAL_API_KEY_SCOPES,
   tableWrite,
   zId,
@@ -242,5 +247,39 @@ const socialApiKeyRevoke = defineCommand({
   },
 });
 
+const socialApiKeyStorageAdmit = defineCommand({
+  name: 'social.api_key.storage_admit',
+  input: z.strictObject({
+    sizeBytes: z.number().int().min(1),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    hardBytes: z.number().int().min(0).nullable(),
+    softBytes: z.number().int().min(0).nullable(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ reserved: boolean }> => {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    if (input.sha256 !== undefined) {
+      const stored = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('sha256', '=', input.sha256)
+        .where('original_deleted_at', 'is', null)
+        .limit(1)
+        .executeTakeFirst();
+      if (stored) return { reserved: false };
+    }
+    const currentStorageBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId, ctx.now);
+    const projectedStorageBytes = currentStorageBytes + BigInt(input.sizeBytes);
+    if (input.hardBytes !== null && (currentStorageBytes >= BigInt(input.hardBytes) || projectedStorageBytes > BigInt(input.hardBytes))) {
+      throw storageQuotaExceededError(input.hardBytes, Number(currentStorageBytes), input.sizeBytes);
+    }
+    await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
+    return { reserved: true };
+  },
+});
+
 export const socialApiKeyQueries = [socialApiKeyList] as const;
-export const socialApiKeyCommands = [socialApiKeyCreate, socialApiKeyRevoke] as const;
+export const socialApiKeyCommands = [socialApiKeyCreate, socialApiKeyRevoke, socialApiKeyStorageAdmit] as const;

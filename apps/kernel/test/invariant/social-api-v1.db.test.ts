@@ -99,7 +99,7 @@ function pngChunk(type: string, data: Uint8Array): Buffer {
   return out;
 }
 
-function makePng(width = 640, height = 360, fill = 0): Uint8Array {
+function makePng(width = 640, height = 360, fill = 0): Uint8Array<ArrayBuffer> {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -126,7 +126,7 @@ const mvhdBox = (durationMs: number) =>
 const trakBox = (handler: string) =>
   mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', [0, 0, 0, 0, ...u32(0), ...Buffer.from(handler), ...Array.from({ length: 12 }, () => 0)])));
 
-function makeMp4(durationMs = 15_000, mdatBytes = 256, tag = 'v1'): Uint8Array {
+function makeMp4(durationMs = 15_000, mdatBytes = 256, tag = 'v1'): Uint8Array<ArrayBuffer> {
   const payload = Array.from({ length: mdatBytes }, (_, i) => (i + tag.charCodeAt(0)) & 0xff);
   return Uint8Array.from([
     ...ftypBox('isom', 'isomavc1'),
@@ -161,6 +161,7 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
   let appUnentitled!: ReturnType<typeof createHttpApp>;
   let appTightRate!: ReturnType<typeof createHttpApp>;
   let appSmallCap!: ReturnType<typeof createHttpApp>;
+  let appStorageCapped!: ReturnType<typeof createHttpApp>;
   const store = new MemoryStore();
 
   const owner: Account = { subject: randomUUID(), email: 'owner@social-v1.test', session: randomUUID(), userId: '' };
@@ -201,6 +202,13 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     userId: who.userId,
     sessionId: who.session,
     aal: 'aal1',
+  });
+  const asMfa = (who: Account): UserActor => ({
+    type: 'user',
+    userId: who.userId,
+    sessionId: who.session,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
   });
   const asSystem = { type: 'system' as const, component: 'social-worker' };
 
@@ -387,7 +395,7 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: tmpWebDist,
       TRUSTED_PROXY_HOPS: '1',
-      SOCIAL_VIDEO_MAX_BYTES: '1024',
+      SOCIAL_VIDEO_MAX_BYTES: '1048576',
       ORG_LIMIT_UPLOAD_MB_PER_DAY: '1',
     });
     appSmallCap = createHttpApp({
@@ -398,6 +406,23 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       pool,
       aiEnabled: false,
       billing: { entitlements: async () => ['full'] },
+    });
+
+    appStorageCapped = createHttpApp({
+      config,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+      billingSnapshot: async () => ({
+        kind: 'fresh',
+        snapshot: {
+          coworkers: [],
+          quotas: { storageBytes: { soft: 50, hard: 100 } },
+        },
+      }),
     });
 
     for (const acc of [owner, adminUser, member, viewer, foreignOwner]) {
@@ -558,15 +583,16 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     expect(dupRes.status).toBe(409);
     expect(dupRes.body).toMatchObject({ code: 'SOCIAL_API_KEY_DUPLICATE_NAME' });
 
-    // Cross-org channel set IDs are refused on key creation.
-    const foreignSetRes = await rpc(
+    // Cross-org channel set IDs are refused on key creation with 404 CHANNEL_SET_NOT_FOUND.
+    const foreignSetRes = await rpc<{ code?: string }>(
       'social/apiKeys/create',
       owner,
       { name: 'Foreign Set Key', scopes: ['social:read'], allowedChannelSetIds: [sets.orgBSet] },
       orgA.slug,
       { aal: 'aal2', mfaAt: nowS },
     );
-    expect(foreignSetRes.status).toBe(422);
+    expect(foreignSetRes.status).toBe(404);
+    expect(foreignSetRes.body).toMatchObject({ code: 'CHANNEL_SET_NOT_FOUND' });
 
     // Zero cleartext secrets in Postgres, audit_event, or idempotency_key.
     await admin(async (c) => {
@@ -616,9 +642,11 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     expect(unentitled.status).toBe(404);
     assertNoStoreHeaders(unentitled);
 
-    // Turning Social app off -> opaque 404 without bumping last_used_at.
-    await admin((c) =>
-      c.query(`INSERT INTO ludy_kernel.org_app (org_id, app, enabled) VALUES ($1, 'social', false) ON CONFLICT (org_id, app) DO UPDATE SET enabled = false`, [orgA.orgId]),
+    // Turning Social app off via kernel.org.set_app -> opaque 404 without bumping last_used_at.
+    await runtime.execute(
+      'kernel.org.set_app',
+      { app: 'social', enabled: false },
+      { actor: asMfa(owner), orgId: orgA.orgId },
     );
     try {
       const appOff = await apiGet('/api/v1/social/channels', `Bearer ${readSecret}`);
@@ -630,8 +658,10 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       );
       expect(used.rows[0]?.last_used_at).toBeNull();
     } finally {
-      await admin((c) =>
-        c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'social'`, [orgA.orgId]),
+      await runtime.execute(
+        'kernel.org.set_app',
+        { app: 'social', enabled: true },
+        { actor: asMfa(owner), orgId: orgA.orgId },
       );
     }
 
@@ -671,7 +701,27 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     expect(scopedSets.items.map((x) => x.id)).toEqual([sets.videoSet]);
   });
 
-  it('uploads images via multipart and videos via streaming respecting SOCIAL_VIDEO_MAX_BYTES, scope, media type, and quota', async () => {
+  it('uploads images via multipart and videos via streaming respecting pre-auth, SOCIAL_VIDEO_MAX_BYTES, storage quota, media type, and daily cap', async () => {
+    // Unauthenticated chunked multipart request is refused 401 BEFORE bodyLimit buffers any bytes.
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('--boundary\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\nhello\r\n--boundary--\r\n'));
+        controller.close();
+      },
+    });
+    const unauthChunkedRes = await app.request('/api/v1/social/media', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=boundary',
+        'transfer-encoding': 'chunked',
+        'x-forwarded-for': '198.51.100.40',
+      },
+      body: chunkedStream,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+    expect(unauthChunkedRes.status).toBe(401);
+    expect(unauthChunkedRes.headers.get('www-authenticate')).toBe('Bearer');
+
     // Missing social:media scope -> 403.
     const pngBytes = makePng(640, 360, 7);
     const noScopeForm = new FormData();
@@ -739,8 +789,8 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     });
     expect(badTypeRes.status).toBe(415);
 
-    // Reject video exceeding SOCIAL_VIDEO_MAX_BYTES -> 413 TOO_LARGE.
-    const bigMp4 = makeMp4(10_000, 2048, 'b');
+    // Reject video exceeding SOCIAL_VIDEO_MAX_BYTES (1 MiB test cap) -> 413 TOO_LARGE.
+    const bigMp4 = makeMp4(10_000, 1_100_000, 'b');
     const tooBigRes = await appSmallCap.request('/api/v1/social/media?filename=big.mp4', {
       method: 'POST',
       headers: {
@@ -753,6 +803,18 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     });
     expect(tooBigRes.status).toBe(413);
     expect(await tooBigRes.json()).toMatchObject({ code: 'TOO_LARGE' });
+
+    // Commercial storageBytes hard quota is enforced -> 403 QUOTA_EXCEEDED.
+    const quotaPng = makePng(64, 64, 55);
+    const storageQuotaForm = new FormData();
+    storageQuotaForm.set('file', new File([quotaPng], 'over-storage.png', { type: 'image/png' }));
+    const storageQuotaRes = await appStorageCapped.request('/api/v1/social/media', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${mediaSecret}`, 'x-forwarded-for': '198.51.100.42' },
+      body: storageQuotaForm,
+    });
+    expect(storageQuotaRes.status).toBe(403);
+    expect(await storageQuotaRes.json()).toMatchObject({ code: 'QUOTA_EXCEEDED' });
 
     // Collision with an existing non-social file in the same org -> 409 FILE_IS_DOCUMENT.
     const docPng = makePng(320, 180, 99);
@@ -996,7 +1058,47 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     const restrictedReadOutside = await apiGet(`/api/v1/social/posts/${outsidePostId}`, `Bearer ${restrictedSecret}`);
     expect(restrictedReadOutside.status).toBe(404);
 
-    // 8. Scheduled future post works with social:publish and refuses past timestamps.
+    // 8. Invalid IANA timeZone -> 422; mandatory review checklist blocks direct publish (403) while allowing drafts;
+    //    scheduled future post works with social:publish and idempotently replays even after scheduledAt passes.
+    const badTzRes = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.fb], body: 'Bad timezone', timeZone: 'Not/A_Zone', publishMode: 'draft' },
+      `Bearer ${fullSecret}`,
+      { 'idempotency-key': 'bad-tz-1' },
+    );
+    expect(badTzRes.status).toBe(422);
+
+    // Channel with a mandatory review checklist item blocks direct schedule/immediate (403 SOCIAL_APPROVAL_POLICY_BLOCKED), while drafts succeed.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_social.review_check (org_id, channel_connection_id, position, label, created_by)
+         VALUES ($1, $2, 0, 'Verify brand disclaimer', $3)`,
+        [orgA.orgId, ch.fb, owner.userId],
+      ),
+    );
+    try {
+      const checklistBlocked = await apiPostJson(
+        '/api/v1/social/posts',
+        { connectionIds: [ch.fb], body: 'Checklist bypass attempt', publishMode: 'immediate' },
+        `Bearer ${fullSecret}`,
+        { 'idempotency-key': 'checklist-block-1' },
+      );
+      expect(checklistBlocked.status).toBe(403);
+      expect(await checklistBlocked.json()).toMatchObject({ code: 'SOCIAL_APPROVAL_POLICY_BLOCKED' });
+
+      const checklistDraft = await apiPostJson(
+        '/api/v1/social/posts',
+        { connectionIds: [ch.fb], body: 'Checklist draft ok', publishMode: 'draft' },
+        `Bearer ${draftSecret}`,
+        { 'idempotency-key': 'checklist-draft-1' },
+      );
+      expect(checklistDraft.status).toBe(201);
+    } finally {
+      await admin((c) =>
+        c.query(`DELETE FROM ludy_social.review_check WHERE org_id = $1 AND channel_connection_id = $2`, [orgA.orgId, ch.fb]),
+      );
+    }
+
     const pastRes = await apiPostJson(
       '/api/v1/social/posts',
       { connectionIds: [ch.fb], body: 'Past schedule', publishMode: 'schedule', scheduledAt: new Date(Date.now() - 60_000).toISOString() },
@@ -1007,15 +1109,51 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     expect(await pastRes.json()).toMatchObject({ code: 'SCHEDULE_IN_PAST' });
 
     const futureIso = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const schedPayload = { connectionIds: [ch.fb], body: 'Future scheduled post', publishMode: 'schedule', scheduledAt: futureIso };
     const schedRes = await apiPostJson(
       '/api/v1/social/posts',
-      { connectionIds: [ch.fb], body: 'Future scheduled post', publishMode: 'schedule', scheduledAt: futureIso },
+      schedPayload,
       `Bearer ${fullSecret}`,
       { 'idempotency-key': 'sched-future' },
     );
     expect(schedRes.status).toBe(201);
     const schedBody = (await schedRes.json()) as { postId: string; status: string };
     expect(schedBody.status).toBe('scheduled');
+
+    // Idempotent retry of a scheduled post whose scheduledAt is now in the past still replays 200 (never 422 SCHEDULE_IN_PAST).
+    const pastReplayIso = new Date(Date.now() - 10_000).toISOString();
+    const pastReplayPayload = { connectionIds: [ch.fb], body: 'Retry after schedule passed', publishMode: 'schedule', scheduledAt: pastReplayIso };
+    const pastReqHash = sha256Hex(
+      JSON.stringify({
+        body: pastReplayPayload.body,
+        channelSetId: null,
+        connectionIds: pastReplayPayload.connectionIds,
+        coverFileId: null,
+        linkUrl: null,
+        mediaFileIds: null,
+        perProviderSettings: null,
+        publishMode: pastReplayPayload.publishMode,
+        scheduledAt: pastReplayPayload.scheduledAt,
+        timeZone: null,
+        title: null,
+      }),
+    );
+    const cachedReply = { postId: schedBody.postId, status: 'scheduled', variants: [] };
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response, created_at)
+         VALUES ($1, $2, 'sched-retry-after-due', 'social.api_v1.post.create', $3, $4::jsonb, now())`,
+        [orgA.orgId, `social_api_key:${fullKeyId}`, pastReqHash, JSON.stringify(cachedReply)],
+      ),
+    );
+    const pastReplayRes = await apiPostJson(
+      '/api/v1/social/posts',
+      pastReplayPayload,
+      `Bearer ${fullSecret}`,
+      { 'idempotency-key': 'sched-retry-after-due' },
+    );
+    expect(pastReplayRes.status).toBe(200);
+    expect(await pastReplayRes.json()).toEqual(cachedReply);
   });
 
   it('enforces per-key rate limits, immediate revocation and expiry cutoffs, and cleans up ludy_social.api_key in org_purge', async () => {
