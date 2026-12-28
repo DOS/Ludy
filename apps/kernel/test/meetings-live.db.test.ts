@@ -582,7 +582,8 @@ suite('meetings live notes capture on PostgreSQL (#3109)', () => {
     const inApp = await liveMeeting();
     expect((await sendChunk('recorder', inApp, 0, piece('t', 0), { bearer: mine.bearer })).status).toBe(404);
     expect((await sendChunk('recorder', live, 2, piece('t', 2), { bearer: other.bearer })).status).toBe(404);
-    expect((await sendChunk('recorder', notLive, 0, piece('t', 0), { bearer: mine.bearer })).body.code).toBe('LIVE_NOTES_NOT_ENABLED');
+    // Extension audio-only captures stream chunks by default even with liveNotes=false (#13450).
+    expect((await sendChunk('recorder', notLive, 0, piece('t', 0), { bearer: mine.bearer })).status).toBe(200);
     expect(await chunkCount(inApp)).toBe(0);
     // The audit row names the token.
     const audit = await rows<{ actor_id: string; detail: Record<string, unknown> }>("SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.live.chunk' AND outcome = 'ok' AND target_id = $2", [orgId, live]);

@@ -9,7 +9,7 @@ import { configureUploadTimeouts } from './upload-timeouts.ts';
 import type { HashAnchorProvider } from '@ludy/sign';
 import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
-import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
+import { createMeetingsBriefWriter, createMeetingsSummaryWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
 import { calendarHolidayOverridesFor, calendarLayerProviders, managedCalendarEventsFor } from './calendar-layers.ts';
 import {
   AdsAutopilotNoteWriter,
@@ -2056,6 +2056,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             retainerRenewalWriter: resolved.inboxReader?.retainerRenewalWords ? { retainerRenewalWords: resolved.inboxReader.retainerRenewalWords.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
+            meetingsSummaryWriter: summaryEnabled(config) && resolved.summaryModel ? createMeetingsSummaryWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
             revoker: resolved.identity.revoker,

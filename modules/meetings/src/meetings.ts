@@ -437,8 +437,9 @@ export const meetingCreate = defineCommand({
 export const meetingMediaRecord = defineCommand({
   name: 'meetings.media.record',
   input: zMeetingMediaRecord,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Emits meetings.media.recorded for audio recordings, feeding the post-call private transcription queue (#13450).
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   // The extension's meetings scope finishes the upload of a meeting its own token created, and no other (#2582).
   extension: { scope: 'meetings' },
@@ -473,7 +474,7 @@ export const meetingMediaRecord = defineCommand({
       throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
     }
 
-    const { fileId, liveChunksDiscarded, replaced } = await recordSealedMedia(ctx, { userId, meetingId: input.meetingId, audioRetentionDay: meeting.audio_retention_day, joinedFromPieces: false, input });
+    const { fileId, liveChunksDiscarded, replaced } = await recordSealedMedia(ctx, { userId, meetingId: input.meetingId, audioRetentionDay: meeting.audio_retention_day, joinedFromPieces: false, complete: true, input });
 
     // A recording that stopped without the recorder's click (A1, #3159): the reason code stays on the meeting, once (with the first media, which is also what
     // recordSealedMedia ends the meeting's recording on, #3205), so it can say "Ghi âm đã dừng lúc ...". A code, never text. The stop reason is this command's
@@ -1146,11 +1147,12 @@ export const meetingExtensionStatus = defineQuery({
     }
     const audio = await ctx.trx
       .selectFrom('ludy_meetings.audio_segment')
-      .select(['id'])
+      .select(['id', 'length_seconds'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .limit(1)
       .executeTakeFirst();
+    const hasAudio = audio !== undefined;
     const video = await ctx.trx
       .selectFrom('ludy_meetings.meeting_video')
       .select(['id'])
@@ -1163,9 +1165,9 @@ export const meetingExtensionStatus = defineQuery({
       status: meeting.status,
       keepVideo: meeting.keep_video,
       liveNotes: meeting.live_notes,
-      hasAudio: audio !== undefined,
+      hasAudio,
       hasVideo: video !== undefined,
-      lengthSeconds: meeting.length_seconds,
+      lengthSeconds: hasAudio ? (audio.length_seconds ?? meeting.length_seconds) : meeting.length_seconds,
     });
   },
 });
