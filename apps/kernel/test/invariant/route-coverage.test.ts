@@ -354,6 +354,16 @@ const PUBLIC: Record<string, string> = {
     'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 graduated from Step 0 #13309): POST only, 1 KB JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
   '/api/help-center/:orgSlug/inquiry':
     'public CRM Help Center website escalation inquiry form (#13308, Slice 3 graduated from Step 0 #13342): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated and honeypot field, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL',
+  '/api/v1/social/channels':
+    'external Social REST API v1 connected channel list (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/v1/social/channel-sets':
+    'external Social REST API v1 channel-set list (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/v1/social/media':
+    'external Social REST API v1 media upload (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:media scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, upload concurrency guards, org 24h upload quota, magic-byte sniffing, and SOCIAL_VIDEO_MAX_BYTES ceiling storing source = social files',
+  '/api/v1/social/posts':
+    'external Social REST API v1 post create/schedule/publish (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging',
+  '/api/v1/social/posts/:id':
+    'external Social REST API v1 post status lookup (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
@@ -362,16 +372,6 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/mail/message-preview':
     'Ludy Mail Step 0 (#13355, #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks session standing on every GET; promoted to PUBLIC in Slice 2',
-  '/api/v1/social/channels':
-    'external Social REST API v1 connected channel list (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
-  '/api/v1/social/channel-sets':
-    'external Social REST API v1 channel-set list (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
-  '/api/v1/social/media':
-    'external Social REST API v1 media upload (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:media scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, upload concurrency guards, org 24h upload quota, magic-byte sniffing, and SOCIAL_VIDEO_MAX_BYTES ceiling storing source = social files; promoted to PUBLIC in Step 1',
-  '/api/v1/social/posts':
-    'external Social REST API v1 post create/schedule/publish (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging; promoted to PUBLIC in Step 1',
-  '/api/v1/social/posts/:id':
-    'external Social REST API v1 post status lookup (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -553,6 +553,7 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const routes = routesOf(app(refusingAuthenticate({ count: 0 })));
     for (const [path, methods] of Object.entries(allowed)) {
       const registered = routes.filter((r) => r.path === path);
+      expect(registered.length, path).toBeGreaterThanOrEqual(1);
       for (const route of registered) {
         expect(methods, `${path} must allow only ${methods.join('/')}, found ${route.method}`).toContain(route.method);
       }

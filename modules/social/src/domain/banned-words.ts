@@ -366,6 +366,13 @@ export function variantTexts(content: { body: string; title: string | null }, se
       });
     });
   }
+  // Link-card title and description (LinkedIn, Bluesky): published externally alongside the post.
+  const linkCard = s.linkCard;
+  if (linkCard !== null && typeof linkCard === 'object' && !Array.isArray(linkCard)) {
+    const lc = linkCard as { title?: unknown; description?: unknown };
+    if (typeof lc.title === 'string') out.push({ field: 'settings.linkCard.title', text: lc.title });
+    if (typeof lc.description === 'string') out.push({ field: 'settings.linkCard.description', text: lc.description });
+  }
   return out;
 }
 

@@ -43,7 +43,7 @@ export const isMediaUpload = (req: Pick<IncomingMessage, 'method' | 'url'> & { h
   const q = req.url.indexOf('?');
   const path = q === -1 ? req.url : req.url.slice(0, q);
   if (MEDIA_UPLOAD_PATH.test(path)) return true;
-  if (!isSocialVideoUploadUrl(req.url)) return false;
+  if (path !== '/api/v1/social/media' && !isSocialVideoUploadUrl(req.url)) return false;
   const contentType = req.headers?.['content-type'];
   return typeof contentType === 'string' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(contentType);
 };

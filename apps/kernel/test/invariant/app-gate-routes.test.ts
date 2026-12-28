@@ -281,12 +281,12 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/help-center/:orgSlug/inquiry': { app: 'crm', gate: 'sql', why: '#13308 (Help Center Slice 3, graduated from Step 0 #13342: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_inquiry_submit -> opaque 404)' },
   // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): ticket-authenticated sandboxed HTML email preview route; Slice 2 promotes from pending to app: 'mail', gate: 'runtime' (mirroring /api/email/preview).
   '/api/mail/message-preview': { app: 'pending', gate: 'pending', why: '#13355 / #13404 (Ludy Mail Step 0: ticket-authenticated sandboxed HTML email preview route; Slice 2 promotes to app: mail, gate: runtime)' },
-  // #13453 (Social external REST API v1, Step 0): each /api/v1/social/* route gates via ludy_social.api_key_* SECURITY DEFINER procedures (org_app_on + entitlement -> opaque 404); Step 1 promotes from pending to gate: 'sql'.
-  '/api/v1/social/channels': { app: 'social', gate: 'pending', why: '#13453 (Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_channels_list gate org_app_on + entitlement -> opaque 404)' },
-  '/api/v1/social/channel-sets': { app: 'social', gate: 'pending', why: '#13453 (Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_channel_sets_list gate org_app_on + entitlement -> opaque 404)' },
-  '/api/v1/social/media': { app: 'social', gate: 'pending', why: '#13453 (Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_media_admit + api_key_media_record gate org_app_on + entitlement -> opaque 404)' },
-  '/api/v1/social/posts': { app: 'social', gate: 'pending', why: '#13453 (Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_post_preflight + api_key_post_create gate org_app_on + entitlement -> opaque 404)' },
-  '/api/v1/social/posts/:id': { app: 'social', gate: 'pending', why: '#13453 (Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_post_get gate org_app_on + entitlement -> opaque 404)' },
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): each /api/v1/social/* route gates via ludy_social.api_key_* SECURITY DEFINER procedures (org_app_on + entitlement -> opaque 404).
+  '/api/v1/social/channels': { app: 'social', gate: 'sql', why: '#13453 (graduated from Step 0 #13462: ludy_social.api_key_authenticate + ludy_social.api_key_channels_list + entitledTo -> opaque 404)' },
+  '/api/v1/social/channel-sets': { app: 'social', gate: 'sql', why: '#13453 (graduated from Step 0 #13462: ludy_social.api_key_authenticate + ludy_social.api_key_channel_sets_list + entitledTo -> opaque 404)' },
+  '/api/v1/social/media': { app: 'social', gate: 'sql', why: '#13453 (graduated from Step 0 #13462: ludy_social.api_key_authenticate + ludy_social.api_key_media_admit + api_key_media_record + entitledTo -> opaque 404)' },
+  '/api/v1/social/posts': { app: 'social', gate: 'sql', why: '#13453 (graduated from Step 0 #13462: ludy_social.api_key_authenticate + ludy_social.api_key_post_preflight + api_key_post_create + entitledTo -> opaque 404)' },
+  '/api/v1/social/posts/:id': { app: 'social', gate: 'sql', why: '#13453 (graduated from Step 0 #13462: ludy_social.api_key_authenticate + ludy_social.api_key_post_get + entitledTo -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
