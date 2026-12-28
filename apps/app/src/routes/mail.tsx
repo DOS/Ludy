@@ -116,6 +116,7 @@ export function MailPage() {
   const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [directOpenThreadId, setDirectOpenThreadId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<MailComposerDraft | null>(null);
@@ -233,7 +234,10 @@ export function MailPage() {
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
     if (search.thread) {
-      if (mergedContractThreads.some((item) => item.id === search.thread)) {
+      if (
+        search.thread === directOpenThreadId ||
+        mergedContractThreads.some((item) => item.id === search.thread)
+      ) {
         return search.thread;
       }
       // Keep deep-linked thread while still loading, paginated, or filtered by search;
@@ -243,7 +247,15 @@ export function MailPage() {
       }
     }
     return mergedContractThreads[0]?.id ?? null;
-  }, [attachmentsViewActive, debouncedSearch.length, mergedContractThreads, nextCursor, search.thread, threadsQuery.isSuccess]);
+  }, [
+    attachmentsViewActive,
+    debouncedSearch.length,
+    directOpenThreadId,
+    mergedContractThreads,
+    nextCursor,
+    search.thread,
+    threadsQuery.isSuccess,
+  ]);
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
@@ -472,13 +484,23 @@ export function MailPage() {
       const finalBody = applySignature
         ? appendSignatureToBody(draft.bodyText, draft.signatureId, signatures)
         : draft.bodyText;
-      const messages = threadDetailQuery.data?.messages ?? [];
+      const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
+        (m) => m.id !== draft.draftId && m.status !== 'draft',
+      );
       const targetMsg =
         (draft.replyToMessageId
-          ? messages.find((m) => m.id === draft.replyToMessageId)
-          : undefined) ?? messages[messages.length - 1];
+          ? nonDraftMessages.find(
+              (m) => m.id === draft.replyToMessageId || m.rfcMessageId === draft.replyToMessageId,
+            )
+          : undefined) ?? nonDraftMessages[nonDraftMessages.length - 1];
+      const fallbackRfcInReplyTo =
+        draft.replyToMessageId && draft.replyToMessageId.startsWith('<')
+          ? draft.replyToMessageId
+          : undefined;
       const inReplyTo =
-        draft.mode !== 'new' ? (targetMsg?.rfcMessageId ?? undefined) : undefined;
+        draft.mode !== 'new'
+          ? (targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo)
+          : undefined;
       const referencesIds =
         draft.mode !== 'new' && targetMsg?.rfcMessageId
           ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
@@ -896,9 +918,6 @@ export function MailPage() {
                   size="sm"
                   variant={isPinned ? 'secondary' : 'ghost'}
                   aria-pressed={isPinned}
-                  aria-label={
-                    isPinned ? t('unpinFromRailAria') : t('pinToRailAria')
-                  }
                   onClick={() => togglePin(MAIL_NAV_PATH)}
                   data-testid="mail-empty-pin-rail-btn"
                   className="max-md:min-h-11"
@@ -944,15 +963,18 @@ export function MailPage() {
           onSelectMailbox={(mailboxId) => {
             if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             composerSessionIdRef.current += 1;
+            setDirectOpenThreadId(null);
             setComposerDraft(null);
             latestDraftRef.current = null;
             setComposerConflict(null);
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
           }}
           onSelectFolder={(folderId) => {
+            setDirectOpenThreadId(null);
             updateSearch({ folder: folderId, thread: undefined, view: undefined });
           }}
           onSelectThread={(threadId) => {
+            setDirectOpenThreadId(null);
             updateSearch({ thread: threadId, view: undefined });
           }}
           onToggleStar={(threadId, nextFlagged) => {
@@ -970,9 +992,12 @@ export function MailPage() {
           onComposerDraftChange={(draft) => {
             if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             composerSessionIdRef.current += 1;
-            setComposerDraft(draft);
-            latestDraftRef.current = draft;
-            if (!draft) {
+            const nextDraft = draft
+              ? { ...draft, resetNonce: draft.resetNonce ?? composerSessionIdRef.current }
+              : null;
+            setComposerDraft(nextDraft);
+            latestDraftRef.current = nextDraft;
+            if (!nextDraft) {
               setComposerConflict(null);
             }
           }}
@@ -1046,7 +1071,10 @@ export function MailPage() {
                 downloadingId={downloadingAttachmentId}
                 search={attachmentSearch}
                 onSearchChange={setAttachmentSearch}
-                onOpenThread={(threadId) => updateSearch({ thread: threadId, view: undefined })}
+                onOpenThread={(threadId) => {
+                  setDirectOpenThreadId(threadId);
+                  updateSearch({ thread: threadId, view: undefined });
+                }}
                 onDownload={(item) => void handleDownloadAttachment(item)}
                 onBack={() => updateSearch({ view: undefined })}
               />

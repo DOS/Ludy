@@ -283,6 +283,7 @@ export function MailWorkspace({
   const [announcement, setAnnouncement] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const composeNonceRef = useRef(0);
 
   const requestedMailboxId = selectedMailboxId !== undefined ? selectedMailboxId : internalMailboxId;
   const activeMailbox = mailboxes.find((m) => m.id === requestedMailboxId) ?? mailboxes[0] ?? null;
@@ -446,7 +447,8 @@ export function MailWorkspace({
 
   const handleStartCompose = useCallback(() => {
     if (!canSend) return;
-    setDraft(buildEmptyDraft('new', defaultSignatureId), null);
+    composeNonceRef.current += 1;
+    setDraft({ ...buildEmptyDraft('new', defaultSignatureId), resetNonce: composeNonceRef.current }, null);
     setMobilePane('compose');
     setAnnouncement('Đã mở khung soạn thư mới.');
   }, [canSend, defaultSignatureId, setDraft]);
@@ -454,14 +456,18 @@ export function MailWorkspace({
   const handleStartReply = useCallback(
     (mode: Exclude<MailComposerMode, 'new'>) => {
       if (!canSend || !selectedThreadSummary) return;
+      composeNonceRef.current += 1;
       setDraft(
-        buildReplyDraft(
-          resolvedThreadDetail,
-          selectedThreadSummary,
-          mode,
-          activeMailbox?.emailAddress ?? null,
-          defaultSignatureId,
-        ),
+        {
+          ...buildReplyDraft(
+            resolvedThreadDetail,
+            selectedThreadSummary,
+            mode,
+            activeMailbox?.emailAddress ?? null,
+            defaultSignatureId,
+          ),
+          resetNonce: composeNonceRef.current,
+        },
         selectedThreadSummary.id,
       );
       setMobilePane('reader');
@@ -473,6 +479,7 @@ export function MailWorkspace({
   const handleOpenAiDraft = useCallback(
     (proposal: MailAiReplyDraftProposal) => {
       if (!canSend || !selectedThreadSummary) return;
+      composeNonceRef.current += 1;
       const base = buildReplyDraft(
         resolvedThreadDetail,
         selectedThreadSummary,
@@ -490,6 +497,7 @@ export function MailWorkspace({
           draftContentHash: proposal.draftContentHash,
           visibility: proposal.visibility,
           tainted: true,
+          resetNonce: composeNonceRef.current,
         },
         selectedThreadSummary.id,
       );

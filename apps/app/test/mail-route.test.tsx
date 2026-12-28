@@ -32,6 +32,7 @@ import {
 } from '../src/components/mail/mail-mappers.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import { isCanonicalPinnablePath } from '../src/lib/app-rail-pins.ts';
 import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
 import { isFullBleedWorkspacePath, resolveShellWidthMode } from '../src/lib/project-nav-prefs.ts';
@@ -39,12 +40,11 @@ import { isMailPath } from '../src/lib/sidebar-rail.ts';
 
 function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const messages = locale === 'vi' ? viMessages : en;
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client: qc },
-      createElement(IntlProvider, { locale, messages }, node),
+      createElement(IntlProvider, { locale, messages: catalog(locale) }, node),
     ),
   );
 }

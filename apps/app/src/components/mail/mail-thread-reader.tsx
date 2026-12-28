@@ -281,7 +281,7 @@ export function MailThreadReader({
                 type="button"
                 size="sm"
                 variant="ghost"
-                aria-label="Chuyển hội thoại vào thùng rác"
+                aria-label="Xóa hội thoại vào thùng rác"
                 onClick={() => onTrashThread(thread.id)}
                 data-testid="mail-reader-trash-btn"
               >
