@@ -42,6 +42,11 @@ import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
 import { runConversationFaqMiningForOrg } from './inbox-faq-mining.ts';
 import { runConversationCommentMiningForOrg } from './inbox-comment-mining.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
+import {
+  misaCatalogSummaryOf,
+  sliceMisaCatalogView,
+  type StoredMisaCatalogSlotView,
+} from './finance-misa-catalog.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import {
@@ -1808,6 +1813,8 @@ export function createRpcHandler(
   const receiptParsesPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
   // Per-org cap on deterministic PDF bank statement parse requests (#10905).
   const pdfStatementParsesPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
+  // Per-org cap on MISA 5-catalog .xlsx upload/sync requests (#13538).
+  const misaCatalogSyncsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
@@ -16054,6 +16061,51 @@ export function createRpcHandler(
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
           const suggestAi = await withKillSwitchOff(runtime, { actor, orgId }, financeExportTemplateSuggestAi);
           return suggestExportTemplateDraft(suggestAi, orgId, actor.userId, input);
+        }),
+      ),
+    },
+    financeMisaCatalog: {
+      list: os.financeMisaCatalog.list.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const rows = await runtime.query<StoredMisaCatalogSlotView[]>(
+            'finance.misa_master_catalog.list',
+            { ...input, includeEntries: false },
+            { actor, orgId },
+          );
+          return rows.map(misaCatalogSummaryOf);
+        }),
+      ),
+      get: os.financeMisaCatalog.get.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { previewLimit, ...queryInput } = input;
+          const row = await runtime.query<StoredMisaCatalogSlotView | null>(
+            'finance.misa_master_catalog.get',
+            queryInput,
+            { actor, orgId },
+          );
+          return row ? sliceMisaCatalogView(row, previewLimit) : null;
+        }),
+      ),
+      uploadAndSync: os.financeMisaCatalog.uploadAndSync.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đồng bộ được danh mục MISA');
+          const limit = misaCatalogSyncsPerOrg.take(orgId);
+          if (!limit.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              'Đã đồng bộ danh mục MISA quá nhiều lần trong phút này; hãy đợi một lát rồi thử lại',
+              { retryAfterSeconds: limit.retryAfterSeconds },
+            );
+          }
+          // Always enqueue via outbox -> worker queue so split API/worker deployments (EXTRACT_URL unset on API) work identically.
+          return runtime.execute('finance.misa_master_catalog.request_sync', input, { actor, orgId });
+        }),
+      ),
+      clear: os.financeMisaCatalog.clear.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được danh mục MISA');
+          return runtime.execute('finance.misa_master_catalog.clear', input, { actor, orgId });
         }),
       ),
     },
