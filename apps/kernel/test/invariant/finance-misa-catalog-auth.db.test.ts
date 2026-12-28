@@ -284,6 +284,11 @@ suite('finance.misa_master_catalog authorization, tenancy & privilege invariants
       await enterUser(clientB, ownerB, orgB.orgId);
       const seenByB = await clientB.query('SELECT id FROM ludy_finance.misa_master_catalog WHERE id = $1', [rowIdA]);
       expect(seenByB.rows).toHaveLength(0);
+      const updatedByB = await clientB.query(
+        `UPDATE ludy_finance.misa_master_catalog SET sync_status = 'failed' WHERE id = $1`,
+        [rowIdA],
+      );
+      expect(updatedByB.rowCount).toBe(0);
       const deletedByB = await clientB.query('DELETE FROM ludy_finance.misa_master_catalog WHERE id = $1', [rowIdA]);
       expect(deletedByB.rowCount).toBe(0);
       await clientB.query('ROLLBACK');

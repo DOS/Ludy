@@ -349,5 +349,30 @@ suite('finance.closing_dossier authorization & integrity invariants (#13539, #13
       { actor: asUser(ownerA), orgId: orgA.orgId },
     );
     expect(stillReady.status).toBe('ready');
+
+    // 9. Independently verify access: OWNERS on status: a requester who is later demoted to admin
+    // must no longer read their own closing dossier job status.
+    const coOwnerJobId = randomUUID();
+    await rt.execute(
+      'finance.closing_dossier.request',
+      { jobId: coOwnerJobId, period, legalEntityId: entityA },
+      { actor: asUser(coOwnerA), orgId: orgA.orgId },
+    );
+    const coOwnerPending = await rt.query<ClosingDossierJobStatus>(
+      'finance.closing_dossier.status',
+      { jobId: coOwnerJobId },
+      { actor: asUser(coOwnerA), orgId: orgA.orgId },
+    );
+    expect(coOwnerPending.status).toBe('pending');
+
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [
+        orgA.orgId,
+        coOwnerA,
+      ]),
+    );
+    await expect(
+      rt.query('finance.closing_dossier.status', { jobId: coOwnerJobId }, { actor: asUser(coOwnerA), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
   });
 });

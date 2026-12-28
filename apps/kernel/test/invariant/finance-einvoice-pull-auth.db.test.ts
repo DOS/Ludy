@@ -63,20 +63,23 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     }
   }
 
-  const person = (name: string) =>
-    upsertIdentity(createDb(pool), {
+  const person = async (name: string) => {
+    const email = `${name}-${randomUUID().slice(0, 8)}@einvoice-pull-inv.test`;
+    const userId = await upsertIdentity(createDb(pool), {
       issuer: 'test',
       subject: randomUUID(),
-      email: `${name}-${randomUUID().slice(0, 8)}@einvoice-pull-inv.test`,
+      email,
       name: null,
     });
+    return { userId, email };
+  };
 
-  function makeContext(orgSlug: string, userId: string, email: string): RpcContext {
+  function makeContext(orgSlug: string, account: { userId: string; email: string }): RpcContext {
     return {
       orgSlug,
       user: {
-        userId,
-        email,
+        userId: account.userId,
+        email: account.email,
         name: null,
         aal: 'aal1',
         sessionId: randomUUID(),
@@ -121,14 +124,14 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     const viewerA = await person('viewer-a');
     const ownerB = await person('owner-b');
 
-    const orgA = await createOrg(rt, asUser(ownerA), `EinvoiceInvA ${randomUUID().slice(0, 6)}`);
-    const orgB = await createOrg(rt, asUser(ownerB), `EinvoiceInvB ${randomUUID().slice(0, 6)}`);
+    const orgA = await createOrg(rt, asUser(ownerA.userId), `EinvoiceInvA ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB.userId), `EinvoiceInvB ${randomUUID().slice(0, 6)}`);
 
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
-        [orgA.orgId, scopedMemberA, viewerA],
+        [orgA.orgId, scopedMemberA.userId, viewerA.userId],
       ),
     );
 
@@ -147,7 +150,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
           await c.query<{ id: string }>(
             `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
              VALUES ($1, 'Branch Einvoice Inv', 'branch', $2) RETURNING id`,
-            [orgA.orgId, ownerA],
+            [orgA.orgId, ownerA.userId],
           )
         ).rows[0]?.id as string,
     );
@@ -155,11 +158,11 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     await rt.execute(
       'kernel.member.role.assign',
       {
-        userId: scopedMemberA,
+        userId: scopedMemberA.userId,
         roleKey: 'finance.entity_chief_accountant',
         legalEntityId: branchEntityA,
       },
-      { actor: asMfa(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: asMfa(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
 
     // Seed an active Viettel S-Invoice connection on orgA's default entity and a cancelled portal invoice
@@ -172,12 +175,12 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
         await c.query(
           `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
            VALUES ($1, $2, 'einvoice_viettel_sinvoice', $3, 'Viettel Inv Test', 'active', $4)`,
-          [orgA.orgId, channelId, TAX_CODE_A, ownerA],
+          [orgA.orgId, channelId, TAX_CODE_A, ownerA.userId],
         );
         await c.query(
           `INSERT INTO ludy_finance.einvoice_connection (org_id, legal_entity_id, channel_connection_id, provider, seller_tax_code, last_test_state, last_tested_at, created_by)
            VALUES ($1, $2, $3, 'einvoice_viettel_sinvoice', $4, 'works', pg_catalog.now(), $5)`,
-          [orgA.orgId, defaultEntityA, channelId, TAX_CODE_A, ownerA],
+          [orgA.orgId, defaultEntityA, channelId, TAX_CODE_A, ownerA.userId],
         );
 
         const partyId = randomUUID();
@@ -292,7 +295,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 1. Viewer is refused with 403 before credential resolver is invoked.
     const viewerRes = await callRpc(
       'financeEinvoicePull/preview',
-      makeContext(orgA.slug, viewerA, 'viewer-a@einvoice-pull-inv.test'),
+      makeContext(orgA.slug, viewerA),
       { ...previewInput, legalEntityId: defaultEntityA },
     );
     expect(viewerRes.status).toBe(403);
@@ -302,7 +305,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 2. Entity-scoped member fails closed with 403 LEGAL_ENTITY_NOT_ALLOWED on unassigned entity.
     const scopedPullRes = await callRpc(
       'financeEinvoicePull/preview',
-      makeContext(orgA.slug, scopedMemberA, 'scoped-a@einvoice-pull-inv.test'),
+      makeContext(orgA.slug, scopedMemberA),
       { ...previewInput, legalEntityId: defaultEntityA },
     );
     expect(scopedPullRes.status).toBe(403);
@@ -312,7 +315,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 3. Cross-org caller fails closed with 403 LEGAL_ENTITY_NOT_ALLOWED on orgA's entity.
     const crossOrgEntityPull = await callRpc(
       'financeEinvoicePull/preview',
-      makeContext(orgB.slug, ownerB, 'owner-b@einvoice-pull-inv.test'),
+      makeContext(orgB.slug, ownerB),
       { ...previewInput, legalEntityId: defaultEntityA },
     );
     expect(crossOrgEntityPull.status).toBe(403);
@@ -322,7 +325,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 4. Cross-org caller using its own default entity sees no orgA connection and never fetches orgA credentials.
     const crossOrgOwnPull = await callRpc(
       'financeEinvoicePull/preview',
-      makeContext(orgB.slug, ownerB, 'owner-b@einvoice-pull-inv.test'),
+      makeContext(orgB.slug, ownerB),
       previewInput,
     );
     expect(crossOrgOwnPull.status).toBe(200);
@@ -335,7 +338,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 5. Authorized ownerA succeeds (positive control confirming setup is live and read-only).
     const ownerPull = await callRpc(
       'financeEinvoicePull/preview',
-      makeContext(orgA.slug, ownerA, 'owner-a@einvoice-pull-inv.test'),
+      makeContext(orgA.slug, ownerA),
       { ...previewInput, legalEntityId: defaultEntityA },
     );
     expect(ownerPull.status).toBe(200);
@@ -352,7 +355,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 6. Lifecycle export check blocks orgA's cancelled posted document (positive control).
     const ownerLifecycle = await callRpc(
       'financeEinvoiceLifecycle/checkExport',
-      makeContext(orgA.slug, ownerA, 'owner-a@einvoice-pull-inv.test'),
+      makeContext(orgA.slug, ownerA),
       { legalEntityId: defaultEntityA, direction: 'purchase', documentIds: [docIdA] },
     );
     expect(ownerLifecycle.status).toBe(200);
@@ -363,7 +366,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 7. Entity-scoped member fails closed with 403 LEGAL_ENTITY_NOT_ALLOWED on checkExport for unassigned entity.
     const scopedLifecycle = await callRpc(
       'financeEinvoiceLifecycle/checkExport',
-      makeContext(orgA.slug, scopedMemberA, 'scoped-a@einvoice-pull-inv.test'),
+      makeContext(orgA.slug, scopedMemberA),
       { legalEntityId: defaultEntityA, direction: 'purchase', documentIds: [docIdA] },
     );
     expect(scopedLifecycle.status).toBe(403);
@@ -372,7 +375,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 8. Cross-org caller fails closed with 403 LEGAL_ENTITY_NOT_ALLOWED on checkExport for orgA's entity.
     const crossEntityLifecycle = await callRpc(
       'financeEinvoiceLifecycle/checkExport',
-      makeContext(orgB.slug, ownerB, 'owner-b@einvoice-pull-inv.test'),
+      makeContext(orgB.slug, ownerB),
       { legalEntityId: defaultEntityA, direction: 'purchase', documentIds: [docIdA] },
     );
     expect(crossEntityLifecycle.status).toBe(403);
@@ -381,7 +384,7 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     // 9. Cross-org caller passing orgA's documentIds on its own default entity observes zero orgA records.
     const crossDocLifecycle = await callRpc(
       'financeEinvoiceLifecycle/checkExport',
-      makeContext(orgB.slug, ownerB, 'owner-b@einvoice-pull-inv.test'),
+      makeContext(orgB.slug, ownerB),
       { direction: 'purchase', documentIds: [docIdA] },
     );
     expect(crossDocLifecycle.status).toBe(200);
@@ -389,15 +392,26 @@ suite('finance e-invoice pull & lifecycle export authz invariants (#13540, #1359
     expect(crossDocLifecycle.body.checkedVoucherCount).toBe(0);
     expect(crossDocLifecycle.body.documentIds).toEqual([]);
 
-    // 10. Cross-org range check observes zero orgA vouchers.
+    // 10. Range-based lifecycle export check: same-org positive control, then cross-org isolation.
+    const ownerRangeLifecycle = await callRpc(
+      'financeEinvoiceLifecycle/checkExport',
+      makeContext(orgA.slug, ownerA),
+      { legalEntityId: defaultEntityA, direction: 'purchase', from: '2026-12-01', to: '2026-12-31', useRange: true },
+    );
+    expect(ownerRangeLifecycle.status).toBe(200);
+    expect(ownerRangeLifecycle.body.blocked).toBe(true);
+    expect(ownerRangeLifecycle.body.code).toBe('EINVOICE_LIFECYCLE_EXPORT_BLOCKED');
+    expect(ownerRangeLifecycle.body.documentIds).toEqual([docIdA]);
+
     const crossRangeLifecycle = await callRpc(
       'financeEinvoiceLifecycle/checkExport',
-      makeContext(orgB.slug, ownerB, 'owner-b@einvoice-pull-inv.test'),
+      makeContext(orgB.slug, ownerB),
       { direction: 'purchase', from: '2026-12-01', to: '2026-12-31', useRange: true },
     );
     expect(crossRangeLifecycle.status).toBe(200);
     expect(crossRangeLifecycle.body.blocked).toBe(false);
     expect(crossRangeLifecycle.body.checkedVoucherCount).toBe(0);
     expect(crossRangeLifecycle.body.documentIds).toEqual([]);
+    expect(credentialSpy).toHaveBeenCalledTimes(1);
   });
 });
