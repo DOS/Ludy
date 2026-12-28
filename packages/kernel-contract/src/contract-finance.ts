@@ -176,7 +176,6 @@ import {
   zCostingOverheadNoteOut,
   zCostingOverheadPreviewInput,
   zCostingOverheadPreviewOut,
-  zCostingOverheadProposeInput,
   zCostingOverheadProposeOut,
   zCostingProfitabilityInput,
   zCostingProfitabilityReport,
@@ -1792,7 +1791,7 @@ export const financeContractParts = {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
     projectPnl: oc.input(zCostingProjectPnlInput).output(zCostingProjectPnlReport),
     overheadPreview: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadPreviewOut),
-    overheadPropose: oc.input(zCostingOverheadProposeInput).output(zCostingOverheadProposeOut),
+    overheadPropose: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadProposeOut),
     overheadNote: oc.input(zCostingOverheadNoteAsk).output(zCostingOverheadNoteOut),
   },
   // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.

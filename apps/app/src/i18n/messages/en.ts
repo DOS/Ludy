@@ -58075,6 +58075,12 @@ export const en = {
       BAD_DEBT_PENDING: 'A proposal for this reporting date\'s bad-debt provision entry is already waiting for approval. Approve or reject it first.',
       DUPLICATE_PROVISION_PROPOSAL: 'An inventory provision entry or proposal for this date already exists. Approve, reject, or reverse it first.',
       INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE: 'The inventory provision reversal exceeds the current credit balance on account 2294 for this date.',
+      EMPTY_TARGETS: 'Select at least one project, contract, or department to allocate overhead.',
+      OVERHEAD_ALLOCATION_EXISTS: 'An active overhead allocation entry already exists for this month. Reverse it before allocating again.',
+      OVERHEAD_ALLOCATION_KEY_RESERVED: 'The [OHA:...] tag is reserved for the overhead allocation workflow; use the allocation feature instead of entering it manually.',
+      OVERHEAD_ALLOCATION_PENDING: 'An overhead allocation proposal is already pending approval for this month. Approve or reject it first.',
+      OVERHEAD_ALLOCATION_STALE: 'Unassigned overhead balances changed after this proposal was created. Reject it and propose again.',
+      TOO_MANY_LINES: 'The allocation exceeds the 50-line journal voucher limit. Select fewer target cost objects.',
       FX_REVALUATION_OVERLAP: 'Two accounts take the same ledger balance, so it would count twice; type the book value for one of them',
       FX_REVALUATION_AMOUNT: 'An amount is not valid for its currency, or the book value is not a whole number of dong',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'This quarter has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the quarter ends',
@@ -62428,6 +62434,8 @@ export const en = {
       costing: {
         profitability: 'Read costing and gross margin profitability by SKU, customer and sales channel of a month',
         project_pnl: 'Read project, contract, and department P&L (month, quarter, YTD) reconciled to the Income Statement',
+        overhead_preview: 'Preview unassigned operating overhead allocation across projects, contracts, or departments',
+        overhead_propose: 'Create a draft PKT journal voucher proposal to allocate unassigned operating overhead',
       },
       tax_filing_receipt: {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',

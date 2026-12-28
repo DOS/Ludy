@@ -18,7 +18,6 @@ import {
   costingOverheadPeriodPrefix,
   isInternationalRegime,
   zCostingOverheadPreviewInput,
-  zCostingOverheadProposeInput,
   type AccountingRegime,
   type CostObjectKind,
   type CostingOverheadPreviewInput,
@@ -112,7 +111,7 @@ export async function consumeOverheadAllocationGrant(
 ): Promise<boolean> {
   if (!description.toUpperCase().includes(COSTING_OVERHEAD_TAG_PREFIX)) return false;
   const { rows } = await sql<{ nonce: string | null }>`
-    SELECT pg_catalog.nullif(pg_catalog.current_setting(${OVERHEAD_GRANT_GUC}, true), '') AS nonce`.execute(
+    SELECT NULLIF(pg_catalog.current_setting(${OVERHEAD_GRANT_GUC}, true), '') AS nonce`.execute(
     ctx.trx,
   );
   const nonce = rows[0]?.nonce ?? null;
@@ -383,7 +382,7 @@ async function readAssignedBases(
   to: string,
   regime: AccountingRegime,
   method: 'revenue_share' | 'direct_cost_share',
-  enforceAutoCap: boolean,
+  explicitTargets?: ReadonlyArray<{ kind: CostObjectKind; code: string }>,
 ): Promise<Array<{ kind: CostObjectKind; code: string; id: string | null; basisAmount: string }>> {
   const prefixes = overheadPrefixesFor(regime);
   const jlAcct = sql.ref('jl.account_code');
@@ -396,7 +395,15 @@ async function readAssignedBases(
       ? sql`COALESCE(pg_catalog.sum(jl.credit - jl.debit), 0)::text`
       : sql`COALESCE(pg_catalog.sum(jl.debit - jl.credit), 0)::text`;
 
-  const rowLimit = enforceAutoCap ? MAX_AUTO_TARGETS + 1 : 200;
+  const hasExplicitTargets = explicitTargets !== undefined && explicitTargets.length > 0;
+  const enforceAutoCap = !hasExplicitTargets;
+  const explicitFilter = hasExplicitTargets
+    ? sql`AND (jl.cost_object_kind, pg_catalog.upper(pg_catalog.btrim(jl.cost_object_code))) IN (${sql.join(
+        explicitTargets.map((t) => sql`(${t.kind}::text, ${t.code.trim().toUpperCase()}::text)`),
+        sql`, `,
+      )})`
+    : sql``;
+  const rowLimit = hasExplicitTargets ? explicitTargets.length : MAX_AUTO_TARGETS + 1;
   const { rows } = await sql<{
     cost_object_kind: CostObjectKind;
     cost_object_code: string;
@@ -420,6 +427,7 @@ async function readAssignedBases(
       AND jl.cost_object_code IS NOT NULL
       AND pg_catalog.btrim(jl.cost_object_code) <> ''
       AND ${filterPred}
+      ${explicitFilter}
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_line cl
         WHERE cl.org_id = e.org_id
@@ -493,7 +501,7 @@ async function computeOverheadPreviewInternal(
       to,
       books.regime,
       input.method,
-      !explicitTargets,
+      explicitTargets ? input.targets : undefined,
     );
     const basisMap = new Map<string, { id: string | null; basisAmount: string }>();
     for (const row of dbBases) {
@@ -560,7 +568,7 @@ export const financeCostingOverheadPreviewQuery = defineQuery({
 
 export const financeCostingOverheadProposeCommand = defineCommand({
   name: 'finance.costing.overhead_propose',
-  input: zCostingOverheadProposeInput,
+  input: zCostingOverheadPreviewInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: REQUESTERS,

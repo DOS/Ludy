@@ -170,9 +170,6 @@ export const zCostingOverheadPreviewInput = z.strictObject({
 });
 export type CostingOverheadPreviewInput = z.infer<typeof zCostingOverheadPreviewInput>;
 
-export const zCostingOverheadProposeInput = zCostingOverheadPreviewInput;
-export type CostingOverheadProposeInput = z.infer<typeof zCostingOverheadProposeInput>;
-
 export const zCostingOverheadAccountPool = z.object({
   accountCode: z.string(),
   amount: zMoney,

@@ -58108,6 +58108,12 @@ export const vi = {
       BAD_DEBT_PENDING: 'Đã có đề xuất bút toán trích lập dự phòng phải thu khó đòi của ngày báo cáo này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
       DUPLICATE_PROVISION_PROPOSAL: 'Ngày này đã có bút toán hoặc đề xuất dự phòng HTK. Hãy duyệt, từ chối hoặc đảo bút toán cũ trước.',
       INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE: 'Số tiền hoàn nhập vượt quá số dư Có hiện có trên TK 2294 tại ngày hạch toán.',
+      EMPTY_TARGETS: 'Cần ít nhất một dự án, hợp đồng hoặc phòng ban để phân bổ chi phí chung.',
+      OVERHEAD_ALLOCATION_EXISTS: 'Tháng này đã có bút toán phân bổ chi phí chung đang hiệu lực. Hãy đảo bút toán cũ trước khi phân bổ lại.',
+      OVERHEAD_ALLOCATION_KEY_RESERVED: 'Nhãn [OHA:...] được dành riêng cho quy trình phân bổ chi phí chung; hãy dùng tính năng phân bổ thay vì nhập tay.',
+      OVERHEAD_ALLOCATION_PENDING: 'Tháng này đã có đề xuất phân bổ chi phí chung đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
+      OVERHEAD_ALLOCATION_STALE: 'Số dư chi phí chung chưa phân bổ đã thay đổi sau khi tạo đề xuất. Hãy từ chối và tạo lại đề xuất mới.',
+      TOO_MANY_LINES: 'Phiếu kế toán phân bổ vượt giới hạn 50 dòng. Hãy chọn ít đối tượng nhận phân bổ hơn.',
       FX_REVALUATION_OVERLAP: 'Hai tài khoản cùng lấy một số dư sổ cái nên bị tính hai lần; hãy nhập giá trị sổ sách cho một trong hai',
       FX_REVALUATION_AMOUNT: 'Số tiền không hợp lệ với loại tiền của nó, hoặc giá trị sổ sách không phải số đồng nguyên',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'Quý này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối quý',
@@ -62461,6 +62467,8 @@ export const vi = {
       costing: {
         profitability: 'Xem báo cáo giá thành và biên lãi gộp theo mặt hàng, khách hàng và kênh bán của một tháng',
         project_pnl: 'Xem báo cáo lãi lỗ theo dự án, hợp đồng và phòng ban (tháng, quý, lũy kế năm) có đối chiếu với báo cáo kết quả kinh doanh',
+        overhead_preview: 'Xem trước phân bổ chi phí chung chưa gắn dự án theo dự án, hợp đồng hoặc phòng ban',
+        overhead_propose: 'Tạo đề xuất phiếu kế toán nháp để phân bổ chi phí chung chưa gắn dự án',
       },
       tax_filing_receipt: {
         record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',
