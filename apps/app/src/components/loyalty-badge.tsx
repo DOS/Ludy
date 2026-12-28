@@ -93,6 +93,7 @@ export function PartyLoyaltyCard({
   canManage,
   compact = false,
   initialLoyalty = null,
+  paused = false,
 }: {
   partyId: string;
   conversationId?: string;
@@ -100,6 +101,7 @@ export function PartyLoyaltyCard({
   canManage: boolean;
   compact?: boolean;
   initialLoyalty?: PartyLoyaltyCompact | null;
+  paused?: boolean;
 }) {
   const t = useTranslations('contacts.loyalty');
   const tCommon = useTranslations('common');
@@ -122,13 +124,18 @@ export function PartyLoyaltyCard({
 
   const summaryQuery = useQuery({
     ...orpc.crm.loyalty.getParty.queryOptions({ input: { partyId } }),
+    enabled: !paused,
+    refetchOnWindowFocus: !paused,
+    refetchOnReconnect: !paused,
     retry: false,
     staleTime: 30_000,
   });
 
   const tiersQuery = useQuery({
     ...orpc.crm.loyalty.tiers.queryOptions({ input: {} }),
-    enabled: overrideOpen && canManage,
+    enabled: !paused && overrideOpen && canManage,
+    refetchOnWindowFocus: !paused,
+    refetchOnReconnect: !paused,
     retry: false,
   });
 

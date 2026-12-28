@@ -760,6 +760,11 @@ import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './pro
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftHelpArticleForConversation, helpCenterFaqAi } from './help-center-ai.ts';
+import {
+  draftHelpCenterReplyForConversation,
+  dyCskhAi,
+  triageConversationForInbox,
+} from './dy-cskh-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
@@ -2461,6 +2466,20 @@ export function createRpcHandler(
     conversationReader?.draftHelpArticleFromConversation
       ? { draftHelpArticleFromConversation: conversationReader.draftHelpArticleFromConversation.bind(conversationReader) }
       : null,
+    suggestionBudget(),
+  );
+  const dyCskhCoworker = dyCskhAi(
+    conversationReader?.draftHelpCenterReply || conversationReader?.classifyLeadTriage
+      ? {
+          ...(conversationReader.draftHelpCenterReply
+            ? { draftHelpCenterReply: conversationReader.draftHelpCenterReply.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.classifyLeadTriage
+            ? { classifyLeadTriage: conversationReader.classifyLeadTriage.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
     suggestionBudget(),
   );
   const orderPaymentCoworker = orderPaymentAi(
@@ -7621,6 +7640,23 @@ export function createRpcHandler(
         draftFromConversation: os.crm.helpCenter.draftFromConversation.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             draftHelpArticleForConversation(runtime, helpCenterFaqCoworker, orgId, actor, input),
+          ),
+        ),
+      },
+      dyCskh: {
+        helpReplyDraft: os.crm.dyCskh.helpReplyDraft.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftHelpCenterReplyForConversation(runtime, dyCskhCoworker, orgId, actor, input),
+          ),
+        ),
+        triageConversation: os.crm.dyCskh.triageConversation.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            triageConversationForInbox(runtime, dyCskhCoworker, orgId, actor, input),
+          ),
+        ),
+        triageGet: os.crm.dyCskh.triageGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query('crm.dy_cskh.triage_get', input, { actor, orgId }),
           ),
         ),
       },
