@@ -137,7 +137,7 @@ export const kernelManifest = defineModule({
         ],
         { filename: 'pii', extracted_text: 'pii', extracted_meta: 'pii' },
       ),
-      member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id'], { title: 'pii' }),
+      member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id', 'cached_events_at'], { title: 'pii', cached_events: 'pii' }),
       member_home_layout: columns(['org_id', 'id', 'user_id', 'layout_json', 'updated_at']),
       member_invite: columns(['org_id', 'id', 'role', 'token_sha256', 'status', 'invited_by', 'created_at', 'expires_at', 'accepted_at', 'accepted_by', 'revoked_at', 'revoked_by', 'legal_entity_ids', 'role_key', 'role_scope'], { email: 'contact' }),
       member_nav_prefs: columns(['org_id', 'id', 'user_id', 'pinned_paths', 'updated_at']),
