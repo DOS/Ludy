@@ -57,6 +57,8 @@ export interface CoworkerListResponse {
   enabled: boolean;
   provisioningEnabled?: boolean;
   coworkers: CoworkerEntitlementView[];
+  mcpConnected?: boolean | undefined;
+  mcpStatusScope?: 'org' | 'member' | undefined;
 }
 
 export interface CoworkerUsage {

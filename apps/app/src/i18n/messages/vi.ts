@@ -792,6 +792,10 @@ export const vi = {
       coworkerInactive: 'Đồng nghiệp AI {name} chưa được kích hoạt cho tổ chức này. Hãy nhờ quản trị viên bật trong phần Đội ngũ AI.',
     },
     errorFallback: 'Chưa thể kết nối với đồng nghiệp AI lúc này. Hãy thử lại sau.',
+    mcpDisconnectedTitle: '{name} chưa kết nối dữ liệu tổ chức qua MCP',
+    mcpDisconnectedHint: '{name} chưa xem được số liệu, công việc hay khách hàng cho đến khi tổ chức kết nối MCP.',
+    mcpDisconnectedAction: 'Kết nối & MCP',
+    startNewThreadRecovery: 'Bắt đầu cuộc trò chuyện mới',
     attachments: {
       attachButton: 'Đính kèm tệp hoặc ảnh',
       attachHint: 'PDF, XML, DOCX, XLSX, CSV, PNG/JPG/WEBP (tối đa {max} tệp)',
@@ -60858,7 +60862,7 @@ export const vi = {
       AI_PAUSED: 'AI đang tạm dừng theo lệnh dừng AI',
       AI_BUSY: 'Vy đang xử lý yêu cầu khác; vui lòng thử lại sau ít phút',
       AI_METER_MISSING: 'Bộ đếm ngân sách AI chưa sẵn sàng',
-      CHAT_TURN_BUSY: 'Bạn đang có cuộc hội thoại đang chạy; hãy chờ hoàn tất hoặc dừng lại',
+      CHAT_TURN_BUSY: 'Đồng nghiệp AI đang xử lý lượt trước trong cuộc trò chuyện này; hãy đợi vài giây hoặc bấm dừng rồi thử lại',
       COWORKER_NOT_ACTIVE: 'Đồng nghiệp AI này chưa được kích hoạt hoặc đang tạm ngưng cho tổ chức',
       ATTACHMENT_EXTRACTING: 'Tệp đính kèm đang được trích xuất, hãy chờ giây lát rồi gửi lại',
       ATTACHMENT_FILE_MISSING: 'Chưa chọn tệp đính kèm để tải lên',
@@ -60868,6 +60872,7 @@ export const vi = {
       ATTACHMENT_UNSUPPORTED_TYPE: 'Định dạng tệp không được hỗ trợ. Chỉ nhận PDF, XML hóa đơn điện tử, DOCX, XLSX, CSV và ảnh PNG, JPEG, WebP',
       EXTRACT_UNAVAILABLE: 'Dịch vụ đọc tệp đính kèm tạm thời không phản hồi, hãy thử lại sau',
       EXTERNAL_AGENT_AUTH_FAILED: 'Không thể xác thực với cổng đồng nghiệp AI',
+      EXTERNAL_AGENT_BILLING_REQUIRED: 'Tài khoản cổng đồng nghiệp AI đã hết hạn mức hoặc chưa sẵn sàng thanh toán',
       EXTERNAL_AGENT_NOT_CONFIGURED: 'Cổng đồng nghiệp AI bên ngoài chưa được cấu hình',
       EXTERNAL_AGENT_NOT_FOUND: 'Không tìm thấy phiên hoặc đồng nghiệp AI bên ngoài',
       EXTERNAL_AGENT_REJECTED: 'Yêu cầu trò chuyện bị cổng đồng nghiệp AI từ chối',
@@ -65357,6 +65362,7 @@ export const vi = {
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
         },
+        mcp_status: 'Kiểm tra trạng thái kết nối MCP của đồng nghiệp AI',
         messenger_action_approved: 'Ghi nhận phê duyệt đề xuất thao tác của đồng nghiệp AI từ Tin nhắn',
         messenger_proposal: {
           create: 'Tạo đề xuất chờ duyệt cho thao tác của đồng nghiệp AI từ Tin nhắn',
