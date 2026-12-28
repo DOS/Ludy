@@ -61,11 +61,12 @@ function workProblems(sites: readonly WorkSite[]): string[] {
 
 const RANK = { R0: 0, R1: 1, R2: 2, R3: 3 } as const;
 const egressConfig = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef', AUTH_ISSUER: 'ludy-auth' });
-const all = (): Array<CommandDef<unknown, unknown>> => [
-  ...(moduleDefinitions(egressConfig).commands as ReadonlyArray<CommandDef<unknown, unknown>>),
-  orgPurgeCommand({ store: {} as never }),
-  numberReseedCommand(),
-];
+const all = (): Array<CommandDef<unknown, unknown>> =>
+  [
+    ...moduleDefinitions(egressConfig).commands,
+    orgPurgeCommand({ store: {} as never }),
+    numberReseedCommand(),
+  ] as unknown as Array<CommandDef<unknown, unknown>>;
 
 // Commands below R2 whose handlers emit an event that feeds a queue with egress, themselves or through a nested
 // command they run (ctx.run or ctx.tryRun, followed transitively). None since #1662 and #1698 (coordinator decision):
