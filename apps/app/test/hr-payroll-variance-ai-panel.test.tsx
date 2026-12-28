@@ -222,7 +222,8 @@ describe('HrPayrollVarianceAiPanel UI (#8138)', () => {
     expect(viHtml).toContain('data-testid="hr-variance-ai-panel"');
     expect(viHtml).toContain('data-testid="hr-variance-ai-btn"');
     expect(viHtml).toContain('min-h-11');
-    expect(viHtml).toContain('Hỏi Ly tóm tắt biến động');
+    expect(viHtml).toContain('Tạo tóm tắt biến động');
+    expect(viHtml).not.toContain('Hỏi Ly');
     expect(viHtml).not.toContain('data-testid="hr-variance-ai-result"');
     expect(viHtml).not.toMatch(/[\u2014\u2013]/);
 
@@ -230,7 +231,8 @@ describe('HrPayrollVarianceAiPanel UI (#8138)', () => {
     const enNoBaseline = renderPanel(
       <HrPayrollVarianceAiPanel runId={RUN_ID} baselineRunId={undefined} hasBaseline={false} />,
     );
-    expect(enNoBaseline).toContain('Ask Ly to summarize variance');
+    expect(enNoBaseline).toContain('Summarize variance');
+    expect(enNoBaseline).not.toContain('Ask Ly');
     expect(enNoBaseline).toContain(en.hrPayroll.variance.ai.subtitleNoBaseline);
     expect(enNoBaseline).not.toMatch(/[\u2014\u2013]/);
   });

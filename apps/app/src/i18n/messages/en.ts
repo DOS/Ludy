@@ -7198,7 +7198,7 @@ export const en = {
       },
       compareWith: 'Compared with prior finalized run: {month} ({status})',
       noPrior: 'No prior finalized payroll run in this legal entity yet; showing current baseline figures.',
-      askAi: 'Ask Ly for a 1-line summary',
+      askAi: 'Generate 1-line summary',
       aiBadge: 'Ly summary',
       aiStates: {
         off: 'AI is turned off; showing deterministic summary from figures.',
@@ -7302,7 +7302,7 @@ export const en = {
         title: 'Ly payroll variance digest',
         subtitle: 'Only D1..Dn and E1..En aliases go to AI; employee and department names stay local.',
         subtitleNoBaseline: 'No prior baseline run yet; Ly will summarize the current run totals only.',
-        runButton: 'Ask Ly to summarize variance',
+        runButton: 'Summarize variance',
         running: 'Summarizing...',
         resultHeading: 'Payroll variance digest',
         nextActionsHeading: 'Suggested review steps for HR & owner',
@@ -8306,7 +8306,7 @@ export const en = {
     ly: {
       title: 'Ly preliminary screening',
       subtitle: 'Candidate profile is pseudonymized before sending to the model; people make every hiring decision.',
-      run: 'Ask Ly for screening brief',
+      run: 'Generate screening brief',
       includeNotes: 'Include sanitized screening/interview notes when asking Ly (excluded by default)',
       strengths: 'Strengths',
       risks: 'Risks & gaps',

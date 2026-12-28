@@ -7227,7 +7227,7 @@ export const vi = {
       },
       compareWith: 'So với kỳ đã duyệt gần nhất: {month} ({status})',
       noPrior: 'Chưa có kỳ lương đã duyệt trước đó trong pháp nhân này; hiển thị số liệu gốc của kỳ hiện tại.',
-      askAi: 'Nhờ Ly tóm tắt 1 dòng',
+      askAi: 'Tạo tóm tắt 1 dòng',
       aiBadge: 'Ly tóm tắt',
       aiStates: {
         off: 'AI đang tắt; hiển thị tóm tắt tự động từ số liệu.',
@@ -7331,7 +7331,7 @@ export const vi = {
         title: 'Ly tóm tắt biến động lương',
         subtitle: 'Chỉ gửi số liệu ẩn danh D1..Dn và E1..En tới AI; tên nhân viên và phòng ban giữ cục bộ.',
         subtitleNoBaseline: 'Chưa có kỳ đối chiếu trước đó; Ly chỉ tóm tắt tổng hợp kỳ hiện tại.',
-        runButton: 'Hỏi Ly tóm tắt biến động',
+        runButton: 'Tạo tóm tắt biến động',
         running: 'Đang tóm tắt...',
         resultHeading: 'Tóm tắt biến động bảng lương',
         nextActionsHeading: 'Gợi ý rà soát cho nhân sự & chủ doanh nghiệp',
@@ -8335,7 +8335,7 @@ export const vi = {
     ly: {
       title: 'Đánh giá sơ bộ cùng Ly',
       subtitle: 'Hồ sơ được ẩn danh trước khi gửi mô hình; bạn luôn tự quyết định tuyển hay từ chối.',
-      run: 'Nhờ Ly đánh giá sơ bộ',
+      run: 'Tạo đánh giá sơ bộ',
       includeNotes: 'Gửi kèm ghi chú phỏng vấn/sàng lọc đã lọc thông tin cá nhân cho Ly (mặc định không gửi)',
       strengths: 'Điểm phù hợp',
       risks: 'Điểm cần lưu ý',
