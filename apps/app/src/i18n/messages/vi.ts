@@ -2141,7 +2141,7 @@ export const vi = {
       aiBudgetStop: 'Tạm dừng',
       aiOffHint: 'Chạy theo quy tắc xác định',
       aiBudgetStopHint: 'Đã chạm hạn mức; dùng tóm tắt quy tắc',
-      aiMeteredHint: 'Tóm tắt AI không gửi PII',
+      aiMeteredHint: 'Tóm tắt AI từ số liệu ẩn danh',
       loadingHint: 'Đang tải số liệu',
     },
     locked: {
@@ -2158,7 +2158,7 @@ export const vi = {
       estimatedTotal: 'Tổng ước tính',
       prepareCta: 'Chuẩn bị bộ chứng từ nháp',
       preparingCta: 'Đang chuẩn bị…',
-      managerOnlyHint: 'Chỉ chủ sở hữu và quản trị viên mới có thể tạo bộ chứng từ nháp.',
+      managerOnlyHint: 'Chỉ chủ sở hữu, quản trị viên hoặc kế toán trưởng có quyền kê khai thuế mới có thể tạo bộ chứng từ nháp.',
     },
     prepare: {
       resultTitle: 'Đã chuẩn bị bộ chứng từ nháp',
@@ -2171,6 +2171,7 @@ export const vi = {
       advisoryNotice: 'Tóm tắt AI từ số liệu tổng hợp ẩn danh. Vui lòng kiểm tra chi tiết trước khi phê duyệt.',
       deterministicNotice: 'Tổng hợp xác định từ dữ liệu sổ sách hiện tại, không tốn hạn mức AI.',
       fallbackLocked: 'Kỳ {month} ({regime}) đã khóa sổ; không tạo thêm đề xuất nháp.',
+      fallbackYearClosed: 'Năm tài chính của kỳ {month} ({regime}) đã đóng sổ; không tạo thêm đề xuất nháp.',
       fallbackReady: 'Kỳ {month} ({regime}) còn 0 mục mở và sẵn sàng để người phụ trách kiểm tra khóa sổ.',
       fallbackSummary: 'Kỳ {month} ({regime}) còn {open} mục mở ({amount}), {eligible} bước đủ điều kiện lập nháp và {pending} đề xuất chờ duyệt.',
       state: {
@@ -2229,7 +2230,7 @@ export const vi = {
       },
       cit_proposal: {
         title: 'Dự trích thuế TNDN',
-        link: 'Mở Tờ khai TNDN',
+        link: 'Mở Dự toán thuế TNDN',
       },
       accrual_proposals: {
         title: 'Đề xuất đang chờ duyệt',

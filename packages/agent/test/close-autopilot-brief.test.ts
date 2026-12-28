@@ -137,6 +137,32 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
     expect(enFallback.summary).toContain('US GAAP');
     expect(enFallback.summary).toContain('USD');
 
+    const enYearClosed = deterministicCloseAutopilotBriefFallback({
+      ...sampleFacts,
+      language: 'en',
+      yearClosed: true,
+      readyToLock: true,
+    });
+    expect(enYearClosed.summary).toContain('closed');
+    expect(enYearClosed.summary).not.toContain('ready for human lock review');
+
+    const viYearClosed = deterministicCloseAutopilotBriefFallback({
+      ...sampleFacts,
+      language: 'vi',
+      yearClosed: true,
+      readyToLock: true,
+    });
+    expect(viYearClosed.summary).toContain('đã đóng sổ');
+    expect(viYearClosed.summary).not.toContain('sẵn sàng');
+
+    const enLocked = deterministicCloseAutopilotBriefFallback({
+      ...sampleFacts,
+      language: 'en',
+      periodLocked: true,
+      readyToLock: true,
+    });
+    expect(enLocked.summary).toContain('locked');
+
     const quietRes = await generateCloseAutopilotBriefWithLy(
       { config: STUB_CONFIG },
       { ...sampleFacts, readyToLock: true, totalOpenItems: 0, actionNeededCount: 0, steps: [] },

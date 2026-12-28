@@ -80,7 +80,17 @@ export async function explainCloseAutopilotBrief(
   const facts = buildCloseAutopilotBriefFacts(preview, language);
   const fallback = deterministicCloseAutopilotBriefFallback(facts);
 
-  if (facts.readyToLock && facts.totalOpenItems === 0 && !facts.periodLocked && !facts.yearClosed) {
+  if (facts.periodLocked || facts.yearClosed) {
+    return {
+      ai: 'quiet',
+      summary: fallback.summary,
+      topSteps: [],
+      fallback: true,
+      tainted: false,
+    };
+  }
+
+  if (facts.readyToLock && facts.totalOpenItems === 0) {
     return {
       ai: 'quiet',
       summary: fallback.summary,

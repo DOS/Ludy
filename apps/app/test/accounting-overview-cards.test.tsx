@@ -1,16 +1,62 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The cards of Tổng quan (#3602): with no ledger data none is drawn (the first steps stand alone, which the Playwright spec checks), so the screen each card links to
 // is checked here, on the card itself.
-import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { FinanceOverview } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
-vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
+const cache = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+}));
 
-const { FigureCard, OverviewCards } = await import('../src/routes/accounting-overview.tsx');
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  cache.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => Promise.reject(new Error('not fetched')),
+            retryOnMount: false,
+          });
+        }
+        if (prop === 'infiniteOptions') {
+          return (opts?: { initialPageParam?: unknown; getNextPageParam?: unknown }) => ({
+            queryKey: path,
+            queryFn: () => Promise.reject(new Error('not fetched')),
+            initialPageParam: opts?.initialPageParam,
+            getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: cache.current,
+    apiFetch: () => undefined,
+    uploadFiles: () => Promise.resolve({ files: [] }),
+    getCurrentOrg: () => 'demo',
+    isStepUpRequired: () => false,
+    takeOrgLeftNotice: () => null,
+    errorMessage: String,
+  };
+});
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({ ready: true, legalEntityId: undefined, entities: [] }),
+}));
+
+const { AccountingOverviewPage, FigureCard, OverviewCards } = await import('../src/routes/accounting-overview.tsx');
 
 const figure = { amount: '1500000', previous: '1000000', change: '500000', changePercent: '50.0' };
 const overviewData: FinanceOverview = {
@@ -91,5 +137,42 @@ describe('mixedCharts note on the Tổng quan cards (#5214)', () => {
       const html = await renderCards('vi', sample);
       expect(html).not.toContain('data-testid="overview-mixed-charts"');
     }
+  });
+});
+
+describe('empty Tổng quan keeps tabs reachable (#13514)', () => {
+  it('renders TabsList including Autopilot while showing FirstSteps and zero overview cards when data.empty is true', async () => {
+    cache.current.clear();
+    cache.current.setQueryData(['org', 'get'], {
+      slug: 'demo',
+      role: 'owner',
+      localizationPack: 'vn',
+      baseCurrency: 'VND',
+    });
+    cache.current.setQueryData(['financeOverview', 'get'], { ...overviewData, empty: true });
+    const rootRoute = createRootRoute();
+    const overviewRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/$slug/accounting',
+      component: () => (
+        <QueryClientProvider client={cache.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <AccountingOverviewPage />
+          </IntlProvider>
+        </QueryClientProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([overviewRoute]),
+      history: createMemoryHistory({ initialEntries: ['/demo/accounting'] }),
+    });
+    await router.load();
+    const html = renderToString(<RouterProvider router={router} />);
+    expect(html).toContain('data-testid="overview-tab-overview"');
+    expect(html).toContain('data-testid="overview-tab-workingCapital"');
+    expect(html).toContain('data-testid="overview-tab-books"');
+    expect(html).toContain('data-testid="overview-tab-autopilot"');
+    expect(html).toContain(catalog('vi').financeOverview.empty.title);
+    expect(html).not.toContain('data-testid="overview-card-cash"');
   });
 });
