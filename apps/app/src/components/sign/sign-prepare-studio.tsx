@@ -200,7 +200,24 @@ function ContactPresetIcon({ presetId, className }: { presetId: StudioContactPre
   }
 }
 
-const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
+function StudioSendDisabledHintFocusGuard({
+  btnRef,
+  onUnmountWhileFocused,
+}: {
+  readonly btnRef: RefObject<HTMLButtonElement | null>;
+  readonly onUnmountWhileFocused: () => void;
+}) {
+  // Capture focus ownership synchronously before React detaches the sibling button node.
+  useLayoutEffect(() => {
+    const node = btnRef.current;
+    return () => {
+      if (typeof document !== 'undefined' && node && document.activeElement === node) {
+        onUnmountWhileFocused();
+      }
+    };
+  }, [btnRef, onUnmountWhileFocused]);
+  return null;
+}
 
 function StudioSendDisabledHintButton({
   btnRef,
@@ -217,34 +234,39 @@ function StudioSendDisabledHintButton({
   readonly ariaControls: string;
   readonly onClick: () => void;
 }) {
-  // Capture focus ownership before React detaches the button node so focus never drops silently to body.
-  useIsomorphicLayoutEffect(() => {
-    const node = btnRef.current;
-    return () => {
-      if (typeof document !== 'undefined' && node && document.activeElement === node) {
-        onUnmountWhileFocused();
-      }
-    };
-  }, [btnRef, onUnmountWhileFocused]);
+  // Mount the layout-effect guard only after hydration so SSR emits no useLayoutEffect warning
+  // and DOM tests that install document after module import still get real useLayoutEffect timing.
+  const [guardMounted, setGuardMounted] = useState(false);
+  useEffect(() => {
+    setGuardMounted(true);
+  }, []);
 
   return (
-    <Button
-      ref={btnRef}
-      type="button"
-      size="sm"
-      variant="ghost"
-      className="min-h-11 min-w-11 shrink-0 rounded-full p-0 text-warning hover:bg-warning/10 lg:min-h-9 lg:min-w-9"
-      aria-label={ariaLabel}
-      aria-expanded={ariaExpanded}
-      aria-controls={ariaControls}
-      onClick={onClick}
-      data-testid="studio-send-disabled-hint-btn"
-    >
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 8v4M12 16h.01" />
-      </svg>
-    </Button>
+    <>
+      {guardMounted ? (
+        <StudioSendDisabledHintFocusGuard
+          btnRef={btnRef}
+          onUnmountWhileFocused={onUnmountWhileFocused}
+        />
+      ) : null}
+      <Button
+        ref={btnRef}
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="min-h-11 min-w-11 shrink-0 rounded-full p-0 text-warning hover:bg-warning/10 lg:min-h-9 lg:min-w-9"
+        aria-label={ariaLabel}
+        aria-expanded={ariaExpanded}
+        aria-controls={ariaControls}
+        onClick={onClick}
+        data-testid="studio-send-disabled-hint-btn"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v4M12 16h.01" />
+        </svg>
+      </Button>
+    </>
   );
 }
 
@@ -1238,12 +1260,12 @@ export function SignPrepareStudio({
     pendingPrimaryActionFocusRef.current = true;
   }, []);
 
-  // Move focus to the primary action when the focused disabled-reason hint unmounts.
+  // Move focus to the primary action (or restored hint button) when the focused disabled-reason hint unmounts.
   // While primaryActionLoading is true, keep the pending flag until loading completes,
   // and only restore focus if the user has not moved focus elsewhere.
   useEffect(() => {
     if (!pendingPrimaryActionFocusRef.current) return;
-    if (!open || nestedDialogOpen || hidePrimaryAction || resolvedSendDisabledReason) {
+    if (!open || nestedDialogOpen || hidePrimaryAction) {
       pendingPrimaryActionFocusRef.current = false;
       return;
     }
@@ -1256,7 +1278,11 @@ export function SignPrepareStudio({
     ) {
       return;
     }
-    primaryActionBtnRef.current?.focus();
+    const focusTarget =
+      resolvedSendDisabledReason && sendHintBtnRef.current
+        ? sendHintBtnRef.current
+        : primaryActionBtnRef.current;
+    focusTarget?.focus();
   }, [canSend, hidePrimaryAction, nestedDialogOpen, open, primaryActionLoading, resolvedSendDisabledReason]);
 
   // Restore focus between desktop right-rail collapse and expand buttons so focus never drops to body.

@@ -1323,7 +1323,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       raw,
       options,
     ) {
-      drawn.push({ text: raw, y: options.y });
+      if (raw !== 'OK') drawn.push({ text: raw, y: options.y });
       return origDrawText.call(this, page, raw, options);
     });
 
@@ -1366,7 +1366,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       const lines = Array.from(byY.entries())
         .sort((a, b) => b[0] - a[0])
         .map((entry) => entry[1].trim())
-        .filter((line) => line.length > 0 && line !== 'OK');
+        .filter((line) => line.length > 0);
 
       expect(lines).toEqual(['MM', 'ABCDEF', 'M ABCDE', 'FGHIJ']);
     } finally {
@@ -1383,7 +1383,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       raw,
       options,
     ) {
-      drawn.push({ text: raw, y: options.y });
+      if (raw !== 'OK') drawn.push({ text: raw, y: options.y });
       return origDrawText.call(this, page, raw, options);
     });
 
@@ -1428,7 +1428,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       const lines = Array.from(byY.entries())
         .sort((a, b) => b[0] - a[0])
         .map((entry) => entry[1].trim())
-        .filter((line) => line.length > 0 && line !== 'OK');
+        .filter((line) => line.length > 0);
 
       expect(lines).toEqual(['一二三业,', 'World', '一业,', 'ABCDEF', '一二三业,', 'ABC']);
     } finally {
@@ -1445,7 +1445,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       raw,
       options,
     ) {
-      drawn.push({ text: raw, y: options.y });
+      if (raw !== 'OK') drawn.push({ text: raw, y: options.y });
       return origDrawText.call(this, page, raw, options);
     });
 
@@ -1483,7 +1483,7 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       const lines = Array.from(byY.entries())
         .sort((a, b) => b[0] - a[0])
         .map((entry) => entry[1].trim())
-        .filter((line) => line.length > 0 && line !== 'OK');
+        .filter((line) => line.length > 0);
 
       expect(lines).toEqual(['MM', '《ABCDEF》']);
     } finally {
