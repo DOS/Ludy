@@ -71,7 +71,12 @@ const REACHABLE = [
 
 // Commands or queries an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new entry is listed
 // here first in a PR of its own; the PR that adds the command or query moves it into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = [];
+const PENDING_REACHABLE: readonly string[] = [
+  // Extension Slice 2 fast auto-finalize (#13450, Epic #13392; Step 0 pre-registration): server-side only via
+  // POST /api/meetings/:id/live-assemble, never exposed on /api/rpc/*, and strictly bound to meetings created by the calling extension_token_id.
+  'meetings.live.assemble_plan:meetings',
+  'meetings.live.assemble_record:meetings',
+];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 

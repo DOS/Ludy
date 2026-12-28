@@ -5640,10 +5640,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Step 0 (#13385, Refs #13366): allow vy.routine_run once Step 1 registers it in both MEMBER_VY_FEATURES and
-      // ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
+      // Step 0 (#13385, Refs #13366; #13450, Epic #13392, ADR-0049 2026-12-28 amendment): allow vy.routine_run and
+      // recorder-initiated post-call meetings.transcribe / meetings.summary once their Step 1 PRs register them in both
+      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
       const requiredSystemFeatures = [{ feature: "meetings.brief_daily", module: "meetings" }];
-      const pendingSystemFeatures = [{ feature: "vy.routine_run", module: "kernel" }];
+      const pendingSystemFeatures = [
+        { feature: "meetings.summary", module: "meetings" },
+        { feature: "meetings.transcribe", module: "meetings" },
+        { feature: "vy.routine_run", module: "kernel" },
+      ];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
       expect(
@@ -5658,6 +5663,38 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         systemStartableEntries,
         "MEMBER_VY_FEATURES systemStartable (feature, module) entries match member_vy_system_feature",
       ).toEqual(catalogRows);
+
+      const hasDualModeCols =
+        (
+          await admin((c) =>
+            c.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM pg_catalog.pg_attribute
+               WHERE attrelid = 'ludy_kernel.member_vy_system_feature'::regclass
+                 AND attname IN ('allow_user_start', 'counts_only')
+                 AND NOT attisdropped`,
+            ),
+          )
+        ).rows[0]?.n === 2;
+      if (hasDualModeCols) {
+        const dualRows = (
+          await admin((c) =>
+            c.query<{ feature: string; module: string; allow_user_start: boolean; counts_only: boolean }>(
+              "SELECT feature, module, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+            ),
+          )
+        ).rows;
+        const allowDualFeatures = new Set(["meetings.transcribe", "meetings.summary"]);
+        for (const row of dualRows) {
+          if (allowDualFeatures.has(row.feature)) {
+            expect(row.module, `${row.feature} module`).toBe("meetings");
+            expect(row.allow_user_start, `${row.feature} stays user-startable`).toBe(true);
+            expect(row.counts_only, `${row.feature} stores full private JSON result`).toBe(false);
+          } else {
+            expect(row.allow_user_start, `${row.feature} stays system-only`).toBe(false);
+            expect(row.counts_only, `${row.feature} stays counts-only`).toBe(true);
+          }
+        }
+      }
 
       const memberActiveExec = await admin((c) =>
         auditRoleFunctionExecute(
@@ -5912,13 +5949,21 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "ludy_app (owner) cannot insert meetings.brief_daily result row for vyUser",
       ).toMatchObject({ ok: false, code: "42501" });
 
-      const savedCatalog = (
-        await admin((c) =>
-          c.query<{ feature: string; module: string; adr: string }>(
-            "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
-          ),
-        )
-      ).rows;
+      const savedCatalog = hasDualModeCols
+        ? (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string; allow_user_start: boolean; counts_only: boolean }>(
+                "SELECT feature, module, adr, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows
+        : (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string }>(
+                "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows;
       await admin((c) => c.query("DELETE FROM ludy_kernel.member_vy_system_feature"));
       try {
         const emptyAgentFail = await outcome(
@@ -5950,10 +5995,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       } finally {
         await admin(async (c) => {
           for (const row of savedCatalog) {
-            await c.query(
-              "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
-              [row.feature, row.module, row.adr],
-            );
+            if ("allow_user_start" in row && "counts_only" in row) {
+              await c.query(
+                `INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr, allow_user_start, counts_only)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (feature) DO NOTHING`,
+                [row.feature, row.module, row.adr, row.allow_user_start, row.counts_only],
+              );
+            } else {
+              await c.query(
+                "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
+                [row.feature, row.module, row.adr],
+              );
+            }
           }
         });
       }
