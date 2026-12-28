@@ -42,6 +42,14 @@ const queryState = vi.hoisted(() => ({
   infinitePending: false,
 }));
 
+vi.mock('@ludy/ui/components/info-popover', () => ({
+  InfoPopover: (p: { label: string; children: ReactNode }) => (
+    <span data-slot="info-popover-trigger" aria-label={p.label}>
+      {p.children}
+    </span>
+  ),
+}));
+
 vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ legalEntityId: '00000000-0000-4000-8000-0000000000e1', ready: true }),
 }));

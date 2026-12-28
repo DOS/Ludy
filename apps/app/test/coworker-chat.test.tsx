@@ -784,7 +784,8 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(findAll(replyNode, (n) => n.tagName === 'img' || n.tagName === 'script' || n.tagName === 'a')).toEqual([]);
 
     const disclaimer = findByTestId(container, 'coworker-chat-disclaimer')!;
-    expect(textContentOf(disclaimer)).toContain('Chứng từ chờ duyệt');
+    expect(textContentOf(disclaimer)).toContain('AI chỉ tham khảo; chi tiền, gửi tin và ký số đều cần duyệt.');
+    expect(textContentOf(disclaimer)).toContain('Chờ duyệt →');
     const inboxLink = findByTestId(container, 'coworker-chat-inbox-link')!;
     expect(inboxLink.attrs.get('href')).toBe('/acme/inbox');
     expect(inboxLink.className).toContain('max-md:min-h-11');

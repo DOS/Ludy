@@ -99,7 +99,7 @@ describe('AiUsagePage', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    const matches = html.match(/AI đang tắt trên máy chủ này/g) ?? [];
+    const matches = html.match(/AI đang tắt trên hệ thống/g) ?? [];
     expect(matches).toHaveLength(1);
     expect(html).not.toContain('₫ mỗi tháng');
     expect(html).not.toContain('VND');
