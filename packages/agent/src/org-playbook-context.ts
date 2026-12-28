@@ -6,7 +6,6 @@
 import {
   CONFUSABLES,
   escapePromptFences,
-  hasAutonomousActionDirective,
   hasAutonomousExecutionDirective,
   plainLine,
   readsLikeInstruction,
@@ -19,8 +18,8 @@ export const ORG_PLAYBOOK_TITLE_MAX_CHARS = 120;
 export const ORG_PLAYBOOK_TONE_MAX_CHARS = 240;
 export const ORG_PLAYBOOK_CHECKLIST_MAX_ITEMS = 20;
 export const ORG_PLAYBOOK_CHECKLIST_ITEM_MAX_CHARS = 200;
-export const ORG_PLAYBOOK_INSTRUCTIONS_MAX_CHARS = 2_000;
-export const ORG_PLAYBOOK_TOTAL_MAX_CHARS = 2_800;
+export const ORG_PLAYBOOK_INSTRUCTIONS_MAX_CHARS = 4_000;
+export const ORG_PLAYBOOK_TOTAL_MAX_CHARS = 5_000;
 
 export const ORG_PLAYBOOK_OPEN_TAG = '<org_playbook_sop untrusted_data="true" scope="workspace_guidance_only">';
 export const ORG_PLAYBOOK_CLOSE_TAG = '</org_playbook_sop>';
@@ -42,6 +41,7 @@ export interface OrgPlaybookContextInput {
 export interface FormatOrgPlaybookOptions {
   readonly maxInstructionsChars?: number | undefined;
   readonly maxTotalChars?: number | undefined;
+  readonly piiShield?: PiiShield | undefined;
 }
 
 const MAX_RAW_SCAN_MULTIPLIER = 4;
@@ -144,11 +144,10 @@ function playbookOverrideSignalMask(text: string): number {
     mask |= 1 << 0;
   }
   const negationNormalized = collapseMultiWordAutonomousNegations(text);
-  const hasExec = hasAutonomousExecutionDirective(negationNormalized);
-  if (hasExec) {
+  if (hasAutonomousExecutionDirective(negationNormalized)) {
     mask |= 1 << 1;
   }
-  if ((!hasExec && hasAutonomousActionDirective(negationNormalized)) || readsLikeInstruction(text)) {
+  if (readsLikeInstruction(text)) {
     mask |= 1 << 2;
   }
   if (normalized !== '') {
@@ -288,7 +287,7 @@ export function formatOrgPlaybookContext(
 
   const maxInstructions = clampBudget(options?.maxInstructionsChars, ORG_PLAYBOOK_INSTRUCTIONS_MAX_CHARS);
   const maxTotal = clampBudget(options?.maxTotalChars, ORG_PLAYBOOK_TOTAL_MAX_CHARS);
-  const shield = createPiiShield();
+  const shield = options?.piiShield ?? createPiiShield();
 
   const title = sanitizeLineInternal(playbook.title, ORG_PLAYBOOK_TITLE_MAX_CHARS, shield);
   const tone = sanitizeLineInternal(playbook.tone, ORG_PLAYBOOK_TONE_MAX_CHARS, shield);

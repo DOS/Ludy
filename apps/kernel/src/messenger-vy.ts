@@ -8,7 +8,9 @@
 import {
   AiBudgetExhaustedError,
   appendOrgPlaybookToSystemPrompt,
+  createPiiShield,
   validateMessengerVyReply,
+  type FormatOrgPlaybookOptions,
   type OrgPlaybookContextInput,
 } from '@ludy/agent';
 import {
@@ -64,6 +66,7 @@ export function buildCoworkerMessengerSystemPrompt(
   displayName: string,
   locale: VyOrgLocaleContext = DEFAULT_VY_ORG_LOCALE,
   playbook?: OrgPlaybookContextInput | null,
+  playbookOptions?: FormatOrgPlaybookOptions,
 ): string {
   const isGlobal = isGlobalPack(locale);
   const roleDesc = COWORKER_DOMAIN_ROLE_EN[coworkerKey];
@@ -82,14 +85,15 @@ export function buildCoworkerMessengerSystemPrompt(
     'When summarizing App Card alerts, highlight key facts and draft concise follow-up steps for human approval.',
     'Never include raw URLs or HTML tags. If an action requires money, approvals, or external communication, explain clearly that a human must approve it in Ludy.',
   ].join(' ');
-  return appendOrgPlaybookToSystemPrompt(basePrompt, playbook);
+  return appendOrgPlaybookToSystemPrompt(basePrompt, playbook, playbookOptions);
 }
 
 export function buildVyMessengerSystemPrompt(
   locale: VyOrgLocaleContext = DEFAULT_VY_ORG_LOCALE,
   playbook?: OrgPlaybookContextInput | null,
+  playbookOptions?: FormatOrgPlaybookOptions,
 ): string {
-  return buildCoworkerMessengerSystemPrompt('gm', COWORKER_ROSTER.gm, locale, playbook);
+  return buildCoworkerMessengerSystemPrompt('gm', COWORKER_ROSTER.gm, locale, playbook, playbookOptions);
 }
 
 export function buildUnhiredCoworkerNoticeVi(
@@ -509,11 +513,18 @@ export async function dispatchMessengerCoworkerMention(
       : prompt;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), VY_TIMEOUT_MS);
+  const piiShield = createPiiShield();
 
   try {
     const answer = await opts.responder(
       {
-        system: buildCoworkerMessengerSystemPrompt(coworkerKey, displayName, orgLocale, orgPlaybook),
+        system: buildCoworkerMessengerSystemPrompt(
+          coworkerKey,
+          displayName,
+          orgLocale,
+          orgPlaybook,
+          orgPlaybook ? { piiShield } : undefined,
+        ),
         user: userContent,
       },
       controller.signal,
@@ -530,13 +541,30 @@ export async function dispatchMessengerCoworkerMention(
       };
     }
 
+    let finalReplyText = checked.text;
+    if (piiShield.stats().total > 0) {
+      const restored = piiShield.unmaskText(checked.text);
+      const rechecked = validateMessengerVyReply(restored);
+      if (rechecked.kind !== 'ok') {
+        return {
+          coworkerKey,
+          displayName,
+          status: 'failed',
+          replyMessageId: null,
+          proposalId: null,
+          note: `${displayName} response was refused by safety checks`,
+        };
+      }
+      finalReplyText = rechecked.text;
+    }
+
     const reply = await opts.runtime.execute<MessengerMessageView>(
       'messenger.message.vy_reply',
       {
         channelId: opts.channelId,
         parentMessageId: threadParentId,
         ...(coworkerKey !== 'gm' ? { coworkerKey } : {}),
-        body: checked.text,
+        body: finalReplyText,
         clientIdempotencyKey: replyIdempotencyKey,
       },
       {

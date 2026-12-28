@@ -559,4 +559,49 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
     expect(fallbackSystem).toBe(buildCoworkerMessengerSystemPrompt('finance', 'Ly'));
     expect(buildVyMessengerSystemPrompt()).not.toContain('<org_playbook_sop');
   });
+
+  it('masks playbook PII before calling the model and restores placeholders in the thread reply (#13526)', async () => {
+    const runtime = makeRuntime({
+      readiness: 'active',
+      displayName: 'Ly',
+      coworkerKey: 'finance',
+      playbook: {
+        coworkerKey: 'finance',
+        title: 'SOP Hỗ trợ Kế toán',
+        instructions: 'Hotline hỗ trợ kế toán: 0912345678 hoặc email ketoan@congty.vn.',
+      },
+    });
+    let capturedSystem = '';
+    const responder: MessengerVyResponder = vi.fn(async (prompt) => {
+      capturedSystem = prompt.system;
+      return { text: 'Anh/chị có thể gọi [PHONE_1] hoặc gửi [EMAIL_1] nhé.' };
+    });
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly cho mình xin hotline kế toán',
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('replied');
+    expect(capturedSystem).toContain('[PHONE_1]');
+    expect(capturedSystem).toContain('[EMAIL_1]');
+    expect(capturedSystem).not.toContain('0912345678');
+    expect(capturedSystem).not.toContain('ketoan@congty.vn');
+    expect(runtime.execute).toHaveBeenCalledWith(
+      'messenger.message.vy_reply',
+      expect.objectContaining({
+        body: 'Anh/chị có thể gọi 0912345678 hoặc gửi ketoan@congty.vn nhé.',
+      }),
+      expect.anything(),
+    );
+  });
 });
