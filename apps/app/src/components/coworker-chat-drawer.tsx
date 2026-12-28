@@ -86,7 +86,7 @@ import {
 import { entityRefsOf, missingConnectorsOf, type VyEntityRef } from '../lib/vy-tool-trace.ts';
 import { VyEntityChip, type VyKnownEntity } from './vy/vy-entity-chip.tsx';
 import { VyInlineConnectCard } from './vy/vy-inline-connect-card.tsx';
-import { VyToolTrace } from './vy/vy-tool-trace.tsx';
+import { VyToolTrace, type VyToolTraceHandoff } from './vy/vy-tool-trace.tsx';
 
 function errorCodeOf(error: unknown): string | null {
   if (error instanceof ApiError) return error.code;
@@ -217,6 +217,8 @@ export interface CoworkerChatPanelHandle {
   submitMessage: (text?: string) => boolean;
   canSendNow: () => boolean;
   sendToThread: (threadId: string, text: string) => Promise<boolean>;
+  /** Scrolls the transcript to its latest message once the thread's messages are on screen (#13586). */
+  revealLatest: (threadId: string) => void;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
   removeAttachment: (localId: string) => void;
@@ -358,6 +360,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const [dispatchedTargets, setDispatchedTargets] = useState<Record<string, CoworkerAttachmentWorkflowTarget>>({});
   const [dispatchingKey, setDispatchingKey] = useState<string | null>(null);
   const [, setEventsResyncTick] = useState(0);
+  const [revealThreadId, setRevealThreadId] = useState<string | null>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const traceHandoffRef = useRef<VyToolTraceHandoff>({ open: false, focused: false });
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -1913,6 +1918,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           });
         });
       },
+      revealLatest: (threadId: string) => setRevealThreadId(threadId),
       interrupt: () => void handleInterrupt(),
       attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
       removeAttachment: (localId: string) => void handleRemoveAttachment(localId),
@@ -1996,6 +2002,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     effectiveActiveThreadId !== null &&
     !isStreaming &&
     hydratedThreadRef.current !== effectiveActiveThreadId;
+
+  const shownMessageCount = displayedChatState.messages.length;
+  useEffect(() => {
+    if (revealThreadId === null || revealThreadId !== effectiveActiveThreadId || shownMessageCount === 0) return;
+    const transcript = transcriptRef.current;
+    if (transcript) transcript.scrollTop = transcript.scrollHeight;
+    setRevealThreadId(null);
+  }, [revealThreadId, effectiveActiveThreadId, shownMessageCount]);
 
   const isEmptyTranscript =
     displayedChatState.messages.length === 0 && displayedChatState.streamingText === '' && !isStreaming;
@@ -2092,9 +2106,16 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           isCoworkerReply && onOpenEntity
             ? entityRefsOf(message, (entity) => (resolveEntity?.(entity) ?? null) !== null)
             : [];
-        // Only the latest reply asks to connect: an older one may have been answered already.
+        // Only the end of the latest turn asks to connect (an older turn may have been answered already), for all its messages.
+        const isLatest = messageIndex === displayedChatState.messages.length - 1;
         const connectors =
-          isCoworkerReply && messageIndex === displayedChatState.messages.length - 1 ? missingConnectorsOf(message.tools) : [];
+          isCoworkerReply && isLatest
+            ? missingConnectorsOf(
+                displayedChatState.messages
+                  .slice(displayedChatState.messages.findLastIndex((m) => m.role === 'user') + 1)
+                  .flatMap((m) => m.tools ?? []),
+              )
+            : [];
         return (
           <ProposalSurface
             key={message.id}
@@ -2107,7 +2128,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 {message.role === 'system' ? t('systemLabel') : t('aiBadge', { name: selectedName })}
               </Badge>
             </div>
-            {isCoworkerReply ? <VyToolTrace steps={message.tools} /> : null}
+            {isCoworkerReply ? <VyToolTrace steps={message.tools} handoff={isLatest ? traceHandoffRef : undefined} /> : null}
             {message.role === 'system' ? (
               <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
                 {message.text}
@@ -2141,7 +2162,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
             )}
           </div>
-          <VyToolTrace steps={displayedChatState.streamingTools} live={isStreaming} />
+          <VyToolTrace steps={displayedChatState.streamingTools} live={isStreaming} handoff={traceHandoffRef} />
           {displayedChatState.streamingText ? (
             <SafeChatMarkdown text={displayedChatState.streamingText} />
           ) : isStreaming ? (
@@ -2337,6 +2358,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
           {/* Transcript log: user/system as plain text; Vy replies via strictly XSS-safe React Markdown (ADR-0018) */}
           <div
+            ref={transcriptRef}
             role="log"
             aria-live="polite"
             aria-label={t('title', { name: selectedName })}

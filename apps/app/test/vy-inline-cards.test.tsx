@@ -23,7 +23,7 @@ const { applyStreamEventToChatState, createInitialChatState, parseCoworkerStream
   '../src/lib/coworker-chat.ts'
 );
 const { areCoworkerChatStatesEquivalent } = await import('../src/lib/coworker-chat-cache.ts');
-const { VY_CONNECTORS, VY_CONNECT_CARD_TARGETS, entityRefsOf, missingConnectorsOf, taskRefOfPath } = await import(
+const { VY_CONNECTORS, VY_CONNECT_CARD_TARGETS, entityRefsOf, missingConnectorsOf, entityRefOfPath } = await import(
   '../src/lib/vy-tool-trace.ts'
 );
 const { VyToolTrace } = await import('../src/components/vy/vy-tool-trace.tsx');
@@ -78,6 +78,27 @@ describe('chat state with tool events', () => {
     expect(state.messages.map((message) => message.tools?.length ?? 0)).toEqual([1, 0]);
   });
 
+  it('keeps the tools of a turn without text on that turn, also when the cache holds no idle event', () => {
+    const user = (id: string) => ({ type: 'agent.message', messageId: id, role: 'user', text: 'Hỏi' });
+    const second = { type: 'agent.message', messageId: 'a2', role: 'assistant', text: 'Tiếp' };
+    const shape = (...raw: Record<string, unknown>[]) =>
+      replayEventsToChatState(events(...raw)).messages.map((message) => [message.role, message.text, message.tools?.length ?? 0]);
+
+    expect(shape(user('u1'), RESULT, user('u2'), second)).toEqual([
+      ['user', 'Hỏi', 0],
+      ['coworker', '', 1],
+      ['user', 'Hỏi', 0],
+      ['coworker', 'Tiếp', 0],
+    ]);
+    expect(shape(user('u1'), REPLY, RESULT, user('u2'), second)).toEqual([
+      ['user', 'Hỏi', 0],
+      ['coworker', 'Xong.', 1],
+      ['user', 'Hỏi', 0],
+      ['coworker', 'Tiếp', 0],
+    ]);
+    expect(shape(user('u1'), RESULT, { type: 'session.status_idle' })).toEqual(shape(user('u1'), RESULT));
+  });
+
   it('drops pending tools on an error, and leaves a turn without tool events unchanged', () => {
     expect(replayEventsToChatState(events(CALL, { type: 'session.error', code: 'X', message: '' })).streamingTools).toBeUndefined();
     expect(replayEventsToChatState(events(REPLY)).messages[0]).not.toHaveProperty('tools');
@@ -100,6 +121,7 @@ describe('chat state with tool events', () => {
     expect(event).not.toHaveProperty('missingConnector');
     expect(JSON.stringify(event)).not.toContain('\u202e');
     expect(parseCoworkerStreamEvent({ type: 'agent.tool_call', sessionId: 's1' })).toBeNull();
+    expect(events({ ...CALL, tool: 'tool' })[0]).toMatchObject({ tool: null });
   });
 });
 
@@ -115,10 +137,12 @@ describe('references of a turn', () => {
     ]);
   });
 
-  it('reads the task of a Today path and nothing else', () => {
-    expect(taskRefOfPath(`/acme/tasks/${TASK}`)).toEqual({ type: 'task', id: TASK });
-    expect(taskRefOfPath('/acme/tasks')).toBeNull();
-    expect(taskRefOfPath('/acme/tasks/t1')).toBeNull();
+  it('reads the task or proposal of a Today path and nothing else', () => {
+    expect(entityRefOfPath(`/acme/tasks/${TASK}`)).toEqual({ type: 'task', id: TASK });
+    expect(entityRefOfPath(`/acme/inbox/${PROPOSAL}?entity=${TASK}`)).toEqual({ type: 'proposal', id: PROPOSAL });
+    expect(entityRefOfPath('/acme/inbox')).toBeNull();
+    expect(entityRefOfPath('/acme/tasks/t1')).toBeNull();
+    expect(entityRefOfPath(`/acme/social/inbox/${PROPOSAL}`)).toBeNull();
   });
 });
 
@@ -141,11 +165,12 @@ describe('components', () => {
     expect(VY_CONNECTORS.map((connector) => VY_CONNECT_CARD_TARGETS[connector].to)).toEqual([
       '/$slug/ai-connections',
       '/$slug/settings/sales',
-      '/$slug/mail',
+      '/$slug/settings/sales',
     ]);
     expect(render(<VyInlineConnectCard connector="google_calendar" slug="acme" />)).toContain(
       'href="/acme/settings/sales#booking-settings"',
     );
+    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" />)).toContain('href="/acme/settings/sales#rep-mailbox"');
     expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" />)).toContain('href="/acme/ai-connections"');
     config.mcpEnabled = false;
     expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" />)).toBe('');

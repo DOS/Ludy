@@ -9,9 +9,8 @@ import {
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   EXTERNAL_AGENT_SSE_MAX_BYTES,
-  EXTERNAL_AGENT_TOOL_LABEL_MAX,
+  EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX,
   EXTERNAL_AGENT_TOOL_REFS_MAX,
-  EXTERNAL_AGENT_TOOL_SUMMARY_MAX,
   EXTERNAL_AGENT_VISION_MAX_IMAGES,
   EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES,
   EXTERNAL_AGENT_VISION_MIME_TYPES,
@@ -347,11 +346,11 @@ function extractMessageText(raw: Record<string, unknown>): string | undefined {
 const ENTITY_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const DEFAULT_TOOL_LABEL = 'tool';
 
-// One short line for the tool trace. Cut before the regexes run, so a huge field costs nothing.
-function toolText(raw: string | undefined, max: number): string | undefined {
+// One bounded line for the tool trace. The relay blanks secrets and makes the final cut (EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX).
+function toolText(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
-  const text = stripStealthControls(raw.slice(0, max * 8)).replace(/\s+/g, ' ').trim();
-  return text === '' ? undefined : [...text].slice(0, max).join('').trim();
+  const text = stripStealthControls(raw.slice(0, EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX)).replace(/\s+/g, ' ').trim();
+  return text === '' ? undefined : text;
 }
 
 function readEntityRefs(value: unknown): ExternalAgentEntityRef[] | undefined {
@@ -494,7 +493,7 @@ export function parseExternalAgentStreamEvent(
     case 'agent.tool_result': {
       const toolCallId =
         readOptionalString(raw, 'tool_call_id', 'toolCallId', 'id') ?? eventId ?? fallbackMessageId ?? 'tool';
-      const tool = toolText(readOptionalString(raw, 'tool_label', 'toolLabel', 'tool', 'tool_name', 'name'), EXTERNAL_AGENT_TOOL_LABEL_MAX);
+      const tool = toolText(readOptionalString(raw, 'tool_label', 'toolLabel', 'tool', 'tool_name', 'name'));
       const ids = {
         sessionId,
         toolCallId,
@@ -508,7 +507,7 @@ export function parseExternalAgentStreamEvent(
       const durationRaw = raw.duration_ms ?? raw.durationMs;
       const durationMs =
         typeof durationRaw === 'number' && Number.isFinite(durationRaw) && durationRaw >= 0 ? Math.round(durationRaw) : undefined;
-      const summary = toolText(readOptionalString(raw, 'summary'), EXTERNAL_AGENT_TOOL_SUMMARY_MAX);
+      const summary = toolText(readOptionalString(raw, 'summary'));
       const connectorRaw = raw.missing_connector ?? raw.missingConnector;
       const missingConnector = EXTERNAL_AGENT_CONNECTORS.find((known) => known === connectorRaw);
       const refs = readEntityRefs(raw.refs);

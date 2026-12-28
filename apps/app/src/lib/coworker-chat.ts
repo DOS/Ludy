@@ -808,6 +808,24 @@ export function createInitialChatState(): CoworkerChatState {
   };
 }
 
+/**
+ * Ends a turn whose tools have no reply after them: they go to the turn's last reply, or to a reply with no text, so a
+ * connect card is not lost and the tools never land on the next turn (the cache keeps no turn boundary, #13586).
+ */
+function settleStreamingTools(state: CoworkerChatState): CoworkerChatState {
+  const pending = state.streamingTools;
+  const rest = withoutStreamingTools(state);
+  if (pending === undefined || pending.length === 0) return rest;
+  const last = state.messages.at(-1);
+  if (last?.role === 'coworker') {
+    return { ...rest, messages: [...state.messages.slice(0, -1), { ...last, tools: [...(last.tools ?? []), ...pending] }] };
+  }
+  return {
+    ...rest,
+    messages: [...state.messages, { id: `tools-${state.messages.length}`, role: 'coworker', text: '', tainted: true, tools: pending }],
+  };
+}
+
 function withoutStreamingTools(state: CoworkerChatState): CoworkerChatState {
   if (state.streamingTools === undefined) return state;
   const { streamingTools: _dropped, ...rest } = state;
@@ -819,9 +837,13 @@ function withoutStreamingTools(state: CoworkerChatState): CoworkerChatState {
  * Preserves deterministic snapshot replacement and deduplicates replayed message IDs.
  */
 export function applyStreamEventToChatState(
-  state: CoworkerChatState,
+  previous: CoworkerChatState,
   event: CoworkerStreamEvent,
 ): CoworkerChatState {
+  const turnEnds =
+    (event.type === 'agent.message' && event.role === 'user') ||
+    (event.type === 'session.status_idle' && previous.streamingText.length === 0);
+  const state = turnEnds ? settleStreamingTools(previous) : previous;
   switch (event.type) {
     case 'session.status_running':
       return {
@@ -935,7 +957,7 @@ export function replayEventsToChatState(events: readonly CoworkerStreamEvent[]):
     state = applyStreamEventToChatState(state, event);
   }
   return {
-    ...withoutStreamingTools(state),
+    ...settleStreamingTools(state),
     running: false,
     activeRunId: null,
   };

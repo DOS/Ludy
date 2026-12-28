@@ -168,6 +168,8 @@ export type ExternalAgentEntityType = (typeof EXTERNAL_AGENT_ENTITY_TYPES)[numbe
 export const EXTERNAL_AGENT_TOOL_LABEL_MAX = 80;
 export const EXTERNAL_AGENT_TOOL_SUMMARY_MAX = 200;
 export const EXTERNAL_AGENT_TOOL_REFS_MAX = 5;
+/** What the client hands to the relay, longer than what is shown: the relay blanks secrets first and cuts after. */
+export const EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX = 2_048;
 
 /** A record a tool touched. The id says what to look up; the reader's own access decides what is shown. */
 export interface ExternalAgentEntityRef {

@@ -1045,9 +1045,9 @@ describe('tool trace events (#13586)', () => {
     });
   });
 
-  it('cuts a long label and summary', () => {
+  it('bounds a long label and summary, leaving the display cut to the relay that blanks secrets first', () => {
     const event = parse({ type: 'agent.tool_result', id: 'c2', tool: 'a'.repeat(5000), summary: 'b'.repeat(5000) });
-    expect(event).toMatchObject({ tool: 'a'.repeat(80), summary: 'b'.repeat(200) });
+    expect(event).toMatchObject({ tool: 'a'.repeat(2048), summary: 'b'.repeat(2048) });
   });
 });
 

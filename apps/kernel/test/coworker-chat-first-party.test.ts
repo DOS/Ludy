@@ -495,6 +495,49 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     for (const event of events) expect(zCoworkerCachedEvent.safeParse(event).success).toBe(true);
   });
 
+  it('blanks a secret that crosses the display cut, and names a reused call id per turn (#13586)', async () => {
+    const result = (summary: string): ExternalAgentStreamEvent => ({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c1',
+      status: 'ok',
+      summary,
+    });
+    const { app, cacheWrites } = createHarness({
+      cachedEvents: [],
+      cachedEventsAt: null,
+      listEventsImpl: async () => ({
+        events: [
+          { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'tasks.list' },
+          result(`${'x'.repeat(170)} postgres://ludy:Secret-One-${'p'.repeat(60)}@db.test/x`),
+          { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'deals.list' },
+          result('postgres://ludy:Secret-Two'),
+          result('http://localhost:8080/x'),
+        ],
+        nextCursor: null,
+      }),
+    });
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('Secret-');
+    const events = cacheWrites.find((write) => write.mode === 'replace')?.events as Array<{ tool?: string; summary?: string }>;
+    expect(JSON.stringify(events)).not.toContain('Secret-');
+    expect(events.map((event) => event.tool)).toEqual(['tasks.list', 'deals.list', undefined]);
+    expect(events[2]?.summary).toBe('http://localhost:8080/x');
+  });
+
+  it('does not count tool results against the page limit of a client (#13586)', async () => {
+    const message = (id: string): CoworkerCachedEvent => ({ type: 'agent.message', sessionId: SESSION_ID, messageId: id, role: 'assistant', text: id });
+    const tool: CoworkerCachedEvent = { type: 'agent.tool_result', sessionId: SESSION_ID, toolCallId: 'c1', status: 'ok' };
+    const { app } = createHarness({
+      cachedEvents: [message('m1'), tool, message('m2'), tool, tool, message('m3')],
+      cachedEventsAt: new Date().toISOString(),
+    });
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events?limit=2`);
+    const json = (await res.json()) as { events: CoworkerCachedEvent[] };
+    expect(json.events.map((ev) => (ev.type === 'agent.message' ? ev.messageId : 'tool'))).toEqual(['tool', 'm2', 'tool', 'tool', 'm3']);
+  });
+
   it('caps cached tool results so they do not push messages out of the window (#13586)', () => {
     const events = [
       { type: 'agent.message', n: -1 },

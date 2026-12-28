@@ -14,6 +14,7 @@ import {
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   EXTERNAL_AGENT_TOOL_LABEL_MAX,
+  EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX,
   EXTERNAL_AGENT_TOOL_REFS_MAX,
   EXTERNAL_AGENT_TOOL_SUMMARY_MAX,
   ExternalAgentHttpError,
@@ -174,19 +175,24 @@ function toCacheableEvents(
   expectedSessionId: string,
 ): CoworkerCachedEvent[] {
   // A tool call is live progress only: its label moves to the result, and the result is what the cache keeps.
+  // In order, because a gateway may use the same call id again in a later turn.
   const toolLabels = new Map<string, string>();
+  const kept: ExternalAgentStreamEvent[] = [];
   for (const event of events) {
-    if (event.type === 'agent.tool_call') toolLabels.set(event.toolCallId, event.tool);
+    if (event.type === 'agent.tool_call') {
+      toolLabels.set(event.toolCallId, event.tool);
+    } else if (event.type === 'agent.tool_result') {
+      const tool = event.tool ?? toolLabels.get(event.toolCallId);
+      toolLabels.delete(event.toolCallId);
+      kept.push(tool !== undefined ? { ...event, tool } : event);
+    } else {
+      kept.push(event);
+    }
   }
-  const windowed = windowCachedEvents(events.filter((event) => event.type !== 'agent.tool_call'));
+  const windowed = windowCachedEvents(kept);
   const out: CoworkerCachedEvent[] = [];
   for (let i = 0; i < windowed.length; i += 1) {
-    const raw = windowed[i]!;
-    const label = raw.type === 'agent.tool_result' ? (raw.tool ?? toolLabels.get(raw.toolCallId)) : undefined;
-    const sanitized = sanitizeStreamEvent(
-      raw.type === 'agent.tool_result' && label !== undefined ? { ...raw, tool: label } : raw,
-      expectedSessionId,
-    );
+    const sanitized = sanitizeStreamEvent(windowed[i]!, expectedSessionId);
     switch (sanitized.type) {
       case 'agent.tool_call':
         break;
@@ -603,9 +609,17 @@ function sanitizeUsage(
   };
 }
 
-/** One plain line of tool trace: invisible characters dropped, secrets and tokens blanked, cut at `max`. */
+// What `redact` cannot match once a text was cut inside a secret: a JWT without its last part, a URL password without its "@"
+// (a port number is not a password).
+const CUT_JWT_RE = /\bey[J][A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*/g;
+const CUT_URL_PASSWORD_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]{1,256}):(?!\d{1,5}(?:[/?#\s]|$))[^\s@/]+/gi;
+
+/** One plain line of tool trace: invisible characters dropped, secrets blanked, and only then cut at `max`. */
 function toolTraceLine(value: string, max: number): string {
-  return plainLine(redact(plainLine(value, max * 4)), max);
+  const redacted = redact(plainLine(value, EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX))
+    .replace(CUT_JWT_RE, '[jwt redacted]')
+    .replace(CUT_URL_PASSWORD_RE, '$1:[redacted]');
+  return plainLine(redacted, max);
 }
 
 function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId: string): ExternalAgentStreamEvent {
@@ -703,6 +717,15 @@ function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId:
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
       };
   }
+}
+
+/** The last `limit` events, with the tool results between them on top: a client that skips those still gets its full page. */
+function lastEventsWithTools(events: ExternalAgentStreamEvent[], limit: number): ExternalAgentStreamEvent[] {
+  let left = limit;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]!.type !== 'agent.tool_result' && left-- === 0) return events.slice(i + 1);
+  }
+  return events;
 }
 
 function encodeSseFrame(encoder: TextEncoder, event: ExternalAgentStreamEvent): Uint8Array {
@@ -1560,7 +1583,7 @@ export function mountCoworkerChatRoutes(
                   const reservationId = await trackedMeter.admit(call);
                   await trackedMeter.record(call, observedUsage, typeof reservationId === 'string' ? reservationId : undefined);
                 }
-                if (!hadStreamError && !turnAbort.signal.aborted && streamedMessages.some((ev) => ev.type === 'agent.message')) {
+                if (!hadStreamError && !turnAbort.signal.aborted && streamedMessages.length > 0) {
                   const gatewayEchoedUser = streamedMessages.some(
                     (ev) => ev.type === 'agent.message' && ev.role === 'user',
                   );
@@ -1714,9 +1737,7 @@ export function mountCoworkerChatRoutes(
           sanitizeStreamEvent(event as ExternalAgentStreamEvent, thread.externalSessionId),
         );
         const limitedEvents =
-          limit !== undefined && sanitizedCached.length > limit
-            ? sanitizedCached.slice(-limit)
-            : sanitizedCached;
+          limit !== undefined ? lastEventsWithTools(sanitizedCached, limit) : sanitizedCached;
         scheduleBackgroundEventCacheRefresh({
           orgId,
           userId: user.userId,

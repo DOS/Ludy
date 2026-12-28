@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Collapsible line above a Vy reply that says which tools the turn used (#13586). Tainted display data (ADR-0018):
 // every label and summary renders as plain text, and nothing here gates an action.
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
@@ -15,20 +15,50 @@ const DOT_CLASS: Record<VyToolStep['status'], string> = {
   error: 'bg-destructive',
 };
 
-export function VyToolTrace({ steps, live = false }: { steps: readonly VyToolStep[] | undefined; live?: boolean }) {
+/** Carries the open state and the focus from the live trace to the one on the finished reply that replaces it. */
+export interface VyToolTraceHandoff {
+  open: boolean;
+  focused: boolean;
+}
+
+export function VyToolTrace({
+  steps,
+  live = false,
+  handoff,
+}: {
+  steps: readonly VyToolStep[] | undefined;
+  live?: boolean;
+  handoff?: RefObject<VyToolTraceHandoff> | undefined;
+}) {
   const t = useTranslations('coworkerChat.toolTrace');
   const f = useFormat();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => !live && handoff?.current.open === true);
   const listId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (live || !handoff) return;
+    if (handoff.current.focused) toggleRef.current?.focus();
+    handoff.current = { open: false, focused: false };
+  }, [live, handoff]);
   if (steps === undefined || steps.length === 0) return null;
 
   return (
     <div data-testid="vy-tool-trace" data-live={live ? 'true' : 'false'} className="text-xs text-muted-foreground">
       <button
+        ref={toggleRef}
         type="button"
         aria-expanded={open}
         aria-controls={listId}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          setOpen(!open);
+          if (live && handoff) handoff.current.open = !open;
+        }}
+        onFocus={() => {
+          if (live && handoff) handoff.current.focused = true;
+        }}
+        onBlur={() => {
+          if (live && handoff) handoff.current.focused = false;
+        }}
         data-testid="vy-tool-trace-toggle"
         className={cn(
           'inline-flex items-center gap-1 rounded-md py-0.5 pr-1.5 font-medium hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',

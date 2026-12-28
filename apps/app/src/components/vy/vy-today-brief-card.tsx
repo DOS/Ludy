@@ -17,7 +17,7 @@ import { TODAY_ICON } from '../../lib/today.ts';
 import { useVyBriefCollapsed } from '../../lib/shell-cache.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { safeTodayItemPath, timeOfDayGreetingKey, topBriefTodayItems } from '../../lib/vy-today.ts';
-import { taskRefOfPath, type VyEntityRef } from '../../lib/vy-tool-trace.ts';
+import { entityRefOfPath, type VyEntityRef } from '../../lib/vy-tool-trace.ts';
 import { TodayBrief } from '../today-brief.tsx';
 
 export interface VyTodayBriefCardProps {
@@ -34,7 +34,7 @@ export interface VyTodayBriefCardProps {
   openTaskCount: number;
   financeOn: boolean;
   resolveTodayTitle: (item: TodayItem) => string;
-  /** Opens a task in the workspace's drawer instead of leaving the page (#13586). */
+  /** Opens a task or proposal in the workspace's drawer instead of leaving the page (#13586). */
   onOpenEntity?: ((entity: VyEntityRef) => void) | undefined;
   /** Optional override for deterministic unit tests. */
   now?: Date;
@@ -104,9 +104,9 @@ export function VyTodayBriefCard({
       return;
     }
     event.preventDefault();
-    const task = onOpenEntity ? taskRefOfPath(path) : null;
-    if (task && onOpenEntity) {
-      onOpenEntity(task);
+    const entity = onOpenEntity ? entityRefOfPath(path) : null;
+    if (entity && onOpenEntity) {
+      onOpenEntity(entity);
       return;
     }
     void navigate({ href: path });

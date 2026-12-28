@@ -9,7 +9,8 @@ export type VyConnector = (typeof VY_CONNECTORS)[number];
 export const VY_CONNECT_CARD_TARGETS = {
   ludy_mcp: { to: '/$slug/ai-connections' },
   google_calendar: { to: '/$slug/settings/sales', hash: 'booking-settings' },
-  gmail: { to: '/$slug/mail' },
+  // The member's own mailbox: any member but a viewer can connect it, unlike the shared mailboxes of /mail.
+  gmail: { to: '/$slug/settings/sales', hash: 'rep-mailbox' },
 } as const satisfies Record<VyConnector, { to: `/$slug/${string}`; hash?: string }>;
 
 export type VyEntityType = 'task' | 'proposal';
@@ -20,7 +21,7 @@ export interface VyEntityRef {
 
 export interface VyToolCall {
   toolCallId: string;
-  tool: string;
+  tool: string | null;
 }
 
 export interface VyToolResult {
@@ -60,16 +61,22 @@ function text(value: unknown, max: number): string | undefined {
   return line === '' ? undefined : line;
 }
 
+// The relay names a tool "tool" when the gateway gave no name: the screen then uses its own translated word.
+function toolName(value: unknown): string | undefined {
+  const name = text(value, TOOL_LABEL_MAX);
+  return name === 'tool' ? undefined : name;
+}
+
 export function parseToolCall(obj: Record<string, unknown>): VyToolCall | null {
   const toolCallId = text(obj['toolCallId'], 128);
   if (toolCallId === undefined) return null;
-  return { toolCallId, tool: text(obj['tool'], TOOL_LABEL_MAX) ?? 'tool' };
+  return { toolCallId, tool: toolName(obj['tool']) ?? null };
 }
 
 export function parseToolResult(obj: Record<string, unknown>): VyToolResult | null {
   const toolCallId = text(obj['toolCallId'], 128);
   if (toolCallId === undefined) return null;
-  const tool = text(obj['tool'], TOOL_LABEL_MAX);
+  const tool = toolName(obj['tool']);
   const summary = text(obj['summary'], TOOL_SUMMARY_MAX);
   const durationRaw = obj['durationMs'];
   const missingConnector = VY_CONNECTORS.find((known) => known === obj['missingConnector']);
@@ -134,10 +141,11 @@ export function missingConnectorsOf(steps: readonly VyToolStep[] | undefined): V
   return VY_CONNECTORS.filter((connector) => (steps ?? []).some((step) => step.missingConnector === connector));
 }
 
-/** The task a Today path opens, so the brief can open the drawer instead of leaving the workspace. */
-export function taskRefOfPath(path: string): VyEntityRef | null {
-  const id = /\/tasks\/([^/?#]+)$/.exec(path)?.[1];
-  return id !== undefined && UUID_RE.test(id) ? { type: 'task', id: id.toLowerCase() } : null;
+/** The one task or proposal an org path opens, so the brief can open the drawer instead of leaving the workspace. */
+export function entityRefOfPath(path: string): VyEntityRef | null {
+  const match = /^\/[^/?#]+\/(tasks|inbox)\/([^/?#]+)(?:[?#].*)?$/.exec(path);
+  if (!match || !UUID_RE.test(match[2]!)) return null;
+  return { type: match[1] === 'tasks' ? 'task' : 'proposal', id: match[2]!.toLowerCase() };
 }
 
 /**

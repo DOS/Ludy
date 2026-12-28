@@ -238,6 +238,8 @@ export function VyWorkspacePage() {
 
   const chatPanelRef = useRef<CoworkerChatPanelHandle>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement>(null);
+  // The control outside the rail that opened the drawer (a chip, a brief row): focus returns there on close.
+  const drawerOpenerRef = useRef<HTMLElement | null>(null);
   const activeOrgIdRef = useRef(orgId);
   activeOrgIdRef.current = orgId;
   const activeSlugRef = useRef(slug);
@@ -465,6 +467,8 @@ export function VyWorkspacePage() {
 
   const openActivityPanel = useCallback(
     (subjectType: 'routine_run' | VyEntityRef['type'], subjectId: string) => {
+      const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      drawerOpenerRef.current = active !== null && active !== document.body ? active : null;
       setSelectedActivity({ subjectType, subjectId, railItemId: `${subjectType}:${subjectId}` });
       if (layoutState.mode === 'mobile') {
         setMobileRailOpen(true);
@@ -804,6 +808,8 @@ export function VyWorkspacePage() {
 
   const handleCloseActivityDrawer = useCallback(() => {
     const restoreId = selectedActivity?.railItemId;
+    const opener = drawerOpenerRef.current;
+    drawerOpenerRef.current = null;
     setSelectedActivity(null);
     if (restoreId && typeof document !== 'undefined') {
       globalThis.setTimeout(() => {
@@ -812,6 +818,7 @@ export function VyWorkspacePage() {
             ? globalThis.CSS.escape(restoreId)
             : restoreId.replace(/["\\]/g, '\\$&');
         const origin =
+          (opener?.isConnected ? opener : null) ??
           document.querySelector<HTMLElement>(`[data-vy-rail-item-id="${escaped}"]`) ??
           document.querySelector<HTMLElement>(`[data-vy-entity-ref="${escaped}"]`);
         origin?.focus();
@@ -823,6 +830,7 @@ export function VyWorkspacePage() {
   // Today signals and HR watches navigate directly to their validated in-app screens.
   const openRailItem = useCallback(
     (item: VyRailItem) => {
+      drawerOpenerRef.current = null;
       if (
         item.subjectId &&
         (item.subjectType === 'routine_run' ||
@@ -1042,6 +1050,7 @@ export function VyWorkspacePage() {
       setDraftNewThread(false);
       setActiveThreadId(ensured.threadId);
       setMobileRailOpen(false);
+      chatPanelRef.current?.revealLatest(ensured.threadId);
       // On a phone the focus would raise the keyboard over the thread the person came to read.
       if (layoutState.mode !== 'mobile') globalThis.setTimeout(() => chatComposerRef.current?.focus(), 0);
     },
