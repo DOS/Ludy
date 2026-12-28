@@ -198,6 +198,7 @@ const {
   OfflineVerifyNotice,
   POLL_MS,
   shouldMarkConversationRead,
+  shouldMaskLoadedPane,
   shouldTrimPausedPages,
   trimInfinitePagesToFirst,
   useConversationPages,
@@ -1016,15 +1017,45 @@ describe('Inbox AI pause and draft settings sync (#3673)', () => {
     expect(shouldMarkConversationRead({ threadVisible: false, unread: true, seen: 4, lastMarkedSeq: 3, inFlightSeq: null })).toBe(false);
   });
 
-  it('masks private content behind skeletons, pauses Quote/Followup CRM queries while retaining pending insert state, and restores scrolled multi-page anchor', () => {
+  it('keeps already-loaded thread and contact panel visible while paused, pauses Quote/Followup CRM queries, and restores scrolled multi-page anchor (#13420)', () => {
+    expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: false, error: null })).toEqual({
+      showVerifyMask: false,
+      hideContent: false,
+    });
+    // Closing Settings on an already-loaded pane revalidates silently in the background without flashing a skeleton.
+    expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: true, error: null })).toEqual({
+      showVerifyMask: false,
+      hideContent: false,
+    });
+    // Cold ?settings=true deferred initial mount keeps cached content masked until first verification settles (even if Settings re-opens mid-verify).
+    expect(shouldMaskLoadedPane({ initialVerifyPending: true, verifyingAccess: true, error: null })).toEqual({
+      showVerifyMask: true,
+      hideContent: true,
+    });
+    expect(shouldMaskLoadedPane({ initialVerifyPending: true, verifyingAccess: false, error: null })).toEqual({
+      showVerifyMask: true,
+      hideContent: true,
+    });
+    // Errors hide loaded content behind PaneError, or behind a skeleton while retrying on unpause.
+    expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: false, error: new Error('500') })).toEqual({
+      showVerifyMask: false,
+      hideContent: true,
+    });
+    expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: true, error: new Error('500') })).toEqual({
+      showVerifyMask: true,
+      hideContent: true,
+    });
+
     const pausedThreadHtml = wrap(<ConversationThread conversationId="c1" paused showErase onGone={() => undefined} />);
-    expect(pausedThreadHtml).toContain('data-testid="thread-skeleton"');
-    expect(pausedThreadHtml).toContain('class="hidden" data-testid="conversation-thread"');
+    expect(pausedThreadHtml).not.toContain('data-testid="thread-skeleton"');
+    expect(pausedThreadHtml).toContain('data-testid="conversation-thread"');
+    expect(pausedThreadHtml).not.toContain('class="hidden" data-testid="conversation-thread"');
     expect(pausedThreadHtml).toContain('data-testid="conversation-reply-text"');
-    expect(pausedThreadHtml).not.toContain('data-testid="conversation-personal-data"');
+    expect(pausedThreadHtml).toContain('data-testid="conversation-personal-data"');
 
     // Linked contact with reply allowed: live panel queries crm.quotes.list & crm.nextSteps.list (enabled: true);
-    // paused/errored panel keeps QuoteReplyInsert/FollowupReplyInsert mounted (preserving pending insert clicks) with queries paused (enabled: false).
+    // paused panel keeps loaded contact details visible behind the Settings drawer while pausing CRM, tasks, and detail queries;
+    // errored panel hides content behind PaneError while retaining mounted insert state with queries paused.
     state.detail = {
       ...state.detail,
       conversation: summary({ contact: { identityId: 'ct1', displayName: 'Lan', idTail: '1234', partyId: 'p1', partyName: 'Lan' } }),
@@ -1038,13 +1069,36 @@ describe('Inbox AI pause and draft settings sync (#3673)', () => {
 
     state.queries = [];
     const pausedPanelHtml = wrap(<ContactPanel conversationId="c1" paused onOpen={() => undefined} onErased={() => undefined} />);
-    expect(pausedPanelHtml).toContain('data-testid="panel-skeleton"');
-    expect(pausedPanelHtml).toMatch(/<aside[^>]*class="hidden"[^>]*data-testid="contact-panel"/);
+    expect(pausedPanelHtml).not.toContain('data-testid="panel-skeleton"');
+    expect(pausedPanelHtml).toContain('data-testid="contact-panel"');
+    expect(pausedPanelHtml).not.toMatch(/<aside[^>]*class="hidden"[^>]*data-testid="contact-panel"/);
+    expect(pausedPanelHtml).toContain('data-testid="contact-name"');
     expect(pausedPanelHtml).toContain('data-testid="conversation-tasks"');
-    expect(pausedPanelHtml).not.toContain('data-testid="conversation-personal-data"');
+    expect(pausedPanelHtml).toContain('data-testid="conversation-personal-data"');
     const pausedCrm = state.queries.filter((q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'crm');
     expect(pausedCrm).toHaveLength(2);
     for (const q of pausedCrm) expect(q.enabled).toBe(false);
+
+    // With CRM enabled, every child widget (loyalty, referrals, deals, pipeline, profile suggestions, direct orders, Dy bundles, quotes, next steps)
+    // pauses its queries while keeping already-loaded thread & contact panel visible (#13420).
+    const savedModules = state.modules;
+    state.modules = ['kernel', 'social', 'crm'];
+    state.queries = [];
+    wrap(<ContactPanel conversationId="c1" paused onOpen={() => undefined} onErased={() => undefined} />);
+    wrap(<ConversationThread conversationId="c1" paused onGone={() => undefined} />);
+    const pausedAllCrm = state.queries.filter((q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'crm');
+    expect(pausedAllCrm.length).toBeGreaterThanOrEqual(8);
+    for (const q of pausedAllCrm) {
+      expect(q.enabled).toBe(false);
+    }
+    state.modules = savedModules;
+
+    // Cold paused mount with no cached detail data yet still renders skeletons cleanly.
+    const savedDetail = state.detail;
+    state.detail = undefined as unknown as ConversationDetail;
+    expect(wrap(<ConversationThread conversationId="c1" paused onGone={() => undefined} />)).toContain('data-testid="thread-skeleton"');
+    expect(wrap(<ContactPanel conversationId="c1" paused onOpen={() => undefined} onErased={() => undefined} />)).toContain('data-testid="panel-skeleton"');
+    state.detail = savedDetail;
 
     state.detailError = new Error('500');
     state.queries = [];
