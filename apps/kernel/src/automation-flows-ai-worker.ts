@@ -167,7 +167,8 @@ export async function runAutomationFlowAiJob(
         outcome = {
           executionMode: aiRes.mode,
           status: 'succeeded',
-          taintedOutput: aiRes.tainted,
+          taintedOutput:
+            aiRes.mode === 'ai_fallback' ? aiRes.tainted || preflight.fallbackTainted : aiRes.tainted,
           outputSummary: outputToSummary(aiRes.output),
           tokensIn: aiRes.tokensIn,
           tokensOut: aiRes.tokensOut,

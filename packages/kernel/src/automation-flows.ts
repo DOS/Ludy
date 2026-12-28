@@ -1145,19 +1145,25 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       }
       const linkedDraft = draftIdFromPayload
         ? await ctx.trx
-            .selectFrom('ludy_ads.ad_campaign_draft')
-            .select(['id', 'legal_entity_id', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', draftIdFromPayload)
-            .where('status', '=', 'draft')
+            .selectFrom('ludy_ads.ad_campaign_draft as d')
+            .innerJoin('ludy_ads.ad_account as a', (join) =>
+              join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+            )
+            .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+            .where('d.org_id', '=', ctx.orgId)
+            .where('d.id', '=', draftIdFromPayload)
+            .where('d.status', '=', 'draft')
             .executeTakeFirst()
         : await ctx.trx
-            .selectFrom('ludy_ads.ad_campaign_draft')
-            .select(['id', 'legal_entity_id', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('source_post_id', '=', postIdFromPayload!)
-            .where('status', '=', 'draft')
-            .orderBy('created_at', 'desc')
+            .selectFrom('ludy_ads.ad_campaign_draft as d')
+            .innerJoin('ludy_ads.ad_account as a', (join) =>
+              join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+            )
+            .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+            .where('d.org_id', '=', ctx.orgId)
+            .where('d.source_post_id', '=', postIdFromPayload!)
+            .where('d.status', '=', 'draft')
+            .orderBy('d.created_at', 'desc')
             .executeTakeFirst();
       if (!linkedDraft) {
         throw new DomainError(
@@ -1166,14 +1172,18 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
           'Create an ad campaign draft for this post before launching a boost proposal',
         );
       }
-      assertRecordEntityMatchesFlowScope(linkedDraft.legal_entity_id, input.legalEntityId);
-      const legalEntityId = await resolveProposalLegalEntity(ctx, linkedDraft.legal_entity_id, actorCtx);
+      // Enforce flow entity scope and acting-user entity access against the LIVE ad_account legal_entity_id
+      // (matching prepareLaunchOf / ads.campaign.launch approval checks) before preparing the launch payload.
+      assertRecordEntityMatchesFlowScope(linkedDraft.account_legal_entity_id, input.legalEntityId);
+      await resolveProposalLegalEntity(ctx, linkedDraft.account_legal_entity_id, actorCtx);
       const prepared = await ctx.run<{
         kind: string;
         title: string;
         payload: Record<string, unknown>;
         legalEntityId: string;
       }>('ads.campaign.flow_prepare_launch', { draftId: linkedDraft.id });
+      assertRecordEntityMatchesFlowScope(prepared.legalEntityId, input.legalEntityId);
+      const legalEntityId = await resolveProposalLegalEntity(ctx, prepared.legalEntityId, actorCtx);
       return {
         kind: ADS_CAMPAIGN_LAUNCH_KIND,
         title: input.title ?? prepared.title,
@@ -1182,16 +1192,19 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       };
     }
     const draft = await ctx.trx
-      .selectFrom('ludy_ads.ad_campaign_draft')
-      .select(['id', 'legal_entity_id', 'name'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.data.draftId)
+      .selectFrom('ludy_ads.ad_campaign_draft as d')
+      .innerJoin('ludy_ads.ad_account as a', (join) =>
+        join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+      )
+      .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.id', '=', parsed.data.draftId)
       .executeTakeFirst();
     if (!draft) {
       throw new DomainError('NOT_FOUND', 404, 'Target ad campaign draft not found');
     }
-    assertRecordEntityMatchesFlowScope(draft.legal_entity_id, input.legalEntityId);
-    const legalEntityId = await resolveProposalLegalEntity(ctx, draft.legal_entity_id, actorCtx);
+    assertRecordEntityMatchesFlowScope(draft.account_legal_entity_id, input.legalEntityId);
+    const legalEntityId = await resolveProposalLegalEntity(ctx, draft.account_legal_entity_id, actorCtx);
     return {
       kind: ADS_CAMPAIGN_LAUNCH_KIND,
       title: input.title ?? `Flow: Launch ad campaign ${draft.name}`,
@@ -3313,15 +3326,27 @@ export const flowDispatch = defineCommand({
         .returning('id')
         .executeTakeFirst();
 
+      const stampCronSwept = async () => {
+        if (flow.trigger_type !== 'schedule' || flow.trigger_event !== 'schedule.cron') return;
+        // Clamp last_swept_at to the end of the candidate's Vietnam-time cron hour so a candidate
+        // enqueued at H:59:58 and dispatched at (H+1):00:01 never marks hour H+1 as already swept.
+        const cronMatch = /:cron:(\d{4}-\d{2}-\d{2})T(\d{2})$/.exec(idempotencyKey);
+        const windowEnd = cronMatch
+          ? new Date(`${cronMatch[1]}T${cronMatch[2]}:59:59.999+07:00`)
+          : null;
+        const sweptAt =
+          windowEnd && !Number.isNaN(windowEnd.getTime()) && ctx.now.getTime() > windowEnd.getTime()
+            ? windowEnd
+            : ctx.now;
+        await sql`
+          UPDATE ludy_kernel.automation_flow
+          SET last_swept_at = GREATEST(COALESCE(last_swept_at, '1970-01-01T00:00:00Z'::timestamptz), ${sweptAt}::timestamptz)
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ${flow.id}::uuid`.execute(ctx.trx);
+      };
+
       if (!createdRun) {
-        if (flow.trigger_type === 'schedule' && flow.trigger_event === 'schedule.cron') {
-          await ctx.trx
-            .updateTable('ludy_kernel.automation_flow')
-            .set({ last_swept_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', flow.id)
-            .execute();
-        }
+        await stampCronSwept();
         return {
           runId: null,
           status: 'skipped',
@@ -3332,14 +3357,7 @@ export const flowDispatch = defineCommand({
         };
       }
       runId = createdRun.id;
-      if (flow.trigger_type === 'schedule' && flow.trigger_event === 'schedule.cron') {
-        await ctx.trx
-          .updateTable('ludy_kernel.automation_flow')
-          .set({ last_swept_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', flow.id)
-          .execute();
-      }
+      await stampCronSwept();
     }
 
     const finalizeRun = async (
@@ -5287,8 +5305,13 @@ export const flowAiPreflight = defineCommand({
           typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
             ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 600)
             : undefined;
-        const fallbackText = resolvedFallback?.value;
-        fallbackTainted = resolvedFallback ? resolvedFallback.tainted : configSourceText.trim().length > 0;
+        const fallbackText =
+          resolvedFallback && resolvedFallback.value.trim().length > 0
+            ? resolvedFallback.value
+            : undefined;
+        fallbackTainted = fallbackText
+          ? resolvedFallback!.tainted
+          : configSourceText.trim().length > 0;
         request = {
           kind: 'ai.summarize',
           language,
