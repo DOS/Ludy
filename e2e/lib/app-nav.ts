@@ -11,6 +11,7 @@ const APP_DISPLAY_NAME: Record<string, string> = {
   'Cộng tác': 'Teamwork',
   'Tài chính': 'Finance',
   'Nhân sự': 'HRM',
+  'Ludy AI': 'Ứng dụng & AI',
 };
 
 export async function openApp(page: Page, name: string): Promise<void> {

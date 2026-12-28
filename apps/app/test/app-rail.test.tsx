@@ -468,10 +468,9 @@ describe('AppRail', () => {
       hr: 'HRM',
       sign: 'eSign',
       analytics: 'Analytics',
-      ai: 'Ludy AI',
     };
-    expect(viMessages.nav.apps).toEqual(names);
-    expect(en.nav.apps).toEqual(names);
+    expect(viMessages.nav.apps).toEqual({ ...names, ai: 'Ứng dụng & AI' });
+    expect(en.nav.apps).toEqual({ ...names, ai: 'Apps & AI' });
     // Settings and the notification filter name a one-module app from `modules`.
     for (const { modules } of [viMessages, en]) {
       expect(modules).toMatchObject({ messenger: 'Chat', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
@@ -1143,7 +1142,8 @@ describe('AppRail', () => {
     const appIdsInDom = () =>
       Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
     expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
-    expect(body.querySelector('[data-testid="rail-workplace-trigger"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="rail-workplace-trigger"]')).toBeNull();
     expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
 
     // Right-click Finance -> "Bỏ ghim khỏi thanh trái".
@@ -1284,12 +1284,12 @@ describe('AppRail', () => {
 
     const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]')!;
     const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
-    const workplaceTrigger = body.querySelector('[data-testid="rail-workplace-trigger"]')!;
+    const appsAiLink = body.querySelector('[data-testid="rail-app-link-ai"]')!;
     expect(teamworkLink).not.toBeNull();
     expect(financeLink).not.toBeNull();
-    expect(workplaceTrigger).not.toBeNull();
+    expect(appsAiLink).not.toBeNull();
 
-    // Pressing ArrowDown from Teamwork moves focus to Finance, then Workplace trigger even inside outer SheetContent.
+    // Pressing ArrowDown from Teamwork moves focus to Finance, then the unified Apps & AI Hub link even inside outer SheetContent.
     teamworkLink.focus();
     await act(async () => {
       teamworkLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
@@ -1299,11 +1299,11 @@ describe('AppRail', () => {
     await act(async () => {
       financeLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
     });
-    expect(document.activeElement).toBe(workplaceTrigger);
+    expect(document.activeElement).toBe(appsAiLink);
 
     // Pressing ArrowUp returns focus to Finance; Home jumps to first focusable rail item.
     await act(async () => {
-      workplaceTrigger.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      appsAiLink.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
     });
     expect(document.activeElement).toBe(financeLink);
 
@@ -1312,17 +1312,42 @@ describe('AppRail', () => {
     });
     expect(document.activeElement).not.toBe(financeLink);
 
-    // Opening the nested Workplace Sheet inside the drawer excludes nested sheet controls from rail roving focus.
+    // Clicking the unified Apps & AI link navigates directly to /$slug/apps without opening any popover or sheet.
+    mockNavigate.mockClear();
     await act(async () => {
-      workplaceTrigger.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      appsAiLink.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    const nestedAppLink = body.querySelector('[data-testid="workplace-app-launch-teamwork"]')!;
-    expect(nestedAppLink).not.toBeNull();
-    nestedAppLink.focus();
-    await act(async () => {
-      nestedAppLink.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
-    });
-    expect(document.activeElement).toBe(nestedAppLink);
+    expect(mockNavigate).toHaveBeenCalledWith({ to: '/$slug/apps', params: { slug: 'acme' } });
+    expect(body.querySelector('[data-testid="workplace-launcher-sheet"]')).toBeNull();
+  });
+
+  it('consolidates ai + workplace into one non-unpinnable Apps & AI rail item active on /$slug/apps (#13388)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/apps';
+    const appsWithAi: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub', module: 'kernel' } as NavItem] }],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={appsWithAi}
+        currentAppId={'ai' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html.match(/data-testid="rail-app-link-ai"/g)).toHaveLength(1);
+    expect(html).not.toContain('data-testid="rail-workplace-trigger"');
+    expect(html).not.toContain('data-app-id="ai"');
+    expect(html).toContain('href="/acme/apps"');
+    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-ai"[^>]*aria-current="page"/);
   });
 
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
