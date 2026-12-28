@@ -923,4 +923,107 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
     await waitUntil(() => textContentOf(container).includes('Tin nhan Beta duoc nho'), 'remembered Thread B restored on open');
     expect(readLastActiveVyThreadId(ORG_ID)).toBe(THREAD_B_ID);
   });
+
+  it('revalidates /events when returning within 60s after switching away mid-stream (#13507)', async () => {
+    const body = domHarness.installScopedDom();
+    installWindowStorages('user-midstream-abort');
+
+    const threadAEvents: Array<Record<string, unknown>> = [
+      { type: 'agent.message', sessionId: 'sess-a', messageId: 'a-1', role: 'coworker', text: 'Luot 1 Alpha' },
+    ];
+    let threadAFetchCount = 0;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return Promise.resolve(new Response(JSON.stringify({ enabled: true, coworkers: [GM_ENTITLEMENT] }), { status: 200 }));
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return Promise.resolve(new Response(JSON.stringify({ threads: [THREAD_A, THREAD_B] }), { status: 200 }));
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_A_ID}/events`)) {
+        threadAFetchCount += 1;
+        return Promise.resolve(new Response(JSON.stringify({ events: [...threadAEvents], nextCursor: null }), { status: 200 }));
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_B_ID}/events`)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              events: [{ type: 'agent.message', sessionId: 'sess-b', messageId: 'b-1', role: 'coworker', text: 'Luot 1 Beta' }],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith(`/threads/${THREAD_A_ID}/messages`) && method === 'POST') {
+        // Server persists the user turn and partial reply while the SSE stream remains open until aborted.
+        threadAEvents.push(
+          { type: 'agent.message', sessionId: 'sess-a', messageId: 'a-u-abort', role: 'user', text: 'Tin nhan bi chuyen tab giua chung' },
+          { type: 'agent.message', sessionId: 'sess-a', messageId: 'a-r-abort', role: 'coworker', text: 'Phan hoi duoc phuc hoi tu server' },
+        );
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: session.status_running\ndata: {"type":"session.status_running","sessionId":"sess-a","runId":"run-abort"}\n\n',
+              ),
+            );
+            controller.enqueue(
+              encoder.encode(
+                'event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-a","messageId":"a-r-abort","delta":"Dang xu ly..."}\n\n',
+              ),
+            );
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ attachments: [] }), { status: 200 }));
+    }) as typeof fetch;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => textContentOf(container).includes('Luot 1 Alpha'), 'Thread A initially hydrated');
+    expect(threadAFetchCount).toBe(1);
+
+    // Start streaming a turn in Thread A, then switch away to Thread B mid-stream (aborting the SSE stream).
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Tin nhan bi chuyen tab giua chung');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupt')), 'stream running in Thread A');
+
+    await act(async () => {
+      clickNode(findByTestId(container, `coworker-thread-${THREAD_B_ID}`)!);
+    });
+    await waitUntil(() => textContentOf(container).includes('Luot 1 Beta'), 'switched to Thread B mid-stream');
+
+    // Return to Thread A immediately (well within 60s staleTime): must NOT stay latched on stale pre-send cache.
+    await act(async () => {
+      clickNode(findByTestId(container, `coworker-thread-${THREAD_A_ID}`)!);
+    });
+    await waitUntil(
+      () =>
+        threadAFetchCount >= 2 &&
+        textContentOf(container).includes('Tin nhan bi chuyen tab giua chung') &&
+        textContentOf(container).includes('Phan hoi duoc phuc hoi tu server'),
+      'second /events fetch ran and restored sent message after mid-stream abort',
+    );
+  });
 });

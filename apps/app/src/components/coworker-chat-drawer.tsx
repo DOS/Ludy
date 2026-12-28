@@ -573,11 +573,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   // Kick off threads (and remembered active thread events) in parallel with GET /coworkers so initial
   // Vy load avoids the 3-hop serial waterfall (coworkers -> threads -> events). Mutations and composer
   // remain strictly gated on `isReady` (`status === 'ready' && coworkersQuery.data?.enabled === true`) (#13507).
+  const hasCoworkersData = coworkersQuery.data !== undefined;
   const canQueryChatData =
     canQueryCoworkers &&
-    !coworkersQuery.isError &&
+    !(coworkersQuery.isError && !hasCoworkersData) &&
     (status === 'ready' || status === 'loading') &&
-    (!coworkersQuery.isSuccess || (coworkersQuery.data.enabled === true && Boolean(selectedEntitlement)));
+    (!hasCoworkersData || (coworkersQuery.data.enabled === true && Boolean(selectedEntitlement)));
 
   const threadsQuery = useQuery({
     queryKey: ['coworker-chat', 'threads', orgId, VY_COWORKER_KEY],
@@ -1524,6 +1525,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     hydratedAttachmentsThreadRef.current = null;
     threadSelectedAtRef.current = Date.now();
     void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', interruptOrgId, threadId] });
+    if (!needsHistoryResync) {
+      // Mark events stale before awaiting interruptMutation so switching threads mid-interrupt still revalidates (#13507).
+      void queryClient.invalidateQueries({
+        queryKey: ['coworker-chat', 'events', interruptOrgId, VY_COWORKER_KEY, threadId],
+        exact: true,
+        refetchType: 'none',
+      });
+    }
     try {
       await interruptMutation.mutateAsync({ threadId, runId });
     } catch {
@@ -1539,11 +1548,6 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (needsHistoryResync) {
       // User interrupted a turn sent before initial server history loaded: recover earlier history now (#13280).
       schedulePostSendEventsResync(interruptOrgId, VY_COWORKER_KEY, threadId);
-    } else {
-      void queryClient.invalidateQueries({
-        queryKey: ['coworker-chat', 'events', interruptOrgId, VY_COWORKER_KEY, threadId],
-        refetchType: 'none',
-      });
     }
   };
 
@@ -1638,6 +1642,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       // Lock thread hydration during streaming so an in-flight listEvents response cannot overwrite the live turn (#13280).
       hydratedThreadRef.current = threadId;
+      if (hadServerHydration) {
+        // Mark the hydrated snapshot stale BEFORE streaming starts so leaving or aborting mid-stream
+        // still triggers canonical server revalidation when returning within the 60s staleTime (#13507).
+        void queryClient.invalidateQueries({ queryKey: eventsQueryKey, exact: true, refetchType: 'none' });
+      }
 
       localMessageId = `user-${createIdempotencyKey()}`;
       const optimisticUserEvent: CoworkerStreamEvent = {
@@ -1695,10 +1704,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         settleAccepted(true);
         void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
         if (hadServerHydration) {
-          // Optimistically append the completed turn into the in-memory events cache so switching away
+          // Optimistically append the completed text-only turn into the in-memory events cache so switching away
           // and back renders the turn immediately at 0ms, then mark invalidated without refetching mid-session
           // so remounting or re-selecting reconciles canonical server events & updates IndexedDB (#13280, #13507).
-          if (turnStreamEvents.length > 0 && !turnStreamEvents.some((ev) => ev.type === 'session.error')) {
+          // Skip optimistic append when attachments were sent so canonical framed attachment envelopes come from server.
+          if (
+            sentPills.length === 0 &&
+            turnStreamEvents.length > 0 &&
+            !turnStreamEvents.some((ev) => ev.type === 'session.error')
+          ) {
             const hasEchoedUserMessage = turnStreamEvents.some(
               (ev) => ev.type === 'agent.message' && ev.role === 'user',
             );
@@ -1711,7 +1725,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               nextCursor: prev?.nextCursor ?? null,
             }));
           }
-          void queryClient.invalidateQueries({ queryKey: eventsQueryKey, refetchType: 'none' });
+          void queryClient.invalidateQueries({ queryKey: eventsQueryKey, exact: true, refetchType: 'none' });
         } else {
           // Sent while initial server history was still revalidating: unlock after the stream and
           // fetch full server events without ever replaying the pre-send snapshot (#13280).
