@@ -108,6 +108,63 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
+  // #13306 (Help Center Slice 1 Step 0): public FAQ portal list/search, article view, and helpfulness vote definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
+  {
+    fn: 'ludy_crm.help_center_public_list(text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ list/search definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.help_center_public_article(text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ published article view definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.help_article_public_vote(text,text,boolean)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13306 (Help Center Slice 1 Step 0: rate-limited public FAQ helpful/unhelpful vote definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  // #13308 (Help Center Slice 3 Step 0): public embed frame-ancestors origin allowlist and website escalation inquiry submission definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
+  {
+    fn: 'ludy_crm.help_center_public_embed_origins(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13308 (Help Center Slice 3 Step 0: public embed frame-ancestors origin allowlist definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, settings.embed_enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'help-center-public.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13308 (Help Center Slice 3 Step 0: rate-limited public Help Center escalation inquiry definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, hourly/backlog caps, PDPL consent proof in ludy_crm.help_center_inquiry, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -195,6 +252,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_hr.managed_interview_event_ids(uuid[])',
     "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', ludy_kernel.org_app_on(ctx_org_id, 'hr'), and caller-owned calendar_event join e.user_id = ctx_user_id); returns only caller-owned HR-managed interview calendar event IDs for unified-calendar edit gating (#13257)",
     { reason: '#13257 (Unified Calendar Slice 2 Step 0b: pre-register HR-managed interview event ID helper; Step 1 PR #13283 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)',
+    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)",
+    { reason: '#13333 (Unified Calendar Slice 3 Step 0: pre-register privacy-preserving teammate free/busy overlay definer; Step 1 PR graduates to EXEMPT)', expires: '2027-07-31' },
   ],
 ];
 
