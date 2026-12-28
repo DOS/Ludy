@@ -7,7 +7,7 @@
 // Preserves the Vy-only conversational boundary (DESIGN.md 1.1) and works 100% with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CALENDAR_EVENT_MAX_ATTENDEES,
@@ -37,7 +37,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Switch } from '@ludy/ui/components/switch';
-import { orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { adminConsentLink, rememberAdminLink } from '../lib/calendar-oauth.ts';
 import {
@@ -68,7 +68,7 @@ export interface MeetingsHubMemberOption {
 export interface MeetingsHubQuickActionsBarProps {
   readonly slug: string;
   readonly orgRole?: string | undefined;
-  readonly currentUserId?: string | undefined;
+  readonly currentUserId?: string | null | undefined;
   readonly members?: readonly MeetingsHubMemberOption[] | undefined;
 }
 
@@ -118,10 +118,19 @@ function invalidateMeetingsHubQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.calendar.key() });
 }
 
+function isSandboxChannelEnabled(): boolean {
+  try {
+    return Boolean(getConfig()?.channels?.sandbox);
+  } catch {
+    return false;
+  }
+}
+
 interface ProviderPickerProps {
   readonly slug: string;
   readonly options: readonly HubProviderOption[];
   readonly selected: MeetingHubProvider;
+  readonly loading: boolean;
   readonly onSelect: (provider: MeetingHubProvider) => void;
   readonly onConnect: (provider: MeetingPlatformConnectProvider) => void;
   readonly connectingProvider: MeetingPlatformConnectProvider | null;
@@ -133,6 +142,7 @@ function HubProviderPicker({
   slug,
   options,
   selected,
+  loading,
   onSelect,
   onConnect,
   connectingProvider,
@@ -140,8 +150,29 @@ function HubProviderPicker({
   radioGroupId,
 }: ProviderPickerProps) {
   const t = useTranslations('meetings.hub');
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const current = options.find((o) => o.provider === selected) ?? options[options.length - 1];
   const providerLabel = (provider: MeetingHubProvider) => t(`providers.${provider}`);
+
+  const handleRadioKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (options.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % options.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + options.length) % options.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = options.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const target = options[nextIndex];
+    if (!target) return;
+    onSelect(target.provider);
+    optionRefs.current[nextIndex]?.focus();
+  };
 
   const hintText = useMemo(() => {
     if (!current) return '';
@@ -167,27 +198,39 @@ function HubProviderPicker({
 
   return (
     <div className="space-y-2.5">
-      <Label id={radioGroupId} className="text-sm font-medium text-foreground">
-        {t('providerLabel')}
-      </Label>
+      <div className="flex items-center justify-between gap-2">
+        <Label id={radioGroupId} className="text-sm font-medium text-foreground">
+          {t('providerLabel')}
+        </Label>
+        {loading && (
+          <span role="status" aria-live="polite" className="text-xs text-subtle-foreground">
+            {t('providersLoading')}
+          </span>
+        )}
+      </div>
       <div
         role="radiogroup"
         aria-labelledby={radioGroupId}
         className="grid grid-cols-1 gap-2 sm:grid-cols-2"
         data-testid="meetings-hub-provider-picker"
       >
-        {options.map((opt) => {
+        {options.map((opt, index) => {
           const isSelected = opt.provider === selected;
           const isConnecting = connectingProvider === opt.provider;
           return (
             <button
               key={opt.provider}
+              ref={(el) => {
+                optionRefs.current[index] = el;
+              }}
               type="button"
               role="radio"
               aria-checked={isSelected}
+              tabIndex={isSelected ? 0 : -1}
               data-testid={`meetings-hub-provider-${opt.provider}`}
               data-provider-status={opt.status}
               onClick={() => onSelect(opt.provider)}
+              onKeyDown={(e) => handleRadioKeyDown(index, e)}
               className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
                 isSelected
                   ? 'border-primary bg-primary/10 text-foreground'
@@ -205,7 +248,7 @@ function HubProviderPicker({
         })}
       </div>
 
-      {current && (
+      {current && !loading && (
         <div
           className={`rounded-lg border px-3 py-2.5 text-xs ${
             current.status === 'reconnect_required' || current.status === 'not_connected'
@@ -236,8 +279,9 @@ function HubProviderPicker({
               )}
               {!current.canConnect && (
                 <Link
-                  to="/$slug/settings"
+                  to="/$slug/settings/security"
                   params={{ slug }}
+                  hash="meeting-platforms"
                   onClick={onCloseDialog}
                   data-testid="meetings-hub-open-settings"
                   className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11' })}
@@ -284,6 +328,8 @@ function CreatedOutcomePanel({ slug, outcome, onDone }: CreatedOutcomePanelProps
   const rawJoinUrl = outcome.result.joinUrl;
   const safeJoinHref = rawJoinUrl ? safeMeetingHubHttpsUrl(rawJoinUrl) : null;
   const meetingId = outcome.result.meetingId;
+  const calendarEventId =
+    outcome.kind === 'join' ? outcome.result.calendarEventId : outcome.result.calendarEvent.id;
   const conferencePending = outcome.kind === 'schedule' && outcome.result.conferencePending;
   const isLudyCard =
     (outcome.kind === 'instant' || outcome.kind === 'schedule') && outcome.result.fallbackMode === 'ludy_card';
@@ -371,10 +417,11 @@ function CreatedOutcomePanel({ slug, outcome, onDone }: CreatedOutcomePanelProps
             {t('created.openMinutes')}
           </Link>
         )}
-        {outcome.kind === 'join' && (
+        {(outcome.kind === 'join' || !meetingId) && (
           <Link
             to="/$slug/meetings/record"
             params={{ slug }}
+            search={calendarEventId ? { calendarEventId } : {}}
             onClick={onDone}
             className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
             data-testid="meetings-hub-open-record"
@@ -402,7 +449,7 @@ export function MeetingsHubQuickActionsBar({
   const t = useTranslations('meetings.hub');
   const locale = useLocale();
   const meetingsOn = meetingsInstalled();
-  const canCreate = orgRole !== 'viewer';
+  const canCreate = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
   const language: 'vi' | 'en' = locale.toLowerCase().startsWith('en') ? 'en' : 'vi';
 
   const [activeDialog, setActiveDialog] = useState<HubDialogMode>(null);
@@ -410,14 +457,34 @@ export function MeetingsHubQuickActionsBar({
   const [formError, setFormError] = useState<unknown>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [connectingProvider, setConnectingProvider] = useState<MeetingPlatformConnectProvider | null>(null);
+  const mountedRef = useRef(true);
+  const activeDialogRef = useRef<HubDialogMode>(null);
+  const slugRef = useRef(slug);
+  const connectSeqRef = useRef(0);
 
-  // Instant meeting form state
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeDialogRef.current = activeDialog;
+  }, [activeDialog]);
+
+  useEffect(() => {
+    slugRef.current = slug;
+  }, [slug]);
+
+  // Instant meeting form state (autoAttachMinutes defaults off so recording consent is explicit when opted in)
   const [instantTitle, setInstantTitle] = useState('');
   const [instantDuration, setInstantDuration] = useState<number>(60);
   const [instantProvider, setInstantProvider] = useState<MeetingHubProvider>('manual');
   const [instantProviderTouched, setInstantProviderTouched] = useState(false);
   const [instantManualUrl, setInstantManualUrl] = useState('');
-  const [instantAutoMinutes, setInstantAutoMinutes] = useState(true);
+  const [instantAutoMinutes, setInstantAutoMinutes] = useState(false);
+  const [instantConsentConfirmed, setInstantConsentConfirmed] = useState(false);
 
   // Schedule meeting form state
   const timeZone = useMemo(() => browserTimeZone(), []);
@@ -426,13 +493,15 @@ export function MeetingsHubQuickActionsBar({
   const [scheduleProvider, setScheduleProvider] = useState<MeetingHubProvider>('manual');
   const [scheduleProviderTouched, setScheduleProviderTouched] = useState(false);
   const [scheduleManualUrl, setScheduleManualUrl] = useState('');
-  const [scheduleAutoMinutes, setScheduleAutoMinutes] = useState(true);
+  const [scheduleAutoMinutes, setScheduleAutoMinutes] = useState(false);
+  const [scheduleConsentConfirmed, setScheduleConsentConfirmed] = useState(false);
   const [scheduleAttendees, setScheduleAttendees] = useState<string[]>([]);
 
   // Join by link form state
   const [joinUrlInput, setJoinUrlInput] = useState('');
   const [joinTitle, setJoinTitle] = useState('');
-  const [joinAutoMinutes, setJoinAutoMinutes] = useState(true);
+  const [joinAutoMinutes, setJoinAutoMinutes] = useState(false);
+  const [joinConsentConfirmed, setJoinConsentConfirmed] = useState(false);
 
   const instantGroupId = useId();
   const scheduleGroupId = useId();
@@ -440,6 +509,7 @@ export function MeetingsHubQuickActionsBar({
   const instantDurationId = useId();
   const instantManualUrlId = useId();
   const instantAutoId = useId();
+  const instantConsentId = useId();
   const scheduleTitleId = useId();
   const scheduleStartDateId = useId();
   const scheduleStartTimeId = useId();
@@ -447,9 +517,11 @@ export function MeetingsHubQuickActionsBar({
   const scheduleEndTimeId = useId();
   const scheduleManualUrlId = useId();
   const scheduleAutoId = useId();
+  const scheduleConsentId = useId();
   const joinUrlId = useId();
   const joinTitleId = useId();
   const joinAutoId = useId();
+  const joinConsentId = useId();
 
   const providerDialogOpen = activeDialog === 'instant' || activeDialog === 'schedule';
 
@@ -467,7 +539,8 @@ export function MeetingsHubQuickActionsBar({
     enabled: meetingsOn && canCreate && activeDialog === 'schedule',
   });
 
-  const sandboxEnabled = Boolean(getConfig()?.channels?.sandbox);
+  const providersLoading = connectionsQuery.isLoading || offeredProvidersQuery.isLoading;
+  const sandboxEnabled = isSandboxChannelEnabled();
   const connections: readonly MeetingPlatformConnectionView[] = Array.isArray(connectionsQuery.data)
     ? connectionsQuery.data
     : [];
@@ -559,29 +632,45 @@ export function MeetingsHubQuickActionsBar({
 
   const startConnectFlow = async (provider: MeetingPlatformConnectProvider) => {
     if (connectingProvider !== null) return;
+    const seq = ++connectSeqRef.current;
+    const startedSlug = slug;
+    const startedDialog = activeDialog;
     setConnectingProvider(provider);
     setFormError(null);
     setValidationError(null);
     try {
       const attempt = await orpc.meetingPlatform.connectStart.call({ provider, createMeeting: true });
+      if (
+        !mountedRef.current ||
+        connectSeqRef.current !== seq ||
+        slugRef.current !== startedSlug ||
+        activeDialogRef.current !== startedDialog
+      ) {
+        return;
+      }
       const safeUrl = parseSafeHubAuthorizeUrl(attempt?.authorizeUrl);
       const state = typeof attempt?.state === 'string' && attempt.state.trim() !== '' ? attempt.state : null;
       if (!safeUrl || !state) {
         setFormError(new Error(t('providerHint.unavailable', { provider: t(`providers.${provider}`) })));
         return;
       }
-      rememberOAuthAttempt(state, slug);
+      rememberOAuthAttempt(state, startedSlug);
       const adminLink = adminConsentLink(safeUrl);
       if (adminLink) rememberAdminLink(state, adminLink);
       window.location.assign(safeUrl);
     } catch (err) {
-      setFormError(err);
+      if (mountedRef.current && connectSeqRef.current === seq) {
+        setFormError(err);
+      }
     } finally {
-      setConnectingProvider(null);
+      if (mountedRef.current && connectSeqRef.current === seq) {
+        setConnectingProvider(null);
+      }
     }
   };
 
   const resetAndClose = () => {
+    connectSeqRef.current += 1;
     setActiveDialog(null);
     setOutcome(null);
     setFormError(null);
@@ -597,21 +686,24 @@ export function MeetingsHubQuickActionsBar({
       setInstantTitle('');
       setInstantDuration(60);
       setInstantManualUrl('');
-      setInstantAutoMinutes(true);
+      setInstantAutoMinutes(false);
+      setInstantConsentConfirmed(false);
       setInstantProviderTouched(false);
       setInstantProvider(pickDefaultHubProvider(instantProviderOptions));
     } else if (mode === 'schedule') {
       setScheduleTitle('');
       setScheduleDates(defaultScheduleFields(new Date(), timeZone));
       setScheduleManualUrl('');
-      setScheduleAutoMinutes(true);
+      setScheduleAutoMinutes(false);
+      setScheduleConsentConfirmed(false);
       setScheduleAttendees([]);
       setScheduleProviderTouched(false);
       setScheduleProvider(pickDefaultHubProvider(scheduleProviderOptions));
     } else {
       setJoinUrlInput('');
       setJoinTitle('');
-      setJoinAutoMinutes(true);
+      setJoinAutoMinutes(false);
+      setJoinConsentConfirmed(false);
     }
     setActiveDialog(mode);
   };
@@ -632,6 +724,11 @@ export function MeetingsHubQuickActionsBar({
       manualUrl = checked.url;
     }
 
+    if (instantAutoMinutes && !instantConsentConfirmed) {
+      setValidationError(t('consentRequired'));
+      return;
+    }
+
     const trimmedTitle = instantTitle.trim();
     startInstantMutation.mutate({
       ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
@@ -641,6 +738,7 @@ export function MeetingsHubQuickActionsBar({
       ...(selectedOption?.connectionId ? { connectionId: selectedOption.connectionId } : {}),
       ...(instantProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
       autoAttachMinutes: instantAutoMinutes,
+      ...(instantAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
       language,
     });
   };
@@ -656,12 +754,14 @@ export function MeetingsHubQuickActionsBar({
       return;
     }
 
-    const windowCheck = validateScheduleWindow(scheduleDates, timeZone);
+    const windowCheck = validateScheduleWindow(scheduleDates, timeZone, scheduleProvider);
     if (!windowCheck.ok) {
       if (windowCheck.reason === 'order') {
         setValidationError(t('scheduleDialog.timeOrderError'));
       } else if (windowCheck.reason === 'too_long') {
         setValidationError(t('scheduleDialog.timeTooLong', { days: String(CALENDAR_EVENT_MAX_DAYS) }));
+      } else if (windowCheck.reason === 'provider_duration') {
+        setValidationError(t('scheduleDialog.providerDurationError'));
       } else {
         setValidationError(t('scheduleDialog.timeInvalid'));
       }
@@ -679,6 +779,11 @@ export function MeetingsHubQuickActionsBar({
       manualUrl = checked.url;
     }
 
+    if (scheduleAutoMinutes && !scheduleConsentConfirmed) {
+      setValidationError(t('consentRequired'));
+      return;
+    }
+
     scheduleMutation.mutate({
       title: trimmedTitle,
       startsAt: windowCheck.startsAt,
@@ -690,6 +795,7 @@ export function MeetingsHubQuickActionsBar({
       ...(scheduleProvider === 'manual' ? { joinUrl: manualUrl ?? null } : {}),
       ...(selectedOption?.usesCalendarConference ? { syncExternal: true, requestCalendarConference: true } : {}),
       autoAttachMinutes: scheduleAutoMinutes,
+      ...(scheduleAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
       language,
     });
   };
@@ -705,12 +811,18 @@ export function MeetingsHubQuickActionsBar({
       return;
     }
 
+    if (joinAutoMinutes && !joinConsentConfirmed) {
+      setValidationError(t('consentRequired'));
+      return;
+    }
+
     const trimmedTitle = joinTitle.trim();
     joinByLinkMutation.mutate({
       joinUrl: checked.url,
       ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
       timeZone,
       autoAttachMinutes: joinAutoMinutes,
+      ...(joinAutoMinutes ? { consentMethod: 'in_invite' as const } : {}),
       language,
     });
   };
@@ -796,7 +908,7 @@ export function MeetingsHubQuickActionsBar({
           if (!next) resetAndClose();
         }}
       >
-        <DialogContent data-testid="meetings-hub-instant-dialog" className="sm:max-w-lg">
+        <DialogContent closeLabel={t('close')} data-testid="meetings-hub-instant-dialog" className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('instantDialog.title')}</DialogTitle>
             <DialogDescription>{t('instantDialog.description')}</DialogDescription>
@@ -839,6 +951,7 @@ export function MeetingsHubQuickActionsBar({
                 slug={slug}
                 options={instantProviderOptions}
                 selected={instantProvider}
+                loading={providersLoading}
                 onSelect={(provider) => {
                   setInstantProviderTouched(true);
                   setInstantProvider(provider);
@@ -858,25 +971,55 @@ export function MeetingsHubQuickActionsBar({
                     id={instantManualUrlId}
                     type="url"
                     value={instantManualUrl}
-                    onChange={(e) => setInstantManualUrl(e.target.value)}
+                    onChange={(e) => {
+                      setInstantProviderTouched(true);
+                      setInstantManualUrl(e.target.value);
+                    }}
                     placeholder={t('manualJoinUrlPlaceholder')}
                     className="max-md:min-h-11"
                   />
                 </div>
               )}
 
-              <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
-                <div className="space-y-0.5">
-                  <Label htmlFor={instantAutoId} className="text-sm font-medium text-foreground">
-                    {t('autoAttachMinutes')}
-                  </Label>
-                  <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+              <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <Label htmlFor={instantAutoId} className="text-sm font-medium text-foreground">
+                      {t('autoAttachMinutes')}
+                    </Label>
+                    <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+                  </div>
+                  <Switch
+                    id={instantAutoId}
+                    checked={instantAutoMinutes}
+                    onCheckedChange={(checked) => {
+                      setInstantAutoMinutes(checked);
+                      if (!checked) setInstantConsentConfirmed(false);
+                      setValidationError(null);
+                    }}
+                    data-testid="meetings-hub-instant-auto-minutes"
+                  />
                 </div>
-                <Switch
-                  id={instantAutoId}
-                  checked={instantAutoMinutes}
-                  onCheckedChange={setInstantAutoMinutes}
-                />
+                {instantAutoMinutes && (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2">
+                    <p className="text-xs text-subtle-foreground">{t('consentNotice')}</p>
+                    <label
+                      htmlFor={instantConsentId}
+                      className="flex min-h-9 max-md:min-h-11 cursor-pointer items-start gap-2 text-xs text-foreground"
+                    >
+                      <Checkbox
+                        id={instantConsentId}
+                        checked={instantConsentConfirmed}
+                        onCheckedChange={(val) => {
+                          setInstantConsentConfirmed(val === true);
+                          setValidationError(null);
+                        }}
+                        data-testid="meetings-hub-instant-consent"
+                      />
+                      <span>{t('consentAcknowledge')}</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <p className="text-xs text-subtle-foreground">{t('outboundNote')}</p>
@@ -888,8 +1031,8 @@ export function MeetingsHubQuickActionsBar({
               )}
 
               {formError !== null && (
-                <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
-                  <ErrorText error={formError} />
+                <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+                  <ErrorText>{errorMessage(formError)}</ErrorText>
                   {(classifiedError?.kind === 'not_connected' ||
                     classifiedError?.kind === 'reconnect_required' ||
                     classifiedError?.kind === 'unavailable') && (
@@ -950,7 +1093,11 @@ export function MeetingsHubQuickActionsBar({
           if (!next) resetAndClose();
         }}
       >
-        <DialogContent data-testid="meetings-hub-schedule-dialog" className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent
+          closeLabel={t('close')}
+          data-testid="meetings-hub-schedule-dialog"
+          className="sm:max-w-lg max-h-[90vh] overflow-y-auto"
+        >
           <DialogHeader>
             <DialogTitle>{t('scheduleDialog.title')}</DialogTitle>
             <DialogDescription>{t('scheduleDialog.description')}</DialogDescription>
@@ -1020,6 +1167,7 @@ export function MeetingsHubQuickActionsBar({
                 slug={slug}
                 options={scheduleProviderOptions}
                 selected={scheduleProvider}
+                loading={providersLoading}
                 onSelect={(provider) => {
                   setScheduleProviderTouched(true);
                   setScheduleProvider(provider);
@@ -1039,7 +1187,10 @@ export function MeetingsHubQuickActionsBar({
                     id={scheduleManualUrlId}
                     type="url"
                     value={scheduleManualUrl}
-                    onChange={(e) => setScheduleManualUrl(e.target.value)}
+                    onChange={(e) => {
+                      setScheduleProviderTouched(true);
+                      setScheduleManualUrl(e.target.value);
+                    }}
                     placeholder={t('manualJoinUrlPlaceholder')}
                     className="max-md:min-h-11"
                   />
@@ -1057,7 +1208,7 @@ export function MeetingsHubQuickActionsBar({
                         <label
                           key={member.userId}
                           htmlFor={checkboxId}
-                          className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm text-foreground hover:bg-muted/50"
+                          className="flex min-h-9 max-md:min-h-11 cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm text-foreground hover:bg-muted/50"
                         >
                           <Checkbox
                             id={checkboxId}
@@ -1072,18 +1223,45 @@ export function MeetingsHubQuickActionsBar({
                 </div>
               )}
 
-              <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
-                <div className="space-y-0.5">
-                  <Label htmlFor={scheduleAutoId} className="text-sm font-medium text-foreground">
-                    {t('autoAttachMinutes')}
-                  </Label>
-                  <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+              <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <Label htmlFor={scheduleAutoId} className="text-sm font-medium text-foreground">
+                      {t('autoAttachMinutes')}
+                    </Label>
+                    <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+                  </div>
+                  <Switch
+                    id={scheduleAutoId}
+                    checked={scheduleAutoMinutes}
+                    onCheckedChange={(checked) => {
+                      setScheduleAutoMinutes(checked);
+                      if (!checked) setScheduleConsentConfirmed(false);
+                      setValidationError(null);
+                    }}
+                    data-testid="meetings-hub-schedule-auto-minutes"
+                  />
                 </div>
-                <Switch
-                  id={scheduleAutoId}
-                  checked={scheduleAutoMinutes}
-                  onCheckedChange={setScheduleAutoMinutes}
-                />
+                {scheduleAutoMinutes && (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2">
+                    <p className="text-xs text-subtle-foreground">{t('consentNotice')}</p>
+                    <label
+                      htmlFor={scheduleConsentId}
+                      className="flex min-h-9 max-md:min-h-11 cursor-pointer items-start gap-2 text-xs text-foreground"
+                    >
+                      <Checkbox
+                        id={scheduleConsentId}
+                        checked={scheduleConsentConfirmed}
+                        onCheckedChange={(val) => {
+                          setScheduleConsentConfirmed(val === true);
+                          setValidationError(null);
+                        }}
+                        data-testid="meetings-hub-schedule-consent"
+                      />
+                      <span>{t('consentAcknowledge')}</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <p className="text-xs text-subtle-foreground">{t('outboundNote')}</p>
@@ -1095,8 +1273,8 @@ export function MeetingsHubQuickActionsBar({
               )}
 
               {formError !== null && (
-                <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
-                  <ErrorText error={formError} />
+                <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+                  <ErrorText>{errorMessage(formError)}</ErrorText>
                   {(classifiedError?.kind === 'not_connected' ||
                     classifiedError?.kind === 'reconnect_required' ||
                     classifiedError?.kind === 'unavailable') && (
@@ -1157,7 +1335,7 @@ export function MeetingsHubQuickActionsBar({
           if (!next) resetAndClose();
         }}
       >
-        <DialogContent data-testid="meetings-hub-join-dialog" className="sm:max-w-lg">
+        <DialogContent closeLabel={t('close')} data-testid="meetings-hub-join-dialog" className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('joinDialog.title')}</DialogTitle>
             <DialogDescription>{t('joinDialog.description')}</DialogDescription>
@@ -1204,14 +1382,45 @@ export function MeetingsHubQuickActionsBar({
                 />
               </div>
 
-              <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
-                <div className="space-y-0.5">
-                  <Label htmlFor={joinAutoId} className="text-sm font-medium text-foreground">
-                    {t('autoAttachMinutes')}
-                  </Label>
-                  <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+              <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <Label htmlFor={joinAutoId} className="text-sm font-medium text-foreground">
+                      {t('autoAttachMinutes')}
+                    </Label>
+                    <p className="text-xs text-subtle-foreground">{t('autoAttachMinutesHint')}</p>
+                  </div>
+                  <Switch
+                    id={joinAutoId}
+                    checked={joinAutoMinutes}
+                    onCheckedChange={(checked) => {
+                      setJoinAutoMinutes(checked);
+                      if (!checked) setJoinConsentConfirmed(false);
+                      setValidationError(null);
+                    }}
+                    data-testid="meetings-hub-join-auto-minutes"
+                  />
                 </div>
-                <Switch id={joinAutoId} checked={joinAutoMinutes} onCheckedChange={setJoinAutoMinutes} />
+                {joinAutoMinutes && (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2">
+                    <p className="text-xs text-subtle-foreground">{t('consentNotice')}</p>
+                    <label
+                      htmlFor={joinConsentId}
+                      className="flex min-h-9 max-md:min-h-11 cursor-pointer items-start gap-2 text-xs text-foreground"
+                    >
+                      <Checkbox
+                        id={joinConsentId}
+                        checked={joinConsentConfirmed}
+                        onCheckedChange={(val) => {
+                          setJoinConsentConfirmed(val === true);
+                          setValidationError(null);
+                        }}
+                        data-testid="meetings-hub-join-consent"
+                      />
+                      <span>{t('consentAcknowledge')}</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               {validationError && (
@@ -1221,8 +1430,8 @@ export function MeetingsHubQuickActionsBar({
               )}
 
               {formError !== null && (
-                <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
-                  <ErrorText error={formError} />
+                <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+                  <ErrorText>{errorMessage(formError)}</ErrorText>
                 </div>
               )}
 

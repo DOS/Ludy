@@ -144,11 +144,12 @@ vi.mock('@ludy/ui/components/checkbox', async () => {
       onCheckedChange?: (next: boolean) => void;
       [k: string]: unknown;
     }) =>
-      h('input', {
-        type: 'checkbox',
-        checked: Boolean(checked),
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
         disabled: Boolean(disabled),
-        onChange: () => {
+        onClick: () => {
           if (!disabled) onCheckedChange?.(!checked);
         },
         ...rest,
@@ -178,7 +179,7 @@ function makeConn(over: Partial<MeetingPlatformConnectionView> = {}): MeetingPla
   return {
     id: '11111111-1111-4111-8111-111111111111',
     provider: 'zoom',
-    displayName: 'owner@acme.vn',
+    displayName: 'owner@example.com',
     status: 'active',
     statusReason: null,
     lastSyncedAt: '2026-12-28T09:00:00.000Z',
@@ -192,7 +193,7 @@ function makeCalConn(over: Partial<CalendarConnectionView> = {}): CalendarConnec
   return {
     id: '22222222-2222-4222-8222-222222222222',
     provider: 'google',
-    displayName: 'owner@acme.vn',
+    displayName: 'owner@example.com',
     status: 'active',
     statusReason: null,
     readAgenda: true,
@@ -236,16 +237,18 @@ describe('meetings-hub-dialog pure helpers (#13501)', () => {
     expect(pickDefaultHubProvider(opts)).toBe('zoom');
   });
 
-  it('defaults to manual when no provider is connected so users succeed immediately with zero setup', () => {
+  it('defaults to manual when no provider is connected (even when sandbox is enabled) and gates ready status on server-offered providers', () => {
     const opts = resolveHubProviderOptions({
-      connections: [],
+      connections: [makeConn({ provider: 'microsoft_teams', status: 'active', canCreateMeetings: true })],
       offeredProviders: ['google_meet', 'zoom'],
       calendarConnections: [],
-      sandboxEnabled: false,
+      sandboxEnabled: true,
       mode: 'instant',
     });
     expect(opts.find((o) => o.provider === 'google_meet')?.status).toBe('not_connected');
     expect(opts.find((o) => o.provider === 'microsoft_teams')?.status).toBe('unavailable');
+    expect(opts.find((o) => o.provider === 'sandbox')?.status).toBe('ready');
+    // Never auto-selects Sandbox when no real provider is connected
     expect(pickDefaultHubProvider(opts)).toBe('manual');
   });
 
@@ -287,6 +290,8 @@ describe('meetings-hub-dialog pure helpers (#13501)', () => {
     );
     expect(parseSafeHubAuthorizeUrl('javascript:alert(1)')).toBeNull();
     expect(parseSafeHubAuthorizeUrl('https://user:pass@accounts.google.com/auth')).toBeNull();
+    expect(parseSafeHubAuthorizeUrl('https://127.0.0.1/oauth')).toBeNull();
+    expect(parseSafeHubAuthorizeUrl('https://accounts.google.com/\u202eauth')).toBeNull();
 
     const defaults = defaultScheduleFields(new Date('2027-06-15T02:10:00.000Z'), 'Asia/Ho_Chi_Minh');
     expect(validateScheduleWindow(defaults, 'Asia/Ho_Chi_Minh').ok).toBe(true);
@@ -296,6 +301,13 @@ describe('meetings-hub-dialog pure helpers (#13501)', () => {
         'Asia/Ho_Chi_Minh',
       ),
     ).toEqual({ ok: false, reason: 'order' });
+    expect(
+      validateScheduleWindow(
+        { startDate: '2027-06-15', startTime: '10:00', endDate: '2027-06-17', endTime: '10:00' },
+        'Asia/Ho_Chi_Minh',
+        'zoom',
+      ),
+    ).toEqual({ ok: false, reason: 'provider_duration' });
   });
 });
 
@@ -332,6 +344,10 @@ describe('MeetingsHubQuickActionsBar rendering, i18n parity, and guardrails (#13
 
     const htmlViewer = renderSsr(<MeetingsHubQuickActionsBar slug="acme" orgRole="viewer" />, 'vi');
     expect(htmlViewer).toBe('');
+
+    // Fail-closed when orgRole is still loading/undefined
+    const htmlUnknownRole = renderSsr(<MeetingsHubQuickActionsBar slug="acme" currentUserId={null} />, 'vi');
+    expect(htmlUnknownRole).toBe('');
   });
 
   it('keeps complete VI and EN i18n key parity for meetings.hub and provider error codes', () => {
@@ -351,10 +367,10 @@ describe('MeetingsHubQuickActionsBar rendering, i18n parity, and guardrails (#13
     expect(collectKeys(viMessages.meetings.hub as unknown as Record<string, unknown>)).toEqual(
       collectKeys(en.meetings.hub as unknown as Record<string, unknown>),
     );
-    expect(viMessages.errors.codes.MEETING_PROVIDER_NOT_CONNECTED).toBeTruthy();
-    expect(en.errors.codes.MEETING_PROVIDER_NOT_CONNECTED).toBeTruthy();
-    expect(viMessages.errors.codes.MEETING_PROVIDER_RECONNECT_REQUIRED).toBeTruthy();
-    expect(en.errors.codes.MEETING_PROVIDER_RECONNECT_REQUIRED).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.MEETING_PROVIDER_NOT_CONNECTED).toBeTruthy();
+    expect(en.kernelErrors.codes.MEETING_PROVIDER_NOT_CONNECTED).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.MEETING_PROVIDER_RECONNECT_REQUIRED).toBeTruthy();
+    expect(en.kernelErrors.codes.MEETING_PROVIDER_RECONNECT_REQUIRED).toBeTruthy();
   });
 });
 
@@ -435,12 +451,31 @@ describe('MeetingsHubQuickActionsBar interactive dialog flows (#13501)', () => {
     expect(container.querySelector('[data-testid="meetings-hub-connect-google_meet"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="meetings-hub-switch-manual"]')).not.toBeNull();
 
-    // Switching back to connected Zoom and submitting generates joinUrl with Copy + Open + AI Minutes actions
+    // Switching back to connected Zoom, opting into AI Minutes with explicit consent confirmation, and submitting
     await act(async () => {
       zoomRadio?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    const form = container.querySelector('[data-testid="meetings-hub-instant-dialog"] form');
+    const autoSwitch = container.querySelector('[data-testid="meetings-hub-instant-auto-minutes"]');
+    expect(autoSwitch?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      autoSwitch?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const dialog = container.querySelector('[data-testid="meetings-hub-instant-dialog"]');
+    const form = dialog?.querySelector('form') ?? null;
     expect(form).not.toBeNull();
+
+    // Submitting without acknowledging recording consent is blocked client-side
+    await act(async () => {
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(calls.startInstant).not.toHaveBeenCalled();
+
+    // Confirming recording consent allows submission
+    const consentBox = container.querySelector('[data-testid="meetings-hub-instant-consent"]');
+    expect(consentBox).not.toBeNull();
+    await act(async () => {
+      consentBox?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
     await act(async () => {
       form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
@@ -455,6 +490,7 @@ describe('MeetingsHubQuickActionsBar interactive dialog flows (#13501)', () => {
         provider: 'zoom',
         connectionId: '11111111-1111-4111-8111-111111111111',
         autoAttachMinutes: true,
+        consentMethod: 'in_invite',
       }),
     );
     const createdPanel = container.querySelector('[data-testid="meetings-hub-created-panel"]');

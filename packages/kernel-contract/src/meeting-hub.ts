@@ -60,12 +60,23 @@ const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 /**
  * Returns true if a URL hostname is a loopback, private, link-local, unspecified, reserved IP literal,
- * IPv6 literal, single-label host, or internal-only suffix (.localhost, .local, .internal, .home.arpa).
+ * IPv6 literal, single-label host, trailing-dot host, or internal-only suffix (.localhost, .local, .internal, .home.arpa).
+ * Canonicalizes through the WHATWG URL parser so non-standard IPv4 forms (127.1, octal, hex, decimal integer) are rejected.
  */
 export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
-  const host = rawHostname.trim().toLowerCase();
-  if (host === '' || host.startsWith('[') || host.endsWith(']')) return true;
-  if (host.includes(':')) return true;
+  const trimmed = rawHostname.trim().toLowerCase();
+  if (trimmed === '' || trimmed.startsWith('[') || trimmed.endsWith(']') || trimmed.endsWith('.')) return true;
+  if (trimmed.includes(':') || /[\s/@\\?#]/.test(trimmed)) return true;
+
+  let host: string;
+  try {
+    host = new URL(`https://${trimmed}/`).hostname.toLowerCase();
+  } catch {
+    return true;
+  }
+  if (host === '' || host.startsWith('[') || host.endsWith(']') || host.endsWith('.') || host.includes(':')) {
+    return true;
+  }
   if (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
@@ -86,7 +97,9 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
     const d = Number(ipv4[4]);
     if (a > 255 || b > 255 || c > 255 || d > 255) return true;
     // 0.0.0.0/8 (unspecified), 10.0.0.0/8 (RFC1918), 100.64.0.0/10 (CGNAT), 127.0.0.0/8 (loopback),
-    // 169.254.0.0/16 (link-local/metadata), 172.16.0.0/12 (RFC1918), 192.168.0.0/16 (RFC1918), 224.0.0.0/4+ (multicast/reserved).
+    // 169.254.0.0/16 (link-local/metadata), 172.16.0.0/12 (RFC1918), 192.0.0.0/24 (IETF),
+    // 192.0.2.0/24 + 198.51.100.0/24 + 203.0.113.0/24 (RFC5737 TEST-NET), 192.168.0.0/16 (RFC1918),
+    // 198.18.0.0/15 (RFC2544 benchmark), 224.0.0.0/4+ (multicast/reserved).
     if (
       a === 0 ||
       a === 10 ||
@@ -94,7 +107,11 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
       (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
       (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
       a >= 224
     ) {
       return true;

@@ -4,6 +4,7 @@
 // resolution, safe default selection, error-to-fallback classification, and URL/time validation.
 import {
   CALENDAR_EVENT_MAX_DAYS,
+  isPrivateOrLoopbackHost,
   joinServiceFromUrl,
   safeJoinUrl,
   safeMeetingHubHttpsUrl,
@@ -91,13 +92,13 @@ export function resolveHubProviderOptions(params: ResolveHubProvidersParams): Hu
     const readyConn = providerConns.find((c) => c.status === 'active' && c.canCreateMeetings === true);
     const offered = offeredProviders.includes(provider);
 
-    if (readyConn) {
+    if (readyConn && offered) {
       options.push({
         provider,
         status: 'ready',
         connectionId: readyConn.id,
         accountLabel: readyConn.displayName,
-        canConnect: offered,
+        canConnect: true,
         reconnectReason: null,
         usesCalendarConference: false,
       });
@@ -121,13 +122,26 @@ export function resolveHubProviderOptions(params: ResolveHubProvidersParams): Hu
       continue;
     }
 
+    if (!offered) {
+      options.push({
+        provider,
+        status: 'unavailable',
+        connectionId: null,
+        accountLabel: existingConn?.displayName ?? null,
+        canConnect: false,
+        reconnectReason: null,
+        usesCalendarConference: false,
+      });
+      continue;
+    }
+
     if (existingConn) {
       options.push({
         provider,
         status: 'reconnect_required',
         connectionId: existingConn.id,
         accountLabel: existingConn.displayName,
-        canConnect: offered,
+        canConnect: true,
         reconnectReason: existingConn.status !== 'active' ? 'expired' : 'scope_missing',
         usesCalendarConference: false,
       });
@@ -136,17 +150,18 @@ export function resolveHubProviderOptions(params: ResolveHubProvidersParams): Hu
 
     options.push({
       provider,
-      status: offered ? 'not_connected' : 'unavailable',
+      status: 'not_connected',
       connectionId: null,
       accountLabel: null,
-      canConnect: offered,
+      canConnect: true,
       reconnectReason: null,
       usesCalendarConference: false,
     });
   }
 
-  const sandboxConn = connections.find((c) => c.provider === 'sandbox' && c.status === 'active');
-  if (sandboxEnabled || sandboxConn) {
+  // Only surface Sandbox when the server explicitly enables CHANNEL_SANDBOX (matching Settings ST-4).
+  if (sandboxEnabled) {
+    const sandboxConn = connections.find((c) => c.provider === 'sandbox' && c.status === 'active');
     options.push({
       provider: 'sandbox',
       status: 'ready',
@@ -174,15 +189,13 @@ export function resolveHubProviderOptions(params: ResolveHubProvidersParams): Hu
 /**
  * Chooses a default provider that works immediately with zero errors and no setup:
  * prefers a connected live provider, then Google Calendar conference fallback,
- * then Sandbox (if enabled), and otherwise falls back cleanly to Manual / Ludy card.
+ * and otherwise falls back cleanly to Manual / Ludy card (never auto-selects Sandbox).
  */
 export function pickDefaultHubProvider(options: readonly HubProviderOption[]): MeetingHubProvider {
   const realReady = options.find((o) => o.status === 'ready' && o.provider !== 'sandbox');
   if (realReady) return realReady.provider;
   const calFallback = options.find((o) => o.status === 'calendar_fallback');
   if (calFallback) return calFallback.provider;
-  const sandboxReady = options.find((o) => o.status === 'ready' && o.provider === 'sandbox');
-  if (sandboxReady) return sandboxReady.provider;
   return 'manual';
 }
 
@@ -265,14 +278,15 @@ export function defaultScheduleFields(now: Date, timeZone: string): ScheduleWind
 
 export type ScheduleWindowValidation =
   | { readonly ok: true; readonly startsAt: string; readonly endsAt: string }
-  | { readonly ok: false; readonly reason: 'invalid' | 'order' | 'too_long' };
+  | { readonly ok: false; readonly reason: 'invalid' | 'order' | 'too_long' | 'provider_duration' };
 
 /**
- * Validates an OAuth authorize URL before redirecting: allows https:, or http: only for
- * localhost/127.0.0.1 test origins, rejecting control chars, non-HTTP(S) schemes, and embedded credentials.
+ * Validates an OAuth authorize URL before redirecting: allows public https:, or http: only for
+ * localhost/127.0.0.1 test origins, rejecting control/BiDi/surrogate chars, private/loopback https hosts,
+ * non-HTTP(S) schemes, and embedded credentials.
  */
 export function parseSafeHubAuthorizeUrl(rawUrl: unknown): string | null {
-  if (typeof rawUrl !== 'string' || /\p{Cc}/u.test(rawUrl)) return null;
+  if (typeof rawUrl !== 'string' || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(rawUrl)) return null;
   const trimmed = rawUrl.trim();
   if (trimmed === '') return null;
   let parsed: URL;
@@ -282,17 +296,24 @@ export function parseSafeHubAuthorizeUrl(rawUrl: unknown): string | null {
     return null;
   }
   if (parsed.username !== '' || parsed.password !== '' || parsed.hostname === '') return null;
-  if (parsed.protocol === 'https:') return parsed.toString();
+  if (parsed.protocol === 'https:') {
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return null;
+    return parsed.toString();
+  }
   if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
     return parsed.toString();
   }
   return null;
 }
 
+const PROVIDER_MIN_DURATION_MINUTES = 5;
+const PROVIDER_MAX_DURATION_MINUTES = 1440;
+
 /** Validates schedule date/time fields and converts them to UTC ISO timestamps in the selected IANA time zone. */
 export function validateScheduleWindow(
   fields: ScheduleWindowFields,
   timeZone: string,
+  provider?: MeetingHubProvider,
 ): ScheduleWindowValidation {
   if (!parseYmd(fields.startDate) || !parseYmd(fields.endDate)) {
     return { ok: false, reason: 'invalid' };
@@ -314,6 +335,12 @@ export function validateScheduleWindow(
   }
   if (endMs - startMs > CALENDAR_EVENT_MAX_DAYS * DAY_MS) {
     return { ok: false, reason: 'too_long' };
+  }
+  if (provider === 'zoom' || provider === 'microsoft_teams') {
+    const durationMin = Math.round((endMs - startMs) / 60_000);
+    if (durationMin < PROVIDER_MIN_DURATION_MINUTES || durationMin > PROVIDER_MAX_DURATION_MINUTES) {
+      return { ok: false, reason: 'provider_duration' };
+    }
   }
   return { ok: true, startsAt, endsAt };
 }

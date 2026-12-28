@@ -34,20 +34,13 @@ function makeFakeScheduleResult(overrides: Record<string, unknown> = {}) {
     calendarEvent: {
       id: EVENT_ID,
       kind: 'manual',
-      source: 'ludy',
       startsAt: '2027-06-15T09:00:00.000Z',
       endsAt: '2027-06-15T10:00:00.000Z',
       timeZone: 'Asia/Ho_Chi_Minh',
       allDay: false,
       title: 'Sync',
       joinUrl: 'https://us05web.zoom.us/j/12345678901',
-      status: 'active',
-      attendeeUserIds: [],
       syncExternal: false,
-      externalSynced: false,
-      conference: false,
-      createdAt: '2027-06-15T08:00:00.000Z',
-      updatedAt: '2027-06-15T08:00:00.000Z',
     },
     meetingId: MEETING_ID,
     meetingProvider: 'zoom',
@@ -60,6 +53,15 @@ function makeFakeScheduleResult(overrides: Record<string, unknown> = {}) {
     outboundInvitesSent: false as const,
     ...overrides,
   };
+}
+
+function readRpcErrorCode(body: Record<string, unknown> | null): string | undefined {
+  const jsonObj = body?.json as { code?: string; data?: { code?: string } } | undefined;
+  if (typeof jsonObj?.code === 'string') return jsonObj.code;
+  if (typeof jsonObj?.data?.code === 'string') return jsonObj.data.code;
+  if (typeof body?.code === 'string') return body.code;
+  const dataObj = body?.data as { code?: string } | undefined;
+  return typeof dataObj?.code === 'string' ? dataObj.code : undefined;
 }
 
 function makeHarness(opts: {
@@ -109,9 +111,6 @@ function makeHarness(opts: {
   });
 
   const queryFn = vi.fn(async (name: string) => {
-    if (name === 'kernel.org.list') {
-      return [{ orgId: ORG_ID, slug: 'acme', name: 'Acme', role: opts.role ?? 'member', modules: ['meetings', 'calendar'] }];
-    }
     if (name === 'kernel.meeting_platform.connections') {
       return opts.connections ?? [];
     }
@@ -121,9 +120,21 @@ function makeHarness(opts: {
     throw new Error(`unexpected query ${name}`);
   });
 
+  const forUserFn = vi.fn(async () => [
+    {
+      orgId: ORG_ID,
+      slug: 'acme',
+      name: 'Acme',
+      role: opts.role ?? 'member',
+      kind: 'solo',
+      plan: 'free',
+    },
+  ]);
+
   const runtime = {
     installed: (mod: string) => mod === 'meetings' || mod === 'calendar',
     appOn: async () => true,
+    forUser: forUserFn,
     execute: executeFn,
     query: queryFn,
   } as unknown as Runtime;
@@ -155,19 +166,30 @@ describe('safeMeetingHubHttpsUrl and private/loopback host rejection (#13501)', 
   it('rejects localhost, private RFC1918, loopback, link-local, IPv6 literals, and internal suffixes', () => {
     const blockedHosts = [
       'localhost',
+      'localhost.',
       'sub.localhost',
       '127.0.0.1',
+      '127.1',
+      '0177.0.0.1',
+      '0x7f000001',
+      '2130706433',
       '127.255.0.1',
       '10.0.0.1',
       '172.16.0.1',
       '172.31.255.254',
+      '192.0.0.1',
+      '192.0.2.1',
       '192.168.1.10',
+      '198.18.0.1',
+      '198.51.100.1',
+      '203.0.113.1',
       '169.254.169.254',
       '100.64.0.1',
       '0.0.0.0',
       '224.0.0.1',
       '[::1]',
       '::1',
+      '[::ffff:127.0.0.1]',
       'intranet',
       'printer.local',
       'metadata.google.internal',
@@ -218,9 +240,7 @@ describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
       provider: 'zoom',
     });
     expect(res.status).toBe(409);
-    expect((res.body?.json as { data?: { code?: string } } | undefined)?.data?.code ?? (res.body?.data as { code?: string } | undefined)?.code).toBe(
-      'MEETING_PROVIDER_NOT_CONNECTED',
-    );
+    expect(readRpcErrorCode(res.body)).toBe('MEETING_PROVIDER_NOT_CONNECTED');
     expect(creator.create).not.toHaveBeenCalled();
     expect(h.executeFn).not.toHaveBeenCalled();
   });
@@ -242,10 +262,7 @@ describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
       provider: 'zoom',
     });
     expect(expRes.status).toBe(409);
-    expect(
-      (expRes.body?.json as { data?: { code?: string } } | undefined)?.data?.code ??
-        (expRes.body?.data as { code?: string } | undefined)?.code,
-    ).toBe('MEETING_PROVIDER_RECONNECT_REQUIRED');
+    expect(readRpcErrorCode(expRes.body)).toBe('MEETING_PROVIDER_RECONNECT_REQUIRED');
 
     // Active connection missing write scope
     const roHarness = makeHarness({
@@ -257,10 +274,7 @@ describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
       provider: 'google_meet',
     });
     expect(roRes.status).toBe(409);
-    expect(
-      (roRes.body?.json as { data?: { code?: string } } | undefined)?.data?.code ??
-        (roRes.body?.data as { code?: string } | undefined)?.code,
-    ).toBe('MEETING_PROVIDER_RECONNECT_REQUIRED');
+    expect(readRpcErrorCode(roRes.body)).toBe('MEETING_PROVIDER_RECONNECT_REQUIRED');
     expect(creator.create).not.toHaveBeenCalled();
   });
 
