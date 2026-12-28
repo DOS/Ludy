@@ -259,6 +259,7 @@ const NOT_SHOWN: Record<string, string> = {
   // 2-Way Sales Rep Mailbox Sync & Ludy Mail connector internal refusals (#13111, #13414): raised only inside background worker sync/send/revoke or low-level IMAP/SMTP connector guards, never returned to the SPA.
   CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
   CREDENTIAL_REQUIRED: 'rep mailbox connect contract',
+  MAIL_EXTRACT_TRANSIENT: 'ludy mail worker sync',
   MAILBOX_AUTH_FAILED: 'ludy mail connector',
   MAILBOX_CONNECTION_CLOSED: 'ludy mail connector',
   MAILBOX_HOST_BLOCKED: 'rep mailbox adapter egress',

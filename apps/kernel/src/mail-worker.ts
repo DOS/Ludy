@@ -17,19 +17,23 @@ import {
   type MailTriageResult,
 } from '@ludy/agent';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMIT_RETRIES, type ExtractClient, type ExtractErrorCode } from '@ludy/extract-contract';
 import {
   MEMBER_VY_RUN_ERROR_CODES,
   type BillingSnapshotPort,
   type MemberVyRunErrorCode,
 } from '@ludy/kernel';
-import type {
-  MailAiTriageMetaView,
-  MailAiTriageSourceView,
-  MailMailboxWorkerContextView,
-  MailMessageBeginSendResult,
-  MailSyncApplyInput,
-  MailSyncImapStateView,
+import {
+  zMailAddress,
+  zMailSyncAttachmentItem,
+  zMailSyncMessageItem,
+  type MailAddress,
+  type MailAiTriageMetaView,
+  type MailAiTriageSourceView,
+  type MailMailboxWorkerContextView,
+  type MailMessageBeginSendResult,
+  type MailSyncApplyInput,
+  type MailSyncImapStateView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -114,6 +118,8 @@ export interface MailSyncWorkerDeps {
   mailProviders: MailProvidersBundle;
   /** Optional override for bounded raw-message RAM budget (defaults to 25 MiB). */
   maxRawBufferBytes?: number;
+  /** Optional override for bounded retries on transient extract failures (defaults to EXTRACT_LIMIT_RETRIES). */
+  extractTransientRetries?: number;
 }
 
 export interface MailSendWorkerDeps {
@@ -144,6 +150,27 @@ export const MAIL_SYNC_MAX_RAW_BUFFER_BYTES = 25 * 1024 * 1024;
 const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
 const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
 const RECORD_SENT_RETRY_DELAYS_MS: readonly number[] = [150, 450];
+const MAX_TRANSIENT_EXTRACT_RETRIES = 3;
+const FALLBACK_MAIL_ADDRESS = 'unknown@unknown.invalid';
+
+// Input resource-limit failures (timeout, memory) can come from either transient sandbox load or a hostile email:
+// retry boundedly (EXTRACT_LIMIT_RETRIES), then store a contract-valid placeholder so one crafted email cannot
+// permanently DoS a mailbox or monopolize the shared parser slot (packages/extract-contract/src/index.ts).
+const INPUT_LIMIT_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'timeout',
+  'memory',
+]);
+
+// Service/infrastructure failures (busy, internal, or thrown ExtractServiceError) are not caused by the email input:
+// retry boundedly and hold cursor advancement so incoming mail is never dropped during an extract outage.
+const SERVICE_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'busy',
+  'internal',
+]);
+
+// Basic local@domain shape with zero whitespace or C0/C1 control chars; length (3..254) is enforced by zMailAddress.
+// oxlint-disable-next-line no-control-regex
+const MAIL_ADDR_CHAR_RE = /^[^\s@\u0000-\u001f\u007f-\u009f]+@[^\s@\u0000-\u001f\u007f-\u009f]+$/;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -172,6 +199,142 @@ function isPermanentAuthError(error: unknown): boolean {
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function cutSafe(value: string, max: number): string {
+  const wellFormed = value.toWellFormed();
+  if (wellFormed.length <= max) return wellFormed;
+  const code = wellFormed.charCodeAt(max - 1);
+  return wellFormed.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
+function sanitizeMailEmail(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.toWellFormed().trim().toLowerCase();
+  if (normalized.length < 3 || normalized.length > 254) return null;
+  if (!MAIL_ADDR_CHAR_RE.test(normalized)) return null;
+  const atIdx = normalized.indexOf('@');
+  const domain = normalized.slice(atIdx + 1);
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return null;
+  const parsed = zMailAddress.shape.email.safeParse(normalized);
+  return parsed.success ? parsed.data : null;
+}
+
+function sanitizeDisplayName(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = cutSafe(raw.trim(), 200).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeMailAddress(addr: { address: string; name: string | null }): MailAddress | null {
+  const email = sanitizeMailEmail(addr.address);
+  if (!email) return null;
+  const parsed = zMailAddress.safeParse({
+    email,
+    name: sanitizeDisplayName(addr.name),
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function sanitizeMailAddressList(list: ReadonlyArray<{ address: string; name: string | null }>): MailAddress[] {
+  const out: MailAddress[] = [];
+  for (const entry of list) {
+    if (out.length >= 100) break;
+    const sanitized = sanitizeMailAddress(entry);
+    if (sanitized) out.push(sanitized);
+  }
+  return out;
+}
+
+function safeProviderId(raw: string | null | undefined, fallback: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) return cutSafe(fallback, 256);
+  const wellFormed = raw.toWellFormed();
+  if (wellFormed.length <= 256) return wellFormed;
+  const digest = sha256Hex(Buffer.from(wellFormed, 'utf8')).slice(0, 32);
+  return `${cutSafe(wellFormed, 223)}:${digest}`;
+}
+
+function sanitizeFolderIds(rawFolderIds: readonly string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawFolderIds ?? []) {
+    if (out.length >= 20) break;
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    const wellFormed = raw.toWellFormed();
+    const bounded =
+      wellFormed.length <= 256
+        ? wellFormed
+        : `${cutSafe(wellFormed, 223)}:${sha256Hex(Buffer.from(wellFormed, 'utf8')).slice(0, 32)}`;
+    if (seen.has(bounded)) continue;
+    seen.add(bounded);
+    out.push(bounded);
+  }
+  return out.length > 0 ? out : ['INBOX'];
+}
+
+function sanitizeLabels(rawLabels: readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  for (const label of rawLabels ?? []) {
+    if (out.length >= 50) break;
+    if (typeof label !== 'string') continue;
+    out.push(cutSafe(label, 100));
+  }
+  return out;
+}
+
+function normalizeProviderUid(raw: number | null | undefined): number | null {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) ? raw : null;
+}
+
+function normalizeIsoDatetime(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  const iso = new Date(ms).toISOString();
+  return /^\d{4}-\d{2}-\d{2}T/.test(iso) ? iso : null;
+}
+
+function buildPlaceholderSyncMessage(
+  rawMsg: WebmailSyncedRawMessage,
+  mailboxEmail: string,
+  reasonCode: string,
+  fallbackSubject?: string | null,
+): MailSyncApplyInput['messages'][number] {
+  const fallbackMsgId = `msg:${sha256Hex(rawMsg.rawRfc822).slice(0, 32)}`;
+  const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
+  const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
+  const direction = rawMsg.direction === 'outbound' ? 'outbound' : 'inbound';
+  const fromAddress =
+    direction === 'outbound'
+      ? (sanitizeMailEmail(mailboxEmail) ?? FALLBACK_MAIL_ADDRESS)
+      : FALLBACK_MAIL_ADDRESS;
+  const trimmedSubject = typeof fallbackSubject === 'string' ? cutSafe(fallbackSubject.trim(), 1000).trim() : '';
+  const safeReason = reasonCode.replace(/[^\w.-]/g, '_').slice(0, 64) || 'unknown';
+
+  return zMailSyncMessageItem.parse({
+    providerMessageId,
+    providerThreadId,
+    providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
+    providerUid: normalizeProviderUid(rawMsg.providerUid),
+    rfcMessageId: null,
+    inReplyTo: null,
+    referencesIds: [],
+    direction,
+    fromAddress,
+    fromName: null,
+    toAddresses: [],
+    ccAddresses: [],
+    bccAddresses: [],
+    subject: trimmedSubject.length > 0 ? trimmedSubject : '[Unreadable message]',
+    bodyText: `[Message content could not be parsed: ${safeReason}]`,
+    sanitizedHtmlKey: null,
+    hasRemoteImages: false,
+    isRead: Boolean(rawMsg.isRead),
+    isFlagged: Boolean(rawMsg.isFlagged),
+    labels: sanitizeLabels(rawMsg.labels),
+    sentAt: normalizeIsoDatetime(rawMsg.internalDate) ?? new Date().toISOString(),
+    attachments: [],
+  });
 }
 
 function isInvoiceCandidateAttachment(filename: string, contentType: string): boolean {
@@ -320,41 +483,40 @@ async function extractAndStoreRawMessage(
   orgId: string,
   mailboxEmail: string,
   rawMsg: WebmailSyncedRawMessage,
-): Promise<MailSyncApplyInput['messages'][number] | null> {
-  const extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
-  if (!extracted.ok) {
+  maxTransientRetries: number,
+): Promise<MailSyncApplyInput['messages'][number]> {
+  const isRetryableExtractCode = (code: ExtractErrorCode): boolean =>
+    INPUT_LIMIT_EXTRACT_ERROR_CODES.has(code) || SERVICE_EXTRACT_ERROR_CODES.has(code);
+
+  let extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
+  let retryCount = 0;
+  while (!extracted.ok && isRetryableExtractCode(extracted.code) && retryCount < maxTransientRetries) {
+    retryCount += 1;
     console.warn(
-      `[mail-sync] mail_mime extract failed for ${rawMsg.providerMessageId}: ${extracted.code}`,
+      `[mail-sync] retryable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; retrying (${retryCount}/${maxTransientRetries})`,
     );
-    // For UID-tracked IMAP messages, persist a safe metadata-only placeholder so the UID enters knownUids
-    // and never stalls subsequent sync runs in an infinite re-fetch loop.
-    if (rawMsg.providerUid != null) {
-      return {
-        providerMessageId: rawMsg.providerMessageId.slice(0, 512),
-        providerThreadId: rawMsg.providerThreadId.slice(0, 512),
-        providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
-        providerUid: rawMsg.providerUid,
-        rfcMessageId: null,
-        inReplyTo: null,
-        referencesIds: [],
-        direction: rawMsg.direction ?? 'inbound',
-        fromAddress: mailboxEmail.trim().toLowerCase().slice(0, 320),
-        fromName: null,
-        toAddresses: [],
-        ccAddresses: [],
-        bccAddresses: [],
-        subject: '[Unreadable message]',
-        bodyText: `[Message content could not be parsed: ${extracted.code}]`,
-        sanitizedHtmlKey: null,
-        hasRemoteImages: false,
-        isRead: rawMsg.isRead,
-        isFlagged: rawMsg.isFlagged,
-        labels: (rawMsg.labels ?? []).slice(0, 50),
-        sentAt: rawMsg.internalDate ?? new Date().toISOString(),
-        attachments: [],
-      };
+    extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
+  }
+
+  if (!extracted.ok) {
+    if (SERVICE_EXTRACT_ERROR_CODES.has(extracted.code)) {
+      console.warn(
+        `[mail-sync] extract service failure persisted (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; holding cursor`,
+      );
+      throw new DomainError(
+        'MAIL_EXTRACT_TRANSIENT',
+        503,
+        `Transient mail_mime extraction service failure (${extracted.code}); sync cursor held for retry`,
+        { extractCode: extracted.code },
+      );
     }
-    return null;
+    console.warn(
+      `[mail-sync] unreadable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; storing placeholder`,
+    );
+    // Store a contract-valid metadata placeholder across ALL providers (Gmail, Outlook, IMAP, Sandbox)
+    // for deterministic failures (invalid, too_large, bad_request) and exhausted per-input limits (timeout, memory),
+    // so the user sees the envelope notice and one crafted email can never permanently stall sync or starve the parser.
+    return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, extracted.code);
   }
 
   const mail = extracted.message;
@@ -373,58 +535,80 @@ async function extractAndStoreRawMessage(
     const actualSha = sha256Hex(bytes);
     if (actualSha !== att.sha256.toLowerCase()) {
       console.warn(
-        `[mail-sync] attachment sha256 mismatch from sandbox for ${rawMsg.providerMessageId}`,
+        `[mail-sync] attachment sha256 mismatch from sandbox for ${cutSafe(rawMsg.providerMessageId, 64)}`,
       );
       continue;
     }
     const storageKey = mailKey(orgId, actualSha);
-    await deps.store.put(storageKey, bytes, att.contentType);
-    attachments.push({
-      filename: att.filename.slice(0, 512),
-      contentType: att.contentType.slice(0, 255),
+    const parsedAtt = zMailSyncAttachmentItem.safeParse({
+      filename: cutSafe(att.filename.trim(), 512).trim() || 'attachment',
+      contentType: cutSafe(att.contentType.trim(), 255).trim() || 'application/octet-stream',
       sizeBytes: bytes.byteLength,
       sha256: actualSha,
       storageKey,
       isInline: att.isInline,
-      contentId: att.contentId ? att.contentId.slice(0, 512) : null,
+      contentId: att.contentId ? cutSafe(att.contentId, 255) : null,
       invoiceCandidate: isInvoiceCandidateAttachment(att.filename, att.contentType),
     });
+    if (!parsedAtt.success) {
+      console.warn(
+        `[mail-sync] skipping attachment failing contract validation for ${cutSafe(rawMsg.providerMessageId, 64)}`,
+      );
+      continue;
+    }
+    await deps.store.put(storageKey, bytes, parsedAtt.data.contentType);
+    attachments.push(parsedAtt.data);
   }
 
-  const fromAddress = (mail.from?.address ?? mailboxEmail).trim().toLowerCase().slice(0, 320);
+  const normalizedMailboxEmail = sanitizeMailEmail(mailboxEmail);
+  const parsedFromEmail = sanitizeMailEmail(mail.from?.address);
+  const fromAddress =
+    parsedFromEmail ??
+    (rawMsg.direction === 'outbound' ? (normalizedMailboxEmail ?? FALLBACK_MAIL_ADDRESS) : FALLBACK_MAIL_ADDRESS);
   const direction =
     rawMsg.direction ??
-    (fromAddress === mailboxEmail.trim().toLowerCase() ? 'outbound' : 'inbound');
+    (parsedFromEmail !== null && normalizedMailboxEmail !== null && parsedFromEmail === normalizedMailboxEmail
+      ? 'outbound'
+      : 'inbound');
 
-  const normAddr = (a: { address: string; name: string | null }) => ({
-    email: a.address.trim().toLowerCase().slice(0, 320),
-    name: a.name ? a.name.slice(0, 200) : null,
-  });
+  const fallbackMsgId = `msg:${sha256Hex(rawMsg.rawRfc822).slice(0, 32)}`;
+  const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
+  const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
 
-  return {
-    providerMessageId: rawMsg.providerMessageId.slice(0, 512),
-    providerThreadId: rawMsg.providerThreadId.slice(0, 512),
-    providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
-    providerUid: rawMsg.providerUid ?? null,
-    rfcMessageId: mail.messageId ? mail.messageId.slice(0, 512) : null,
-    inReplyTo: mail.inReplyTo ? mail.inReplyTo.slice(0, 512) : null,
-    referencesIds: mail.references.slice(0, 100).map((r) => r.slice(0, 512)),
+  const candidate = {
+    providerMessageId,
+    providerThreadId,
+    providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
+    providerUid: normalizeProviderUid(rawMsg.providerUid),
+    rfcMessageId: mail.messageId ? cutSafe(mail.messageId, 512) : null,
+    inReplyTo: mail.inReplyTo ? cutSafe(mail.inReplyTo, 512) : null,
+    referencesIds: mail.references.slice(0, 100).map((r) => cutSafe(r, 512)),
     direction,
     fromAddress,
-    fromName: mail.from?.name ? mail.from.name.slice(0, 200) : null,
-    toAddresses: mail.to.slice(0, 100).map(normAddr),
-    ccAddresses: mail.cc.slice(0, 100).map(normAddr),
-    bccAddresses: mail.bcc.slice(0, 100).map(normAddr),
-    subject: (mail.subject ?? '').slice(0, 1000),
-    bodyText: (mail.bodyText ?? '').slice(0, 200_000),
+    fromName: sanitizeDisplayName(mail.from?.name),
+    toAddresses: sanitizeMailAddressList(mail.to),
+    ccAddresses: sanitizeMailAddressList(mail.cc),
+    bccAddresses: sanitizeMailAddressList(mail.bcc),
+    subject: cutSafe(mail.subject ?? '', 1000),
+    bodyText: cutSafe(mail.bodyText ?? '', 200_000),
     sanitizedHtmlKey,
     hasRemoteImages: mail.hasRemoteImages,
-    isRead: rawMsg.isRead,
-    isFlagged: rawMsg.isFlagged,
-    labels: (rawMsg.labels ?? []).slice(0, 50).map((l) => l.slice(0, 100)),
-    sentAt: mail.sentAt ?? rawMsg.internalDate ?? null,
+    isRead: Boolean(rawMsg.isRead),
+    isFlagged: Boolean(rawMsg.isFlagged),
+    labels: sanitizeLabels(rawMsg.labels),
+    sentAt: normalizeIsoDatetime(mail.sentAt) ?? normalizeIsoDatetime(rawMsg.internalDate),
     attachments,
   };
+
+  const validated = zMailSyncMessageItem.safeParse(candidate);
+  if (validated.success) {
+    return validated.data;
+  }
+
+  console.warn(
+    `[mail-sync] sync message failed contract validation for ${cutSafe(providerMessageId, 64)}: ${validated.error.issues.map((issue) => `${issue.path.map(String).join('.')}:${issue.code}`).join(', ')}`,
+  );
+  return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, 'validation_fallback', candidate.subject);
 }
 
 async function applyParsedSyncBatch(args: {
@@ -474,16 +658,50 @@ async function applyParsedSyncBatch(args: {
     return [];
   };
 
+  const maxTransientRetries =
+    deps.extractTransientRetries !== undefined &&
+    Number.isInteger(deps.extractTransientRetries) &&
+    deps.extractTransientRetries >= 0
+      ? Math.min(deps.extractTransientRetries, MAX_TRANSIENT_EXTRACT_RETRIES)
+      : EXTRACT_LIMIT_RETRIES;
+
   // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract,
   // releasing each raw buffer immediately after extraction and flushing within the raw-byte RAM budget.
   while (rawUpserts.length > 0) {
     const rawMsg = rawUpserts.shift()!;
     const rawSize = rawMsg.rawRfc822.byteLength;
-    const item = await extractAndStoreRawMessage(deps, orgId, mailboxEmail, rawMsg);
-    if (item) {
-      pendingMessages.push(item);
-      bufferedRawBytes += rawSize;
+    let item: MailSyncApplyInput['messages'][number];
+    try {
+      item = await extractAndStoreRawMessage(deps, orgId, mailboxEmail, rawMsg, maxTransientRetries);
+    } catch (error) {
+      // On transient extraction/service failure, preserve already-parsed earlier messages (and any rotated OAuth
+      // credential) WITHOUT advancing nextCursor or final IMAP watermarks so the failed message retries next run.
+      if (pendingMessages.length > 0 || (isFirstFlush && refreshedCredential)) {
+        try {
+          await deps.runtime.execute(
+            'mail.sync.apply',
+            {
+              mailboxId,
+              folders: pendingMessages.length > 0 && isFirstFlush ? initialFolders : [],
+              messages: pendingMessages,
+              deletedProviderMessageIds: [],
+              deletedProviderUids: [],
+              flagUpdates: [],
+              ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
+            },
+            { actor: SYSTEM_SYNC_ACTOR, orgId },
+          );
+        } catch (flushError) {
+          console.warn(
+            `[mail-sync] best-effort pre-abort flush failed for mailbox ${mailboxId.slice(0, 8)}:`,
+            flushError instanceof Error ? flushError.message : String(flushError),
+          );
+        }
+      }
+      throw error;
     }
+    pendingMessages.push(item);
+    bufferedRawBytes += rawSize;
 
     const reachedCap =
       pendingMessages.length >= SYNC_APPLY_MESSAGE_CHUNK_SIZE ||
