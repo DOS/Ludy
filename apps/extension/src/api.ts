@@ -1349,12 +1349,13 @@ export function createClient(
             // POST /api/meetings/:id/media claims grant.uploadId up front, so retrying finalize alone with the same
             // uploadId after a transient 5xx/network error can fail permanently with 409 UPLOAD_USED. Retry from a
             // fresh grant instead.
-            if (signal?.aborted || !isStepRetryableError(error) || finalizeAttempt >= STORAGE_UPLOAD_RETRIES) {
+            if (signal?.aborted) throw abortReason(signal);
+            if (isTimeoutError(error) || !isTransientUploadError(error) || finalizeAttempt >= STORAGE_UPLOAD_RETRIES) {
               throw error;
             }
-            const baseDelay = Math.min(UPLOAD_STEP_MAX_DELAY_MS, UPLOAD_STEP_BASE_DELAY_MS * 2 ** finalizeAttempt);
-            const retryAfter = retryAfterMsFromError(error) ?? 0;
-            await sleepWithSignal(Math.max(baseDelay, retryAfter), signal);
+            const backoffMs = 1000 * 2 ** finalizeAttempt;
+            const retryAfterMs = retryAfterMsFromError(error);
+            await sleepWithSignal(Math.max(backoffMs, retryAfterMs), signal);
           }
         }
       }

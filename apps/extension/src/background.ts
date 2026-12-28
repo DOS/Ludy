@@ -1719,10 +1719,13 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     const rawReason = readStorageProp(raw, 'reason');
     const reason: PendingUploadTriggerReason =
       rawReason === 'online' || rawReason === 'popup_open' || rawReason === 'startup' ? rawReason : 'popup_open';
-    void pendingUploadQueue.trigger(reason).then(
-      (snapshot) => safeRespond(respond, { ok: true, handled: true, snapshot } satisfies PendingUploadStatusReply),
-      () => safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply),
-    );
+    void reconcileStaleRecording()
+      .catch(() => undefined)
+      .then(() => pendingUploadQueue.trigger(reason))
+      .then(
+        (snapshot) => safeRespond(respond, { ok: true, handled: true, snapshot } satisfies PendingUploadStatusReply),
+        () => safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply),
+      );
     return true;
   }
   if (msgType === 'pending-upload:retry-one') {
@@ -2177,11 +2180,17 @@ if (typeof chrome.tabs?.query === 'function') {
 }
 
 chrome.runtime.onStartup?.addListener(() => {
-  void pendingUploadQueue.trigger('startup');
+  void reconcileStaleRecording()
+    .catch(() => undefined)
+    .then(() => pendingUploadQueue.trigger('startup'))
+    .catch(() => undefined);
 });
 
 chrome.runtime.onInstalled?.addListener(() => {
-  void pendingUploadQueue.trigger('startup');
+  void reconcileStaleRecording()
+    .catch(() => undefined)
+    .then(() => pendingUploadQueue.trigger('startup'))
+    .catch(() => undefined);
 });
 
 if (typeof globalThis.addEventListener === 'function') {

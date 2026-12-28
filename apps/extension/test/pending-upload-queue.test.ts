@@ -452,20 +452,22 @@ describe('offscreen tab_closed long upload keepalive and background tabs.onRemov
     };
     const runtimeListeners: Array<(raw: unknown, sender: unknown, respond: (res?: unknown) => void) => boolean | void> = [];
     const tabRemovedListeners: Array<(tabId: number, info: { windowId: number; isWindowClosing: boolean }) => void> = [];
+    const startupListeners: Array<() => void> = [];
     const closeDocument = vi.fn(async () => undefined);
+    let offscreenLive = true;
 
     vi.stubGlobal('chrome', {
       runtime: {
         id: 'ext-bg-13393',
-        getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+        getContexts: async () => (offscreenLive ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : []),
         sendMessage: async (msg: { target?: string; type?: string }) => {
           if (msg.target === 'offscreen' && msg.type === 'capture-status') {
-            return { active: true };
+            return { active: offscreenLive };
           }
           return { ok: true };
         },
         onMessage: { addListener: (fn: (raw: unknown, sender: unknown, respond: (res?: unknown) => void) => boolean | void) => runtimeListeners.push(fn) },
-        onStartup: { addListener: () => undefined },
+        onStartup: { addListener: (fn: () => void) => startupListeners.push(fn) },
         onInstalled: { addListener: () => undefined },
       },
       storage: {
@@ -545,6 +547,17 @@ describe('offscreen tab_closed long upload keepalive and background tabs.onRemov
         activeId: null,
         items: {},
       },
+    });
+
+    // Startup reconciliation preserves RECORDING_KEY while offscreen is live, and clears it when offscreen is gone (post-crash).
+    startupListeners[0]!();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(localStore[RECORDING_KEY]).toBeDefined();
+
+    offscreenLive = false;
+    startupListeners[0]!();
+    await vi.waitFor(() => {
+      expect(localStore[RECORDING_KEY]).toBeUndefined();
     });
   });
 });
