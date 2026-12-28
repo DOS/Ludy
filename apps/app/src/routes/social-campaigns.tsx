@@ -8,7 +8,6 @@
 //   deterministic parity and zero coworker chat buttons (#1210 / DESIGN.md 1.1).
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { BarChart3, Calendar, ChevronDown, Megaphone, Plus, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -58,6 +57,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import {
   Table,
@@ -676,8 +676,8 @@ export function SocialCampaignsPage() {
       data-testid="campaigns-filter-bar"
     >
       <div className="relative min-w-0 flex-1">
-        <Search
-          aria-hidden="true"
+        <NavIcon
+          name="search"
           className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
         />
         <Input
@@ -686,7 +686,7 @@ export function SocialCampaignsPage() {
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={t('filters.searchPlaceholder')}
-          className="min-h-11 pl-8 md:min-h-9"
+          className="pl-8"
           data-testid="campaigns-search-input"
         />
       </div>
@@ -695,7 +695,7 @@ export function SocialCampaignsPage() {
         aria-label={t('filters.statusLabel')}
         value={statusFilter}
         onChange={(e) => setStatusFilter(e.target.value as 'all' | MarketingCampaignStatus)}
-        className="min-h-11 w-36 shrink-0 sm:w-40 md:min-h-9"
+        className="w-36 shrink-0 lg:w-32 xl:w-36"
         data-testid="campaigns-status-filter"
       >
         <NativeSelectOption value="all">{t('filters.statusAll')}</NativeSelectOption>
@@ -745,7 +745,7 @@ export function SocialCampaignsPage() {
             })}
             data-testid="campaigns-attribution-link"
           >
-            <BarChart3 aria-hidden="true" className="size-3.5" />
+            <NavIcon name="reports" className="size-3.5" />
             <span>{t('openAttributionShort')}</span>
           </Link>
           {canEdit && !isUnfilteredEmpty && (
@@ -759,9 +759,9 @@ export function SocialCampaignsPage() {
                 })}
                 data-testid="campaigns-preset-menu-trigger"
               >
-                <Calendar aria-hidden="true" className="size-3.5" />
+                <NavIcon name="calendar" className="size-3.5" />
                 <span>{t('presets.menuButton')}</span>
-                <ChevronDown aria-hidden="true" className="size-3.5 opacity-60" />
+                <NavIcon name="expand" className="size-3.5 opacity-60" />
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
@@ -792,7 +792,7 @@ export function SocialCampaignsPage() {
               onClick={() => openCreateDialog()}
               data-testid="campaigns-create-button"
             >
-              <Plus aria-hidden="true" className="size-3.5" />
+              <NavIcon name="add" className="size-3.5" />
               <span>{t('newButtonShort')}</span>
             </Button>
           )}
@@ -814,7 +814,7 @@ export function SocialCampaignsPage() {
           data-testid="campaigns-empty-state"
         >
           <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
-            <Megaphone aria-hidden="true" className="size-5" />
+            <NavIcon name="social" className="size-5" />
           </div>
           <h2 className="text-base font-semibold tracking-tight text-foreground">
             {t('empty.title')}
@@ -832,7 +832,7 @@ export function SocialCampaignsPage() {
                 onClick={() => openCreateDialog()}
                 data-testid="campaigns-empty-create-button"
               >
-                <Plus aria-hidden="true" className="size-3.5" />
+                <NavIcon name="add" className="size-3.5" />
                 <span>{t('newButton')}</span>
               </Button>
             </div>
@@ -917,11 +917,15 @@ export function SocialCampaignsPage() {
             {items.length === 0 ? (
               <Empty className="border border-border bg-card py-6" data-testid="campaigns-list-empty">
                 <EmptyHeader>
-                  <EmptyTitle>{t('filters.noMatchTitle')}</EmptyTitle>
-                  <EmptyDescription>{t('filters.noMatchDescription')}</EmptyDescription>
+                  <EmptyTitle>
+                    {hasActiveFilters ? t('filters.noMatchTitle') : t('empty.title')}
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    {hasActiveFilters ? t('filters.noMatchDescription') : t('empty.description')}
+                  </EmptyDescription>
                 </EmptyHeader>
-                {hasActiveFilters && (
-                  <EmptyContent>
+                <EmptyContent>
+                  {hasActiveFilters ? (
                     <Button
                       type="button"
                       size="sm"
@@ -932,8 +936,19 @@ export function SocialCampaignsPage() {
                     >
                       {t('filters.clearFilters')}
                     </Button>
-                  </EmptyContent>
-                )}
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11 text-xs text-muted-foreground hover:text-foreground md:min-h-8"
+                      onClick={() => setStatusFilter('archived')}
+                      data-testid="campaigns-view-archived-button"
+                    >
+                      {t('empty.viewArchived')}
+                    </Button>
+                  )}
+                </EmptyContent>
               </Empty>
             ) : (
               <ul className="space-y-2" data-testid="campaigns-list">
@@ -1585,7 +1600,7 @@ export function SocialCampaignsPage() {
                 <div
                   className="flex flex-wrap gap-1.5"
                   role="group"
-                  aria-label={t('form.presetLabel')}
+                  aria-label={t('presets.quickPickLabel')}
                 >
                   {QUICK_PRESET_KEYS.map((preset) => {
                     const meta = getMarketingCampaignPresetMeta(preset);
