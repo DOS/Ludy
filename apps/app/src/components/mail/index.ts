@@ -7,13 +7,6 @@ export { MailThreadList, type MailThreadListProps } from './mail-thread-list.tsx
 export { MailThreadReader, type MailThreadReaderProps } from './mail-thread-reader.tsx';
 export { MailWorkspace, type MailWorkspaceProps } from './mail-workspace.tsx';
 export {
-  MailHostedDomainsCard,
-  MailHostedDomainsView,
-  canManageHostedMail,
-  type HostedMailboxTransferDraft,
-  type MailHostedDomainsViewProps,
-} from '../mail-hosted-domains.tsx';
-export {
   MAIL_ACCOUNT_STATUS_LABELS,
   MAIL_AI_CATEGORY_LABELS,
   MAIL_FOLDER_LABELS,

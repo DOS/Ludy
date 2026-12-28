@@ -38,7 +38,7 @@ export function canManageHostedMail(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
 }
 
-export interface HostedMailOrgMember {
+interface HostedMailOrgMember {
   userId: string;
   displayName: string | null;
   email: string;
@@ -113,7 +113,7 @@ function mailboxBadgeVariant(status: MailHostedMailboxView['status']): 'default'
   return 'secondary';
 }
 
-export interface HostedMailboxTransferDraft {
+interface HostedMailboxTransferDraft {
   sourceMailboxId: string;
   targetMailboxId: string;
   mode: MailHostedTransferMode;
@@ -128,7 +128,7 @@ interface StoredLiveCheck {
   check: NonNullable<MailHostedDomainVerifyResult['liveCheck']>;
 }
 
-export interface MailHostedDomainsViewProps {
+interface MailHostedDomainsViewProps {
   role: string | null | undefined;
   provider: MailHostedProvisioningProvider;
   domains: readonly MailHostedDomainView[];

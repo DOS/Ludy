@@ -461,10 +461,12 @@ export async function setHostedMailboxAliasesRpc(
   }
 
   const primaryAddr = mailbox.emailAddress.toLowerCase();
+  const currentSet = new Set(mailbox.aliases.map((a) => a.toLowerCase()));
   const nextSet = new Set<string>();
   for (const raw of input.aliases) {
     const parsed = normalizeMailboxAddress(raw);
-    if (!parsed || parsed.domain !== mailbox.domain) {
+    const allowedExistingTransferAlias = parsed !== null && currentSet.has(parsed.address);
+    if (!parsed || (parsed.domain !== mailbox.domain && !allowedExistingTransferAlias)) {
       throw new DomainError(
         'HOSTED_ALIAS_INVALID',
         422,
@@ -477,7 +479,6 @@ export async function setHostedMailboxAliasesRpc(
     nextSet.add(parsed.address);
   }
   const nextAliases = [...nextSet].sort();
-  const currentSet = new Set(mailbox.aliases.map((a) => a.toLowerCase()));
   const toAdd = nextAliases.filter((a) => !currentSet.has(a));
   const toRemove = [...currentSet].filter((a) => !nextSet.has(a));
 

@@ -889,7 +889,7 @@ export const mailHostedMailboxCreate = defineCommand({
         org_id: ctx.orgId,
         scope: 'shared',
         owner_user_id: null,
-        provider: 'hosted_jmap',
+        provider: domainRow.provisioning_provider === 'sandbox' ? 'sandbox' : 'hosted_jmap',
         email_address: emailAddress,
         display_name: displayName,
         status: 'active',
@@ -997,10 +997,15 @@ export const mailHostedMailboxAliasSet = defineCommand({
     }
 
     const primaryLower = row.email_address.toLowerCase();
+    const existingAliasSet = new Set(
+      (Array.isArray(row.hosted_aliases) ? row.hosted_aliases : []).map((a) => a.toLowerCase()),
+    );
     const normalizedSet = new Set<string>();
     for (const rawAlias of input.aliases) {
       const normalized = normalizeHostedEmailAddress(rawAlias);
-      if (!normalized || normalized.slice(normalized.indexOf('@') + 1) !== domainRow.domain) {
+      const aliasDomain = normalized ? normalized.slice(normalized.indexOf('@') + 1) : '';
+      const allowedExistingTransferAlias = normalized !== null && existingAliasSet.has(normalized);
+      if (!normalized || (aliasDomain !== domainRow.domain && !allowedExistingTransferAlias)) {
         throw new DomainError('HOSTED_ALIAS_INVALID', 422, `Mỗi bí danh phải là địa chỉ email hợp lệ thuộc tên miền ${domainRow.domain}`);
       }
       if (normalized === primaryLower) {
@@ -1089,7 +1094,7 @@ export const mailHostedMailboxSuspend = defineCommand({
       mailboxId: row.id,
       hostedDomainId: domainRow.id,
     });
-    ctx.audit({ mailboxId: row.id, hostedDomainId: domainRow.id, reason: input.reason ?? null });
+    ctx.audit({ mailboxId: row.id, hostedDomainId: domainRow.id, hasReason: Boolean(input.reason) });
 
     return toHostedMailboxView(
       updated,
@@ -1181,6 +1186,15 @@ export const mailHostedMailboxTransfer = defineCommand({
       'updated_at',
     ]),
     tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_member', ['mailbox_id', 'user_id', 'role', 'added_by', 'created_at', 'updated_at']),
+    tableWrite(mailManifest.tables, 'ludy_mail', 'folder', [
+      'mailbox_id',
+      'kind',
+      'name',
+      'provider_folder_id',
+      'sort_order',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<MailHostedMailboxTransferResult> => {
     const { userId } = requireHumanAdmin(ctx);
@@ -1302,6 +1316,51 @@ export const mailHostedMailboxTransfer = defineCommand({
     }
 
     const archiveFolderName = input.archiveFolderName ?? archiveFolderNameForAddress(source.email_address);
+
+    if (input.mode === 'archive_copy') {
+      await ctx.trx
+        .insertInto('ludy_mail.folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: target.id,
+          kind: 'archive',
+          name: archiveFolderName,
+          provider_folder_id: archiveFolderName,
+          sort_order: 45,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doNothing())
+        .execute();
+    } else if (input.mode === 'reassign_owner' && !input.targetManagerUserId) {
+      // Promote active managers of the target mailbox onto the source mailbox when no explicit targetManagerUserId was passed.
+      const targetManagers = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_member')
+        .select(['user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', target.id)
+        .where('role', '=', 'manager')
+        .execute();
+      for (const mgr of targetManagers) {
+        if (input.departingUserId && mgr.user_id === input.departingUserId) continue;
+        await ctx.trx
+          .insertInto('ludy_mail.mailbox_member')
+          .values({
+            org_id: ctx.orgId,
+            mailbox_id: source.id,
+            user_id: mgr.user_id,
+            role: 'manager',
+            added_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .onConflict((oc) =>
+            oc.columns(['org_id', 'mailbox_id', 'user_id']).doUpdateSet({ role: 'manager', updated_at: ctx.now }),
+          )
+          .execute();
+      }
+    }
+
     const transferredAt = ctx.now.toISOString();
 
     await ctx.emit(MAIL_HOSTED_MAILBOX_TRANSFERRED_EVENT, {
