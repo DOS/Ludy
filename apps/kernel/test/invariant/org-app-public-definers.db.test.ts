@@ -165,6 +165,95 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13308 (Help Center Slice 3 Step 0: rate-limited public Help Center escalation inquiry definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, hourly/backlog caps, PDPL consent proof in ludy_crm.help_center_inquiry, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
+  // Batch 105 Step 0 (#13453): Social external REST API v1 edge definers (social-api-v1.ts).
+  {
+    fn: 'ludy_social.api_key_authenticate(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: authenticate SHA-256 key hash and enforce org_app_on(social) + entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_channels_list(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: list org channels via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_channel_sets_list(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: list org channel sets via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: admit media upload via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: record media upload via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post preflight via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post create via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.api_key_post_get(text,uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post status read via authenticateApiKey + org_app_on(social))',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -257,6 +346,79 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)',
     "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)",
     { reason: '#13333 (Unified Calendar Slice 3 Step 0: pre-register privacy-preserving teammate free/busy overlay definer; Step 1 PR graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail sealed-context RLS and credential/DKIM helpers.
+  [
+    'ludy_mail.can_manage_shared_mailbox(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414)',
+    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.can_read_mailbox(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414)',
+    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.hosted_dkim_key_drop(uuid)',
+    'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13551)',
+    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)',
+    'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13551)',
+    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.hosted_domain_held_elsewhere(text)',
+    'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13551)',
+    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.mailbox_credential_drop(uuid)',
+    'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414)',
+    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)',
+    'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414)',
+    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  // Batch 105 Step 0 (#13453): Social external REST API v1 key management definers.
+  [
+    'ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)',
+    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_social.api_key_list()',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
+    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_social.api_key_revoke(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
+    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  // Batch 105 Step 0 (#13531, Refs #13366): Vy Routines Slice 2 readiness, RLS, and settlement definers.
+  [
+    'ludy_kernel.coworker_company_grant_readiness()',
+    'sealed-context kernel readiness definer (requires ctx_org_id and ctx_actor_type IN (user, system)); returns only active standing company agent_grant UUIDs and boolean wake_bound status with zero URLs, secrets, or PII; never bypasses MODULE_OFF (#13531)',
+    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.vy_routine_has_ledger_proposal(uuid,uuid)',
+    'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)',
+    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.vy_routine_run_has_ledger_proposal(uuid,uuid)',
+    'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine_run has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)',
+    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)',
+    'sealed-context settlement definer (requires ctx_org_id, ctx_actor_type IN (user, system) bound to p_actor_type/p_actor_id, system-only expiry, and matching terminal proposal status/decided_by); appends human_decision/completed vy_activity_step and settles waiting_approval runs once zero pending proposals remain without widening user write RLS on vy_routine tables (#13531)',
+    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
   ],
 ];
 
@@ -1729,6 +1891,14 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
         let blockGateRe: RegExp;
         if (entry.callerFile === 'sign-api-v1.ts') {
+          blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
+        } else if (entry.callerFile === 'social-api-v1.ts') {
+          const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateApiKey');
+          expect(authBlock, 'social-api-v1.ts must define top-level authenticateApiKey').toBeTruthy();
+          expect(authBlock!.body, `social-api-v1.ts:authenticateApiKey must enforce entitledTo(..., '${entry.app}')`).toMatch(entitledRe);
+          expect(authBlock!.body, 'social-api-v1.ts:authenticateApiKey must call ludy_social.api_key_authenticate').toMatch(
+            /\bludy_social\.api_key_authenticate\s*\(/,
+          );
           blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
         } else if (entry.callerFile === 'email-api-v1.ts') {
           const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateEmailApiKey');

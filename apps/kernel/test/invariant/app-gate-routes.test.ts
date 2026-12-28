@@ -279,6 +279,14 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/help-center/:orgSlug/articles/:articleSlug/vote': { app: 'pending', gate: 'pending', why: '#13306 (Help Center Slice 1 Step 0: public FAQ article helpfulness vote gated via publicPageAllowed + ludy_crm.help_article_public_vote -> opaque 404 in Step 1)' },
   // #13308 (Help Center Slice 3 Step 0): public website escalation inquiry route; Step 1 moves this route from 'pending' to app: 'crm', gate: 'sql'.
   '/api/help-center/:orgSlug/inquiry': { app: 'pending', gate: 'pending', why: '#13308 (Help Center Slice 3 Step 0: public FAQ website escalation inquiry gated via publicPageAllowed + ludy_crm.help_center_public_inquiry_submit -> opaque 404 in Step 1)' },
+  // #13487 (Ludy Mail Slice 2b, Batch 105 Step 0, ADR-0071): ticket-authenticated sandboxed HTML email preview route; promotion moves to app: 'mail', gate: 'runtime'.
+  '/api/mail/message-preview': { app: 'pending', gate: 'pending', why: '#13487 (Ludy Mail Slice 2b Batch 105 Step 0: ticket-authenticated sandboxed HTML email preview gated via active session + runtime mail.message.preview_source MODULE_OFF gate)' },
+  // #13453 (Social external REST API v1, Batch 105 Step 0): each /api/v1/social/* route gates via ludy_social.api_key_* SECURITY DEFINER procedures (org_app_on + entitlement -> opaque 404); promotion moves to app: 'social', gate: 'sql'.
+  '/api/v1/social/channels': { app: 'pending', gate: 'pending', why: '#13453 (Batch 105 Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_channels_list + entitledTo -> opaque 404)' },
+  '/api/v1/social/channel-sets': { app: 'pending', gate: 'pending', why: '#13453 (Batch 105 Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_channel_sets_list + entitledTo -> opaque 404)' },
+  '/api/v1/social/media': { app: 'pending', gate: 'pending', why: '#13453 (Batch 105 Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_media_admit + api_key_media_record + entitledTo -> opaque 404)' },
+  '/api/v1/social/posts': { app: 'pending', gate: 'pending', why: '#13453 (Batch 105 Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_post_preflight + api_key_post_create + entitledTo -> opaque 404)' },
+  '/api/v1/social/posts/:id': { app: 'pending', gate: 'pending', why: '#13453 (Batch 105 Step 0: ludy_social.api_key_authenticate + ludy_social.api_key_post_get + entitledTo -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
