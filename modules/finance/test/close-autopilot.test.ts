@@ -293,5 +293,45 @@ describe('close autopilot domain helpers (#13374)', () => {
       },
     });
     expect(stockBlocked.readyToLock).toBe(false);
+
+    const bankBlocked = buildCloseAutopilotPreview({
+      month: '2026-06',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        bank_reconciliation: {
+          key: 'bank_reconciliation',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '250000',
+          currency: 'VND',
+          accountCodes: ['112'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'BANK_BALANCE_MISMATCH',
+          details: '1 bank account balance mismatch(es) vs statement (250000 VND) require reconciliation.',
+        },
+        lock_blockers: {
+          key: 'lock_blockers',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '0',
+          currency: 'VND',
+          accountCodes: ['911'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'BANK_BALANCE_MISMATCH',
+          details: 'Reconcile bank ledger vs statement balance mismatches before locking.',
+        },
+      },
+    });
+    expect(bankBlocked.readyToLock).toBe(false);
   });
 });

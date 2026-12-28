@@ -45,6 +45,7 @@ import {
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgBookCurrency } from './book-currency.ts';
@@ -53,6 +54,7 @@ import { financeCitEstimate } from './cit-estimate.ts';
 import { pendingCitProposal, standingCitEntries } from './cit-proposal.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import {
   accountCodesForCloseStep,
@@ -216,22 +218,30 @@ async function readBankStep(
     .executeTakeFirst();
 
   const count = Number(row?.n ?? 0);
-  const totalAmount = normalizeCloseDecimal(row?.total);
+  const openLineTotal = normalizeCloseDecimal(row?.total);
+  const mismatch = summarizeMonthBankBalanceMismatches(
+    await bankBalanceChecks(ctx, entity, bounds.month, { diagnose: false }),
+  );
+  const totalAmount =
+    count === 0 && mismatch ? normalizeCloseDecimal(mismatch.difference) : openLineTotal;
   return {
     key: 'bank_reconciliation',
-    status: count > 0 ? 'action_needed' : 'ready',
-    count,
+    status: mismatch ? 'blocked' : count > 0 ? 'action_needed' : 'ready',
+    count: count > 0 ? count : (mismatch?.count ?? 0),
     totalAmount,
     currency,
     accountCodes: accountCodesForCloseStep(regime, 'bank_reconciliation'),
     eligibleForDraft: false,
     alreadyPreparedCount: 0,
     pendingProposalIds: [],
-    blockerCode: null,
-    details:
-      count > 0
+    blockerCode: mismatch ? 'BANK_BALANCE_MISMATCH' : null,
+    details: mismatch
+      ? count > 0
+        ? `Unbooked bank lines and ${mismatch.count} account balance mismatch(es) (${mismatch.difference} ${currency}) require reconciliation.`
+        : `${mismatch.count} bank account balance mismatch(es) vs statement (${mismatch.difference} ${currency}) require reconciliation.`
+      : count > 0
         ? 'Unbooked bank statement lines require reconciliation or voucher proposal.'
-        : 'All bank statement lines in the month are booked.',
+        : 'All bank statement lines in the month are booked and balances match.',
   };
 }
 
@@ -1247,11 +1257,13 @@ async function computeAutopilotState(
   const negCashCount = negativeCashDays(cashNets, bounds.from, cashUpTo).length;
   const openingDepCount = openingDep?.open ?? 0;
   const stockClosePending = stockOpen === true;
+  const bankBalanceMismatch = bankStep.blockerCode === 'BANK_BALANCE_MISMATCH';
   const blockerCount =
     (periodLocked ? 1 : 0) +
     (yearClosed ? 1 : 0) +
     (earlierPeriodOpen ? 1 : 0) +
     (stockClosePending ? 1 : 0) +
+    (bankBalanceMismatch ? 1 : 0) +
     (negCashCount > 0 ? 1 : 0) +
     (openAdvances > 0 ? 1 : 0) +
     (openingDepCount > 0 ? 1 : 0);
@@ -1266,18 +1278,20 @@ async function computeAutopilotState(
           ? 'PERIOD_NOT_ENDED'
           : stockClosePending
             ? 'STOCK_CLOSE_OPEN'
-            : negCashCount > 0
-              ? 'NEGATIVE_CASH_BALANCE'
-              : openAdvances > 0
-                ? 'OPEN_STAFF_ADVANCES'
-                : openingDepCount > 0
-                  ? 'OPENING_DEPRECIATION_MISMATCH'
-                  : null;
+            : bankBalanceMismatch
+              ? 'BANK_BALANCE_MISMATCH'
+              : negCashCount > 0
+                ? 'NEGATIVE_CASH_BALANCE'
+                : openAdvances > 0
+                  ? 'OPEN_STAFF_ADVANCES'
+                  : openingDepCount > 0
+                    ? 'OPENING_DEPRECIATION_MISMATCH'
+                    : null;
 
   const lockStep: CloseAutopilotStep = {
     key: 'lock_blockers',
     status:
-      periodLocked || yearClosed || earlierPeriodOpen || stockClosePending || negCashCount > 0
+      periodLocked || yearClosed || earlierPeriodOpen || stockClosePending || bankBalanceMismatch || negCashCount > 0
         ? 'blocked'
         : openAdvances > 0 || openingDepCount > 0
           ? 'action_needed'
@@ -1298,11 +1312,13 @@ async function computeAutopilotState(
           ? `Earlier period ${nextLockMonth ? MONTH_LABEL(nextLockMonth) : ''} must be locked first.`
           : stockClosePending
             ? 'Run the stock close for this month before locking the period.'
-            : blockerCount > 0
-              ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
-              : !isOver
-                ? 'Month has not ended yet.'
-                : 'No period lock blockers detected.',
+            : bankBalanceMismatch
+              ? 'Reconcile bank ledger vs statement balance mismatches before locking.'
+              : blockerCount > 0
+                ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
+                : !isOver
+                  ? 'Month has not ended yet.'
+                  : 'No period lock blockers detected.',
   };
 
   const extraPendingIds = [
@@ -1407,6 +1423,39 @@ async function runWithSavepoint<T>(
     }
     return { ok: false, code: 'INTERNAL', message: 'Failed to prepare draft proposal for this step.' };
   }
+}
+
+async function hasPendingProfitAffectingProposals(
+  ctx: QueryContext,
+  legalEntityId: string,
+  year: number,
+): Promise<boolean> {
+  const from = `${year}-01-01`;
+  const next = `${year + 1}-01-01`;
+  const { rows } = await sql<{ pending: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.proposal p
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(
+          CASE WHEN p.payload->>'date' ~ ${DATE_RE} THEN p.payload->>'date' END,
+          CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${DATE_RE} THEN p.payload #>> '{invoice,issueDate}' END,
+          pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+        ) AS dated
+      ) d
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.legal_entity_id = ${legalEntityId}::uuid
+        AND p.status IN ('pending', 'approved')
+        AND p.command LIKE 'finance.%'
+        AND p.command NOT IN (${'finance.period.lock'}, ${'finance.vat.return_mark'})
+        AND NOT (
+          p.command = ${JOURNAL_VOUCHER_COMMAND}
+          AND pg_catalog.strpos(COALESCE(p.payload->>'description', ''), ${`[cit:${year}]`}) > 0
+        )
+        AND d.dated >= ${from}
+        AND d.dated < ${next}
+    ) AS pending`.execute(ctx.trx);
+  return rows[0]?.pending === true;
 }
 
 export async function runCloseAutopilotPrepare(
@@ -1687,6 +1736,18 @@ export async function runCloseAutopilotPrepare(
       reason: 'prerequisite_missing',
       proposalId: null,
       code: state.cit.blockedReason,
+    });
+  } else if (
+    created.length > 0 ||
+    reused.length > 0 ||
+    (await hasPendingProfitAffectingProposals(ctx, legalEntityId, state.cit.year))
+  ) {
+    // Defer CIT draft until profit-affecting proposals are posted or rejected to avoid CIT_STALE on approval.
+    skipped.push({
+      stepKey: 'cit_proposal',
+      reason: 'prerequisite_missing',
+      proposalId: null,
+      code: 'PROFIT_AFFECTING_PROPOSALS_PENDING',
     });
   } else {
     const res = await runWithSavepoint(ctx, 'sp_autopilot_cit', () =>

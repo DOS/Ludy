@@ -337,6 +337,52 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     expect(view.readyToLock).toBe(false);
   });
 
+  it('blocks readyToLock when bank ledger mismatches statement running_balance even with zero open lines', async () => {
+    const mismatchEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Bank Check Entity', 'branch', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    const lineId = randomUUID();
+    const voucherId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line (id, org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, running_balance)
+         VALUES ($1, $2, $3, '1121', $4, 1, '2026-06-15', 'Booked line with bad ending balance', 100000, 999000)`,
+        [lineId, o.orgId, mismatchEntity, randomUUID()],
+      ),
+    );
+    // Mark line covered by a pending voucher proposal so unbooked bank line count is 0 while running_balance (999000) != ledger (0).
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, $3, 'finance.voucher', 'finance.voucher.record', 'pending', 'Pending bank voucher', $4::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb)`,
+        [
+          o.orgId,
+          voucherId,
+          mismatchEntity,
+          JSON.stringify({ bankLineId: lineId, date: '2026-06-15', total: '100000' }),
+          o.owner,
+        ],
+      ),
+    );
+
+    const view = await preview('2026-06', o.owner, o.orgId, mismatchEntity);
+    expect(view.steps.find((s) => s.key === 'bank_reconciliation')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'BANK_BALANCE_MISMATCH',
+      count: 1,
+      totalAmount: '999000',
+    });
+    expect(view.readyToLock).toBe(false);
+  });
+
   it('blocks locked months with 409 PERIOD_LOCKED', async () => {
     await rt.execute(
       'finance.period.lock',
