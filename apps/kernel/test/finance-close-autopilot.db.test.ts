@@ -224,7 +224,17 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     });
 
     const otherView = await preview('2026-09', other.owner, other.orgId);
-    expect(otherView.summary.totalOpenItems).toBe(0);
+    expect(otherView.steps.find((s) => s.key === 'bank_reconciliation')?.count).toBe(0);
+    expect(otherView.steps.find((s) => s.key === 'depreciation_allocation')?.count).toBe(0);
+    expect(otherView.steps.find((s) => s.key === 'recurring_expenses')?.count).toBe(0);
+    expect(otherView.steps.find((s) => s.key === 'accrual_proposals')?.count).toBe(0);
+    // 2026-09 ends both monthly and quarterly VN VAT periods, so an unfiled fresh org only reports VAT_RETURN_NOT_FILED on lock_blockers.
+    expect(otherView.steps.find((s) => s.key === 'lock_blockers')).toMatchObject({
+      status: 'blocked',
+      count: 1,
+      blockerCode: 'VAT_RETURN_NOT_FILED',
+    });
+    expect(otherView.summary.totalOpenItems).toBe(1);
   });
 
   it('prepares unposted draft proposals idempotently with zero posted journal entries', async () => {
@@ -443,7 +453,7 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net)
-         VALUES ($1, $2, $3, $4, $5, 'K0', 100000, 0, 0, 0, 0, 0, 0, 0, 0, 90000)`,
+         VALUES ($1, $2, $3, $4, $5, 'K0', 100000, 0, 0, 0, 0, 0, 10000, 0, 0, 90000)`,
         [o.orgId, randomUUID(), marketEntity, settlementId, orderId],
       ),
     );
