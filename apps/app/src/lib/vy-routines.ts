@@ -6,6 +6,8 @@ import {
   COWORKER_ROSTER,
   isValidIanaTimezone,
   type CoworkerKey,
+  type CoworkerReadinessItem,
+  type CoworkerReadinessState,
   type VyRoutineDomainReadKey,
   type VyRoutinePlanStep,
   type VyRoutineScheduleKind,
@@ -153,6 +155,58 @@ export function findUnhiredAddOnCoworkers(
   return coworkers.filter(
     (key) => key !== 'gm' && resolveCoworkerReadiness(key, entitlements, provisioningEnabled) !== 'active',
   );
+}
+
+/**
+ * Resolves a coworker's live readiness state from `kernel.coworker.readiness.list`, falling back
+ * to legacy org entitlements only when the live readiness query is unavailable.
+ */
+export function resolveLiveCoworkerReadinessState(
+  coworkerKey: VyRoutineStepCoworker,
+  liveItems: readonly CoworkerReadinessItem[] | undefined,
+  fallbackEntitlements: readonly CoworkerEntitlementView[],
+  provisioningEnabled: boolean,
+): CoworkerReadinessState | null {
+  if (coworkerKey === 'analytics') return null;
+  if (liveItems) {
+    const match = liveItems.find((item) => item.coworkerKey === coworkerKey);
+    if (match) return match.state;
+  }
+  const legacy = resolveCoworkerReadiness(coworkerKey, fallbackEntitlements, provisioningEnabled);
+  if (legacy === 'active') return 'active_ready';
+  if (legacy === 'preparing') return 'provisioning';
+  return 'unhired';
+}
+
+export function findUnavailableAddOnCoworkers(
+  coworkers: readonly VyRoutineStepCoworker[],
+  liveItems: readonly CoworkerReadinessItem[] | undefined,
+  fallbackEntitlements: readonly CoworkerEntitlementView[],
+  provisioningEnabled: boolean,
+): VyRoutineStepCoworker[] {
+  return coworkers.filter((key) => {
+    if (key === 'gm') return false;
+    const state = resolveLiveCoworkerReadinessState(key, liveItems, fallbackEntitlements, provisioningEnabled);
+    return state !== null && state !== 'active_ready';
+  });
+}
+
+export function coworkerReadinessBadgeVariant(
+  state: CoworkerReadinessState,
+): 'success' | 'warning' | 'outline' | 'destructive' | 'secondary' {
+  switch (state) {
+    case 'active_ready':
+      return 'success';
+    case 'provisioning':
+    case 'billing_disabled':
+      return 'warning';
+    case 'kill_switched':
+      return 'destructive';
+    case 'app_disabled':
+      return 'secondary';
+    case 'unhired':
+      return 'outline';
+  }
 }
 
 export function resolveCoworkerDisplayName(

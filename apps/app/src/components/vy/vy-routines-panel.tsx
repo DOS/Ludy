@@ -11,8 +11,10 @@ import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
+  NAMED_COWORKER_KEYS,
   VY_ROUTINE_STARTERS,
   type CoworkerKey,
+  type CoworkerReadinessItem,
   type VyRoutineRunStatus,
   type VyRoutineStarterDefinition,
   type VyRoutineStatus,
@@ -35,16 +37,18 @@ import { toast } from '../../lib/toast.ts';
 import { todayPath } from '../../lib/today.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
+  coworkerReadinessBadgeVariant,
   DEFAULT_ROUTINE_TIMEZONE,
   extractRoutineCoworkers,
-  findUnhiredAddOnCoworkers,
+  findUnavailableAddOnCoworkers,
   formatMicroUsdToUsdString,
   formatRoutineDateTimeInTimezone,
   resolveCoworkerDisplayName,
-  resolveCoworkerReadiness,
+  resolveLiveCoworkerReadinessState,
 } from '../../lib/vy-routines.ts';
 import { safeTodayHref } from '../../lib/vy-today.ts';
 import { Empty, ErrorText, PageHeader } from '../ui.tsx';
+import { VyRoutineBatchCard } from './vy-routine-batch-card.tsx';
 import { VyRoutineEditorDialog } from './vy-routine-editor-dialog.tsx';
 
 export interface VyRoutinesPanelProps {
@@ -175,13 +179,19 @@ function RoutineRunInlineDetail({
   runId,
   orgId,
   slug,
+  canRejectProposals,
+  showBatchCardInline,
   coworkerNames,
+  onSettled,
   onInspectRoutineRun,
 }: {
   runId: string;
   orgId: string;
   slug: string;
+  canRejectProposals: boolean;
+  showBatchCardInline: boolean;
   coworkerNames: Partial<Record<CoworkerKey, string>>;
+  onSettled: () => void;
   onInspectRoutineRun: (runId: string, requestOrgId?: string) => void;
 }) {
   const t = useTranslations('vyWorkspace.routines');
@@ -195,6 +205,12 @@ function RoutineRunInlineDetail({
       return status === 'queued' || status === 'running' ? 10_000 : false;
     },
     retry: false,
+  });
+
+  // Reactive cache subscription to VyRoutineBatchCard's query without firing a duplicate network request.
+  const cachedBatchQuery = useQuery({
+    ...orpc.vy.routines.runProposals.queryOptions({ input: { runId } }),
+    enabled: false,
   });
 
   if (detailQuery.isPending) {
@@ -217,6 +233,9 @@ function RoutineRunInlineDetail({
   const { run, proposals } = detailQuery.data;
   const linkedTaskHref = run.linkedTaskId ? safeTodayHref(`/tasks/${encodeURIComponent(run.linkedTaskId)}`) : null;
   const usdCost = formatMicroUsdToUsdString(run.aiCostMicrousd);
+  const batchQueryLoaded = cachedBatchQuery.status === 'success';
+  const renderBatchCardHere = !showBatchCardInline && proposals.length > 0;
+  const showFallbackProposalLinks = proposals.length > 0 && !batchQueryLoaded && !renderBatchCardHere;
 
   return (
     <div data-testid={`vy-routine-run-detail-${run.id}`} className="space-y-3 border-t border-border/60 pt-3 text-xs">
@@ -252,7 +271,17 @@ function RoutineRunInlineDetail({
         </div>
       ) : null}
 
-      {proposals.length > 0 ? (
+      {renderBatchCardHere ? (
+        <VyRoutineBatchCard
+          runId={run.id}
+          slug={slug}
+          canReject={canRejectProposals}
+          coworkerNames={coworkerNames}
+          onSettled={onSettled}
+        />
+      ) : null}
+
+      {showFallbackProposalLinks ? (
         <div data-testid={`vy-routine-run-proposals-${run.id}`} className="space-y-1.5">
           <p className="font-medium text-foreground">
             {t('runs.proposalsHeading', { count: String(proposals.length) })}
@@ -353,24 +382,38 @@ export function VyRoutinesPanel({
     retry: false,
   });
 
-  // Shares the live query key warmed by CoworkerChatPanel / agents.tsx.
+  // Live coworker readiness across Vy, Ly, Dy, Uy (kernel.coworker.readiness.list, #13563).
+  const readinessQuery = useQuery({
+    ...orpc.vy.routines.coworkerReadiness.queryOptions({ input: {} }),
+    enabled: Boolean(orgId),
+    staleTime: 30_000,
+    refetchInterval: pollInterval,
+    retry: false,
+  });
+
+  // Fallback to org entitlements only if live readiness query fails.
   const coworkersQuery = useQuery({
     queryKey: ['coworker-chat', 'coworkers', orgId],
     queryFn: ({ signal }) => listCoworkers({ orgId, orgSlug: slug, signal }),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && readinessQuery.isError,
     staleTime: 60_000,
     retry: false,
   });
 
   const routines: readonly VyRoutineView[] = Array.isArray(routinesQuery.data) ? routinesQuery.data : [];
   const recentRuns = Array.isArray(runsQuery.data) ? runsQuery.data : [];
+  const liveReadiness: readonly CoworkerReadinessItem[] | undefined = readinessQuery.isSuccess
+    ? readinessQuery.data.coworkers
+    : undefined;
   const entitlements: readonly CoworkerEntitlementView[] = coworkersQuery.data?.coworkers ?? [];
   const provisioningEnabled = coworkersQuery.data?.provisioningEnabled ?? readConfigProvisioning();
+  const readinessLoaded = readinessQuery.isSuccess || coworkersQuery.isSuccess;
 
   const invalidateRoutines = () => {
     void qc.invalidateQueries({ queryKey: orpc.vy.routines.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.routines.runsList.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.routines.runDetail.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.routines.runProposals.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
   };
 
@@ -674,15 +717,64 @@ export function VyRoutinesPanel({
                           ) : null}
                         </div>
 
-                        {/* Read-only participating coworker badges (never "Hỏi <name>" buttons) */}
+                        {/* Read-only participating coworker live readiness badges (never "Hỏi <name>" buttons) */}
                         <div className="flex flex-wrap items-center gap-1" data-testid={`vy-routine-coworkers-${routine.id}`}>
-                          {coworkers.map((key) => (
-                            <Badge key={key} variant="outline" className="text-xs">
-                              {resolveCoworkerDisplayName(key, coworkerNames)}
-                            </Badge>
-                          ))}
+                          {coworkers.map((key) => {
+                            const displayName = resolveCoworkerDisplayName(key, coworkerNames);
+                            const state = readinessLoaded
+                              ? resolveLiveCoworkerReadinessState(key, liveReadiness, entitlements, provisioningEnabled)
+                              : null;
+                            return (
+                              <Badge
+                                key={key}
+                                variant={state ? coworkerReadinessBadgeVariant(state) : 'outline'}
+                                data-testid={`vy-routine-coworker-${routine.id}-${key}`}
+                                data-readiness-state={state ?? undefined}
+                                className="text-xs"
+                              >
+                                {state
+                                  ? `${displayName} · ${t(`coworkerReadiness.states.${state}`)}`
+                                  : displayName}
+                              </Badge>
+                            );
+                          })}
                         </div>
                       </div>
+
+                      {readinessLoaded && (() => {
+                        const unavailable = findUnavailableAddOnCoworkers(
+                          coworkers,
+                          liveReadiness,
+                          entitlements,
+                          provisioningEnabled,
+                        );
+                        if (unavailable.length === 0) return null;
+                        const names = unavailable
+                          .map((k) => resolveCoworkerDisplayName(k, coworkerNames))
+                          .join(', ');
+                        return (
+                          <div
+                            data-testid={`vy-routine-coworker-note-${routine.id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+                          >
+                            <span>{t('coworkerReadiness.routineUnavailableNote', { names })}</span>
+                            {canManageCoworkers ? (
+                              <Link
+                                to="/$slug/agents"
+                                params={{ slug }}
+                                data-testid={`vy-routine-activate-agents-${routine.id}`}
+                                className={cn(
+                                  'inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                                  PHONE_TARGET,
+                                )}
+                              >
+                                <span>{t('activateCoworkersLink')}</span>
+                                <NavIcon name="chevronRight" className="size-3" />
+                              </Link>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
 
                       {halted && routine.haltReason ? (
                         <p
@@ -814,14 +906,67 @@ export function VyRoutinesPanel({
             <p className="text-xs text-muted-foreground">{t('startersHint')}</p>
           </div>
 
+          {/* Live coworker readiness summary strip across Vy, Ly, Dy, Uy (read-only status pills) */}
+          {readinessLoaded ? (
+            <div
+              data-testid="vy-routines-coworker-readiness-strip"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-muted-foreground">
+                  {t('coworkerReadiness.stripLabel')}
+                </span>
+                {NAMED_COWORKER_KEYS.map((key) => {
+                  const state = resolveLiveCoworkerReadinessState(
+                    key,
+                    liveReadiness,
+                    entitlements,
+                    provisioningEnabled,
+                  );
+                  if (!state) return null;
+                  const displayName = resolveCoworkerDisplayName(key, coworkerNames);
+                  return (
+                    <Badge
+                      key={key}
+                      variant={coworkerReadinessBadgeVariant(state)}
+                      data-testid={`vy-coworker-readiness-pill-${key}`}
+                      data-readiness-state={state}
+                    >
+                      {`${displayName} · ${t(`coworkerReadiness.states.${state}`)}`}
+                    </Badge>
+                  );
+                })}
+              </div>
+              {canManageCoworkers ? (
+                <Link
+                  to="/$slug/agents"
+                  params={{ slug }}
+                  data-testid="vy-coworker-readiness-manage-link"
+                  className={cn(
+                    'inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    PHONE_TARGET,
+                  )}
+                >
+                  <span>{t('coworkerReadiness.manageLink')}</span>
+                  <NavIcon name="chevronRight" className="size-3" />
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
+
           <ul className="grid gap-3 md:grid-cols-2">
             {VY_ROUTINE_STARTERS.map((starter) => {
               const coworkers = extractRoutineCoworkers(starter.coworkerPlan);
-              const unhired = findUnhiredAddOnCoworkers(coworkers, entitlements, provisioningEnabled);
+              const unavailable = findUnavailableAddOnCoworkers(
+                coworkers,
+                liveReadiness,
+                entitlements,
+                provisioningEnabled,
+              );
               const alreadyActive = activeStarterKinds.has(starter.starterKind);
               const isActivating = activatingStarterKind === starter.starterKind;
               const copy = resolveStarterCopy(t, starter.starterKind);
-              const unhiredNames = unhired
+              const unavailableNames = unavailable
                 .map((k) => resolveCoworkerDisplayName(k, coworkerNames))
                 .join(', ');
 
@@ -847,39 +992,44 @@ export function VyRoutinesPanel({
                         {copy.description}
                       </p>
 
-                      {/* Schedule chip + participating coworker readiness badges */}
+                      {/* Schedule chip + participating coworker live readiness badges */}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         <Badge variant="secondary" className="gap-1">
                           <ClockIcon className="size-3" />
                           <span>{copy.scheduleLabel}</span>
                         </Badge>
                         {coworkers.map((key) => {
-                          const readiness =
-                            key === 'gm'
-                              ? 'active'
-                              : coworkersQuery.isSuccess
-                                ? resolveCoworkerReadiness(key, entitlements, provisioningEnabled)
-                                : 'unhired';
+                          const state = readinessLoaded
+                            ? resolveLiveCoworkerReadinessState(
+                                key,
+                                liveReadiness,
+                                entitlements,
+                                provisioningEnabled,
+                              )
+                            : null;
                           const displayName = resolveCoworkerDisplayName(key, coworkerNames);
                           return (
                             <Badge
                               key={key}
-                              variant={readiness === 'active' ? 'brand' : readiness === 'preparing' ? 'warning' : 'outline'}
+                              variant={state ? coworkerReadinessBadgeVariant(state) : 'outline'}
                               data-testid={`vy-starter-coworker-${starter.starterKind}-${key}`}
+                              data-readiness-state={state ?? undefined}
                             >
-                              {displayName}
+                              {state
+                                ? `${displayName} · ${t(`coworkerReadiness.states.${state}`)}`
+                                : displayName}
                             </Badge>
                           );
                         })}
                       </div>
 
-                      {/* Unhired fallback explanation; /$slug/agents activation link gated strictly to owner/admin */}
-                      {coworkersQuery.isSuccess && unhired.length > 0 ? (
+                      {/* Unavailable coworker fallback explanation; /$slug/agents activation link gated strictly to owner/admin */}
+                      {readinessLoaded && unavailable.length > 0 ? (
                         <div
                           data-testid={`vy-starter-unhired-note-${starter.starterKind}`}
                           className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
                         >
-                          <p>{t('unhiredFallbackNote', { names: unhiredNames })}</p>
+                          <p>{t('unhiredFallbackNote', { names: unavailableNames })}</p>
                           {canManageCoworkers ? (
                             <Link
                               to="/$slug/agents"
@@ -988,12 +1138,25 @@ export function VyRoutinesPanel({
                         </div>
                       </div>
 
+                      {run.status === 'waiting_approval' ? (
+                        <VyRoutineBatchCard
+                          runId={run.id}
+                          slug={slug}
+                          canReject={canMutateRoutines}
+                          coworkerNames={coworkerNames}
+                          onSettled={invalidateRoutines}
+                        />
+                      ) : null}
+
                       {expanded ? (
                         <RoutineRunInlineDetail
                           runId={run.id}
                           orgId={orgId}
                           slug={slug}
+                          canRejectProposals={canMutateRoutines}
+                          showBatchCardInline={run.status === 'waiting_approval'}
                           coworkerNames={coworkerNames}
+                          onSettled={invalidateRoutines}
                           onInspectRoutineRun={onInspectRoutineRun}
                         />
                       ) : null}
