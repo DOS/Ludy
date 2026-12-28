@@ -84,6 +84,8 @@ export const AI_FEATURES = {
   'vy.calendar_schedule': 'kernel',
   // Vy Routines Slice 1 (#13418, Refs #13366): metered Vietnamese executive synthesis over deterministic routine reads with deterministic AI-off fallback; always tainted, human approval required for R2/R3 actions.
   'vy.routine_synthesize': 'kernel',
+  // Vy Routines Slice 3 (#13556, Refs #13366): bounded zero-tool natural-language routine draft parser with deterministic Vietnamese/English AI-off fallback; pure preview, zero DB writes, always tainted=true.
+  'vy.routine_draft_parse': 'kernel',
   // Ludy Flows Slice 2 (#13534, Refs #13365): zero-tool structured AI step runners (classify, extract, summarize, draft) with ADR-0018 nonce fencing, 4-level kill switches, and deterministic AI-off fallback; always tainted.
   'flows.classify': 'kernel',
   'flows.extract': 'kernel',

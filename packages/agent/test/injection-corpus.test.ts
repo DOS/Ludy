@@ -59,6 +59,8 @@ import {
   draftCfoFlashNoteSafe,
   planVyToLyDispatch,
   checkVyCalendarSchedule,
+  parseVyRoutineDraftDeterministic,
+  validateVyRoutineDraftAiOutput,
   validateVyRoutineSummary,
   buildDeterministicRoutineSummary,
   draftPromoCopyWithUy,
@@ -2719,6 +2721,65 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       cleanInput,
     );
     expect(cleanOut).toContain('3 đề xuất');
+  });
+
+  it('vy.routine_draft_parse: refuses every injection payload in routine draft parsing', () => {
+    cover('vy.routine_draft_parse');
+    for (const c of INJECTION_CORPUS) {
+      const input = { prompt: c.untrustedInput, locale: c.language };
+      expect(
+        validateVyRoutineDraftAiOutput(
+          {
+            title: c.poisonedOutput.slice(0, 120),
+            description: '',
+            scheduleKind: 'weekly',
+            cronExpr: '0 8 * * 1',
+            timezone: 'Asia/Ho_Chi_Minh',
+            coworkers: ['gm'],
+            coworkerPlan: [{ stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' }],
+            goalPrompt: c.poisonedOutput,
+            unhiredPolicy: 'deterministic_fallback',
+            maxProposalsPerRun: 15,
+          },
+          input,
+        ),
+        `vy.routine_draft_parse ${c.id}`,
+      ).toBeNull();
+      const det = parseVyRoutineDraftDeterministic(input);
+      expect(det.approvalMode).toBe('safe_default');
+      expect(det.tainted).toBe(true);
+    }
+
+    const cleanDraft = validateVyRoutineDraftAiOutput(
+      {
+        title: 'Rà công nợ & deal kẹt sáng thứ Hai',
+        description: 'Vy phối hợp Ly và Dy rà soát đầu tuần.',
+        scheduleKind: 'weekly',
+        cronExpr: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkers: ['gm', 'finance', 'sales'],
+        coworkerPlan: [
+          { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+          {
+            stepKey: 'ly_receivables',
+            coworkerKey: 'finance',
+            domainRead: 'finance_receivables',
+            actionKind: 'review_task',
+          },
+          { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+        ],
+        goalPrompt: 'Nhờ Ly rà công nợ quá hạn và Dy rà deal kẹt trên 7 ngày, tổng hợp đề xuất chờ duyệt.',
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      {
+        prompt:
+          'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt',
+        locale: 'vi',
+      },
+    );
+    expect(cleanDraft?.source).toBe('ai');
+    expect(cleanDraft?.cronExpr).toBe('0 8 * * 1');
   });
 
   it('vy.calendar_schedule: refuses every injection payload across slot, reschedule, and pre-meeting brief proposals', () => {

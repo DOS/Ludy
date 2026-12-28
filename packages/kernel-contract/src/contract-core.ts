@@ -154,6 +154,8 @@ import {
   zRejectRunBatchInput,
   zRejectRunBatchResult,
   zVyRoutineCreateInput,
+  zVyRoutineDraftParseInput,
+  zVyRoutineDraftParseResult,
   zVyRoutineEnableInput,
   zVyRoutineIdInput,
   zVyRoutineListInput,
@@ -581,6 +583,7 @@ export const coreContractParts = {
       runProposals: oc.input(zVyRoutineRunProposalsInput).output(zVyRoutineRunProposalsResult),
       approveRunBatch: oc.input(zApproveRunBatchInput).output(zApproveRunBatchResult),
       rejectRunBatch: oc.input(zRejectRunBatchInput).output(zRejectRunBatchResult),
+      draftParse: oc.input(zVyRoutineDraftParseInput).output(zVyRoutineDraftParseResult),
     },
   },
 };

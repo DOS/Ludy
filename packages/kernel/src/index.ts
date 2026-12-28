@@ -335,6 +335,7 @@ export {
   vyRoutineCreate,
   vyRoutineDomainRead,
   vyRoutineDomainReadSystem,
+  vyRoutineDraftParseGate,
   vyRoutineEnable,
   vyRoutineFinishRun,
   vyRoutineGet,
@@ -355,6 +356,7 @@ export {
   zMcpRoutineLinkProposalInput,
   zMcpRoutineStepRecordInput,
   type VyRoutineDomainReadResult,
+  type VyRoutineDraftParseGate,
   type VyRoutineRunRuntimeContext,
 } from './vy-routines.ts';
 export {

@@ -115,6 +115,28 @@ const mockState = vi.hoisted(() => ({
     createdAt: '2026-12-28T09:00:00Z',
     updatedAt: '2026-12-28T09:00:00Z',
   })),
+  draftParseHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+    title: 'Rà soát công nợ & deal kẹt sáng thứ Hai',
+    description: 'Lịch phối hợp Vy + Ly + Dy, luôn chờ duyệt trước hành động R2/R3.',
+    scheduleKind: 'weekly',
+    cronExpr: '0 8 * * 1',
+    scheduleSummary: 'Thứ Hai hàng tuần lúc 08:00 (Asia/Ho_Chi_Minh)',
+    timezone: 'Asia/Ho_Chi_Minh',
+    coworkers: ['gm', 'finance', 'sales'],
+    coworkerPlan: [
+      { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+      { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
+      { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+    ],
+    goalPrompt:
+      'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt',
+    approvalMode: 'safe_default',
+    unhiredPolicy: 'deterministic_fallback',
+    maxProposalsPerRun: 15,
+    source: 'ai',
+    aiState: 'used',
+    tainted: true,
+  })),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -305,6 +327,7 @@ vi.mock('../src/lib/api.ts', async () => {
               if (path[0] === 'vy' && path[1] === 'routines' && path[2] === 'enable') return await mockState.enableHandler(vars);
               if (path[0] === 'vy' && path[1] === 'routines' && path[2] === 'archive') return await mockState.archiveHandler(vars);
               if (path[0] === 'vy' && path[1] === 'routines' && path[2] === 'runNow') return await mockState.runNowHandler(vars);
+              if (path[0] === 'vy' && path[1] === 'routines' && path[2] === 'draftParse') return await mockState.draftParseHandler(vars);
               return {};
             },
             onSuccess: opts?.onSuccess,
@@ -486,6 +509,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     mockState.enableHandler.mockClear();
     mockState.archiveHandler.mockClear();
     mockState.runNowHandler.mockClear();
+    mockState.draftParseHandler.mockClear();
   });
 
   afterEach(async () => {
@@ -897,5 +921,130 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     });
     await flush();
     expect(container.querySelector('[data-testid="vy-routines-panel"]')).toBeNull();
+  });
+
+  it('parses natural-language Vietnamese routine into a preview card without auto-saving, supports cancel, and saves only on explicit "Lưu & Bật lịch"', async () => {
+    const acceptancePrompt =
+      'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt';
+
+    const container = await mountNode(
+      <VyRoutinesPanel
+        orgId="org-1"
+        slug="test-org"
+        currentUserId="user-owner-1"
+        canUseVy={true}
+        canMutateRoutines={true}
+        canManageCoworkers={true}
+        coworkerNames={COWORKER_ROSTER}
+        onBackToChat={vi.fn()}
+        onInspectRoutineRun={vi.fn()}
+      />,
+    );
+
+    const promptInput = container.querySelector('[data-testid="vy-routine-draft-input"]')!;
+    expect(promptInput).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-routine-draft-preview"]')).toBeNull();
+
+    // Type plain Vietnamese instruction and submit parse.
+    await act(async () => {
+      typeInput(promptInput, acceptancePrompt);
+    });
+    const draftForm = container.querySelector('[data-testid="vy-routine-draft-form"]')!;
+    await act(async () => {
+      draftForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+
+    // Pure preview: draftParse called once, create NEVER called automatically!
+    expect(mockState.draftParseHandler).toHaveBeenCalledWith({
+      prompt: acceptancePrompt,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(mockState.createHandler).not.toHaveBeenCalled();
+
+    const preview = container.querySelector('[data-testid="vy-routine-draft-preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute('data-draft-source')).toBe('ai');
+    expect(container.querySelector('[data-testid="vy-routine-draft-schedule-summary"]')?.textContent).toContain(
+      'Thứ Hai hàng tuần lúc 08:00 (Asia/Ho_Chi_Minh)',
+    );
+    expect(container.querySelector('[data-testid="vy-routine-draft-coworker-gm"]')?.textContent).toBe('Vy');
+    expect(container.querySelector('[data-testid="vy-routine-draft-coworker-finance"]')?.textContent).toBe('Ly');
+    expect(container.querySelector('[data-testid="vy-routine-draft-coworker-sales"]')?.textContent).toBe('Dy');
+    expect(container.querySelector('[data-testid="vy-routine-draft-guardrails"]')?.textContent).toContain('R0/R1');
+    expect(container.querySelector('[data-testid="vy-routine-draft-guardrails"]')?.textContent).toContain('R2/R3');
+
+    // DESIGN.md 1.1: zero "Hỏi Ly/Dy/Uy" buttons anywhere in preview card.
+    const previewText = preview?.textContent || '';
+    expect(previewText).not.toContain('Hỏi Ly');
+    expect(previewText).not.toContain('Hỏi Dy');
+    expect(previewText).not.toContain('Hỏi Uy');
+
+    // Clicking "Hủy" dismisses preview with zero create calls.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-routine-draft-cancel"]')!);
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="vy-routine-draft-preview"]')).toBeNull();
+    expect(mockState.createHandler).not.toHaveBeenCalled();
+
+    // Re-parse in deterministic (AI off) mode, edit title, and click "Lưu & Bật lịch".
+    mockState.draftParseHandler.mockResolvedValueOnce({
+      title: 'Rà soát công nợ & deal kẹt định kỳ',
+      description: 'Lịch phối hợp Vy + Ly + Dy, luôn chờ duyệt trước hành động R2/R3.',
+      scheduleKind: 'weekly',
+      cronExpr: '0 8 * * 1',
+      scheduleSummary: 'Thứ Hai hàng tuần lúc 08:00 (Asia/Ho_Chi_Minh)',
+      timezone: 'Asia/Ho_Chi_Minh',
+      coworkers: ['gm', 'finance', 'sales'],
+      coworkerPlan: [
+        { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+        { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
+        { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+      ],
+      goalPrompt: acceptancePrompt,
+      approvalMode: 'safe_default',
+      unhiredPolicy: 'deterministic_fallback',
+      maxProposalsPerRun: 15,
+      source: 'deterministic',
+      aiState: 'off',
+      tainted: true,
+    });
+
+    await act(async () => {
+      draftForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+
+    const detPreview = container.querySelector('[data-testid="vy-routine-draft-preview"]')!;
+    expect(detPreview.getAttribute('data-draft-source')).toBe('deterministic');
+    expect(container.querySelector('[data-testid="vy-routine-draft-source-badge"]')?.textContent).toContain('AI tắt');
+    expect(mockState.createHandler).not.toHaveBeenCalled();
+
+    const titleInput = container.querySelector('[data-testid="vy-routine-draft-title-input"]')!;
+    await act(async () => {
+      typeInput(titleInput, 'Rà soát đầu tuần cùng Ly và Dy');
+    });
+
+    const saveBtn = container.querySelector('[data-testid="vy-routine-draft-save"]')!;
+    expect(saveBtn.textContent).toBe('Lưu & Bật lịch');
+    await act(async () => {
+      clickNode(saveBtn);
+    });
+    await flush();
+
+    expect(mockState.createHandler).toHaveBeenCalledTimes(1);
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Rà soát đầu tuần cùng Ly và Dy',
+        starterKind: 'custom',
+        scheduleKind: 'weekly',
+        scheduleCron: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        unhiredPolicy: 'deterministic_fallback',
+      }),
+    );
+    expect(container.querySelector('[data-testid="vy-routine-draft-preview"]')).toBeNull();
   });
 });
