@@ -219,6 +219,7 @@ export function mapAiDraftResultToComposer(
   const msg = result.draft.message;
   return {
     draftId: msg.id,
+    threadId: result.draft.threadId,
     mode,
     replyToMessageId: msg.inReplyTo,
     to: msg.toAddresses.map((a) => a.email),
@@ -363,6 +364,7 @@ export function mapServerDraftToComposer(
 ): MailComposerDraft {
   return {
     draftId: msg.id,
+    threadId: msg.threadId,
     mode,
     replyToMessageId: msg.inReplyTo,
     to: msg.toAddresses.map((a) => a.email),
@@ -432,4 +434,72 @@ export function appendSignatureToBody(
   const trimmedSig = sig.markdown.trim();
   if (bodyText.includes(trimmedSig)) return bodyText;
   return bodyText.trim().length > 0 ? `${bodyText.trimEnd()}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
+}
+
+export function mergeComposerFieldChange(
+  prev: MailComposerDraft | null,
+  nextDraft: MailComposerDraft,
+): MailComposerDraft {
+  const preserveServerMetadata =
+    prev !== null &&
+    ((!nextDraft.draftId && Boolean(prev.draftId)) ||
+      (Boolean(nextDraft.draftId) &&
+        nextDraft.draftId === prev.draftId &&
+        prev.draftVersion > nextDraft.draftVersion));
+
+  if (preserveServerMetadata && prev) {
+    return {
+      ...nextDraft,
+      draftId: prev.draftId,
+      threadId: prev.threadId ?? nextDraft.threadId ?? null,
+      draftVersion: prev.draftVersion,
+      draftContentHash: prev.draftContentHash,
+      visibility: prev.visibility,
+      attachments: prev.attachments,
+    };
+  }
+  return {
+    ...nextDraft,
+    threadId: nextDraft.threadId ?? prev?.threadId ?? null,
+  };
+}
+
+export function resolveDraftReloadThreadId(
+  draft: Pick<MailComposerDraft, 'mode' | 'threadId'> | null | undefined,
+  replyContextThreadId: string | null | undefined,
+  activeThreadId: string | null | undefined,
+): string | null {
+  if (!draft) return null;
+  if (draft.threadId) return draft.threadId;
+  if (draft.mode === 'new') return null;
+  return replyContextThreadId ?? activeThreadId ?? null;
+}
+
+export function computePreviewTicketRefreshDelayMs(
+  expiresInSeconds: number,
+  leadSeconds = 30,
+): number {
+  const ttlSeconds = Math.max(30, Number.isFinite(expiresInSeconds) ? expiresInSeconds : 30);
+  const refreshSeconds = Math.max(10, ttlSeconds - Math.max(0, leadSeconds));
+  return Math.round(refreshSeconds * 1000);
+}
+
+export function canDisconnectMailbox(
+  mailbox: Pick<MailMailboxView, 'scope' | 'callerRole'>,
+  canManageShared: boolean,
+  canConnect = true,
+): boolean {
+  if (mailbox.scope === 'private') {
+    return mailbox.callerRole === 'owner' || mailbox.callerRole === 'manager';
+  }
+  return (
+    canManageShared ||
+    (canConnect && (mailbox.callerRole === 'manager' || mailbox.callerRole === 'org_admin'))
+  );
+}
+
+export function buildAutoMarkReadKey(
+  thread: Pick<ContractMailThreadSummaryView, 'id' | 'lastMessageAt' | 'messageCount' | 'unreadCount'>,
+): string {
+  return `${thread.id}:${thread.lastMessageAt}:${thread.messageCount}:${thread.unreadCount}`;
 }

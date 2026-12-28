@@ -83936,6 +83936,7 @@ export const en = {
     sendFailedAnnouncement: 'Failed to send email.',
     draftSavedAnnouncement: 'Draft saved.',
     draftConflictReloaded: 'Reloaded the latest draft from the server.',
+    draftConflictNotFound: 'Draft was not found on the server (it may have been sent or deleted in another session).',
     draftConflictOverwritten: 'Overwrote the draft with your changes.',
     resendAmbiguousBtn: 'Confirm resend (R2)',
     resendAmbiguousSuccess: 'Resend request queued.',

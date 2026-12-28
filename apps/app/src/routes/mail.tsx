@@ -37,7 +37,9 @@ import {
 } from '../components/mail/mail-cross-app-dialogs.tsx';
 import {
   appendSignatureToBody,
+  buildAutoMarkReadKey,
   buildMailboxSignatures,
+  computePreviewTicketRefreshDelayMs,
   extractDraftConflict,
   mapAiDraftResultToComposer,
   mapFolderToUi,
@@ -45,6 +47,8 @@ import {
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
+  mergeComposerFieldChange,
+  resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   shouldApplyAiDraftToComposer,
   type MailComposerSnapshot,
@@ -175,12 +179,24 @@ export function MailPage() {
   } | null>(null);
   const threadQueryKeyRef = useRef('');
   const activeThreadIdRef = useRef<string | null>(null);
+  const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
   const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
+  const activeAttachmentUploadsRef = useRef(0);
+  const inFlightUploadRpcRef = useRef<Promise<unknown> | null>(null);
+  const uploadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingAutosaveSessionAfterUploadRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
-  const autoMarkedReadRef = useRef<Set<string>>(new Set());
+  const inFlightPreviewKeysRef = useRef<Set<string>>(new Set());
+  const previewRefreshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const activePreviewKeysRef = useRef<Set<string>>(new Set());
+  const mintPreviewTicketRef = useRef<(messageId: string, allowRemoteImages: boolean) => Promise<void>>(
+    async () => undefined,
+  );
+  const autoMarkedReadRef = useRef<Map<string, string>>(new Map());
   const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
+  composerConflictRef.current = composerConflict;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
@@ -373,30 +389,94 @@ export function MailPage() {
 
   const signatures = useMemo(() => buildMailboxSignatures(activeMailbox), [activeMailbox]);
 
-  // Mint short-lived HMAC /api/mail/message-preview tickets for HTML messages in the open thread
-  // and refresh automatically within 30s of ticket expiry.
-  const mintPreviewTicket = useCallback(async (messageId: string, allowRemoteImages: boolean) => {
-    const key = `${messageId}:${allowRemoteImages ? '1' : '0'}`;
-    const now = Date.now();
-    const existingExpiry = requestedPreviewExpiryRef.current.get(key);
-    if (existingExpiry !== undefined && existingExpiry - 30_000 > now) return;
-    requestedPreviewExpiryRef.current.set(key, now + 30_000);
-    try {
-      const res = await client.mail.messagePreviewTicket({ messageId, allowRemoteImages });
-      if (isSafePreviewUrl(res.previewUrl) && isTrustedMailPreviewUrl(res.previewUrl)) {
-        const ttlMs = Math.max(30, res.expiresInSeconds) * 1000;
-        requestedPreviewExpiryRef.current.set(key, Date.now() + ttlMs);
-        setPreviewUrls((prev) => ({ ...prev, [key]: res.previewUrl }));
-      } else {
-        requestedPreviewExpiryRef.current.delete(key);
-      }
-    } catch {
-      requestedPreviewExpiryRef.current.delete(key);
+  const clearPreviewRefreshTimer = useCallback((key: string) => {
+    const existing = previewRefreshTimersRef.current.get(key);
+    if (existing) {
+      clearTimeout(existing);
+      previewRefreshTimersRef.current.delete(key);
     }
   }, []);
 
+  const schedulePreviewRefresh = useCallback(
+    (key: string, messageId: string, allowRemoteImages: boolean, delayMs: number) => {
+      clearPreviewRefreshTimer(key);
+      if (!activePreviewKeysRef.current.has(key)) return;
+      const timer = setTimeout(() => {
+        previewRefreshTimersRef.current.delete(key);
+        if (activePreviewKeysRef.current.has(key)) {
+          void mintPreviewTicketRef.current(messageId, allowRemoteImages);
+        }
+      }, delayMs);
+      previewRefreshTimersRef.current.set(key, timer);
+    },
+    [clearPreviewRefreshTimer],
+  );
+
+  // Mint short-lived HMAC /api/mail/message-preview tickets for HTML messages in the open thread
+  // and proactively refresh before ticket expiry (plus on message expand).
+  const mintPreviewTicket = useCallback(
+    async (messageId: string, allowRemoteImages: boolean) => {
+      const key = `${messageId}:${allowRemoteImages ? '1' : '0'}`;
+      if (inFlightPreviewKeysRef.current.has(key)) return;
+      const now = Date.now();
+      const existingExpiry = requestedPreviewExpiryRef.current.get(key);
+      if (existingExpiry !== undefined && existingExpiry - 30_000 > now) {
+        if (activePreviewKeysRef.current.has(key) && !previewRefreshTimersRef.current.has(key)) {
+          schedulePreviewRefresh(
+            key,
+            messageId,
+            allowRemoteImages,
+            Math.max(1_000, existingExpiry - 30_000 - now),
+          );
+        }
+        return;
+      }
+      clearPreviewRefreshTimer(key);
+      inFlightPreviewKeysRef.current.add(key);
+      try {
+        const res = await client.mail.messagePreviewTicket({ messageId, allowRemoteImages });
+        if (isSafePreviewUrl(res.previewUrl) && isTrustedMailPreviewUrl(res.previewUrl)) {
+          const ttlMs = Math.max(30, res.expiresInSeconds) * 1000;
+          requestedPreviewExpiryRef.current.set(key, Date.now() + ttlMs);
+          setPreviewUrls((prev) => ({ ...prev, [key]: res.previewUrl }));
+          if (activePreviewKeysRef.current.has(key)) {
+            schedulePreviewRefresh(
+              key,
+              messageId,
+              allowRemoteImages,
+              computePreviewTicketRefreshDelayMs(res.expiresInSeconds),
+            );
+          }
+        } else {
+          requestedPreviewExpiryRef.current.delete(key);
+        }
+      } catch {
+        requestedPreviewExpiryRef.current.delete(key);
+      } finally {
+        inFlightPreviewKeysRef.current.delete(key);
+      }
+    },
+    [clearPreviewRefreshTimer, schedulePreviewRefresh],
+  );
+  mintPreviewTicketRef.current = mintPreviewTicket;
+
   useEffect(() => {
     const messages = threadDetailQuery.data?.messages ?? [];
+    const nextActiveKeys = new Set<string>();
+    for (const msg of messages) {
+      if (!msg.hasSanitizedHtml) continue;
+      nextActiveKeys.add(`${msg.id}:0`);
+      if (remoteImagesMap[msg.id]) {
+        nextActiveKeys.add(`${msg.id}:1`);
+      }
+    }
+    activePreviewKeysRef.current = nextActiveKeys;
+    for (const [key, timer] of previewRefreshTimersRef.current.entries()) {
+      if (!nextActiveKeys.has(key)) {
+        clearTimeout(timer);
+        previewRefreshTimersRef.current.delete(key);
+      }
+    }
     for (const msg of messages) {
       if (!msg.hasSanitizedHtml) continue;
       void mintPreviewTicket(msg.id, false);
@@ -405,6 +485,17 @@ export function MailPage() {
       }
     }
   }, [mintPreviewTicket, remoteImagesMap, threadDetailQuery.data?.messages]);
+
+  useEffect(() => {
+    const timers = previewRefreshTimersRef.current;
+    return () => {
+      activePreviewKeysRef.current.clear();
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const activeThreadDetail = useMemo(() => {
     if (!threadDetailQuery.data) return null;
@@ -580,7 +671,7 @@ export function MailPage() {
         requestedSessionId: vars.sessionId,
         currentSessionId: composerSessionIdRef.current,
         requestedThreadId: res.draft.threadId,
-        currentThreadId: activeThreadIdRef.current,
+        currentThreadId: latestDraftRef.current?.threadId ?? activeThreadIdRef.current,
         requestedDraftSnapshot: vars.draftSnapshot,
         currentDraft: latestDraftRef.current,
         generatedTo: res.draft.message.toAddresses.map((a) => a.email),
@@ -591,7 +682,11 @@ export function MailPage() {
         invalidateMailQueries();
         return;
       }
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      pendingAutosaveSessionAfterUploadRef.current = null;
       composerSessionIdRef.current += 1;
       const nextDraft = mapAiDraftResultToComposer(
         res,
@@ -667,8 +762,9 @@ export function MailPage() {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(min-width: 1024px)').matches;
     if (!isDesktopReaderVisible && search.thread !== thread.id) return;
-    if (autoMarkedReadRef.current.has(thread.id)) return;
-    autoMarkedReadRef.current.add(thread.id);
+    const markKey = buildAutoMarkReadKey(thread);
+    if (autoMarkedReadRef.current.get(thread.id) === markKey) return;
+    autoMarkedReadRef.current.set(thread.id, markKey);
     void client.mail
       .threadMarkRead({ threadId: thread.id, read: true })
       .then(() => {
@@ -678,7 +774,9 @@ export function MailPage() {
         invalidateMailQueries();
       })
       .catch(() => {
-        autoMarkedReadRef.current.delete(thread.id);
+        if (autoMarkedReadRef.current.get(thread.id) === markKey) {
+          autoMarkedReadRef.current.delete(thread.id);
+        }
       });
   }, [activeMailbox, invalidateMailQueries, search.thread, threadDetailQuery.data?.thread]);
 
@@ -686,6 +784,7 @@ export function MailPage() {
   const saveDraftMutation = useMutation({
     mutationFn: async ({
       draft,
+      sessionId,
       ignoreExpectedVersion = false,
       applySignature = false,
     }: {
@@ -695,38 +794,67 @@ export function MailPage() {
       applySignature?: boolean;
     }) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
+      if (inFlightUploadRpcRef.current) {
+        await inFlightUploadRpcRef.current.catch(() => undefined);
+        if (sessionId !== composerSessionIdRef.current) {
+          throw new Error('Composer session changed');
+        }
+      }
+      const latest = latestDraftRef.current;
+      const effectiveDraft =
+        latest &&
+        sessionId === composerSessionIdRef.current &&
+        (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
+          ? {
+              ...draft,
+              draftId: latest.draftId ?? draft.draftId,
+              threadId: latest.threadId ?? draft.threadId ?? null,
+              draftVersion: Math.max(draft.draftVersion, latest.draftVersion),
+              draftContentHash:
+                latest.draftVersion >= draft.draftVersion
+                  ? latest.draftContentHash
+                  : draft.draftContentHash,
+              attachments:
+                latest.draftVersion > draft.draftVersion ? latest.attachments : draft.attachments,
+            }
+          : draft;
+
       const finalBody = applySignature
-        ? appendSignatureToBody(draft.bodyText, draft.signatureId, signatures)
-        : draft.bodyText;
+        ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
+        : effectiveDraft.bodyText;
       const capturedReply = composerReplyContextRef.current;
       const resolvedThreadId =
-        draft.mode !== 'new' ? (capturedReply?.threadId ?? activeThreadId) : null;
+        effectiveDraft.mode !== 'new'
+          ? (effectiveDraft.threadId ?? capturedReply?.threadId ?? activeThreadId)
+          : null;
       const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
-        (m) => m.id !== draft.draftId && m.status !== 'draft',
+        (m) => m.id !== effectiveDraft.draftId && m.status !== 'draft',
       );
       const targetMsg =
-        (draft.replyToMessageId
+        (effectiveDraft.replyToMessageId
           ? nonDraftMessages.find(
-              (m) => m.id === draft.replyToMessageId || m.rfcMessageId === draft.replyToMessageId,
+              (m) =>
+                m.id === effectiveDraft.replyToMessageId ||
+                m.rfcMessageId === effectiveDraft.replyToMessageId,
             )
           : undefined) ?? nonDraftMessages[nonDraftMessages.length - 1];
       const fallbackRfcInReplyTo =
-        draft.replyToMessageId && draft.replyToMessageId.startsWith('<')
-          ? draft.replyToMessageId
+        effectiveDraft.replyToMessageId && effectiveDraft.replyToMessageId.startsWith('<')
+          ? effectiveDraft.replyToMessageId
           : undefined;
       const inReplyTo =
-        draft.mode !== 'new'
+        effectiveDraft.mode !== 'new'
           ? (capturedReply?.inReplyTo ?? targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo)
           : undefined;
       const referencesIds =
-        draft.mode !== 'new'
+        effectiveDraft.mode !== 'new'
           ? (capturedReply?.referencesIds ??
             (targetMsg?.rfcMessageId
               ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
               : undefined))
           : undefined;
 
-      const attachmentsPayload = draft.attachments
+      const attachmentsPayload = effectiveDraft.attachments
         .filter((a): a is typeof a & { sha256: string; storageKey: string } => Boolean(a.sha256 && a.storageKey))
         .map((a) => ({
           filename: a.filename,
@@ -738,26 +866,43 @@ export function MailPage() {
           contentId: null,
         }));
 
-      const promise = client.mail.draftSave({
-        mailboxId: activeMailboxId,
-        ...(draft.draftId ? { messageId: draft.draftId } : {}),
-        ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
-        toAddresses: draft.to.map((email) => ({ email })),
-        ccAddresses: draft.cc.map((email) => ({ email })),
-        bccAddresses: draft.bcc.map((email) => ({ email })),
-        subject: draft.subject,
-        bodyText: finalBody,
-        ...(inReplyTo ? { inReplyTo } : {}),
-        ...(referencesIds ? { referencesIds } : {}),
-        draftVisibility: draft.visibility,
-        ...(!ignoreExpectedVersion && draft.draftId ? { expectedDraftVersion: draft.draftVersion } : {}),
-        ...(draft.draftId || attachmentsPayload.length > 0 ? { attachments: attachmentsPayload } : {}),
-      });
-      inFlightSavePromiseRef.current = promise;
+      const runSave = (async () => {
+        const saved = await client.mail.draftSave({
+          mailboxId: activeMailboxId,
+          ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
+          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+          toAddresses: effectiveDraft.to.map((email) => ({ email })),
+          ccAddresses: effectiveDraft.cc.map((email) => ({ email })),
+          bccAddresses: effectiveDraft.bcc.map((email) => ({ email })),
+          subject: effectiveDraft.subject,
+          bodyText: finalBody,
+          ...(inReplyTo ? { inReplyTo } : {}),
+          ...(referencesIds ? { referencesIds } : {}),
+          draftVisibility: effectiveDraft.visibility,
+          ...(!ignoreExpectedVersion && effectiveDraft.draftId
+            ? { expectedDraftVersion: effectiveDraft.draftVersion }
+            : {}),
+          ...(effectiveDraft.draftId || attachmentsPayload.length > 0
+            ? { attachments: attachmentsPayload }
+            : {}),
+        });
+        if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
+          latestDraftRef.current = {
+            ...latestDraftRef.current,
+            draftId: saved.message.id,
+            threadId: saved.threadId,
+            draftVersion: saved.draftVersion,
+            draftContentHash: saved.draftContentHash,
+            visibility: saved.draftVisibility,
+          };
+        }
+        return saved;
+      })();
+      inFlightSavePromiseRef.current = runSave;
       try {
-        return await promise;
+        return await runSave;
       } finally {
-        if (inFlightSavePromiseRef.current === promise) {
+        if (inFlightSavePromiseRef.current === runSave) {
           inFlightSavePromiseRef.current = null;
         }
       }
@@ -772,13 +917,16 @@ export function MailPage() {
       setComposerDraft((prev) => {
         if (!prev) return prev;
         const current = latestDraftRef.current ?? prev;
+        const currentIsNewer =
+          current.draftId === res.message.id && current.draftVersion > res.draftVersion;
         const next: MailComposerDraft = {
           ...prev,
           ...current,
           draftId: res.message.id,
-          draftVersion: res.draftVersion,
-          draftContentHash: res.draftContentHash,
-          visibility: res.draftVisibility,
+          threadId: current.threadId ?? res.threadId,
+          draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
+          draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
+          visibility: currentIsNewer ? current.visibility : res.draftVisibility,
         };
         latestDraftRef.current = next;
         return next;
@@ -806,14 +954,24 @@ export function MailPage() {
   const sendMessageMutation = useMutation({
     mutationFn: async (payload: MailComposerSendPayload) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-      if (inFlightSavePromiseRef.current) {
-        await inFlightSavePromiseRef.current.catch(() => undefined);
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      await uploadQueueRef.current.catch(() => undefined);
+      while (inFlightUploadRpcRef.current || inFlightSavePromiseRef.current) {
+        if (inFlightUploadRpcRef.current) {
+          await inFlightUploadRpcRef.current.catch(() => undefined);
+        }
+        if (inFlightSavePromiseRef.current) {
+          await inFlightSavePromiseRef.current.catch(() => undefined);
+        }
       }
       const sessionId = composerSessionIdRef.current;
       const latest = latestDraftRef.current;
       const draftToSave: MailComposerDraft = {
         draftId: latest?.draftId ?? payload.draftId ?? null,
+        threadId: latest?.threadId ?? composerDraft?.threadId ?? null,
         mode: payload.mode,
         replyToMessageId: payload.replyToMessageId ?? null,
         to: payload.to,
@@ -821,7 +979,7 @@ export function MailPage() {
         bcc: payload.bcc,
         subject: payload.subject,
         bodyText: payload.bodyText,
-        attachments: payload.attachments,
+        attachments: latest?.attachments ?? payload.attachments,
         signatureId: payload.signatureId,
         draftVersion: latest?.draftId ? latest.draftVersion : payload.expectedDraftVersion,
         draftContentHash: latest?.draftId ? latest.draftContentHash : payload.expectedContentHash,
@@ -840,7 +998,11 @@ export function MailPage() {
       });
     },
     onSuccess: () => {
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      pendingAutosaveSessionAfterUploadRef.current = null;
       composerSessionIdRef.current += 1;
       setPendingSend(null);
       setComposerDraft(null);
@@ -863,62 +1025,112 @@ export function MailPage() {
     },
   });
 
-  const handleComposerFieldChange = useCallback(
-    (nextDraft: MailComposerDraft) => {
-      latestDraftRef.current = nextDraft;
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-      if (composerConflict || sendMessageMutation.isPending) return;
-      const hasContent =
-        nextDraft.to.length > 0 ||
-        nextDraft.cc.length > 0 ||
-        nextDraft.bcc.length > 0 ||
-        nextDraft.subject.trim().length > 0 ||
-        nextDraft.bodyText.trim().length > 0;
-      if (!hasContent && !nextDraft.draftId) return;
-      const sessionId = composerSessionIdRef.current;
+  const scheduleDebouncedAutosave = useCallback(
+    (sessionId: number, delayMs = AUTOSAVE_DEBOUNCE_MS) => {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
       const runAutosave = () => {
+        autosaveTimerRef.current = null;
         if (sessionId !== composerSessionIdRef.current) return;
         const snapshot = latestDraftRef.current;
-        if (!snapshot || composerConflict) return;
-        if (savePendingRef.current) {
+        if (!snapshot || composerConflictRef.current) return;
+        if (savePendingRef.current || activeAttachmentUploadsRef.current > 0) {
           autosaveTimerRef.current = setTimeout(runAutosave, 500);
           return;
         }
         saveDraftMutation.mutate({ draft: snapshot, sessionId });
       };
-      autosaveTimerRef.current = setTimeout(runAutosave, AUTOSAVE_DEBOUNCE_MS);
+      autosaveTimerRef.current = setTimeout(runAutosave, delayMs);
     },
-    [composerConflict, saveDraftMutation, sendMessageMutation.isPending],
+    [saveDraftMutation],
+  );
+
+  const flushComposerDraftEdits = useCallback(() => {
+    const latest = latestDraftRef.current;
+    if (!latest) return;
+    setComposerDraft((prev) => {
+      if (!prev || prev === latest) return prev;
+      return latest;
+    });
+  }, []);
+
+  const handleComposerFieldChange = useCallback(
+    (nextDraft: MailComposerDraft) => {
+      const mergedDraft = mergeComposerFieldChange(latestDraftRef.current, nextDraft);
+      latestDraftRef.current = mergedDraft;
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      if (composerConflict || sendMessageMutation.isPending) return;
+      const hasContent =
+        mergedDraft.to.length > 0 ||
+        mergedDraft.cc.length > 0 ||
+        mergedDraft.bcc.length > 0 ||
+        mergedDraft.subject.trim().length > 0 ||
+        mergedDraft.bodyText.trim().length > 0;
+      if (!hasContent && !mergedDraft.draftId) return;
+      scheduleDebouncedAutosave(composerSessionIdRef.current);
+    },
+    [composerConflict, scheduleDebouncedAutosave, sendMessageMutation.isPending],
   );
 
   useEffect(() => {
     return () => {
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
     };
   }, []);
 
   const handleReloadDraft = useCallback(async () => {
-    if (!composerDraft?.draftId || !activeThreadId) {
+    const current = latestDraftRef.current ?? composerDraft;
+    if (!current?.draftId) {
       setComposerConflict(null);
       return;
     }
+    const targetThreadId = resolveDraftReloadThreadId(
+      current,
+      composerReplyContextRef.current?.threadId ?? null,
+      activeThreadId,
+    );
+    if (!targetThreadId) {
+      setActionError(t('draftConflictNotFound'));
+      return;
+    }
+    const sessionId = composerSessionIdRef.current;
     try {
-      const fresh = await client.mail.threadGet({ threadId: activeThreadId });
-      const serverDraft = fresh.messages.find((m) => m.id === composerDraft.draftId && m.status === 'draft');
-      if (serverDraft) {
-        const next = mapServerDraftToComposer(
-          serverDraft,
-          composerDraft.mode,
-          composerDraft.signatureId,
-          (composerDraft.resetNonce ?? 0) + 1,
-        );
-        setComposerDraft(next);
-        latestDraftRef.current = next;
+      const fresh = await client.mail.threadGet({ threadId: targetThreadId });
+      if (sessionId !== composerSessionIdRef.current) return;
+      const serverDraft = fresh.messages.find((m) => m.id === current.draftId && m.status === 'draft');
+      if (!serverDraft) {
+        setActionError(t('draftConflictNotFound'));
+        invalidateMailQueries();
+        return;
       }
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      pendingAutosaveSessionAfterUploadRef.current = null;
+      composerSessionIdRef.current += 1;
+      const next = mapServerDraftToComposer(
+        serverDraft,
+        current.mode,
+        current.signatureId,
+        composerSessionIdRef.current,
+      );
+      setComposerDraft(next);
+      latestDraftRef.current = next;
       setComposerConflict(null);
+      setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftConflictReloaded') });
       invalidateMailQueries();
     } catch (err) {
+      if (sessionId !== composerSessionIdRef.current) return;
       setActionError(errorMessage(err));
     }
   }, [activeThreadId, composerDraft, invalidateMailQueries, t]);
@@ -932,50 +1144,125 @@ export function MailPage() {
         setActionError(t('attachmentsUploadTooLarge'));
         return;
       }
-      const currentDraft = latestDraftRef.current ?? composerDraft;
-      if (!currentDraft) return;
+      if (!latestDraftRef.current && !composerDraft) return;
       const sessionId = composerSessionIdRef.current;
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+        pendingAutosaveSessionAfterUploadRef.current = sessionId;
+      }
+      activeAttachmentUploadsRef.current += 1;
+      const previousUpload = uploadQueueRef.current;
+      let releaseQueue: () => void = () => undefined;
+      uploadQueueRef.current = new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+      });
       try {
-        let messageId = currentDraft.draftId;
+        // Read and encode file bytes before awaiting in-flight saves/reading draftVersion
+        // so no await occurs between reading draftVersion and starting attachmentUpload.
+        const buffer = await file.arrayBuffer();
+        const contentBase64 = arrayBufferToBase64(buffer);
+        await previousUpload.catch(() => undefined);
+        if (autosaveTimerRef.current) {
+          clearTimeout(autosaveTimerRef.current);
+          autosaveTimerRef.current = null;
+          pendingAutosaveSessionAfterUploadRef.current = sessionId;
+        }
+        if (inFlightSavePromiseRef.current) {
+          try {
+            await inFlightSavePromiseRef.current;
+          } catch {
+            return;
+          }
+        }
+        if (sessionId !== composerSessionIdRef.current) return;
+        const currentDraft = latestDraftRef.current ?? composerDraft;
+        if (!currentDraft || composerConflictRef.current) return;
+
+        let messageId = currentDraft.draftId ?? null;
         let draftVersion = currentDraft.draftVersion;
+        let draftThreadId = currentDraft.threadId ?? null;
         if (!messageId) {
           const saved = await saveDraftMutation.mutateAsync({ draft: currentDraft, sessionId });
           if (sessionId !== composerSessionIdRef.current) return;
           messageId = saved.message.id;
           draftVersion = saved.draftVersion;
+          draftThreadId = saved.threadId;
+        } else if (latestDraftRef.current && latestDraftRef.current.draftId === messageId) {
+          draftVersion = latestDraftRef.current.draftVersion;
+          draftThreadId = latestDraftRef.current.threadId ?? draftThreadId;
         }
-        const buffer = await file.arrayBuffer();
-        const contentBase64 = arrayBufferToBase64(buffer);
-        const uploaded = await client.mail.attachmentUpload({
-          mailboxId: activeMailboxId,
-          messageId,
-          filename: file.name,
-          contentType: file.type || 'application/octet-stream',
-          contentBase64,
-          expectedDraftVersion: draftVersion,
-        });
+
+        const runUpload = (async () => {
+          const res = await client.mail.attachmentUpload({
+            mailboxId: activeMailboxId,
+            messageId,
+            filename: file.name,
+            contentType: file.type || 'application/octet-stream',
+            contentBase64,
+            expectedDraftVersion: draftVersion,
+          });
+          if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
+            const nextAtt = {
+              id: res.attachment.id,
+              filename: res.attachment.filename,
+              sizeBytes: res.attachment.sizeBytes,
+              contentType: res.attachment.contentType,
+              sha256: res.attachment.sha256,
+              storageKey: res.attachment.storageKey,
+            };
+            const hasAtt = latestDraftRef.current.attachments.some((a) => a.id === nextAtt.id);
+            const isNewer =
+              latestDraftRef.current.draftId === messageId &&
+              latestDraftRef.current.draftVersion > res.draftVersion;
+            latestDraftRef.current = {
+              ...latestDraftRef.current,
+              draftId: messageId,
+              threadId: draftThreadId ?? latestDraftRef.current.threadId ?? null,
+              draftVersion: isNewer ? latestDraftRef.current.draftVersion : res.draftVersion,
+              draftContentHash: isNewer ? latestDraftRef.current.draftContentHash : res.draftContentHash,
+              attachments: hasAtt
+                ? latestDraftRef.current.attachments
+                : [...latestDraftRef.current.attachments, nextAtt],
+            };
+          }
+          return res;
+        })();
+        inFlightUploadRpcRef.current = runUpload;
+        let uploaded;
+        try {
+          uploaded = await runUpload;
+        } finally {
+          if (inFlightUploadRpcRef.current === runUpload) {
+            inFlightUploadRpcRef.current = null;
+          }
+        }
         if (sessionId !== composerSessionIdRef.current) return;
+        const uploadedAttachment = {
+          id: uploaded.attachment.id,
+          filename: uploaded.attachment.filename,
+          sizeBytes: uploaded.attachment.sizeBytes,
+          contentType: uploaded.attachment.contentType,
+          sha256: uploaded.attachment.sha256,
+          storageKey: uploaded.attachment.storageKey,
+        };
         setComposerConflict(null);
         setComposerDraft((prev) => {
           if (!prev) return prev;
           const current = latestDraftRef.current ?? prev;
+          const hasAttachment = current.attachments.some((a) => a.id === uploadedAttachment.id);
+          const currentIsNewer =
+            current.draftId === messageId && current.draftVersion > uploaded.draftVersion;
           const next: MailComposerDraft = {
             ...prev,
             ...current,
             draftId: messageId,
-            draftVersion: uploaded.draftVersion,
-            draftContentHash: uploaded.draftContentHash,
-            attachments: [
-              ...current.attachments,
-              {
-                id: uploaded.attachment.id,
-                filename: uploaded.attachment.filename,
-                sizeBytes: uploaded.attachment.sizeBytes,
-                contentType: uploaded.attachment.contentType,
-                sha256: uploaded.attachment.sha256,
-                storageKey: uploaded.attachment.storageKey,
-              },
-            ],
+            threadId: draftThreadId ?? current.threadId ?? prev.threadId ?? null,
+            draftVersion: currentIsNewer ? current.draftVersion : uploaded.draftVersion,
+            draftContentHash: currentIsNewer ? current.draftContentHash : uploaded.draftContentHash,
+            attachments: hasAttachment
+              ? current.attachments
+              : [...current.attachments, uploadedAttachment],
           };
           latestDraftRef.current = next;
           return next;
@@ -985,6 +1272,7 @@ export function MailPage() {
           message: t('attachmentsUploaded', { filename: sanitizeAttachmentFilename(file.name) }),
         });
       } catch (err) {
+        if (sessionId !== composerSessionIdRef.current) return;
         const msg = errorMessage(err);
         const conflict = extractDraftConflict(err, msg);
         if (conflict) {
@@ -992,9 +1280,27 @@ export function MailPage() {
         } else {
           setActionError(msg || t('attachmentsUploadError'));
         }
+      } finally {
+        activeAttachmentUploadsRef.current = Math.max(0, activeAttachmentUploadsRef.current - 1);
+        releaseQueue();
+        if (activeAttachmentUploadsRef.current === 0) {
+          const shouldResumeAutosave = pendingAutosaveSessionAfterUploadRef.current === sessionId;
+          if (shouldResumeAutosave) {
+            pendingAutosaveSessionAfterUploadRef.current = null;
+          }
+          if (
+            shouldResumeAutosave &&
+            autosaveTimerRef.current === null &&
+            sessionId === composerSessionIdRef.current &&
+            !composerConflictRef.current &&
+            latestDraftRef.current?.draftId
+          ) {
+            scheduleDebouncedAutosave(sessionId, 500);
+          }
+        }
       }
     },
-    [activeMailboxId, composerDraft, saveDraftMutation, t],
+    [activeMailboxId, composerDraft, saveDraftMutation, scheduleDebouncedAutosave, t],
   );
 
   const handleDownloadAttachment = useCallback(
@@ -1232,10 +1538,12 @@ export function MailPage() {
           }
           onRequestAiDraft={
             aiEnabled &&
-            activeThreadId &&
+            (composerDraft?.threadId ?? activeThreadId) &&
             composerDraft?.mode !== 'new' &&
             composerDraft?.mode !== 'forward'
               ? () => {
+                  const targetThreadId = composerDraft?.threadId ?? activeThreadId;
+                  if (!targetThreadId) return;
                   const snapshot = latestDraftRef.current;
                   const hasUserContent = Boolean(
                     snapshot &&
@@ -1244,11 +1552,14 @@ export function MailPage() {
                         snapshot.bcc.length > 0),
                   );
                   if (snapshot && hasUserContent && !composerConflict && !savePendingRef.current) {
-                    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+                    if (autosaveTimerRef.current) {
+                      clearTimeout(autosaveTimerRef.current);
+                      autosaveTimerRef.current = null;
+                    }
                     saveDraftMutation.mutate({ draft: snapshot, sessionId: composerSessionIdRef.current });
                   }
                   aiDraftReplyMutation.mutate({
-                    threadId: activeThreadId,
+                    threadId: targetThreadId,
                     replyAll: composerDraft?.mode === 'reply_all',
                     sessionId: composerSessionIdRef.current,
                     draftSnapshot: snapshot
@@ -1298,12 +1609,20 @@ export function MailPage() {
           }
           onConnectMailbox={canConnect ? () => openSettings('connect') : undefined}
           onOpenSettings={() => openSettings('mailboxes')}
-          onOpenAttachments={() => updateSearch({ view: 'attachments' })}
+          onOpenAttachments={() => {
+            flushComposerDraftEdits();
+            updateSearch({ view: 'attachments' });
+          }}
           attachmentsViewActive={attachmentsViewActive}
           isPinned={isPinned}
           onTogglePin={togglePin ? () => togglePin(MAIL_NAV_PATH) : undefined}
           onSelectMailbox={(mailboxId) => {
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
+            pendingAutosaveSessionAfterUploadRef.current = null;
+            autoMarkedReadRef.current.clear();
             composerSessionIdRef.current += 1;
             composerReplyContextRef.current = null;
             setDirectOpenThreadId(null);
@@ -1316,10 +1635,12 @@ export function MailPage() {
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
           }}
           onSelectFolder={(folderId) => {
+            flushComposerDraftEdits();
             setDirectOpenThreadId(null);
             updateSearch({ folder: folderId, thread: undefined, view: undefined });
           }}
           onSelectThread={(threadId) => {
+            flushComposerDraftEdits();
             setDirectOpenThreadId(null);
             updateSearch({ thread: threadId, view: undefined });
           }}
@@ -1336,10 +1657,18 @@ export function MailPage() {
             moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash' });
           }}
           onComposerDraftChange={(draft) => {
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
+            pendingAutosaveSessionAfterUploadRef.current = null;
             composerSessionIdRef.current += 1;
             const nextDraft = draft
-              ? { ...draft, resetNonce: draft.resetNonce ?? composerSessionIdRef.current }
+              ? {
+                  ...draft,
+                  threadId: draft.threadId ?? (draft.mode !== 'new' ? activeThreadId : null),
+                  resetNonce: composerSessionIdRef.current,
+                }
               : null;
             if (!nextDraft || nextDraft.mode === 'new') {
               composerReplyContextRef.current = null;
@@ -1374,7 +1703,11 @@ export function MailPage() {
               (m) => m.id === messageId && m.status === 'draft',
             );
             if (!serverDraft) return;
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
+            pendingAutosaveSessionAfterUploadRef.current = null;
             composerSessionIdRef.current += 1;
             const next = mapServerDraftToComposer(
               serverDraft,
@@ -1401,16 +1734,24 @@ export function MailPage() {
           }}
           onComposerFieldChange={handleComposerFieldChange}
           onSaveDraft={(draft) => {
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-            latestDraftRef.current = draft;
-            saveDraftMutation.mutate({ draft, sessionId: composerSessionIdRef.current });
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
+            const merged = mergeComposerFieldChange(latestDraftRef.current, draft);
+            latestDraftRef.current = merged;
+            saveDraftMutation.mutate({ draft: merged, sessionId: composerSessionIdRef.current });
           }}
           onReloadDraft={() => void handleReloadDraft()}
           onOverwriteDraft={(draft) => {
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-            latestDraftRef.current = draft;
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
+            const merged = mergeComposerFieldChange(latestDraftRef.current, draft);
+            latestDraftRef.current = merged;
             saveDraftMutation.mutate({
-              draft,
+              draft: merged,
               sessionId: composerSessionIdRef.current,
               ignoreExpectedVersion: true,
             });
@@ -1426,12 +1767,18 @@ export function MailPage() {
             latestDraftRef.current = next;
             setComposerDraft(next);
             if (next.draftId && !composerConflict) {
-              if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+              if (autosaveTimerRef.current) {
+                clearTimeout(autosaveTimerRef.current);
+                autosaveTimerRef.current = null;
+              }
               saveDraftMutation.mutate({ draft: next, sessionId: composerSessionIdRef.current });
             }
           }}
           onSendEmail={(payload) => {
-            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            if (autosaveTimerRef.current) {
+              clearTimeout(autosaveTimerRef.current);
+              autosaveTimerRef.current = null;
+            }
             setPendingSend(payload);
           }}
           onResendAmbiguous={(messageId, sendAttempt) => {
@@ -1440,6 +1787,15 @@ export function MailPage() {
           onAllowRemoteImagesChange={(messageId, allow) => {
             setRemoteImagesMap((prev) => ({ ...prev, [messageId]: allow }));
             if (allow) {
+              activePreviewKeysRef.current.add(`${messageId}:1`);
+              void mintPreviewTicket(messageId, true);
+            }
+          }}
+          onMessageExpand={(messageId) => {
+            const msg = threadDetailQuery.data?.messages.find((m) => m.id === messageId);
+            if (!msg?.hasSanitizedHtml) return;
+            void mintPreviewTicket(messageId, false);
+            if (remoteImagesMap[messageId]) {
               void mintPreviewTicket(messageId, true);
             }
           }}
@@ -1454,6 +1810,7 @@ export function MailPage() {
                 search={attachmentSearch}
                 onSearchChange={setAttachmentSearch}
                 onOpenThread={(threadId) => {
+                  flushComposerDraftEdits();
                   setDirectOpenThreadId(threadId);
                   updateSearch({ thread: threadId, view: undefined });
                 }}
@@ -1461,7 +1818,10 @@ export function MailPage() {
                 onSendToFinance={
                   crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
                 }
-                onBack={() => updateSearch({ view: undefined })}
+                onBack={() => {
+                  flushComposerDraftEdits();
+                  updateSearch({ view: undefined });
+                }}
               />
             ) : undefined
           }

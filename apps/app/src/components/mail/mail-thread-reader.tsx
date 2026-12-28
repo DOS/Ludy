@@ -82,6 +82,7 @@ export interface MailThreadReaderProps {
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -129,6 +130,7 @@ export function MailThreadReader({
   onCloseComposer,
   onResendAmbiguous,
   onEditDraft,
+  onMessageExpand,
   overrideContent,
   className,
 }: MailThreadReaderProps) {
@@ -234,10 +236,14 @@ export function MailThreadReader({
   };
 
   const toggleMessageExpanded = (messageId: string) => {
+    const nextExpanded = !isMessageExpanded(messageId);
     setExpandedMap((prev) => ({
       ...prev,
-      [messageId]: !(messageId in prev ? prev[messageId] : messageId === latestMessageId),
+      [messageId]: nextExpanded,
     }));
+    if (nextExpanded) {
+      onMessageExpand?.(messageId);
+    }
   };
 
   return (
@@ -733,7 +739,7 @@ export function MailThreadReader({
 
         {composerDraft && onSendEmail && (
           <MailComposer
-            key={`${thread.id}-${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
+            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}

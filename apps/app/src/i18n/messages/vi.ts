@@ -83942,6 +83942,7 @@ export const vi = {
     sendFailedAnnouncement: 'Không thể gửi email.',
     draftSavedAnnouncement: 'Đã lưu bản nháp.',
     draftConflictReloaded: 'Đã tải lại bản nháp mới nhất từ máy chủ.',
+    draftConflictNotFound: 'Không tìm thấy bản nháp trên máy chủ (có thể đã được gửi hoặc xóa ở phiên khác).',
     draftConflictOverwritten: 'Đã ghi đè bản nháp bằng nội dung của bạn.',
     resendAmbiguousBtn: 'Xác nhận gửi lại (R2)',
     resendAmbiguousSuccess: 'Đã đưa yêu cầu gửi lại vào hàng đợi.',

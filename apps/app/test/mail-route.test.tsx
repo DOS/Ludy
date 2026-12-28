@@ -23,7 +23,10 @@ import type {
 import { MailAttachmentsPanel } from '../src/components/mail/mail-attachments-panel.tsx';
 import {
   appendSignatureToBody,
+  buildAutoMarkReadKey,
   buildMailboxSignatures,
+  canDisconnectMailbox,
+  computePreviewTicketRefreshDelayMs,
   extractDraftConflict,
   mapAiDraftResultToComposer,
   mapFolderToUi,
@@ -31,6 +34,8 @@ import {
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
+  mergeComposerFieldChange,
+  resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
@@ -255,10 +260,94 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     };
     const composer = mapServerDraftToComposer(draftMsg, 'reply', sigs[0]!.id, 2);
     expect(composer.draftId).toBe(draftMsg.id);
+    expect(composer.threadId).toBe(draftMsg.threadId);
     expect(composer.draftVersion).toBe(4);
     expect(composer.draftContentHash).toBe('b'.repeat(64));
     expect(composer.resetNonce).toBe(2);
     expect(composer.attachments).toHaveLength(1);
+  });
+
+  it('handles #13569 Slice 3b P2 follow-up helpers (composer merge, reload threadId, ticket refresh, manager disconnect, auto-mark read)', () => {
+    // 1. Composer field merge keeps newer server draftId/version/attachments while preserving user edits.
+    const serverUpdatedDraft = {
+      draftId: 'draft-1',
+      threadId: 'thr-draft-own',
+      mode: 'new' as const,
+      replyToMessageId: null,
+      to: ['khach@partner.example'],
+      cc: [],
+      bcc: [],
+      subject: 'Bao gia',
+      bodyText: 'Ban goc',
+      attachments: [
+        { id: 'att-1', filename: 'bao-gia.pdf', sizeBytes: 1024, contentType: 'application/pdf' },
+      ],
+      signatureId: null,
+      draftVersion: 3,
+      draftContentHash: 'c'.repeat(64),
+      visibility: 'author_only' as const,
+      resetNonce: 1,
+    };
+    const staleChildFieldEdit = {
+      ...serverUpdatedDraft,
+      draftVersion: 2,
+      draftContentHash: 'b'.repeat(64),
+      attachments: [],
+      bodyText: 'Ban goc + sua them',
+    };
+    const merged = mergeComposerFieldChange(serverUpdatedDraft, staleChildFieldEdit);
+    expect(merged.bodyText).toBe('Ban goc + sua them');
+    expect(merged.draftId).toBe('draft-1');
+    expect(merged.threadId).toBe('thr-draft-own');
+    expect(merged.draftVersion).toBe(3);
+    expect(merged.draftContentHash).toBe('c'.repeat(64));
+    expect(merged.attachments).toHaveLength(1);
+
+    // 2. 409 DRAFT_CONFLICT reload uses the draft's own threadId (never falls back to unrelated Inbox thread on new compose).
+    expect(
+      resolveDraftReloadThreadId({ mode: 'new', threadId: 'thr-draft-own' }, null, 'thr-inbox-other'),
+    ).toBe('thr-draft-own');
+    expect(
+      resolveDraftReloadThreadId({ mode: 'new', threadId: null }, 'thr-reply-ctx', 'thr-inbox-other'),
+    ).toBeNull();
+    expect(
+      resolveDraftReloadThreadId({ mode: 'reply', threadId: 'thr-reply-own' }, 'thr-reply-ctx', 'thr-other'),
+    ).toBe('thr-reply-own');
+    expect(
+      resolveDraftReloadThreadId({ mode: 'reply', threadId: null }, 'thr-reply-ctx', 'thr-other'),
+    ).toBe('thr-reply-ctx');
+    expect(viMessages.ludyMail.draftConflictNotFound).toBeTruthy();
+    expect(en.ludyMail.draftConflictNotFound).toBeTruthy();
+
+    // 3. Proactive HTML preview ticket refresh schedules before expiry and clamps safely.
+    expect(computePreviewTicketRefreshDelayMs(600)).toBe(570_000);
+    expect(computePreviewTicketRefreshDelayMs(60)).toBe(30_000);
+    expect(computePreviewTicketRefreshDelayMs(15)).toBe(10_000);
+    expect(computePreviewTicketRefreshDelayMs(Number.NaN)).toBe(10_000);
+
+    // 4. Shared-mailbox manager can disconnect even when org-level canManageShared is false,
+    // while downgraded org viewers (canConnect = false) remain fail-closed.
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'manager' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'org_admin' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'manager' }, false, false)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'sender' }, true, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'sender' }, false, true)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'viewer' }, false, true)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'owner' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'manager' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'viewer' }, true, true)).toBe(false);
+
+    // 5. Auto-mark read key changes whenever new unread messages arrive on a previously read thread.
+    const keyInitial = buildAutoMarkReadKey(SAMPLE_CONTRACT_THREAD);
+    const keySame = buildAutoMarkReadKey({ ...SAMPLE_CONTRACT_THREAD });
+    const keyNewReply = buildAutoMarkReadKey({
+      ...SAMPLE_CONTRACT_THREAD,
+      lastMessageAt: '2026-12-28T11:00:00.000Z',
+      messageCount: 2,
+      unreadCount: 1,
+    });
+    expect(keyInitial).toBe(keySame);
+    expect(keyNewReply).not.toBe(keyInitial);
   });
 
   it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {

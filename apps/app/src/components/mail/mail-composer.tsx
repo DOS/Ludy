@@ -208,6 +208,7 @@ export function MailComposer({
 
   const currentDraftState = (): MailComposerDraft => ({
     draftId: initialDraft.draftId ?? null,
+    threadId: initialDraft.threadId ?? null,
     mode: initialDraft.mode,
     replyToMessageId: initialDraft.replyToMessageId ?? null,
     to: toList,
@@ -230,6 +231,7 @@ export function MailComposer({
     lastNotifiedFieldsRef.current = serialized;
     onDraftChange?.({
       draftId: initialDraft.draftId ?? null,
+      threadId: initialDraft.threadId ?? null,
       mode: initialDraft.mode,
       replyToMessageId: initialDraft.replyToMessageId ?? null,
       to: toList,

@@ -1028,5 +1028,73 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+
+    // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
+    await domHarness.teardownScopedDom();
+    const sharedSessionDraft: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      draftId: null,
+      threadId: SAMPLE_THREAD_DETAIL.id,
+      mode: 'reply',
+      replyToMessageId: 'msg-1',
+      to: ['khach@partner.example'],
+      subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+      bodyText: 'Ban dau',
+      draftVersion: 1,
+      resetNonce: 42,
+    };
+    const { container: persistContainer, rerender: rerenderPersist } = await mountNode(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInput = persistContainer.querySelector('textarea[data-testid="mail-composer-body-input"]')!;
+    await act(async () => {
+      setInputValue(bodyInput, 'Noi dung dang soan chua kip luu');
+    });
+    await rerenderPersist(
+      <MailThreadReader
+        thread={threadBDetail}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputAfterSwitch = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputAfterSwitch.value).toBe('Noi dung dang soan chua kip luu');
+
+    // 7. Expanding a collapsed message invokes onMessageExpand so expired preview tickets can re-mint (#13569).
+    await domHarness.teardownScopedDom();
+    const onMessageExpand = vi.fn();
+    const twoMsgThread: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        SAMPLE_MESSAGE_HTML,
+        {
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-2-latest',
+          sentAt: '2026-12-28T06:00:00.000Z',
+        },
+      ],
+    };
+    const { container: expandContainer } = await mountNode(
+      <MailThreadReader
+        thread={twoMsgThread}
+        onMessageExpand={onMessageExpand}
+      />,
+    );
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
+    expect(onMessageExpand).toHaveBeenCalledWith(SAMPLE_MESSAGE_HTML.id);
+    // Collapsing again does not re-trigger onMessageExpand.
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
   });
 });

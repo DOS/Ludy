@@ -101,6 +101,7 @@ export interface MailWorkspaceProps {
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  onMessageExpand?: ((messageId: string) => void) | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -108,6 +109,7 @@ export interface MailWorkspaceProps {
 function buildEmptyDraft(mode: MailComposerMode, defaultSignatureId: string | null): MailComposerDraft {
   return {
     draftId: null,
+    threadId: null,
     mode,
     replyToMessageId: null,
     to: [],
@@ -197,6 +199,7 @@ function buildReplyDraft(
 
   return {
     draftId: null,
+    threadId: thread?.id ?? threadSummary?.id ?? null,
     mode,
     replyToMessageId: latestMessage?.id ?? null,
     to: [...toSet],
@@ -275,6 +278,7 @@ export function MailWorkspace({
   onComposerFieldChange,
   onResendAmbiguous,
   onEditDraft,
+  onMessageExpand,
   readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
@@ -842,6 +846,7 @@ export function MailWorkspace({
           onCloseComposer={handleCloseComposer}
           onResendAmbiguous={onResendAmbiguous}
           onEditDraft={onEditDraft}
+          onMessageExpand={onMessageExpand}
           overrideContent={readerOverrideSlot}
         />
       </div>
