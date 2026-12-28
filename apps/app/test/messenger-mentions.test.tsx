@@ -255,7 +255,23 @@ describe('messenger-mentions pure helpers (#13436)', () => {
       ],
       coworkers: SAMPLE_CANDIDATES.coworkers,
     });
-    expect(merged?.humans.map((h) => h.userId)).toEqual([USER_AN, USER_LY_HUMAN, USER_ME, dupB]);
+    expect(merged?.humans.map((h) => h.userId)).toEqual([USER_ME, USER_AN, USER_LY_HUMAN, dupB]);
+
+    // Longest-match isolation: picking "@An Bình" must NOT also attach teammate "@An".
+    const prefixCandidates: MessengerMentionCandidatesResult = {
+      humans: [
+        { userId: dupA, displayName: 'An', role: 'member' },
+        { userId: dupB, displayName: 'An Bình', role: 'member' },
+      ],
+      coworkers: SAMPLE_CANDIDATES.coworkers,
+    };
+    expect(
+      resolveSubmissionMentions(
+        '@An Bình xem giúp hợp đồng này',
+        [{ userId: dupB, displayName: 'An Bình' }],
+        prefixCandidates,
+      ),
+    ).toEqual([dupB]);
   });
 
   it('tokenizes @me, human, and AI coworker mention pills while ignoring code blocks and emails', () => {

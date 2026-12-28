@@ -355,11 +355,6 @@ function countMentionAliasOccurrences(body: string, alias: string): number {
   return count;
 }
 
-/** Checks whether `@<alias>` appears cleanly (outside code blocks and email addresses) in `body`. */
-export function bodyContainsMentionAlias(body: string, alias: string): boolean {
-  return countMentionAliasOccurrences(body, alias) > 0;
-}
-
 /**
  * Prunes tracked human picks against the current draft so deleting or replacing a mention
  * (including replacing teammate A with teammate B who shares the same displayName) never
@@ -399,9 +394,10 @@ export function prunePickedHumansToDraft(
 
 /**
  * Resolves the exact human `mentions: string[]` UUIDs to submit to `messenger.message.send`.
- * - Keeps explicitly picked teammates whose `@Name` still appears in `body` (outside code blocks).
- * - Also resolves unambiguous manually-typed `@<displayName>` teammates that do NOT collide with
- *   any AI coworker alias or explicitly picked AI coworker name.
+ * Uses a single-pass longest-alias-first scanner (outside code blocks and emails) so:
+ * - Explicitly picked teammates whose `@Name` remains in `body` are attached cleanly.
+ * - Unambiguous manually-typed `@<displayName>` teammates that do NOT collide with an AI
+ *   coworker alias or a longer matched mention (e.g. `@An` inside `@An Bình`) are resolved.
  * - Deduplicates and caps at `MESSENGER_MAX_MENTIONS` (25).
  */
 export function resolveSubmissionMentions(
@@ -425,42 +421,91 @@ export function resolveSubmissionMentions(
       ? new Set(candidates.humans.map((h) => h.userId.toLowerCase()))
       : null;
 
+  // 1. Collect valid picked human UUIDs grouped by normalized displayName.
+  const pickedByNorm = new Map<string, string[]>();
   for (const picked of pickedHumans) {
     if (allowedHumanIds && !allowedHumanIds.has(picked.userId.toLowerCase())) continue;
-    if (bodyContainsMentionAlias(body, picked.displayName)) {
-      pushId(picked.userId);
-    }
+    const norm = normalizeMentionAlias(picked.displayName);
+    if (!norm) continue;
+    const list = pickedByNorm.get(norm);
+    if (list) list.push(picked.userId);
+    else pickedByNorm.set(norm, [picked.userId]);
   }
 
-  if (!candidates || candidates.humans.length === 0) return ids;
-
-  // Build coworker alias set so manually typing `@Ly` never accidentally attaches a human named `Ly`.
+  // 2. Build coworker alias set so manually typing `@Ly` or `@Dy Pro` never attaches a human.
   const coworkerAliases = new Set<string>();
-  for (const cw of candidates.coworkers) {
-    coworkerAliases.add(normalizeMentionAlias(cw.displayName));
-    coworkerAliases.add(normalizeMentionAlias(cw.defaultName));
+  for (const cw of candidates?.coworkers ?? []) {
+    const d = normalizeMentionAlias(cw.displayName);
+    const def = normalizeMentionAlias(cw.defaultName);
+    if (d) coworkerAliases.add(d);
+    if (def) coworkerAliases.add(def);
   }
   for (const alias of pickedCoworkerAliases) {
-    coworkerAliases.add(normalizeMentionAlias(alias));
+    const norm = normalizeMentionAlias(alias);
+    if (norm) coworkerAliases.add(norm);
   }
 
-  // Group candidate humans by normalized displayName so ambiguous duplicate names are not guessed blindly.
-  const humansByNorm = new Map<string, string[]>();
-  for (const human of candidates.humans) {
-    const label = human.displayName?.trim() ?? '';
-    if (!label) continue;
-    const norm = normalizeMentionAlias(label);
-    const list = humansByNorm.get(norm);
-    if (list) list.push(human.userId);
-    else humansByNorm.set(norm, [human.userId]);
-  }
+  // 3. Build single-pass longest-first matchers across picked humans, coworkers, and unambiguous humans.
+  type SubmissionMatcher = {
+    readonly normalized: string;
+    readonly userIds: readonly string[];
+  };
+  const matchersByNorm = new Map<string, SubmissionMatcher>();
 
-  for (const [norm, userIds] of humansByNorm) {
-    if (userIds.length !== 1) continue;
-    if (coworkerAliases.has(norm)) continue;
-    if (bodyContainsMentionAlias(body, norm)) {
-      pushId(userIds[0]!);
+  for (const [norm, userIds] of pickedByNorm) {
+    matchersByNorm.set(norm, { normalized: norm, userIds });
+  }
+  for (const alias of coworkerAliases) {
+    if (!matchersByNorm.has(alias)) {
+      matchersByNorm.set(alias, { normalized: alias, userIds: [] });
     }
+  }
+
+  if (candidates && candidates.humans.length > 0) {
+    const humansByNorm = new Map<string, string[]>();
+    for (const human of candidates.humans) {
+      const label = human.displayName?.trim() ?? '';
+      if (!label) continue;
+      const norm = normalizeMentionAlias(label);
+      const list = humansByNorm.get(norm);
+      if (list) list.push(human.userId);
+      else humansByNorm.set(norm, [human.userId]);
+    }
+    for (const [norm, userIds] of humansByNorm) {
+      if (matchersByNorm.has(norm)) continue;
+      if (userIds.length === 1) {
+        matchersByNorm.set(norm, { normalized: norm, userIds });
+      }
+    }
+  }
+
+  const matchers = [...matchersByNorm.values()].sort(
+    (a, b) => b.normalized.length - a.normalized.length,
+  );
+  if (matchers.length === 0) return ids;
+
+  const nfc = body.normalize('NFC');
+  const stripped = stripMarkdownCodePreservingOffsets(nfc);
+  const lower = stripped.toLowerCase();
+  let i = 0;
+
+  while (i < stripped.length) {
+    if (stripped[i] === '@' && isValidMentionStart(stripped, i)) {
+      let consumedEnd = -1;
+      for (const m of matchers) {
+        const end = i + 1 + m.normalized.length;
+        if (end <= lower.length && lower.slice(i + 1, end) === m.normalized && isValidMentionEnd(stripped, end)) {
+          for (const uid of m.userIds) pushId(uid);
+          consumedEnd = end;
+          break;
+        }
+      }
+      if (consumedEnd > i) {
+        i = consumedEnd;
+        continue;
+      }
+    }
+    i += 1;
   }
 
   return ids;
