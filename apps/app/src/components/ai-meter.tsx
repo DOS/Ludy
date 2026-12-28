@@ -96,7 +96,7 @@ export function AiMeter({ module, className, slug }: { module?: string; classNam
   const f = useFormat();
   const router = useRouter({ warn: false }) as { state?: { location?: { pathname?: string } } } | undefined;
   const target = resolveModuleCoworkerTarget(module);
-  const resolvedSlug = slug || getCurrentOrg() || slugFromPathname(router?.state?.location?.pathname);
+  const resolvedSlug = slug || slugFromPathname(router?.state?.location?.pathname) || getCurrentOrg() || '';
 
   const meter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: module ? { module } : {} }),
@@ -128,7 +128,7 @@ export function AiMeter({ module, className, slug }: { module?: string; classNam
     meter: meter.data,
     module,
     coworkers: coworkers.data,
-    coworkersPending: Boolean(target && resolvedSlug && (me.isPending || (orgId && coworkers.isPending))),
+    coworkersPending: Boolean(target && resolvedSlug && (me.isPending || (!orgId && me.isFetching) || (orgId && coworkers.isPending))),
   });
 
   if (display.kind === 'hidden') return null;

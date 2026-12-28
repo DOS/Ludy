@@ -71,8 +71,10 @@ export function PageHeader({
   breadcrumb?: ReactNode;
 }) {
   useScreenTitle(title);
+  const tCommon = useTranslations('common');
   const hasInfo = info !== undefined && info !== null && info !== false && (typeof info !== 'string' || info.trim() !== '');
   const popoverContent = hasInfo ? info : subtitle?.trim() ? subtitle : undefined;
+  const trimmedInlineSubtitle = typeof inlineSubtitle === 'string' && inlineSubtitle.trim() ? inlineSubtitle : undefined;
   return (
     <div className="mb-6">
       {breadcrumb && <div className="mb-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
@@ -83,12 +85,12 @@ export function PageHeader({
               {title}
             </h1>
             {popoverContent && (
-              <InfoPopover label={infoLabel ?? title} side="bottom" align="start">
+              <InfoPopover label={infoLabel ?? tCommon('infoAbout', { title })} side="bottom" align="start">
                 {popoverContent}
               </InfoPopover>
             )}
           </div>
-          {inlineSubtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{inlineSubtitle}</p>}
+          {trimmedInlineSubtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{trimmedInlineSubtitle}</p>}
         </div>
         {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </div>

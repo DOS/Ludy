@@ -83,9 +83,17 @@ describe('PageHeader (i) collapse & deduplication (#13506)', () => {
       </IntlProvider>,
     );
     expect(html).toContain('data-slot="info-popover-trigger"');
-    expect(html).toContain('aria-label="Bài đăng"');
+    expect(html).toContain('aria-label="Thông tin về Bài đăng"');
     expect(html).toContain('data-testid="popover-body">Soạn một lần, chỉnh theo từng kênh, duyệt rồi đăng đúng giờ.<');
     expect(html).not.toContain('<p');
+
+    const enHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <PageHeader title="Posts" subtitle="Draft once and schedule per channel." inlineSubtitle="   " />
+      </IntlProvider>,
+    );
+    expect(enHtml).toContain('aria-label="About Posts"');
+    expect(enHtml).not.toContain('<p');
   });
 
   it('prefers explicit info over static subtitle when both are passed and renders no duplicate <p>', () => {

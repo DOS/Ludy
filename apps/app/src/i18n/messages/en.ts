@@ -45,6 +45,7 @@ export const en = {
     cancel: 'Cancel',
     copy_failed: 'Copy failed',
     close: 'Close',
+    infoAbout: 'About {title}',
     discardAsk: 'What you typed is not saved and will be lost if you close.',
     discard: 'Discard changes',
     keepEditing: 'Keep editing',

@@ -71,6 +71,7 @@ export const vi = {
     cancel: 'Hủy',
     copy_failed: 'Không thể sao chép',
     close: 'Đóng',
+    infoAbout: 'Thông tin về {title}',
     discardAsk: 'Những gì bạn vừa nhập chưa được lưu và sẽ mất nếu đóng.',
     discard: 'Bỏ thay đổi',
     keepEditing: 'Tiếp tục nhập',
