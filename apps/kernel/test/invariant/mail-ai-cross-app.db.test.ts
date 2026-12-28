@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security invariants for Ludy Mail Slice 4b (#13559, Refs #13355, ADR-0071, ADR-0049):
-// 1. Private mailbox background AI triage (`mail-ai-triage`) MUST execute under a real `member_vy`
-//    run (`enter_member_vy_context`, checking `vy.use`, opt-in `auto_ai_triage_enabled`, and kill switches),
-//    NEVER in bare `system` context; revoking `vy.use` stops AI calls and writes completely.
+// 1. Private mailbox background AI triage (`mail-ai-triage`) preflights via metadata-only `mail.ai.triage_meta`
+//    (never reading private bodies when `vy.use` is denied), enters a real `member_vy` run before loading private
+//    message content or invoking AI, enforces org/module/agent kill switches, and strips derived triage fields
+//    from org-wide `audit_event` rows for private mailboxes.
 // 2. `mail.ai.draft_reply` ALWAYS saves `status = 'draft'`, `tainted = true`, `draft_visibility = 'author_only'`
-//    owned by `ctx.actor.userId`, grounds strictly on caller-visible non-draft messages (never leaking
-//    another member's `author_only` drafts), refuses agents/system/viewers, and NEVER invokes `mail.message.send`.
+//    owned by `ctx.actor.userId`, grounds strictly on caller-visible non-draft messages (never leaking another
+//    member's `author_only` drafts), rejects recipient drift (`409 MAIL_THREAD_CHANGED`) when a new message arrives
+//    mid-flight, refuses agents/system/viewers, releases `DraftBudget` cleanly across sequential calls, respects
+//    per-member `agent`-scope kill switches, supports pre-LLM idempotency replay, and NEVER invokes `mail.message.send`.
 // 3. All 4 cross-app superpowers (`forward_to_chat`, `create_task`, `link_crm`, `send_attachment_to_finance`)
 //    are human-only through `Runtime.execute()` and enforce dual-side caller ACLs on BOTH the source mailbox
 //    AND the target Chat channel / Project / CRM record / Finance module (no cross-org or unauthorized escalation).
 // 4. `send_attachment_to_finance` performs blob read + SHA-256 verification + create-only `org/<orgId>/<sha256>`
-//    copy strictly OUTSIDE DB transactions, rejects tampered bytes, preserves `created_by = ctx.actor.userId`
+//    copy strictly OUTSIDE DB transactions, rejects tampered bytes, refuses `409 FILE_SOURCE_CONFLICT` when bytes
+//    collide with an existing non-document `import`/`sign_document` file, preserves `created_by = ctx.actor.userId`
 //    four-eyes authorship, and stamps `finance_file_id` idempotently without duplicate BlobStore I/O.
 // 5. Graceful AI-off and 100%-budget fallback: deterministic rules still flag `.xml`/invoice-named `.pdf`
-//    attachments and match exact CRM emails with zero errors.
+//    attachments and match exact CRM emails with real `stageName` values and zero errors.
 // Part of the invariant suite: imports only package/app code under test and ./fixtures/*, never helpers outside test/invariant/.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -24,9 +28,9 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
-  triageAndExtractMail,
-  summarizeMailThread,
   draftMailReply,
+  summarizeMailThread,
+  triageAndExtractMail,
   type AiConfig,
   type AiMeter,
 } from '@ludy/agent';
@@ -66,7 +70,7 @@ import {
   type MailAiPort,
 } from '../../src/mail-ai.ts';
 import { runMailAiTriageJob } from '../../src/mail-worker.ts';
-import { contextToken } from './fixtures/context-token.ts';
+import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
   createDbClient,
   createDbPool,
@@ -79,6 +83,7 @@ import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const JWT_ISSUER = 'ludy-mail4b-inv';
 
 const FAKE_AI_CONFIG: AiConfig = {
   baseURL: 'http://127.0.0.1:1/v1',
@@ -118,6 +123,14 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     aal: 'aal1' as const,
   });
 
+  const asMfa = (u: Pick<UserAccount, 'userId' | 'sessionId'>) => ({
+    type: 'user' as const,
+    userId: u.userId,
+    sessionId: u.sessionId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient(adminUrl);
     await c.connect();
@@ -130,28 +143,27 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
   async function createUser(tag: string, name: string): Promise<UserAccount> {
     const subject = `sub-${tag}-${randomUUID()}`;
-    const email = `${tag}-${randomUUID().slice(0, 8)}@example.test`;
-    const sessionId = randomUUID();
-    const identity = await upsertIdentity(appDb, {
-      provider: 'supabase',
-      subject,
-      email,
-      name,
-      sessionId,
-      aal: 'aal1',
-    });
-    return { subject, email, sessionId, userId: identity.userId, name };
+    const email = `${tag}-${randomUUID().slice(0, 8)}@mail4b.test`;
+    const userId = await upsertIdentity(appDb, { issuer: JWT_ISSUER, subject, email, name });
+    return { subject, email, sessionId: randomUUID(), userId, name };
   }
 
-  async function addMember(orgId: string, userId: string, role: 'owner' | 'admin' | 'member' | 'viewer') {
-    await withAdmin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-        [orgId, userId, role],
-      );
-    });
+  async function addMember(
+    orgId: string,
+    owner: UserAccount,
+    member: UserAccount,
+    role: 'admin' | 'member' | 'viewer',
+  ): Promise<void> {
+    const { acceptPath } = await api.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: member.email, role },
+      { actor: asMfa(owner), orgId },
+    );
+    await api.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: acceptPath.split('#')[1] },
+      { actor: asUser(member) },
+    );
   }
 
   async function seedInboundMessage(params: {
@@ -254,68 +266,54 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
   let privateBoxOrgB: MailMailboxView;
 
   beforeAll(async () => {
-    const admin = new pg.Client({ connectionString: ADMIN });
-    await admin.connect();
+    const root = createDbClient(ADMIN as string);
+    await root.connect();
     try {
-      await admin.query(`CREATE DATABASE ${dbName}`);
+      await root.query(`CREATE DATABASE ${dbName}`);
     } finally {
-      await admin.end();
+      await root.end();
     }
-    const base = new URL(ADMIN!);
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      ids = await resolveDbIdentifiers(adminClient);
-      await setActiveRolePasswords(adminClient, ids, 'app-pass', 'worker-pass');
-    } finally {
-      await adminClient.end();
-    }
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    ids = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
 
     const appConn = new URL(adminUrl);
-    appConn.username = ids.appRole;
-    appConn.password = 'app-pass';
+    appConn.username = ids.role('app');
+    appConn.password = 'test-app-pw';
     const workerConn = new URL(adminUrl);
-    workerConn.username = ids.workerRole;
-    workerConn.password = 'worker-pass';
+    workerConn.username = ids.role('worker');
+    workerConn.password = 'test-worker-pw';
 
-    appPool = createDbPool(appConn.toString());
-    workerPool = createDbPool(workerConn.toString());
+    appPool = createDbPool({ connectionString: appConn.toString(), max: 6 });
+    workerPool = createDbPool({ connectionString: workerConn.toString(), max: 4 });
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const token = await contextToken(adminUrl);
-    const allCommands = [
-      ...kernelCommands,
-      ...financeCommands,
-      ...crmCommands,
-      ...messengerCommands,
-      ...projectsCommands,
-      ...mailCommands,
-    ];
-    const allQueries = [
-      ...kernelQueries,
-      ...financeQueries,
-      ...crmQueries,
-      ...messengerQueries,
-      ...projectsQueries,
-      ...mailQueries,
-    ];
+    const registered = {
+      commands: [
+        ...kernelCommands,
+        ...financeCommands,
+        ...crmCommands,
+        ...messengerCommands,
+        ...projectsCommands,
+        ...mailCommands,
+      ],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries,
+        ...crmQueries,
+        ...messengerQueries,
+        ...projectsQueries,
+        ...mailQueries,
+      ],
+    };
 
-    api = new Runtime(appDb, token, { manifests: TEST_MANIFESTS });
-    workerRuntime = new Runtime(workerDb, token, { manifests: TEST_MANIFESTS });
-    for (const cmd of allCommands) {
-      api.register(cmd);
-      workerRuntime.register(cmd);
-    }
-    for (const q of allQueries) {
-      api.registerQuery(q);
-      workerRuntime.registerQuery(q);
-    }
-
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
     store = new LocalDiskStore(blobDir);
 
     ownerA = await createUser('owner-a', 'Owner A');
@@ -324,16 +322,15 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     viewerA = await createUser('viewer-a', 'Viewer A');
     ownerB = await createUser('owner-b', 'Owner B');
 
-    const createdA = await createOrg(appDb, ownerA.userId, { name: 'Acme Mail4b A', slug: `mail4b-a-${Date.now()}` });
+    const createdA = await createOrg(api, asUser(ownerA), 'Acme Mail4b A');
     orgA = createdA.orgId;
-    const createdB = await createOrg(appDb, ownerB.userId, { name: 'Acme Mail4b B', slug: `mail4b-b-${Date.now()}` });
+    const createdB = await createOrg(api, asUser(ownerB), 'Acme Mail4b B');
     orgB = createdB.orgId;
 
-    await addMember(orgA, memberA.userId, 'member');
-    await addMember(orgA, memberB.userId, 'member');
-    await addMember(orgA, viewerA.userId, 'viewer');
+    await addMember(orgA, ownerA, memberA, 'member');
+    await addMember(orgA, ownerA, memberB, 'member');
+    await addMember(orgA, ownerA, viewerA, 'viewer');
 
-    // Ensure all cross-app modules are ON for both orgs.
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = ANY($1::uuid[])`, [
         [orgA, orgB],
@@ -393,18 +390,17 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     await appPool?.end();
     await workerPool?.end();
     rmSync(blobDir, { recursive: true, force: true });
-    if (ADMIN) {
-      const admin = new pg.Client({ connectionString: ADMIN });
-      await admin.connect();
-      try {
-        await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      } finally {
-        await admin.end();
-      }
+    if (!ADMIN) return;
+    const root = createDbClient(ADMIN);
+    await root.connect();
+    try {
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally {
+      await root.end();
     }
   });
 
-  it('enforces member_vy context, vy.use, and kill switches on private mailbox mail-ai-triage (zero leaks across users/orgs)', async () => {
+  it('enforces member_vy context, vy.use, kill switches, and audit privacy on private mailbox mail-ai-triage', async () => {
     const xmlBytes = Buffer.from('<HDon><TTChung><SHDon>0000123</SHDon></TTChung></HDon>', 'utf8');
     const seeded = await seedInboundMessage({
       orgId: orgA,
@@ -420,7 +416,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ],
     });
 
-    // 1. Revoke vy.use for memberA: private mailbox triage MUST be refused by member_vy with ZERO AI calls & ZERO writes.
+    // 1. Revoke vy.use for memberA: metadata preflight skips with ZERO triage_source reads, ZERO AI calls & ZERO writes.
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
@@ -449,14 +445,30 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       });
     };
 
+    const queriedNames: string[] = [];
+    const origQuery = workerRuntime.query.bind(workerRuntime);
+    const spiedWorkerRuntime = Object.create(workerRuntime) as Runtime;
+    spiedWorkerRuntime.query = (async <T,>(
+      name: string,
+      input: unknown,
+      opts: Parameters<Runtime['query']>[2],
+    ): Promise<T> => {
+      queriedNames.push(name);
+      return origQuery<T>(name, input, opts);
+    }) as Runtime['query'];
+
     const blockedRes = await runMailAiTriageJob(
-      { runtime: workerRuntime, triageWriter: mockedTriageWriter },
+      { runtime: spiedWorkerRuntime, triageWriter: mockedTriageWriter },
       { orgId: orgA, mailboxId: privateBoxMemberA.id, threadId: seeded.threadId },
     );
-    expect(blockedRes).toEqual({ status: 'skipped', mode: 'skipped', reason: 'VY_NOT_ALLOWED' });
+    expect(blockedRes).toEqual({ status: 'skipped', mode: 'skipped', reason: 'vy_not_allowed' });
     expect(aiCalls).toBe(0);
+    // Private email bodies MUST NEVER be loaded via mail.ai.triage_source when vy.use is denied!
+    expect(queriedNames).toContain('mail.ai.triage_meta');
+    expect(queriedNames).not.toContain('mail.ai.triage_source');
 
-    // 2. Restore vy.use: private mailbox triage runs in real member_vy context, meters usage, writes counts-only member_vy_result, and flags invoice attachment.
+    // 2. Restore vy.use: private mailbox triage runs in real member_vy context, meters usage, writes counts-only
+    //    member_vy_result, flags invoice attachment, and strips derived fields from org audit_event!
     await withAdmin(async (c) => {
       await c.query(
         `DELETE FROM ludy_kernel.member_permission_override
@@ -480,8 +492,8 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         )
       ).rows[0]!;
       const vyRuns = (
-        await c.query<{ status: string; member_user_id: string; body: string | null }>(
-          `SELECT r.status, a.member_user_id, mvr.body
+        await c.query<{ status: string; member_user_id: string; body: string | null; agent_id: string }>(
+          `SELECT r.status, a.member_user_id, mvr.body, a.id AS agent_id
            FROM ludy_kernel.ai_run r
            JOIN ludy_kernel.agent a ON a.org_id = r.org_id AND a.id = r.agent_id
            JOIN ludy_kernel.member_vy_result mvr ON mvr.org_id = r.org_id AND mvr.run_id = r.id
@@ -496,7 +508,15 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
           [orgA],
         )
       ).rows;
-      return { threadRow, vyRuns, usageRows };
+      const auditRows = (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event
+           WHERE org_id = $1 AND command = 'mail.ai.triage_apply' AND status = 'ok'
+           ORDER BY occurred_at DESC LIMIT 1`,
+          [orgA],
+        )
+      ).rows;
+      return { threadRow, vyRuns, usageRows, auditRows };
     });
 
     expect(dbState.threadRow).toEqual({
@@ -507,12 +527,60 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(dbState.vyRuns).toHaveLength(1);
     expect(dbState.vyRuns[0]!.status).toBe('succeeded');
     expect(dbState.vyRuns[0]!.member_user_id).toBe(memberA.userId);
-    // Counts-only member_vy_result: never stores email body or subject text.
     expect(dbState.vyRuns[0]!.body).not.toContain('hoa don');
     expect(dbState.usageRows.length).toBeGreaterThanOrEqual(1);
     expect(dbState.usageRows[0]!.module).toBe('mail');
 
-    // 3. Mail module kill switch stops AI calls while deterministic fallback still flags .xml/.pdf invoice attachments.
+    // Org audit_event for private mailbox triage MUST NOT leak derived email category/priority/intent/counts.
+    const privAudit = dbState.auditRows[0]!.detail;
+    expect(privAudit.scope).toBe('private');
+    expect(privAudit.category).toBeUndefined();
+    expect(privAudit.priority).toBeUndefined();
+    expect(privAudit.intent).toBeUndefined();
+    expect(privAudit.actionItemCount).toBeUndefined();
+    expect(privAudit.invoiceFlagged).toBeUndefined();
+
+    // 3. Per-member agent-scope kill switch pauses interactive Mail AI for memberA!
+    const memberVyAgentId = dbState.vyRuns[0]!.agent_id;
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'agent', $2, 'agent pause test', $3)`,
+        [orgA, memberVyAgentId, ownerA.userId],
+      );
+    });
+    let agentPauseSummaryCalls = 0;
+    const pausedSummary = await summarizeMailThreadInteractive(
+      {
+        runtime: api,
+        aiPort: {
+          summarizeThread: async (inp) => {
+            agentPauseSummaryCalls += 1;
+            return summarizeMailThread(FAKE_AI_CONFIG, inp);
+          },
+          draftReply: async (inp) => draftMailReply(FAKE_AI_CONFIG, inp),
+        },
+        aiEnabled: true,
+        meter: memberMeter(api, asUser(memberA), {}),
+        budget: new DraftBudget(),
+      },
+      orgA,
+      asUser(memberA),
+      { threadId: seeded.threadId, language: 'vi', persist: false },
+    );
+    expect(pausedSummary.aiState).toBe('fallback_paused');
+    expect(pausedSummary.source).toBe('deterministic');
+    expect(agentPauseSummaryCalls).toBe(0);
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now()
+         WHERE org_id = $1 AND scope = 'agent' AND target = $2 AND released_at IS NULL`,
+        [orgA, memberVyAgentId],
+      );
+    });
+
+    // 4. Mail module kill switch stops AI calls while deterministic fallback still flags .xml/.pdf invoice attachments.
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
@@ -539,7 +607,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       { orgId: orgA, mailboxId: privateBoxMemberA.id, threadId: seededKilled.threadId },
     );
     expect(killedRes).toEqual({ status: 'applied', mode: 'deterministic', category: 'invoice' });
-    expect(aiCalls).toBe(1); // Zero extra AI call while kill switch is active.
+    expect(aiCalls).toBe(1);
 
     const attFlagged = await withAdmin(async (c) => {
       const r = await c.query<{ invoice_candidate: boolean }>(
@@ -550,7 +618,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     });
     expect(attFlagged).toBe(true);
 
-    // Release mail kill switch for subsequent tests.
     await withAdmin(async (c) => {
       await c.query(
         `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now()
@@ -559,7 +626,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       );
     });
 
-    // 4. Cross-user & cross-org privacy: org ownerA and orgB ownerB cannot summarize or draft replies on memberA's private thread.
+    // 5. Cross-user & cross-org privacy: org ownerA and orgB ownerB cannot summarize or draft replies on memberA's private thread.
     await expect(
       summarizeMailThreadInteractive(
         { runtime: api, aiPort: null, aiEnabled: false, meter: null, budget: new DraftBudget() },
@@ -579,7 +646,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     ).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND', status: 404 });
   });
 
-  it('mail.ai.draft_reply always creates tainted author_only drafts, isolates private drafts from AI context, and NEVER invokes mail.message.send', async () => {
+  it('mail.ai.draft_reply enforces tainted author_only drafts, releases DraftBudget, prevents recipient drift, supports idempotency replay, and NEVER sends', async () => {
     const seeded = await seedInboundMessage({
       orgId: orgA,
       mailboxId: sharedBoxA.id,
@@ -607,6 +674,8 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     );
 
     const capturedPrompts: string[] = [];
+    let draftAiInvocations = 0;
+    const sharedBudget = new DraftBudget();
     const mockAiPort: Pick<MailAiPort, 'summarizeThread' | 'draftReply'> = {
       summarizeThread: async (input) => {
         capturedPrompts.push(JSON.stringify(input));
@@ -624,6 +693,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         });
       },
       draftReply: async (input) => {
+        draftAiInvocations += 1;
         capturedPrompts.push(JSON.stringify(input));
         return draftMailReply(FAKE_AI_CONFIG, input, {
           generator: async () => ({
@@ -638,19 +708,19 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       },
     };
 
-    // Member B runs interactive AI draft_reply on the shared thread:
-    // MUST NOT see Member A's author_only secret draft in the prompt!
+    const draftIdemKey = randomUUID();
+    // Member B runs interactive AI draft_reply on the shared thread using a shared DraftBudget.
     const draftRes = await draftMailReplyInteractive(
       {
         runtime: api,
         aiPort: mockAiPort,
         aiEnabled: true,
         meter: memberMeter(api, asUser(memberB), {}),
-        budget: new DraftBudget(),
+        budget: sharedBudget,
       },
       orgA,
       asUser(memberB),
-      { threadId: seeded.threadId, language: 'vi', tone: 'professional', replyAll: false },
+      { threadId: seeded.threadId, language: 'vi', tone: 'professional', replyAll: false, idempotencyKey: draftIdemKey },
     );
 
     expect(draftRes.source).toBe('ai');
@@ -664,6 +734,85 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(draftRes.draft.message.draftAuthorUserId).toBe(memberB.userId);
     expect(draftRes.draft.message.toAddresses.map((a) => a.email)).toEqual(['client@customer.test']);
     expect(capturedPrompts.join('\n')).not.toContain(secretDraftText);
+
+    // Pre-LLM idempotency replay: identical key & request returns cached draft with ZERO extra LLM calls!
+    const draftReplay = await draftMailReplyInteractive(
+      {
+        runtime: api,
+        aiPort: mockAiPort,
+        aiEnabled: true,
+        meter: memberMeter(api, asUser(memberB), {}),
+        budget: sharedBudget,
+      },
+      orgA,
+      asUser(memberB),
+      { threadId: seeded.threadId, language: 'vi', tone: 'professional', replyAll: false, idempotencyKey: draftIdemKey },
+    );
+    expect(draftReplay.draft.message.id).toBe(draftRes.draft.message.id);
+    expect(draftAiInvocations).toBe(1);
+
+    // Reusing the same idempotencyKey with different parameters fails closed with 422 IDEMPOTENCY_MISMATCH before LLM!
+    await expect(
+      draftMailReplyInteractive(
+        {
+          runtime: api,
+          aiPort: mockAiPort,
+          aiEnabled: true,
+          meter: memberMeter(api, asUser(memberB), {}),
+          budget: sharedBudget,
+        },
+        orgA,
+        asUser(memberB),
+        { threadId: seeded.threadId, language: 'en', tone: 'concise', replyAll: true, idempotencyKey: draftIdemKey },
+      ),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH', status: 422 });
+    expect(draftAiInvocations).toBe(1);
+
+    // Sequential interactive call on the SAME sharedBudget succeeds (proving ticket.release() freed the running lock!).
+    const seqSummary = await summarizeMailThreadInteractive(
+      {
+        runtime: api,
+        aiPort: mockAiPort,
+        aiEnabled: true,
+        meter: memberMeter(api, asUser(memberB), {}),
+        budget: sharedBudget,
+      },
+      orgA,
+      asUser(memberB),
+      { threadId: seeded.threadId, language: 'vi', persist: true },
+    );
+    expect(seqSummary.aiState).toBe('used');
+    expect(seqSummary.source).toBe('ai');
+    expect(seqSummary.persisted).toBe(true);
+
+    // Mid-flight recipient drift protection: if a new inbound message arrives before mail.ai.draft_reply persists,
+    // binding to sourceMessageId MUST fail with 409 MAIL_THREAD_CHANGED instead of addressing the wrong sender!
+    const secondInbound = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: sharedBoxA.id,
+      providerMessageId: 'shared-draft-2',
+      providerThreadId: 'shared-thread-draft-1',
+      fromAddress: 'other.person@external.test',
+      fromName: 'Other Person',
+      subject: 'Re: Yeu cau bao gia goi dich vu',
+      bodyText: 'Toi cung muon hoi them.',
+    });
+    expect(secondInbound.threadId).toBe(seeded.threadId);
+    await expect(
+      api.execute(
+        'mail.ai.draft_reply',
+        {
+          threadId: seeded.threadId,
+          subject: 'Re: Yeu cau bao gia goi dich vu',
+          bodyText: 'Stale reply intended for client@customer.test',
+          replyAll: false,
+          sourceMessageId: seeded.messageId,
+          source: 'ai',
+          aiState: 'used',
+        },
+        { actor: asUser(memberB), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
 
     // Verify ZERO mail.message.send_queued outbox events or external_call rows were created!
     const sendSideEffects = await withAdmin(async (c) => {
@@ -736,7 +885,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Budget-exhausted fallback returns deterministic tainted draft & summary without error!
+    // Budget-exhausted fallback returns deterministic tainted summary without error!
     const exhaustedMeter: AiMeter = {
       admit: async () => {
         throw new AiBudgetExhaustedError('org', null);
@@ -749,7 +898,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         aiPort: mockAiPort,
         aiEnabled: true,
         meter: exhaustedMeter,
-        budget: new DraftBudget(),
+        budget: sharedBudget,
       },
       orgA,
       asUser(memberB),
@@ -761,9 +910,11 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(budgetSummary.persisted).toBe(true);
   });
 
-  it('enforces dual-side caller ACLs on all 4 cross-app superpowers (Chat, Task, CRM, Finance) and verifies outside-tx SHA-256 Finance handover', async () => {
+  it('enforces dual-side caller ACLs on all 4 cross-app superpowers (Chat, Task, CRM, Finance) and verifies outside-tx SHA-256 + source conflict', async () => {
     const invoiceXml = Buffer.from('<HDon><DLHDon><TTChung><SHDon>998877</SHDon></TTChung></DLHDon></HDon>', 'utf8');
     const invoiceSha = sha256Hex(invoiceXml);
+    const importCollisionBytes = Buffer.from('PK\x03\x04mock-portal-import-workbook', 'utf8');
+    const importCollisionSha = sha256Hex(importCollisionBytes);
     const seededPriv = await seedInboundMessage({
       orgId: orgA,
       mailboxId: privateBoxMemberA.id,
@@ -775,13 +926,18 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       bodyText: 'Anh gui hop dong va hoa don XML kem theo.',
       attachments: [
         { filename: 'hd-998877.xml', contentType: 'application/xml', bytes: invoiceXml, invoiceCandidate: true },
+        {
+          filename: 'portal-import-collision.xlsx',
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          bytes: importCollisionBytes,
+          invoiceCandidate: false,
+        },
       ],
     });
     const attId = seededPriv.attachmentIds[0]!;
+    const collidingAttId = seededPriv.attachmentIds[1]!;
 
     // Set up target resources in Org A & Org B:
-    // - Private Messenger channel owned by ownerA ONLY (memberA is NOT a member)
-    // - Public Messenger channel accessible to memberA
     const ownerPrivateChannel = await api.execute<{ id: string }>(
       'messenger.channel.create',
       { kind: 'private', name: 'Board Private Channel' },
@@ -789,11 +945,9 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     );
     const teamChannel = await api.execute<{ id: string }>(
       'messenger.channel.create',
-      { kind: 'public', name: 'Sales Updates' },
+      { kind: 'public', name: 'Sales Updates', memberIds: [memberA.userId] },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    // - Private Project owned by ownerA ONLY (memberA is NOT a member)
-    // - Shared Project accessible to memberA
     const ownerPrivateProject = await api.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'Executive Only Project', visibility: 'private' },
@@ -804,7 +958,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       { name: 'Team Delivery', visibility: 'org' },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    // - CRM Contact & Deal in Org A matching sender email + cross-org Contact in Org B
     await api.execute('crm.pipeline.setup', {}, { actor: asUser(ownerA), orgId: orgA });
     const partyA = await api.execute<{ partyId: string }>(
       'kernel.party.create',
@@ -823,7 +976,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     );
 
     // ---- 1. Forward to Chat dual-side ACL ----
-    // (a) Unauthorized source mailbox: ownerA cannot forward memberA's private thread even to ownerA's channel.
     await expect(
       api.execute(
         'mail.cross_app.forward_to_chat',
@@ -832,7 +984,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND', status: 404 });
 
-    // (b) Unauthorized target channel: memberA cannot forward into ownerA's private channel!
     await expect(
       api.execute(
         'mail.cross_app.forward_to_chat',
@@ -841,7 +992,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ status: 404 });
 
-    // (c) Authorized both sides: memberA forwards into public teamChannel -> succeeds + thread_link recorded!
     const chatRes = await api.execute<MailCrossAppForwardToChatResult>(
       'mail.cross_app.forward_to_chat',
       { threadId: seededPriv.threadId, channelId: teamChannel.id, note: 'Team xem giup email nay' },
@@ -852,7 +1002,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(chatRes.link.targetId).toBe(chatRes.messageId);
 
     // ---- 2. Create Task dual-side ACL ----
-    // (a) Unauthorized target private project: memberA cannot create task in ownerA's private project!
     await expect(
       api.execute(
         'mail.cross_app.create_task',
@@ -861,7 +1010,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ status: 404 });
 
-    // (b) Authorized both sides: memberA creates task in teamProject -> succeeds + thread_link recorded!
     const taskRes = await api.execute<MailCrossAppCreateTaskResult>(
       'mail.cross_app.create_task',
       {
@@ -875,7 +1023,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(taskRes.link.targetKind).toBe('task');
     expect(taskRes.link.targetId).toBe(taskRes.taskId);
 
-    // ---- 3. Link CRM Contact/Deal + deterministic AI-off email match ----
+    // ---- 3. Link CRM Contact/Deal + deterministic AI-off email match with real stageName ----
     const crmMatches = await api.query<MailCrossAppCrmMatchesResult>(
       'mail.cross_app.crm_matches',
       { threadId: seededPriv.threadId },
@@ -884,8 +1032,8 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(crmMatches.crmEnabled).toBe(true);
     expect(crmMatches.matches.map((m) => m.partyId)).toEqual([partyA.partyId]);
     expect(crmMatches.matches[0]!.openDeals.map((d) => d.id)).toEqual([dealA.id]);
+    expect(crmMatches.matches[0]!.openDeals[0]!.stageName.length).toBeGreaterThan(0);
 
-    // (a) Cross-org CRM party ID MUST fail closed!
     await expect(
       api.execute(
         'mail.cross_app.link_crm',
@@ -894,7 +1042,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ status: 404 });
 
-    // (b) Authorized CRM Deal link succeeds, records thread_link, and logs CRM activity via ctx.run.
     const crmLinkRes = await api.execute<MailCrossAppLinkCrmResult>(
       'mail.cross_app.link_crm',
       { threadId: seededPriv.threadId, targetKind: 'crm_deal', targetId: dealA.id, logActivity: true },
@@ -906,7 +1053,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(crmLinkRes.alreadyLinked).toBe(false);
     expect(crmLinkRes.activityId).not.toBeNull();
 
-    // ---- 4. Send Invoice Attachment to Finance (outside-tx SHA-256 + idempotency + four-eyes authorship) ----
+    // ---- 4. Send Invoice Attachment to Finance (outside-tx SHA-256 + source conflict + idempotency + four-eyes authorship) ----
     // (a) Finance app OFF refuses cleanly with MODULE_OFF (404).
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`, [orgA]);
@@ -922,13 +1069,9 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     // (b) Tampered blob bytes MUST fail SHA-256 verification before any file ingest!
     const tamperedStore: BlobStore = {
-      ...store,
-      get: async () => Buffer.from('<HDon>TAMPERED_BYTES</HDon>', 'utf8'),
       put: store.put.bind(store),
-      head: store.head.bind(store),
+      get: async () => Buffer.from('<HDon>TAMPERED_BYTES</HDon>', 'utf8'),
       delete: store.delete.bind(store),
-      list: store.list.bind(store),
-      openStream: store.openStream.bind(store),
     };
     await expect(
       sendMailAttachmentToFinanceInteractive(
@@ -939,12 +1082,46 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       ),
     ).rejects.toMatchObject({ code: 'MAIL_ATTACHMENT_INTEGRITY_MISMATCH', status: 422 });
 
-    // (c) Valid handover: spy verifies BlobStore get/put occur strictly BEFORE Runtime.execute,
+    // (c) Non-document file collision (existing source='import' with same SHA-256) MUST fail with 409 FILE_SOURCE_CONFLICT
+    //     and NEVER falsely stamp finance_file_id!
+    const importKey = fileKey(orgA, importCollisionSha);
+    const importGen = await store.put(
+      importKey,
+      importCollisionBytes,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    await api.execute(
+      'kernel.file.ingest',
+      {
+        filename: 'portal-list.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: importCollisionBytes.byteLength,
+        sha256: importCollisionSha,
+        storageKey: importKey,
+        generation: importGen,
+        source: 'import',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      sendMailAttachmentToFinanceInteractive({ runtime: api, store }, orgA, asUser(memberA), {
+        attachmentId: collidingAttId,
+      }),
+    ).rejects.toMatchObject({ code: 'FILE_SOURCE_CONFLICT', status: 409 });
+    const unstamped = await withAdmin(async (c) => {
+      const r = await c.query<{ finance_file_id: string | null }>(
+        `SELECT finance_file_id FROM ludy_mail.message_attachment WHERE org_id = $1 AND id = $2`,
+        [orgA, collidingAttId],
+      );
+      return r.rows[0]!.finance_file_id;
+    });
+    expect(unstamped).toBeNull();
+
+    // (d) Valid handover: spy verifies BlobStore get/put occur strictly BEFORE Runtime.execute,
     //     writes create-only copy at org/<orgId>/<sha256>, preserves created_by = memberA.userId,
-    //     and second call is strictly idempotent with ZERO BlobStore I/O!
+    //     and second call is strictly idempotent with ZERO BlobStore I/O (even under same idempotencyKey)!
     const ioTrace: string[] = [];
     const tracedStore: BlobStore = {
-      ...store,
       get: async (key, gen, max) => {
         ioTrace.push(`get:${key}`);
         return store.get(key, gen, max);
@@ -953,17 +1130,15 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         ioTrace.push(`put:${key}`);
         return store.put(key, bytes, ct);
       },
-      head: store.head.bind(store),
       delete: store.delete.bind(store),
-      list: store.list.bind(store),
-      openStream: store.openStream.bind(store),
     };
 
+    const finIdemKey = randomUUID();
     const finRes1 = await sendMailAttachmentToFinanceInteractive(
       { runtime: api, store: tracedStore },
       orgA,
       asUser(memberA),
-      { attachmentId: attId },
+      { attachmentId: attId, idempotencyKey: finIdemKey },
     );
     expect(finRes1.alreadySent).toBe(false);
     expect(finRes1.tainted).toBe(true);
@@ -971,7 +1146,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(finRes1.link.targetId).toBe(finRes1.fileId);
     expect(ioTrace).toEqual([`get:${mailKey(orgA, invoiceSha)}`, `put:${fileKey(orgA, invoiceSha)}`]);
 
-    // Verify ludy_kernel.file authorship & ludy_mail.message_attachment.finance_file_id stamp.
     const fileRecord = await withAdmin(async (c) => {
       const f = (
         await c.query<{ id: string; source: string; created_by: string | null; storage_key: string }>(
@@ -995,19 +1169,17 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     });
     expect(fileRecord.att.finance_file_id).toBe(finRes1.fileId);
 
-    // Second invocation MUST be strictly idempotent with ZERO BlobStore calls!
     ioTrace.length = 0;
     const finRes2 = await sendMailAttachmentToFinanceInteractive(
       { runtime: api, store: tracedStore },
       orgA,
       asUser(memberA),
-      { attachmentId: attId },
+      { attachmentId: attId, idempotencyKey: finIdemKey },
     );
     expect(finRes2.alreadySent).toBe(true);
     expect(finRes2.fileId).toBe(finRes1.fileId);
     expect(ioTrace).toEqual([]);
 
-    // Verify thread links query returns all 4 linked cross-app targets.
     const links = await api.query<MailThreadLinkView[]>(
       'mail.thread.links',
       { threadId: seededPriv.threadId },
@@ -1020,7 +1192,6 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       'task',
     ]);
 
-    // Unused variable guard: verify Org B private box remains completely isolated.
     expect(privateBoxOrgB.id).toBeTruthy();
   });
 });

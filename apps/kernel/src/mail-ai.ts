@@ -37,10 +37,10 @@ import {
   type MailAiSummarizeThreadInput,
   type MailAiSummarizeThreadResult,
   type MailAiSummarySourceView,
+  type MailAiUserStatusView,
   type MailCrossAppAttachmentForFinanceView,
   type MailCrossAppSendAttachmentToFinanceResult,
   type MailCrossAppSendAttachmentToFinanceRpcInput,
-  type MailDraftSaveResult,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -82,29 +82,50 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function requestFingerprintOf(payload: unknown): string {
+  return sha256Hex(Buffer.from(JSON.stringify(payload), 'utf8'));
+}
+
 function makeMailKillSwitchGuard(
   runtime: Runtime,
   orgId: string,
   actor: UserActor,
-  threadId: string,
   meter: AiMeter,
+  onAdmitRejected?: () => void,
 ): AiMeter {
   return guardAiMeter(meter, {
     isStopped: async () => {
-      const status = await runtime.query<MailAiSummarySourceView>(
-        'mail.ai.summary_source',
-        { threadId },
+      const status = await runtime.query<MailAiUserStatusView>(
+        'mail.ai.user_status',
+        {},
         { actor, orgId },
       );
       return status.aiStopped || !status.vyAllowed;
     },
     stoppedError: () => new DomainError('AI_STOPPED', 422, 'Vy đang tạm dừng cho tổ chức hoặc hộp thư này'),
     checkStoppedAfterAdmit: true,
+    ...(onAdmitRejected ? { onAdmitRejected } : {}),
   });
+}
+
+async function lookupIdempotencyReplay(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  command: 'mail.ai.summarize_thread' | 'mail.ai.draft_reply',
+  idempotencyKey: string,
+  requestFingerprint: string,
+): Promise<{ hit: true; result: unknown } | { hit: false }> {
+  return runtime.query<{ hit: true; result: unknown } | { hit: false }>(
+    'mail.ai.idempotency_replay',
+    { command, idempotencyKey, requestFingerprint },
+    { actor, orgId },
+  );
 }
 
 /**
  * Interactive Vy thread summary (`mail.ai.summarize_thread`):
+ * - Checks DB-backed idempotency replay before invoking the LLM so retries never double-spend AI budget.
  * - Reads caller-visible non-draft messages via `mail.ai.summary_source` (RLS enforced).
  * - Executes metered `mail.thread_summary` strictly outside any DB transaction under `withAiScope`.
  * - Degrades cleanly to deterministic summary on AI-off, kill switch, vy.use off, budget exhausted, or error.
@@ -116,13 +137,35 @@ export async function summarizeMailThreadInteractive(
   actor: UserActor,
   input: MailAiSummarizeThreadInput & { idempotencyKey?: string | undefined },
 ): Promise<MailAiSummarizeThreadResult> {
+  const language = input.language ?? 'vi';
+  const persist = input.persist !== false;
+  const requestFingerprint = requestFingerprintOf({
+    command: 'mail.ai.summarize_thread',
+    threadId: input.threadId,
+    language,
+    persist,
+  });
+
+  if (input.idempotencyKey && persist) {
+    const replay = await lookupIdempotencyReplay(
+      deps.runtime,
+      orgId,
+      actor,
+      'mail.ai.summarize_thread',
+      input.idempotencyKey,
+      requestFingerprint,
+    );
+    if (replay.hit) {
+      return zMailAiSummarizeThreadResult.parse(replay.result);
+    }
+  }
+
   const source = await deps.runtime.query<MailAiSummarySourceView>(
     'mail.ai.summary_source',
     { threadId: input.threadId },
     { actor, orgId },
   );
 
-  const language = input.language ?? 'vi';
   const agentInput: MailThreadSummaryInput = {
     language,
     threadSubject: source.threadSubject,
@@ -142,10 +185,21 @@ export async function summarizeMailThreadInteractive(
     if (!ticket.allowed) {
       aiState = 'fallback_busy';
     } else {
-      const guarded = makeMailKillSwitchGuard(deps.runtime, orgId, actor, input.threadId, deps.meter);
       try {
-        const res = await withAiScope({ orgId, meter: guarded }, () =>
-          deps.aiPort!.summarizeThread(agentInput),
+        const guarded = makeMailKillSwitchGuard(
+          deps.runtime,
+          orgId,
+          actor,
+          deps.meter,
+          () => ticket.refund?.(),
+        );
+        const res = await withAiScope(
+          {
+            orgId,
+            ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
+            meter: guarded,
+          },
+          () => deps.aiPort!.summarizeThread(agentInput),
         );
         if (res.kind === 'ok') {
           data = res.data;
@@ -167,27 +221,50 @@ export async function summarizeMailThreadInteractive(
         } else {
           aiState = 'fallback_error';
         }
+      } finally {
+        ticket.release();
       }
     }
   }
 
-  let persisted = false;
-  if (input.persist !== false && source.canWriteThread) {
-    await deps.runtime.execute(
-      'mail.ai.summarize_thread',
-      {
-        threadId: source.threadId,
-        summary: data.summary.slice(0, 2000),
-        source: sourceKind,
-        aiState,
-      },
-      {
-        actor,
-        orgId,
-        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-      },
-    );
-    persisted = true;
+  if (persist && source.canWriteThread) {
+    try {
+      const saved = await deps.runtime.execute<{ result: MailAiSummarizeThreadResult }>(
+        'mail.ai.summarize_thread',
+        {
+          threadId: source.threadId,
+          summary: data.summary.slice(0, 2000),
+          bullets: data.bullets,
+          keyDecisions: data.keyDecisions,
+          openQuestions: data.openQuestions,
+          nextSteps: data.nextSteps,
+          source: sourceKind,
+          aiState,
+          requestFingerprint,
+        },
+        {
+          actor,
+          orgId,
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+        },
+      );
+      return zMailAiSummarizeThreadResult.parse(saved.result);
+    } catch (error: unknown) {
+      if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+        const replay = await lookupIdempotencyReplay(
+          deps.runtime,
+          orgId,
+          actor,
+          'mail.ai.summarize_thread',
+          input.idempotencyKey,
+          requestFingerprint,
+        );
+        if (replay.hit) {
+          return zMailAiSummarizeThreadResult.parse(replay.result);
+        }
+      }
+      throw error;
+    }
   }
 
   return zMailAiSummarizeThreadResult.parse({
@@ -201,16 +278,18 @@ export async function summarizeMailThreadInteractive(
     source: sourceKind,
     tainted: true,
     humanApprovalRequired: true,
-    persisted,
+    persisted: false,
   });
 }
 
 /**
  * Interactive Vy reply draft (`mail.ai.draft_reply`):
+ * - Checks DB-backed idempotency replay before invoking the LLM so retries never double-spend AI budget.
  * - Reads caller-visible non-draft thread messages via `mail.ai.draft_reply_source` (write ACL + RLS).
  * - Runs metered `mail.reply_draft` strictly outside any DB transaction under `withAiScope`.
  * - Saves strictly via `mail.ai.draft_reply` as `status = 'draft'`, `tainted = true`,
- *   `draft_visibility = 'author_only'`, owned by `actor.userId`. NEVER invokes `mail.message.send`.
+ *   `draft_visibility = 'author_only'`, owned by `actor.userId`, pinned to `source.sourceMessageId`
+ *   so mid-flight replies never cause recipient drift. NEVER invokes `mail.message.send`.
  */
 export async function draftMailReplyInteractive(
   deps: MailInteractiveAiDeps,
@@ -218,14 +297,39 @@ export async function draftMailReplyInteractive(
   actor: UserActor,
   input: MailAiDraftReplyInput & { idempotencyKey?: string | undefined },
 ): Promise<MailAiDraftReplyResult> {
+  const language = input.language ?? 'vi';
+  const tone = input.tone ?? 'professional';
+  const replyAll = input.replyAll ?? false;
+  const userGuidance = input.userGuidance ?? null;
+  const requestFingerprint = requestFingerprintOf({
+    command: 'mail.ai.draft_reply',
+    threadId: input.threadId,
+    language,
+    tone,
+    replyAll,
+    userGuidance,
+  });
+
+  if (input.idempotencyKey) {
+    const replay = await lookupIdempotencyReplay(
+      deps.runtime,
+      orgId,
+      actor,
+      'mail.ai.draft_reply',
+      input.idempotencyKey,
+      requestFingerprint,
+    );
+    if (replay.hit) {
+      return zMailAiDraftReplyResult.parse(replay.result);
+    }
+  }
+
   const source = await deps.runtime.query<MailAiDraftReplySourceView>(
     'mail.ai.draft_reply_source',
     { threadId: input.threadId },
     { actor, orgId },
   );
 
-  const language = input.language ?? 'vi';
-  const tone = input.tone ?? 'professional';
   const agentInput: MailReplyDraftInput = {
     language,
     tone,
@@ -234,7 +338,7 @@ export async function draftMailReplyInteractive(
     senderDisplayName: source.senderDisplayName,
     orgName: source.orgName,
     signatureText: source.signatureText,
-    userGuidance: input.userGuidance ?? null,
+    userGuidance,
   };
 
   let data: MailReplyDraftData = buildFallbackMailReplyDraft(agentInput);
@@ -250,10 +354,21 @@ export async function draftMailReplyInteractive(
     if (!ticket.allowed) {
       aiState = 'fallback_busy';
     } else {
-      const guarded = makeMailKillSwitchGuard(deps.runtime, orgId, actor, input.threadId, deps.meter);
       try {
-        const res = await withAiScope({ orgId, meter: guarded }, () =>
-          deps.aiPort!.draftReply(agentInput),
+        const guarded = makeMailKillSwitchGuard(
+          deps.runtime,
+          orgId,
+          actor,
+          deps.meter,
+          () => ticket.refund?.(),
+        );
+        const res = await withAiScope(
+          {
+            orgId,
+            ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
+            meter: guarded,
+          },
+          () => deps.aiPort!.draftReply(agentInput),
         );
         if (res.kind === 'ok') {
           data = res.data;
@@ -275,37 +390,49 @@ export async function draftMailReplyInteractive(
         } else {
           aiState = 'fallback_error';
         }
+      } finally {
+        ticket.release();
       }
     }
   }
 
-  const savedDraft = await deps.runtime.execute<MailDraftSaveResult>(
-    'mail.ai.draft_reply',
-    {
-      threadId: source.threadId,
-      subject: data.subject,
-      bodyText: data.bodyText,
-      replyAll: input.replyAll ?? false,
-      source: sourceKind,
-      aiState,
-      cautionNote: data.cautionNote,
-    },
-    {
-      actor,
-      orgId,
-      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-    },
-  );
-
-  return zMailAiDraftReplyResult.parse({
-    draft: savedDraft,
-    cautionNote: data.cautionNote,
-    aiState,
-    source: sourceKind,
-    tainted: true,
-    draftVisibility: 'author_only',
-    humanApprovalRequired: true,
-  });
+  try {
+    const saved = await deps.runtime.execute<{ result: MailAiDraftReplyResult }>(
+      'mail.ai.draft_reply',
+      {
+        threadId: source.threadId,
+        subject: data.subject,
+        bodyText: data.bodyText,
+        replyAll,
+        sourceMessageId: source.sourceMessageId,
+        source: sourceKind,
+        aiState,
+        cautionNote: data.cautionNote,
+        requestFingerprint,
+      },
+      {
+        actor,
+        orgId,
+        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      },
+    );
+    return zMailAiDraftReplyResult.parse(saved.result);
+  } catch (error: unknown) {
+    if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+      const replay = await lookupIdempotencyReplay(
+        deps.runtime,
+        orgId,
+        actor,
+        'mail.ai.draft_reply',
+        input.idempotencyKey,
+        requestFingerprint,
+      );
+      if (replay.hit) {
+        return zMailAiDraftReplyResult.parse(replay.result);
+      }
+    }
+    throw error;
+  }
 }
 
 export interface MailSendAttachmentToFinanceDeps {
@@ -336,15 +463,27 @@ export async function sendMailAttachmentToFinanceInteractive(
   const expectedSha = att.sha256.toLowerCase();
   const destKey = fileKey(orgId, expectedSha);
 
-  // Idempotent fast-path: already handed over, so perform zero BlobStore I/O.
+  // Idempotent fast-path: already handed over with link present, so perform zero BlobStore I/O
+  // and avoid passing a conflicting S3 vs content generation under the caller's idempotencyKey.
   if (att.financeFileId !== null) {
+    if (att.existingLink) {
+      return zMailCrossAppSendAttachmentToFinanceResult.parse({
+        attachmentId: att.attachmentId,
+        threadId: att.threadId,
+        fileId: att.financeFileId,
+        alreadySent: true,
+        duplicate: true,
+        tainted: true,
+        link: att.existingLink,
+      });
+    }
     const existing = await deps.runtime.execute<MailCrossAppSendAttachmentToFinanceResult>(
       'mail.cross_app.send_attachment_to_finance',
       {
         attachmentId: att.attachmentId,
         storageKey: destKey,
         sha256: expectedSha,
-        generation: contentGeneration(expectedSha),
+        generation: att.existingFileGeneration ?? contentGeneration(expectedSha),
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
       },
       {

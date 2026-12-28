@@ -8,20 +8,28 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   zId,
+  zMailAiDraftReplyResult,
   zMailAiDraftReplySaveInput,
   zMailAiDraftReplySourceView,
+  zMailAiSummarizeThreadResult,
   zMailAiSummaryPersistInput,
   zMailAiSummarySourceView,
   zMailAiTriageApplyInput,
+  zMailAiTriageMetaInput,
+  zMailAiTriageMetaView,
   zMailAiTriageSourceInput,
   zMailAiTriageSourceView,
+  zMailAiUserStatusView,
   zMailDraftSaveResult,
   zMailThreadGetInput,
+  type MailAiDraftReplyResult,
   type MailAiDraftReplySourceView,
   type MailAiMessageInputView,
+  type MailAiSummarizeThreadResult,
   type MailAiSummarySourceView,
+  type MailAiTriageMetaView,
   type MailAiTriageSourceView,
-  type MailDraftSaveResult,
+  type MailAiUserStatusView,
   type MailMemberRole,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -51,10 +59,33 @@ const MAX_DRAFT_MESSAGES = 10;
 const MAX_CRM_CANDIDATE_LINKS = 15;
 const MAX_AI_SUMMARY_CHARS = 2000;
 
+async function resolveUserMemberVyState(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'actor'>,
+): Promise<{ agentId: string | null; agentInactive: boolean }> {
+  if (ctx.actor.type !== 'user') return { agentId: null, agentInactive: false };
+  const agent = await ctx.trx
+    .selectFrom('ludy_kernel.agent')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('kind', '=', 'member_vy')
+    .where('member_user_id', '=', ctx.actor.userId)
+    .executeTakeFirst();
+  if (!agent) return { agentId: null, agentInactive: false };
+  return { agentId: agent.id, agentInactive: agent.status !== 'active' };
+}
+
 async function isMailAiStopped(
-  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'actor'>,
   agentId: string | null = null,
-): Promise<boolean> {
+): Promise<{ stopped: boolean; memberVyAgentId: string | null }> {
+  let effectiveAgentId = agentId;
+  if (effectiveAgentId === null && ctx.actor.type === 'user') {
+    const memberVy = await resolveUserMemberVyState(ctx);
+    effectiveAgentId = memberVy.agentId;
+    if (memberVy.agentInactive) {
+      return { stopped: true, memberVyAgentId: effectiveAgentId };
+    }
+  }
   const { rows } = await sql<{ stopped: boolean }>`
     SELECT (
       ludy_kernel.global_kill_switch_on('ai')
@@ -65,11 +96,21 @@ async function isMailAiStopped(
           AND (
             k.scope = 'org'
             OR (k.scope = 'module' AND k.target = 'mail')
-            OR (${agentId}::text IS NOT NULL AND k.scope = 'agent' AND k.target = ${agentId}::text)
+            OR (${effectiveAgentId}::text IS NOT NULL AND k.scope = 'agent' AND k.target = ${effectiveAgentId}::text)
           )
       )
     ) AS stopped`.execute(ctx.trx);
-  return rows[0]?.stopped === true;
+  return { stopped: rows[0]?.stopped === true, memberVyAgentId: effectiveAgentId };
+}
+
+async function isPrivateOwnerVyActive(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  ownerUserId: string | null,
+): Promise<boolean> {
+  if (!ownerUserId) return false;
+  const { rows } = await sql<{ active: boolean }>`
+    SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${ownerUserId}::uuid) AS active`.execute(ctx.trx);
+  return rows[0]?.active === true;
 }
 
 async function callerCanUseVy(ctx: Pick<QueryContext, 'trx'>): Promise<boolean> {
@@ -104,7 +145,7 @@ async function loadNonDraftThreadMessages(
   mailboxId: string,
   threadId: string,
   limit: number,
-): Promise<MailAiMessageInputView[]> {
+): Promise<{ messages: MailAiMessageInputView[]; latestMessageId: string | null }> {
   // Fetch the newest `limit` non-draft, non-erased messages so author_only drafts NEVER leak into
   // shared summaries, triage outputs, or cross-member reply grounding, then return oldest-to-newest.
   const rows = await ctx.trx
@@ -131,6 +172,7 @@ async function loadNonDraftThreadMessages(
     .limit(limit)
     .execute();
 
+  const latestMessageId = rows[0]?.id ?? null;
   const ordered = rows.reverse();
   const ids = ordered.map((r) => r.id);
   const attMap = new Map<string, Array<{ filename: string; contentType: string; sizeBytes: number }>>();
@@ -155,16 +197,42 @@ async function loadNonDraftThreadMessages(
     }
   }
 
-  return ordered.map((m) => ({
-    direction: m.direction,
-    sentAtIso: isoOf(m.sent_at ?? m.created_at),
-    from: { email: m.from_address, name: m.from_name ?? null },
-    to: parseAddressList(m.to_addresses),
-    cc: parseAddressList(m.cc_addresses),
-    subject: m.subject,
-    bodyText: m.body_text,
-    attachments: attMap.get(m.id) ?? [],
-  }));
+  return {
+    latestMessageId,
+    messages: ordered.map((m) => ({
+      direction: m.direction,
+      sentAtIso: isoOf(m.sent_at ?? m.created_at),
+      from: { email: m.from_address, name: m.from_name ?? null },
+      to: parseAddressList(m.to_addresses),
+      cc: parseAddressList(m.cc_addresses),
+      subject: m.subject,
+      bodyText: m.body_text,
+      attachments: attMap.get(m.id) ?? [],
+    })),
+  };
+}
+
+async function checkThreadInSpamOrTrash(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  mailboxId: string,
+  threadId: string,
+): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_mail.thread_folder as tf')
+    .innerJoin('ludy_mail.folder as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'tf.org_id')
+        .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
+        .onRef('f.id', '=', 'tf.folder_id'),
+    )
+    .select('f.kind')
+    .where('tf.org_id', '=', ctx.orgId)
+    .where('tf.mailbox_id', '=', mailboxId)
+    .where('tf.thread_id', '=', threadId)
+    .where('f.kind', 'in', ['spam', 'trash'])
+    .limit(1)
+    .executeTakeFirst();
+  return Boolean(row);
 }
 
 // ============================================================================
@@ -177,8 +245,124 @@ export const mailAiCheckStatus = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<{ aiStopped: boolean }> => {
     requireSystemMailActor(ctx);
-    const aiStopped = await isMailAiStopped(ctx, input.agentId ?? null);
-    return { aiStopped };
+    const { stopped } = await isMailAiStopped(ctx, input.agentId ?? null);
+    return { aiStopped: stopped };
+  },
+});
+
+/**
+ * Metadata-only preflight for `mail-ai-triage`: verifies mailbox status, opt-in `auto_ai_triage_enabled`,
+ * thread non-spam/non-trash status, private-mailbox owner `member_vy_member_active` (ADR-0049), and
+ * live kill switches WITHOUT reading any email subject, body, address, or attachment filename.
+ */
+export const mailAiTriageMeta = defineQuery({
+  name: 'mail.ai.triage_meta',
+  input: zMailAiTriageMetaInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<MailAiTriageMetaView> => {
+    requireSystemMailActor(ctx);
+
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'scope', 'owner_user_id', 'status', 'auto_ai_triage_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst();
+
+    if (!mailbox) {
+      return zMailAiTriageMetaView.parse({
+        eligible: false,
+        skipReason: 'not_found',
+        mailboxId: input.mailboxId,
+        threadId: input.threadId,
+        mailboxScope: null,
+        ownerUserId: null,
+        aiStopped: false,
+      });
+    }
+
+    if (mailbox.status !== 'active') {
+      return zMailAiTriageMetaView.parse({
+        eligible: false,
+        skipReason: 'mailbox_inactive',
+        mailboxId: mailbox.id,
+        threadId: input.threadId,
+        mailboxScope: mailbox.scope,
+        ownerUserId: mailbox.owner_user_id,
+        aiStopped: false,
+      });
+    }
+
+    if (!mailbox.auto_ai_triage_enabled) {
+      return zMailAiTriageMetaView.parse({
+        eligible: false,
+        skipReason: 'auto_triage_disabled',
+        mailboxId: mailbox.id,
+        threadId: input.threadId,
+        mailboxScope: mailbox.scope,
+        ownerUserId: mailbox.owner_user_id,
+        aiStopped: false,
+      });
+    }
+
+    if (mailbox.scope === 'private') {
+      const ownerActive = await isPrivateOwnerVyActive(ctx, mailbox.owner_user_id);
+      if (!ownerActive) {
+        return zMailAiTriageMetaView.parse({
+          eligible: false,
+          skipReason: 'vy_not_allowed',
+          mailboxId: mailbox.id,
+          threadId: input.threadId,
+          mailboxScope: mailbox.scope,
+          ownerUserId: mailbox.owner_user_id,
+          aiStopped: false,
+        });
+      }
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select(['id', 'private_draft_author_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+
+    if (!thread || thread.private_draft_author_user_id !== null) {
+      return zMailAiTriageMetaView.parse({
+        eligible: false,
+        skipReason: 'not_found',
+        mailboxId: mailbox.id,
+        threadId: input.threadId,
+        mailboxScope: mailbox.scope,
+        ownerUserId: mailbox.owner_user_id,
+        aiStopped: false,
+      });
+    }
+
+    if (await checkThreadInSpamOrTrash(ctx, mailbox.id, thread.id)) {
+      return zMailAiTriageMetaView.parse({
+        eligible: false,
+        skipReason: 'spam_or_trash',
+        mailboxId: mailbox.id,
+        threadId: thread.id,
+        mailboxScope: mailbox.scope,
+        ownerUserId: mailbox.owner_user_id,
+        aiStopped: false,
+      });
+    }
+
+    const { stopped } = await isMailAiStopped(ctx, input.agentId ?? null);
+
+    return zMailAiTriageMetaView.parse({
+      eligible: true,
+      skipReason: null,
+      mailboxId: mailbox.id,
+      threadId: thread.id,
+      mailboxScope: mailbox.scope,
+      ownerUserId: mailbox.owner_user_id,
+      aiStopped: stopped,
+    });
   },
 });
 
@@ -241,6 +425,25 @@ export const mailAiTriageSource = defineQuery({
       });
     }
 
+    // ADR-0049 / ADR-0071 gate: never load private email bodies or subjects when owner is inactive or lacks vy.use.
+    if (mailbox.scope === 'private') {
+      const ownerActive = await isPrivateOwnerVyActive(ctx, mailbox.owner_user_id);
+      if (!ownerActive) {
+        return zMailAiTriageSourceView.parse({
+          eligible: false,
+          skipReason: 'vy_not_allowed',
+          mailboxId: mailbox.id,
+          threadId: input.threadId,
+          mailboxScope: mailbox.scope,
+          ownerUserId: mailbox.owner_user_id,
+          aiStopped: false,
+          threadSubject: '',
+          messages: [],
+          candidateLinks: [],
+        });
+      }
+    }
+
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
       .select(['id', 'subject', 'private_draft_author_user_id'])
@@ -264,23 +467,7 @@ export const mailAiTriageSource = defineQuery({
       });
     }
 
-    const spamOrTrash = await ctx.trx
-      .selectFrom('ludy_mail.thread_folder as tf')
-      .innerJoin('ludy_mail.folder as f', (join) =>
-        join
-          .onRef('f.org_id', '=', 'tf.org_id')
-          .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
-          .onRef('f.id', '=', 'tf.folder_id'),
-      )
-      .select('f.kind')
-      .where('tf.org_id', '=', ctx.orgId)
-      .where('tf.mailbox_id', '=', mailbox.id)
-      .where('tf.thread_id', '=', thread.id)
-      .where('f.kind', 'in', ['spam', 'trash'])
-      .limit(1)
-      .executeTakeFirst();
-
-    if (spamOrTrash) {
+    if (await checkThreadInSpamOrTrash(ctx, mailbox.id, thread.id)) {
       return zMailAiTriageSourceView.parse({
         eligible: false,
         skipReason: 'spam_or_trash',
@@ -289,13 +476,13 @@ export const mailAiTriageSource = defineQuery({
         mailboxScope: mailbox.scope,
         ownerUserId: mailbox.owner_user_id,
         aiStopped: false,
-        threadSubject: thread.subject,
+        threadSubject: '',
         messages: [],
         candidateLinks: [],
       });
     }
 
-    const messages = await loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_TRIAGE_MESSAGES);
+    const { messages } = await loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_TRIAGE_MESSAGES);
     if (messages.length === 0) {
       return zMailAiTriageSourceView.parse({
         eligible: false,
@@ -305,13 +492,13 @@ export const mailAiTriageSource = defineQuery({
         mailboxScope: mailbox.scope,
         ownerUserId: mailbox.owner_user_id,
         aiStopped: false,
-        threadSubject: thread.subject,
+        threadSubject: '',
         messages: [],
         candidateLinks: [],
       });
     }
 
-    const aiStopped = await isMailAiStopped(ctx);
+    const { stopped: aiStopped } = await isMailAiStopped(ctx);
 
     // Deterministic exact-email lookup against ludy_kernel.party (zero cross-module SQL).
     const mailboxEmailLower = mailbox.email_address.trim().toLowerCase();
@@ -366,17 +553,39 @@ export const mailAiTriageApply = defineCommand({
   handler: async (ctx, input): Promise<{ threadId: string; category: string; invoiceFlagged: boolean }> => {
     requireSystemMailActor(ctx);
 
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'scope', 'owner_user_id', 'status', 'auto_ai_triage_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst();
+
+    if (!mailbox || mailbox.status !== 'active' || !mailbox.auto_ai_triage_enabled) {
+      throw new DomainError('MAIL_TRIAGE_NOT_ELIGIBLE', 409, 'Hộp thư không còn đủ điều kiện phân loại tự động');
+    }
+
+    if (mailbox.scope === 'private') {
+      const ownerActive = await isPrivateOwnerVyActive(ctx, mailbox.owner_user_id);
+      if (!ownerActive) {
+        throw new DomainError('MAIL_TRIAGE_NOT_ELIGIBLE', 409, 'Chủ hộp thư không còn quyền dùng Vy');
+      }
+    }
+
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'mailbox_id', 'has_invoice_candidate', 'is_important'])
+      .select(['id', 'mailbox_id', 'has_invoice_candidate', 'is_important', 'private_draft_author_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.threadId)
       .forUpdate()
       .executeTakeFirst();
 
-    if (!thread) {
+    if (!thread || thread.private_draft_author_user_id !== null) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+
+    if (await checkThreadInSpamOrTrash(ctx, mailbox.id, thread.id)) {
+      throw new DomainError('MAIL_TRIAGE_NOT_ELIGIBLE', 409, 'Chuỗi email đã nằm trong thư rác hoặc thùng rác');
     }
 
     let invoiceFlagged = thread.has_invoice_candidate;
@@ -419,24 +628,88 @@ export const mailAiTriageApply = defineCommand({
       .where('id', '=', thread.id)
       .execute();
 
-    ctx.audit({
-      mailboxId: thread.mailbox_id,
-      threadId: thread.id,
-      mode: input.mode,
-      category: input.category,
-      priority: input.priority,
-      intent: input.intent,
-      actionItemCount: input.actionItems.length,
-      invoiceFlagged,
-    });
+    // ADR-0071 privacy boundary: org audit_event is readable by org owners/admins without private mailbox ACL,
+    // so private mailbox triage logs ONLY minimal operational fields (zero derived category/priority/intent/counts).
+    if (mailbox.scope === 'private') {
+      ctx.audit({
+        mailboxId: thread.mailbox_id,
+        threadId: thread.id,
+        scope: 'private',
+        mode: input.mode,
+      });
+    } else {
+      ctx.audit({
+        mailboxId: thread.mailbox_id,
+        threadId: thread.id,
+        scope: 'shared',
+        mode: input.mode,
+        category: input.category,
+        priority: input.priority,
+        intent: input.intent,
+        actionItemCount: input.actionItems.length,
+        invoiceFlagged,
+      });
+    }
 
     return { threadId: thread.id, category: input.category, invoiceFlagged };
   },
 });
 
 // ============================================================================
-// Interactive User Queries & Commands (summarize_thread, draft_reply)
+// Interactive User Queries & Commands (user_status, idempotency, summarize_thread, draft_reply)
 // ============================================================================
+
+export const mailAiUserStatus = defineQuery({
+  name: 'mail.ai.user_status',
+  input: z.strictObject({}),
+  access: READERS,
+  handler: async (ctx): Promise<MailAiUserStatusView> => {
+    requireHumanMailUser(ctx);
+    const [vyAllowed, stopState] = await Promise.all([callerCanUseVy(ctx), isMailAiStopped(ctx)]);
+    return zMailAiUserStatusView.parse({
+      vyAllowed,
+      aiStopped: stopState.stopped,
+      memberVyAgentId: stopState.memberVyAgentId,
+    });
+  },
+});
+
+export const mailAiIdempotencyReplay = defineQuery({
+  name: 'mail.ai.idempotency_replay',
+  input: z.strictObject({
+    command: z.enum(['mail.ai.summarize_thread', 'mail.ai.draft_reply']),
+    idempotencyKey: z.string().min(1).max(200),
+    requestFingerprint: z.string().min(1).max(128),
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<{ hit: true; result: unknown } | { hit: false }> => {
+    const { userId } = requireHumanMailUser(ctx);
+    const actorKey = `user:${userId}`;
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.idempotency_key')
+      .select(['command', 'response'])
+      .where('org_id', '=', ctx.orgId)
+      .where('actor_key', '=', actorKey)
+      .where('key', '=', input.idempotencyKey)
+      .executeTakeFirst();
+
+    if (!existing) {
+      return { hit: false };
+    }
+    if (existing.command !== input.command) {
+      throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+    }
+    if (existing.response === null) {
+      throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
+    }
+    const stored = existing.response as { value?: { result?: unknown; requestFingerprint?: string | null } } | null;
+    const envelope = stored?.value;
+    if (!envelope || envelope.requestFingerprint !== input.requestFingerprint || envelope.result === undefined) {
+      throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+    }
+    return { hit: true, result: envelope.result };
+  },
+});
 
 export const mailAiSummarySource = defineQuery({
   name: 'mail.ai.summary_source',
@@ -467,7 +740,7 @@ export const mailAiSummarySource = defineQuery({
       throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
     }
 
-    const [messages, canWriteThread, vyAllowed, aiStopped] = await Promise.all([
+    const [loaded, canWriteThread, vyAllowed, stopState] = await Promise.all([
       loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_SUMMARY_MESSAGES),
       callerCanWriteMailbox(ctx, mailbox, userId, orgRole),
       callerCanUseVy(ctx),
@@ -481,8 +754,9 @@ export const mailAiSummarySource = defineQuery({
       threadSubject: thread.subject,
       canWriteThread,
       vyAllowed,
-      aiStopped,
-      messages,
+      aiStopped: stopState.stopped,
+      memberVyAgentId: stopState.memberVyAgentId,
+      messages: loaded.messages,
     });
   },
 });
@@ -493,7 +767,10 @@ export const mailAiSummarizeThread = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
-  handler: async (ctx, input): Promise<{ threadId: string; summary: string; tainted: true; updatedAt: string }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ result: MailAiSummarizeThreadResult; requestFingerprint: string | null }> => {
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
       .select(['id', 'mailbox_id'])
@@ -533,11 +810,23 @@ export const mailAiSummarizeThread = defineCommand({
       tainted: true,
     });
 
-    return {
+    const result = zMailAiSummarizeThreadResult.parse({
       threadId: thread.id,
       summary: boundedSummary,
+      bullets: input.bullets ?? [],
+      keyDecisions: input.keyDecisions ?? [],
+      openQuestions: input.openQuestions ?? [],
+      nextSteps: input.nextSteps ?? [],
+      aiState: input.aiState,
+      source: input.source,
       tainted: true,
-      updatedAt: isoOf(ctx.now),
+      humanApprovalRequired: true,
+      persisted: true,
+    });
+
+    return {
+      result,
+      requestFingerprint: input.requestFingerprint ?? null,
     };
   },
 });
@@ -578,7 +867,7 @@ export const mailAiDraftReplySource = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
 
-    const [messages, vyAllowed, aiStopped] = await Promise.all([
+    const [loaded, vyAllowed, stopState] = await Promise.all([
       loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_DRAFT_MESSAGES),
       callerCanUseVy(ctx),
       isMailAiStopped(ctx),
@@ -593,9 +882,11 @@ export const mailAiDraftReplySource = defineQuery({
       orgName: tenant?.name ?? '',
       signatureText: mailboxDetails?.signature_markdown ?? '',
       threadSubject: thread.subject,
+      sourceMessageId: loaded.latestMessageId,
       vyAllowed,
-      aiStopped,
-      messages,
+      aiStopped: stopState.stopped,
+      memberVyAgentId: stopState.memberVyAgentId,
+      messages: loaded.messages,
     });
   },
 });
@@ -606,7 +897,10 @@ export const mailAiDraftReply = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
-  handler: async (ctx, input): Promise<MailDraftSaveResult> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ result: MailAiDraftReplyResult; requestFingerprint: string | null }> => {
     // Hard-enforce human user actor: agents, MCP, and workers can never write AI reply drafts.
     const { userId } = requireHumanMailUser(ctx);
 
@@ -635,6 +929,7 @@ export const mailAiDraftReply = defineCommand({
     const latestVisible = await ctx.trx
       .selectFrom('ludy_mail.message')
       .select([
+        'id',
         'direction',
         'from_address',
         'from_name',
@@ -652,6 +947,14 @@ export const mailAiDraftReply = defineCommand({
       .orderBy('id', 'desc')
       .limit(1)
       .executeTakeFirst();
+
+    if (input.sourceMessageId !== undefined && (latestVisible?.id ?? null) !== input.sourceMessageId) {
+      throw new DomainError(
+        'MAIL_THREAD_CHANGED',
+        409,
+        'Chuỗi email có thư mới trong lúc soạn nháp; vui lòng thử lại để đảm bảo đúng người nhận',
+      );
+    }
 
     const selfEmail = mailbox.email_address.trim().toLowerCase();
     const rawTo: Array<{ email: string; name: string | null }> = [];
@@ -782,19 +1085,37 @@ export const mailAiDraftReply = defineCommand({
       tainted: true,
     });
 
-    return zMailDraftSaveResult.parse({
+    const draft = zMailDraftSaveResult.parse({
       message: toMessageView(insertedMsg, []),
       threadId: thread.id,
       draftVersion: 1,
       draftContentHash: contentHash,
       draftVisibility: 'author_only',
     });
+
+    const result = zMailAiDraftReplyResult.parse({
+      draft,
+      cautionNote: input.cautionNote ?? null,
+      aiState: input.aiState,
+      source: input.source,
+      tainted: true,
+      draftVisibility: 'author_only',
+      humanApprovalRequired: true,
+    });
+
+    return {
+      result,
+      requestFingerprint: input.requestFingerprint ?? null,
+    };
   },
 });
 
 export const aiQueries = [
   mailAiCheckStatus,
+  mailAiTriageMeta,
   mailAiTriageSource,
+  mailAiUserStatus,
+  mailAiIdempotencyReplay,
   mailAiSummarySource,
   mailAiDraftReplySource,
 ] as const;

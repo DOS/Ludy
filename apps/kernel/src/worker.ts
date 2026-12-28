@@ -4973,15 +4973,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
     await boss.work<MailAiTriageJob>(QUEUES.mailAiTriage, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      await runMailAiTriageJob(
+      const outcome = await runMailAiTriageJob(
         {
           runtime: deps.runtime,
           triageWriter: deps.vyRoutineWriter?.triageMail ?? null,
           price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+          defaultMonthlyBudget: defaultAiBudget,
           billingSnapshot: deps.aiPrice?.billingSnapshot,
         },
         job.data,
       );
+      if (outcome.status === 'deferred') {
+        throw new Error(`MAIL_AI_TRIAGE_DEFERRED:${outcome.reason ?? 'VY_RUN_BUSY'}`);
+      }
     });
   }
 

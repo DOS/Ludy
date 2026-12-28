@@ -105,7 +105,8 @@ async function requireTargetAppEnabled(
   appId: 'messenger' | 'projects' | 'crm' | 'finance',
   vietnameseLabel: string,
 ): Promise<void> {
-  if (!ctx.installed(appId) || !(await ctx.appEnabled(appId))) {
+  const enabled = ctx.installed(appId) && (typeof ctx.appEnabled === 'function' ? await ctx.appEnabled(appId) : false);
+  if (!enabled) {
     throw new DomainError('MODULE_OFF', 404, `Ứng dụng ${vietnameseLabel} đang tắt cho tổ chức này`, {
       module: appId,
     });
@@ -127,7 +128,18 @@ async function loadThreadDeepLink(
 }
 
 function cleanSingleLine(raw: string, maxLen: number): string {
-  return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  return raw
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function stripControlChars(raw: string, maxLen: number): string {
+  return raw
+    .replace(/(?!\n|\t)\p{Cc}/gu, '')
+    .trim()
+    .slice(0, maxLen);
 }
 
 // ============================================================================
@@ -208,7 +220,7 @@ export const mailCrossAppCrmMatches = defineQuery({
       }
     }
 
-    const crmEnabled = ctx.installed('crm') && (await ctx.appEnabled('crm'));
+    const crmEnabled = ctx.installed('crm') && (typeof ctx.appEnabled === 'function' ? await ctx.appEnabled('crm') : false);
 
     const matches: MailCrossAppCrmMatchParty[] = [];
     if (emails.size > 0) {
@@ -224,24 +236,38 @@ export const mailCrossAppCrmMatches = defineQuery({
         .limit(20)
         .execute();
 
+      const stageNameById = new Map<string, string>();
+      if (crmEnabled && parties.length > 0) {
+        const stagesLookup = await ctx
+          .query<Array<{ id: string; name: string }>>('crm.stage.list', {})
+          .catch(() => ({ status: 'not_installed' as const, module: 'crm' }));
+        if (stagesLookup.status === 'ok') {
+          for (const st of stagesLookup.value) {
+            stageNameById.set(st.id, st.name);
+          }
+        }
+      }
+
       for (const p of parties) {
         let openDeals: MailCrossAppCrmMatchDeal[] = [];
         if (crmEnabled) {
-          const deals = await ctx
-            .query<Array<{ id: string; title: string; stageName: string; stageKind: string }>>(
+          const dealsLookup = await ctx
+            .query<Array<{ id: string; title: string; stageId: string; stageKind: string; pipelineName?: string }>>(
               'crm.party.deals',
               { partyId: p.id },
             )
-            .catch(() => []);
-          openDeals = deals
-            .filter((d) => d.stageKind === 'open')
-            .slice(0, 10)
-            .map((d) => ({
-              id: d.id,
-              title: d.title,
-              stageName: d.stageName,
-              status: d.stageKind,
-            }));
+            .catch(() => ({ status: 'not_installed' as const, module: 'crm' }));
+          if (dealsLookup.status === 'ok') {
+            openDeals = dealsLookup.value
+              .filter((d) => d.stageKind === 'open')
+              .slice(0, 10)
+              .map((d) => ({
+                id: d.id,
+                title: d.title,
+                stageName: stageNameById.get(d.stageId) ?? d.pipelineName ?? '',
+                status: d.stageKind,
+              }));
+          }
         }
         matches.push({
           partyId: p.id,
@@ -310,6 +336,29 @@ export const mailCrossAppAttachmentForFinance = defineQuery({
 
     await requireMailboxAccess(ctx, row.mailbox_id, 'write');
 
+    let existingFileGeneration: string | null = null;
+    let existingLink: MailThreadLinkView | null = null;
+    if (row.finance_file_id !== null) {
+      const [fileRow, linkRow] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_kernel.file')
+          .select('generation')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.finance_file_id)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_mail.thread_link')
+          .selectAll()
+          .where('org_id', '=', ctx.orgId)
+          .where('thread_id', '=', row.thread_id)
+          .where('target_kind', '=', 'finance_document')
+          .where('target_id', '=', row.finance_file_id)
+          .executeTakeFirst(),
+      ]);
+      existingFileGeneration = fileRow?.generation ?? null;
+      existingLink = linkRow ? toThreadLinkView(linkRow) : null;
+    }
+
     return zMailCrossAppAttachmentForFinanceView.parse({
       attachmentId: row.attachment_id,
       mailboxId: row.mailbox_id,
@@ -321,6 +370,8 @@ export const mailCrossAppAttachmentForFinance = defineQuery({
       sha256: row.sha256,
       storageKey: row.storage_key,
       financeFileId: row.finance_file_id ?? null,
+      existingFileGeneration,
+      existingLink,
     });
   },
 });
@@ -377,8 +428,9 @@ export const mailCrossAppForwardToChat = defineCommand({
     const excerpt = cleanSingleLine(latest?.body_text || thread.snippet || '', 400);
 
     const cardLines: string[] = [];
-    if (input.note && input.note.trim().length > 0) {
-      cardLines.push(input.note.trim().slice(0, 2000));
+    const cleanNote = input.note ? stripControlChars(input.note, 2000) : '';
+    if (cleanNote.length > 0) {
+      cardLines.push(cleanNote);
       cardLines.push('');
     }
     cardLines.push(`[Email] ${subjectLine}`);
@@ -445,8 +497,9 @@ export const mailCrossAppCreateTask = defineCommand({
     const deepLink = await loadThreadDeepLink(ctx, thread.mailbox_id, thread.id);
     const title = cleanSingleLine(input.title || thread.subject || 'Việc từ email', 300) || 'Việc từ email';
     const descParts: string[] = [];
-    if (input.description && input.description.trim().length > 0) {
-      descParts.push(input.description.trim().slice(0, 8000));
+    const cleanDesc = input.description ? stripControlChars(input.description, 8000) : '';
+    if (cleanDesc.length > 0) {
+      descParts.push(cleanDesc);
     } else if (thread.snippet.trim().length > 0) {
       descParts.push(cleanSingleLine(thread.snippet, 600));
     }
@@ -533,14 +586,20 @@ export const mailCrossAppLinkCrm = defineCommand({
     let dealId: string | null = null;
 
     if (input.targetKind === 'crm_party') {
-      const contact = await ctx.query<{ id: string }>('crm.contact.get', { partyId: input.targetId });
-      canonicalTargetId = contact.id;
-      partyId = contact.id;
+      const contactLookup = await ctx.query<{ id: string }>('crm.contact.get', { partyId: input.targetId });
+      if (contactLookup.status !== 'ok') {
+        throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt cho tổ chức này', { module: 'crm' });
+      }
+      canonicalTargetId = contactLookup.value.id;
+      partyId = contactLookup.value.id;
     } else {
-      const deal = await ctx.query<{ id: string; partyId: string }>('crm.deal.get', { dealId: input.targetId });
-      canonicalTargetId = deal.id;
-      partyId = deal.partyId;
-      dealId = deal.id;
+      const dealLookup = await ctx.query<{ id: string; partyId: string }>('crm.deal.get', { dealId: input.targetId });
+      if (dealLookup.status !== 'ok') {
+        throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt cho tổ chức này', { module: 'crm' });
+      }
+      canonicalTargetId = dealLookup.value.id;
+      partyId = dealLookup.value.partyId;
+      dealId = dealLookup.value.id;
     }
 
     const { link, alreadyLinked } = await upsertThreadLink(ctx, {
@@ -662,6 +721,32 @@ export const mailCrossAppSendAttachmentToFinance = defineCommand({
       );
     }
 
+    // Guard against silently stamping a non-document file (e.g., import, sign_document, sign_sealed, agreement,
+    // hr_evidence) that shares the same SHA-256 bytes: kernel.file.ingest exempts source='email' from
+    // FILE_SOURCE_CONFLICT/FILE_IS_IMPORT so inbound mail batches do not fail, so we verify here before and after.
+    const preExistingFile = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'source', 'promoted_at', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sha256', '=', expectedSha)
+      .executeTakeFirst();
+
+    if (preExistingFile) {
+      const isDocumentCompatible =
+        preExistingFile.source === 'upload' ||
+        preExistingFile.source === 'email' ||
+        preExistingFile.promoted_at !== null ||
+        preExistingFile.source === 'social' ||
+        preExistingFile.source === 'expense_receipt';
+      if (!isDocumentCompatible || preExistingFile.erased_at !== null) {
+        throw new DomainError(
+          'FILE_SOURCE_CONFLICT',
+          409,
+          'Tệp này đã tồn tại với mục đích khác trong tổ chức nên không thể chuyển sang Tài chính',
+        );
+      }
+    }
+
     // Single write path via kernel.file.ingest (never writes directly to finance tables).
     // Preserves createdBy = ctx.actor.userId (four-eyes authorship) and queues Finance's extraction/approval pipeline.
     const filed = await ctx.run<{ fileId: string; duplicate: boolean }>('kernel.file.ingest', {
@@ -674,6 +759,26 @@ export const mailCrossAppSendAttachmentToFinance = defineCommand({
       source: 'email',
       ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
     });
+
+    if (filed.duplicate) {
+      const ingestedRow = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['source', 'promoted_at', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', filed.fileId)
+        .executeTakeFirst();
+      const acceptedByFinance =
+        ingestedRow !== undefined &&
+        ingestedRow.erased_at === null &&
+        (ingestedRow.source === 'upload' || ingestedRow.source === 'email' || ingestedRow.promoted_at !== null);
+      if (!acceptedByFinance) {
+        throw new DomainError(
+          'FILE_SOURCE_CONFLICT',
+          409,
+          'Tệp này đã tồn tại với mục đích khác trong tổ chức nên không thể chuyển sang Tài chính',
+        );
+      }
+    }
 
     await ctx.trx
       .updateTable('ludy_mail.message_attachment')

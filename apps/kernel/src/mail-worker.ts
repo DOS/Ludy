@@ -24,6 +24,7 @@ import {
   type MemberVyRunErrorCode,
 } from '@ludy/kernel';
 import type {
+  MailAiTriageMetaView,
   MailAiTriageSourceView,
   MailMailboxWorkerContextView,
   MailMessageBeginSendResult,
@@ -93,6 +94,7 @@ export interface MailAiTriageWorkerDeps {
   runtime: Runtime;
   triageWriter: MailAiTriageFn | null;
   price?: AiPrice | undefined;
+  defaultMonthlyBudget?: string | null | undefined;
   billingSnapshot?: BillingSnapshotPort | undefined;
 }
 
@@ -1018,9 +1020,12 @@ function triageFailureCodeOf(error: unknown): MemberVyRunErrorCode {
 
 /**
  * Background Vy email triage worker (`QUEUES.mailAiTriage`):
+ * - Preflights strictly via metadata-only `mail.ai.triage_meta` (zero email bodies/subjects/addresses read).
  * - Private mailboxes MUST enter a real `member_vy` context (ADR-0049, checking active member, `vy.use`,
- *   opt-in `auto_ai_triage_enabled`, org/module/agent/global kill switches, and budget) before any AI call
- *   and verify result storage before persisting triage metadata. NEVER runs AI in bare `system` context.
+ *   opt-in `auto_ai_triage_enabled`, org/module/agent/global kill switches, and budget) BEFORE loading
+ *   private message content or invoking AI, and verify result storage before persisting triage metadata.
+ * - Re-checks mailbox/thread eligibility + kill switches both before and after AI admission, and inside
+ *   `mail.ai.triage_apply`.
  * - Shared mailboxes read strictly shared non-draft messages and run under org/module kill switches & budget.
  * - With AI off or budget exhausted, degrades cleanly to deterministic `buildFallbackMailTriage` flagging
  *   `.xml` / invoice-named `.pdf` attachments with zero errors.
@@ -1035,42 +1040,36 @@ export async function runMailAiTriageJob(
     return { status: 'skipped', mode: 'skipped', reason: 'MODULE_OFF' };
   }
 
-  const source = await deps.runtime.query<MailAiTriageSourceView>(
-    'mail.ai.triage_source',
+  // Metadata-only preflight: never reads private message bodies, subjects, recipients, or attachment names.
+  const meta = await deps.runtime.query<MailAiTriageMetaView>(
+    'mail.ai.triage_meta',
     { mailboxId, threadId },
     { actor: SYSTEM_TRIAGE_ACTOR, orgId },
   );
-  if (!source.eligible || !source.mailboxScope) {
-    return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
+  if (!meta.eligible || !meta.mailboxScope) {
+    return { status: 'skipped', mode: 'skipped', reason: meta.skipReason ?? 'not_eligible' };
   }
 
-  const triageInput: MailTriageInput = {
-    language: 'vi',
-    threadSubject: source.threadSubject,
-    messages: source.messages,
-    candidateLinks: source.candidateLinks,
-  };
-
-  let triageData: MailTriageData = buildFallbackMailTriage(triageInput);
-  let mode: 'ai' | 'deterministic' = 'deterministic';
-
-  const checkMailStopped = async (agentId: string | null): Promise<boolean> => {
-    const res = await deps.runtime.query<{ aiStopped: boolean }>(
-      'mail.ai.check_status',
-      { agentId },
+  const checkMailTriageBlocked = async (agentId: string | null): Promise<boolean> => {
+    const live = await deps.runtime.query<MailAiTriageMetaView>(
+      'mail.ai.triage_meta',
+      { mailboxId, threadId, agentId },
       { actor: SYSTEM_TRIAGE_ACTOR, orgId },
     );
-    return res.aiStopped;
+    return !live.eligible || live.aiStopped;
   };
 
-  if (source.mailboxScope === 'private') {
-    if (!source.ownerUserId) {
+  let triageData: MailTriageData | null = null;
+  let mode: 'ai' | 'deterministic' = 'deterministic';
+
+  if (meta.mailboxScope === 'private') {
+    if (!meta.ownerUserId) {
       return { status: 'skipped', mode: 'skipped', reason: 'MISSING_PRIVATE_OWNER' };
     }
 
     let started: { agentId: string; runId: string; resultId: string; expiresAt: string } | null = null;
     let vy: ReturnType<typeof memberVyRuntime> | null = null;
-    let aiBlockedByGate = source.aiStopped || !deps.triageWriter;
+    let aiBlockedByGate = meta.aiStopped || !deps.triageWriter;
     let memberVyErrorCode: MemberVyRunErrorCode | null = null;
     let storedResultFailed = false;
 
@@ -1078,10 +1077,11 @@ export async function runMailAiTriageJob(
       try {
         started = await deps.runtime.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
           'kernel.member_vy.run.start_daily',
-          { userId: source.ownerUserId, feature: 'vy.routine_run', subjectId: source.threadId },
+          { userId: meta.ownerUserId, feature: 'vy.routine_run', subjectId: meta.threadId },
           { actor: SYSTEM_TRIAGE_ACTOR, orgId },
         );
         vy = memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId });
+        await vy.query('kernel.member_vy.run.check', {});
       } catch (error: unknown) {
         if (error instanceof DomainError) {
           if (error.code === 'VY_RUN_BUSY') {
@@ -1091,8 +1091,11 @@ export async function runMailAiTriageJob(
             error.code === 'VY_NOT_ALLOWED' ||
             error.code === 'MEMBER_NOT_ACTIVE' ||
             error.code === 'USER_DISABLED' ||
-            error.code === 'FORBIDDEN'
+            error.code === 'FORBIDDEN' ||
+            error.code === 'AGENT_RUN_NOT_LIVE' ||
+            error.code === 'VY_RUN_NOT_LIVE'
           ) {
+            memberVyErrorCode = triageFailureCodeOf(error);
             return { status: 'skipped', mode: 'skipped', reason: error.code };
           }
           if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED' || error.code === 'MODULE_OFF') {
@@ -1105,11 +1108,29 @@ export async function runMailAiTriageJob(
         }
       }
 
+      // Load private thread messages ONLY AFTER member_vy run start/check (or verified active-member fallback).
+      const source = await deps.runtime.query<MailAiTriageSourceView>(
+        'mail.ai.triage_source',
+        { mailboxId, threadId },
+        { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+      );
+      if (!source.eligible) {
+        return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
+      }
+
+      const triageInput: MailTriageInput = {
+        language: 'vi',
+        threadSubject: source.threadSubject,
+        messages: source.messages,
+        candidateLinks: source.candidateLinks,
+      };
+      triageData = buildFallbackMailTriage(triageInput);
+
       if (!aiBlockedByGate && deps.triageWriter && vy && started) {
         try {
           await vy.query('kernel.member_vy.run.check', {});
-          const stoppedNow = await checkMailStopped(started.agentId);
-          if (!stoppedNow) {
+          const blockedNow = await checkMailTriageBlocked(started.agentId);
+          if (!blockedNow) {
             const baseMeter = memberVyRunMeter({
               runtime: deps.runtime,
               vy,
@@ -1120,8 +1141,8 @@ export async function runMailAiTriageJob(
               billingSnapshot: deps.billingSnapshot,
             });
             const guarded = guardAiMeter(baseMeter, {
-              isStopped: () => checkMailStopped(started!.agentId),
-              stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI của hộp thư đang bật'),
+              isStopped: () => checkMailTriageBlocked(started!.agentId),
+              stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI hoặc điều kiện phân loại của hộp thư đã thay đổi'),
               checkStoppedAfterAdmit: true,
             });
             const res = await withAiScope(
@@ -1140,7 +1161,8 @@ export async function runMailAiTriageJob(
             (error.code === 'VY_NOT_ALLOWED' ||
               error.code === 'MEMBER_NOT_ACTIVE' ||
               error.code === 'USER_DISABLED' ||
-              error.code === 'AGENT_RUN_NOT_LIVE')
+              error.code === 'AGENT_RUN_NOT_LIVE' ||
+              error.code === 'VY_RUN_NOT_LIVE')
           ) {
             memberVyErrorCode = triageFailureCodeOf(error);
             return { status: 'skipped', mode: 'skipped', reason: error.code };
@@ -1206,16 +1228,34 @@ export async function runMailAiTriageJob(
     }
   } else {
     // Shared mailbox: strictly non-draft shared messages, metered via systemMeter under mail kill switches.
+    const source = await deps.runtime.query<MailAiTriageSourceView>(
+      'mail.ai.triage_source',
+      { mailboxId, threadId },
+      { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+    );
+    if (!source.eligible) {
+      return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
+    }
+
+    const triageInput: MailTriageInput = {
+      language: 'vi',
+      threadSubject: source.threadSubject,
+      messages: source.messages,
+      candidateLinks: source.candidateLinks,
+    };
+    triageData = buildFallbackMailTriage(triageInput);
+
     if (!source.aiStopped && deps.triageWriter) {
-      const stoppedNow = await checkMailStopped(null);
-      if (!stoppedNow) {
+      const blockedNow = await checkMailTriageBlocked(null);
+      if (!blockedNow) {
         const baseMeter = systemMeter(deps.runtime, {
           price: deps.price,
+          defaultMonthlyBudget: deps.defaultMonthlyBudget,
           billingSnapshot: deps.billingSnapshot,
         });
         const guarded = guardAiMeter(baseMeter, {
-          isStopped: () => checkMailStopped(null),
-          stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI của hộp thư đang bật'),
+          isStopped: () => checkMailTriageBlocked(null),
+          stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI hoặc điều kiện phân loại của hộp thư đã thay đổi'),
           checkStoppedAfterAdmit: true,
         });
         try {
@@ -1242,21 +1282,32 @@ export async function runMailAiTriageJob(
     }
   }
 
-  await deps.runtime.execute(
-    'mail.ai.triage_apply',
-    {
-      mailboxId: source.mailboxId,
-      threadId: source.threadId,
-      priority: triageData.priority,
-      category: triageData.category,
-      intent: triageData.intent,
-      reason: triageData.reason,
-      actionItems: triageData.actionItems,
-      invoiceAttachmentNames: triageData.invoiceAttachmentNames,
-      mode,
-    },
-    { actor: SYSTEM_TRIAGE_ACTOR, orgId },
-  );
+  if (!triageData) {
+    return { status: 'skipped', mode: 'skipped', reason: 'not_eligible' };
+  }
+
+  try {
+    await deps.runtime.execute(
+      'mail.ai.triage_apply',
+      {
+        mailboxId: meta.mailboxId,
+        threadId: meta.threadId,
+        priority: triageData.priority,
+        category: triageData.category,
+        intent: triageData.intent,
+        reason: triageData.reason,
+        actionItems: triageData.actionItems,
+        invoiceAttachmentNames: triageData.invoiceAttachmentNames,
+        mode,
+      },
+      { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+    );
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' || error.code === 'MAIL_THREAD_NOT_FOUND')) {
+      return { status: 'skipped', mode: 'skipped', reason: error.code };
+    }
+    throw error;
+  }
 
   return {
     status: 'applied',

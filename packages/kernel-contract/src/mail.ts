@@ -693,6 +693,33 @@ export const zMailAiMessageInputView = z.strictObject({
 });
 export type MailAiMessageInputView = z.infer<typeof zMailAiMessageInputView>;
 
+export const zMailAiTriageMetaInput = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  agentId: zId.nullable().optional(),
+});
+export type MailAiTriageMetaInput = z.infer<typeof zMailAiTriageMetaInput>;
+
+export const MAIL_AI_TRIAGE_SKIP_REASONS = [
+  'not_found',
+  'mailbox_inactive',
+  'auto_triage_disabled',
+  'spam_or_trash',
+  'no_messages',
+  'vy_not_allowed',
+] as const;
+
+export const zMailAiTriageMetaView = z.strictObject({
+  eligible: z.boolean(),
+  skipReason: z.enum(MAIL_AI_TRIAGE_SKIP_REASONS).nullable(),
+  mailboxId: zId,
+  threadId: zId,
+  mailboxScope: zMailMailboxScope.nullable(),
+  ownerUserId: zId.nullable(),
+  aiStopped: z.boolean(),
+});
+export type MailAiTriageMetaView = z.infer<typeof zMailAiTriageMetaView>;
+
 export const zMailAiTriageSourceInput = z.strictObject({
   mailboxId: zId,
   threadId: zId,
@@ -707,9 +734,7 @@ export const zMailAiTriageCandidateLinkView = z.strictObject({
 
 export const zMailAiTriageSourceView = z.strictObject({
   eligible: z.boolean(),
-  skipReason: z
-    .enum(['not_found', 'mailbox_inactive', 'auto_triage_disabled', 'spam_or_trash', 'no_messages'])
-    .nullable(),
+  skipReason: z.enum(MAIL_AI_TRIAGE_SKIP_REASONS).nullable(),
   mailboxId: zId,
   threadId: zId,
   mailboxScope: zMailMailboxScope.nullable(),
@@ -720,6 +745,13 @@ export const zMailAiTriageSourceView = z.strictObject({
   candidateLinks: z.array(zMailAiTriageCandidateLinkView),
 });
 export type MailAiTriageSourceView = z.infer<typeof zMailAiTriageSourceView>;
+
+export const zMailAiUserStatusView = z.strictObject({
+  vyAllowed: z.boolean(),
+  aiStopped: z.boolean(),
+  memberVyAgentId: zId.nullable(),
+});
+export type MailAiUserStatusView = z.infer<typeof zMailAiUserStatusView>;
 
 export const zMailAiTriageApplyInput = z.strictObject({
   mailboxId: zId,
@@ -749,6 +781,7 @@ export const zMailAiSummarySourceView = z.strictObject({
   canWriteThread: z.boolean(),
   vyAllowed: z.boolean(),
   aiStopped: z.boolean(),
+  memberVyAgentId: zId.nullable(),
   messages: z.array(zMailAiMessageInputView),
 });
 export type MailAiSummarySourceView = z.infer<typeof zMailAiSummarySourceView>;
@@ -756,8 +789,13 @@ export type MailAiSummarySourceView = z.infer<typeof zMailAiSummarySourceView>;
 export const zMailAiSummaryPersistInput = z.strictObject({
   threadId: zId,
   summary: z.string().min(1).max(2000),
+  bullets: z.array(z.string().max(400)).max(20).optional(),
+  keyDecisions: z.array(z.string().max(400)).max(20).optional(),
+  openQuestions: z.array(z.string().max(400)).max(20).optional(),
+  nextSteps: z.array(z.string().max(400)).max(20).optional(),
   source: z.enum(['ai', 'deterministic']),
   aiState: z.enum(MAIL_AI_STATES),
+  requestFingerprint: z.string().min(1).max(128).optional(),
 });
 export type MailAiSummaryPersistInput = z.infer<typeof zMailAiSummaryPersistInput>;
 
@@ -794,8 +832,10 @@ export const zMailAiDraftReplySourceView = z.strictObject({
   orgName: z.string(),
   signatureText: z.string(),
   threadSubject: z.string(),
+  sourceMessageId: zId.nullable(),
   vyAllowed: z.boolean(),
   aiStopped: z.boolean(),
+  memberVyAgentId: zId.nullable(),
   messages: z.array(zMailAiMessageInputView),
 });
 export type MailAiDraftReplySourceView = z.infer<typeof zMailAiDraftReplySourceView>;
@@ -805,9 +845,11 @@ export const zMailAiDraftReplySaveInput = z.strictObject({
   subject: z.string().min(1).max(1000),
   bodyText: z.string().min(1).max(200_000),
   replyAll: z.boolean().default(false),
+  sourceMessageId: zId.nullable().optional(),
   source: z.enum(['ai', 'deterministic']),
   aiState: z.enum(MAIL_AI_STATES),
   cautionNote: z.string().max(240).nullable().optional(),
+  requestFingerprint: z.string().min(1).max(128).optional(),
 });
 export type MailAiDraftReplySaveInput = z.infer<typeof zMailAiDraftReplySaveInput>;
 
@@ -939,6 +981,8 @@ export const zMailCrossAppAttachmentForFinanceView = z.strictObject({
   sha256: z.string().regex(SHA256_RE),
   storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
   financeFileId: zId.nullable(),
+  existingFileGeneration: z.string().nullable().optional(),
+  existingLink: zMailThreadLinkView.nullable().optional(),
 });
 export type MailCrossAppAttachmentForFinanceView = z.infer<typeof zMailCrossAppAttachmentForFinanceView>;
 

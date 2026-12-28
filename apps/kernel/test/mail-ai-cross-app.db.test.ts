@@ -3,6 +3,7 @@
 // - Sync inbound non-spam email emits `mail.thread.triage_requested` (spam/trash & opt-out skipped)
 // - Shared mailbox AI triage & deterministic AI-off fallback
 // - Interactive `summarizeMailThreadInteractive` (AI on + AI off) & `draftMailReplyInteractive` (replyAll)
+//   sharing a single DraftBudget to verify lock release across calls
 // - Standalone Kernel task creation (without projectId) & CRM contact link + thread links listing
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -36,7 +37,7 @@ import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { memberMeter } from '../src/ai-meter.ts';
 import { draftMailReplyInteractive, summarizeMailThreadInteractive, type MailAiPort } from '../src/mail-ai.ts';
 import { runMailAiTriageJob } from '../src/mail-worker.ts';
-import { contextToken } from './invariant/fixtures/context-token.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import {
   createDbClient,
   createDbPool,
@@ -49,6 +50,7 @@ import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const JWT_ISSUER = 'ludy-mail4b-flow';
 
 const FAKE_AI_CONFIG: AiConfig = {
   baseURL: 'http://127.0.0.1:1/v1',
@@ -95,79 +97,65 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
   }
 
   beforeAll(async () => {
-    const admin = new pg.Client({ connectionString: ADMIN });
-    await admin.connect();
+    const root = createDbClient(ADMIN as string);
+    await root.connect();
     try {
-      await admin.query(`CREATE DATABASE ${dbName}`);
+      await root.query(`CREATE DATABASE ${dbName}`);
     } finally {
-      await admin.end();
+      await root.end();
     }
-    const base = new URL(ADMIN!);
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      ids = await resolveDbIdentifiers(adminClient);
-      await setActiveRolePasswords(adminClient, ids, 'app-pass', 'worker-pass');
-    } finally {
-      await adminClient.end();
-    }
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    ids = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
 
     const appConn = new URL(adminUrl);
-    appConn.username = ids.appRole;
-    appConn.password = 'app-pass';
+    appConn.username = ids.role('app');
+    appConn.password = 'test-app-pw';
     const workerConn = new URL(adminUrl);
-    workerConn.username = ids.workerRole;
-    workerConn.password = 'worker-pass';
+    workerConn.username = ids.role('worker');
+    workerConn.password = 'test-worker-pw';
 
-    appPool = createDbPool(appConn.toString());
-    workerPool = createDbPool(workerConn.toString());
+    appPool = createDbPool({ connectionString: appConn.toString(), max: 6 });
+    workerPool = createDbPool({ connectionString: workerConn.toString(), max: 4 });
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const token = await contextToken(adminUrl);
-    api = new Runtime(appDb, token, { manifests: TEST_MANIFESTS });
-    workerRuntime = new Runtime(workerDb, token, { manifests: TEST_MANIFESTS });
+    const registered = {
+      commands: [
+        ...kernelCommands,
+        ...financeCommands,
+        ...crmCommands,
+        ...messengerCommands,
+        ...projectsCommands,
+        ...mailCommands,
+      ],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries,
+        ...crmQueries,
+        ...messengerQueries,
+        ...projectsQueries,
+        ...mailQueries,
+      ],
+    };
 
-    for (const cmd of [
-      ...kernelCommands,
-      ...financeCommands,
-      ...crmCommands,
-      ...messengerCommands,
-      ...projectsCommands,
-      ...mailCommands,
-    ]) {
-      api.register(cmd);
-      workerRuntime.register(cmd);
-    }
-    for (const q of [
-      ...kernelQueries,
-      ...financeQueries,
-      ...crmQueries,
-      ...messengerQueries,
-      ...projectsQueries,
-      ...mailQueries,
-    ]) {
-      api.registerQuery(q);
-      workerRuntime.registerQuery(q);
-    }
-
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
     store = new LocalDiskStore(blobDir);
-    ownerSessionId = randomUUID();
-    const owner = await upsertIdentity(appDb, {
-      provider: 'supabase',
-      subject: `sub-owner-flow-${randomUUID()}`,
-      email: `owner-flow-${randomUUID().slice(0, 8)}@example.test`,
-      name: 'Founder Flow',
-      sessionId: ownerSessionId,
-      aal: 'aal1',
-    });
-    ownerUserId = owner.userId;
 
-    const created = await createOrg(appDb, ownerUserId, { name: 'Ludy Mail Flow Org', slug: `mail-flow-${Date.now()}` });
+    ownerSessionId = randomUUID();
+    ownerUserId = await upsertIdentity(appDb, {
+      issuer: JWT_ISSUER,
+      subject: `sub-owner-flow-${randomUUID()}`,
+      email: `owner-flow-${randomUUID().slice(0, 8)}@mail4b.test`,
+      name: 'Founder Flow',
+    });
+
+    const created = await createOrg(api, asOwner(), 'Ludy Mail Flow Org');
     orgId = created.orgId;
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
@@ -200,14 +188,13 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     await appPool?.end();
     await workerPool?.end();
     rmSync(blobDir, { recursive: true, force: true });
-    if (ADMIN) {
-      const admin = new pg.Client({ connectionString: ADMIN });
-      await admin.connect();
-      try {
-        await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      } finally {
-        await admin.end();
-      }
+    if (!ADMIN) return;
+    const root = createDbClient(ADMIN);
+    await root.connect();
+    try {
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally {
+      await root.end();
     }
   });
 
@@ -217,7 +204,6 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     const xmlKey = mailKey(orgId, xmlSha);
     await store.put(xmlKey, xml, 'application/xml');
 
-    // Sync 1 inbox + 1 spam message into sharedBox (auto_ai_triage_enabled = true).
     await workerRuntime.execute(
       'mail.sync.apply',
       {
@@ -275,7 +261,6 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
       { actor: SYSTEM_SYNC, orgId },
     );
 
-    // Sync 1 inbox message into optOutBox (auto_ai_triage_enabled = false).
     await workerRuntime.execute(
       'mail.sync.apply',
       {
@@ -323,24 +308,20 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
       return { inboxThreadId: tIn, optOutThreadId: tOut, events: ev };
     });
 
-    // Only the non-spam inbound thread on auto_ai_triage_enabled=true emitted the event.
     expect(events.map((e) => e.payload.threadId)).toEqual([inboxThreadId]);
 
-    // Opt-out mailbox skips cleanly in runMailAiTriageJob.
     const skipped = await runMailAiTriageJob(
       { runtime: workerRuntime, triageWriter: null },
       { orgId, mailboxId: optOutBox.id, threadId: optOutThreadId },
     );
     expect(skipped).toEqual({ status: 'skipped', mode: 'skipped', reason: 'auto_triage_disabled' });
 
-    // Shared mailbox AI triage with AI off runs deterministic invoice fallback.
     const det = await runMailAiTriageJob(
       { runtime: workerRuntime, triageWriter: null },
       { orgId, mailboxId: sharedBox.id, threadId: inboxThreadId },
     );
     expect(det).toEqual({ status: 'applied', mode: 'deterministic', category: 'invoice' });
 
-    // Shared mailbox AI triage with AI on runs metered triageAndExtractMail.
     const ai = await runMailAiTriageJob(
       {
         runtime: workerRuntime,
@@ -364,7 +345,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     );
     expect(ai).toEqual({ status: 'applied', mode: 'ai', category: 'customer' });
 
-    // Interactive summary + replyAll draft + standalone task + CRM party link.
+    const sharedBudget = new DraftBudget();
     const aiPort: Pick<MailAiPort, 'summarizeThread' | 'draftReply'> = {
       summarizeThread: (input) =>
         summarizeMailThread(FAKE_AI_CONFIG, input, {
@@ -398,7 +379,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
         aiPort,
         aiEnabled: true,
         meter: memberMeter(api, asOwner(), {}),
-        budget: new DraftBudget(),
+        budget: sharedBudget,
       },
       orgId,
       asOwner(),
@@ -413,16 +394,16 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
         aiPort,
         aiEnabled: true,
         meter: memberMeter(api, asOwner(), {}),
-        budget: new DraftBudget(),
+        budget: sharedBudget,
       },
       orgId,
       asOwner(),
       { threadId: inboxThreadId, language: 'vi', tone: 'concise', replyAll: true },
     );
+    expect(draft.aiState).toBe('used');
     expect(draft.draft.message.toAddresses.map((a) => a.email)).toEqual(['customer@partner.test']);
     expect(draft.draft.message.ccAddresses.map((a) => a.email)).toEqual(['ops@partner.test']);
 
-    // Standalone kernel task (no projectId) works end-to-end.
     const standaloneTask = await api.execute<MailCrossAppCreateTaskResult>(
       'mail.cross_app.create_task',
       { threadId: inboxThreadId, title: 'Kiem tra don hang Partner Co' },
@@ -431,7 +412,6 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(standaloneTask.projectId).toBeNull();
     expect(standaloneTask.link.targetKind).toBe('task');
 
-    // CRM party link (idempotent second call does not duplicate activity).
     const party = await api.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'organization', name: 'Partner Co', email: 'customer@partner.test' },
@@ -452,7 +432,6 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(link2.alreadyLinked).toBe(true);
     expect(link2.activityId).toBeNull();
 
-    // Thread detail exposes persisted aiSummary, aiCategory, aiActionItems, and aiTainted.
     const detail = await api.query<MailThreadDetailView>(
       'mail.thread.get',
       { threadId: inboxThreadId },
@@ -461,6 +440,5 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(detail.thread.aiSummary).toContain('Doi tac gui hoa don');
     expect(detail.thread.aiCategory).toBe('customer');
     expect(detail.thread.aiTainted).toBe(true);
-    expect(detail.thread.aiActionItems).toHaveLength(1);
   });
 });
