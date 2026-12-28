@@ -871,7 +871,10 @@ function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQu
       }
       if (OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) continue;
       if (lastNonDepositBefore > lastDepositBefore) continue;
-      if (lastDepositBefore >= 0) return true;
+      if (lastDepositBefore >= 0) {
+        if (before.slice(lastDepositBefore).includes('%')) continue;
+        return true;
+      }
       let firstDepositAfter = Number.POSITIVE_INFINITY;
       for (const dm of after.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
         firstDepositAfter = Math.min(firstDepositAfter, dm.index ?? 0);
@@ -880,7 +883,7 @@ function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQu
       for (const nm of after.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
         firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
       }
-      if (firstDepositAfter < firstNonDepositAfter) return true;
+      if (firstDepositAfter < firstNonDepositAfter && !after.slice(0, firstDepositAfter).includes('%')) return true;
     }
   }
   return false;
