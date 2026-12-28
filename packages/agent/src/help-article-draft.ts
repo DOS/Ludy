@@ -131,8 +131,10 @@ function foldForMatch(value: string): string {
 
 // Format characters and blank fillers: invisible, so they may sit inside or between the words of a name.
 const INVISIBLE = '[\\p{Cf}\\u034F\\u115F\\u1160\\u3164\\uFFA0]';
+// One class, one quantifier: overlapping quantifiers backtrack badly on a long invisible run.
+const NAME_GAP = `${INVISIBLE.replace('[', '[\\s')}+`;
 const INVISIBLE_RE = new RegExp(INVISIBLE, 'gu');
-const INVISIBLE_BEFORE_MARK_RE = new RegExp(`${INVISIBLE}+(?=\\p{M})`, 'gu');
+const INVISIBLE_BEFORE_MARK_RE = new RegExp(`(?<!${INVISIBLE})${INVISIBLE}+(?=\\p{M})`, 'gu');
 
 // Haystack and needles share one form, so a double space or a decomposed (NFD) accent cannot slip a
 // known literal past the masker (#13424). Invisible characters stay in the haystack as word
@@ -172,9 +174,10 @@ function replaceKnownLiterals(text: string, values: readonly string[] | undefine
   }
   const sorted = [...variants].sort((a, b) => b.length - a.length);
   for (const variant of sorted) {
-    const body = [...variant]
-      .map((char) => (char === ' ' ? `(?:\\s|${INVISIBLE})+` : escapeRegExp(char)))
-      .join(`${INVISIBLE}*`);
+    const body = variant
+      .split(' ')
+      .map((word) => [...word].map(escapeRegExp).join(`${INVISIBLE}*`))
+      .join(NAME_GAP);
     const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${body}(?!\\p{L}|\\p{N})`, 'giu');
     // Odd parts are placeholders already in the text: a customer named "Hang" or "Chi" must not
     // match inside [KHACH_HANG] or [DIA_CHI].
@@ -218,7 +221,6 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     out = replaceKnownLiterals(out, known.names, '[KHACH_HANG]');
   }
   out = out
-    .replace(INVISIBLE_RE, '')
     .replace(URL_RE, '[LINK]')
     .replace(WWW_RE, '$1[LINK]')
     .replace(EMAIL_RE, '[EMAIL]')
@@ -260,7 +262,8 @@ function hasResidualKnownLiteral(scrubbed: string, knownPii?: HelpArticleDraftKn
         value.includes(' ') &&
         // With accents, also glued to a neighbour ("anhNguyễn Văn An"); without them, whole words
         // only, or "An Đỗ" would drop every "nhận đổi".
-        (lower.includes(value.toLowerCase()) || hasWholeWords(folded, foldForMatch(value))),
+        ((foldForMatch(value) !== value.toLowerCase() && lower.includes(value.toLowerCase())) ||
+          hasWholeWords(folded, foldForMatch(value))),
     )
   );
 }

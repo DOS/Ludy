@@ -97,13 +97,27 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     }
   });
 
+  it('keeps other tokens apart and stays fast on long invisible runs (#13424)', () => {
+    const scrubbed = scrubHelpFaqConversationText('ma 12345678\u200b0901234567, code\u200bDH12345', {
+      names: ['Trần Văn An'],
+    });
+    expect(scrubbed).not.toContain('0901234567');
+    expect(scrubbed).not.toContain('DH12345');
+
+    const started = Date.now();
+    const run = '\u200b'.repeat(20_000);
+    scrubHelpFaqConversationText(`a${run}`, { names: ['Trần Văn An'] });
+    scrubHelpFaqConversationText(`Trần${run}`, { names: ['Trần Văn An'] });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('keeps everyday words that only look like a name without accents (#13424)', () => {
     const built = buildHelpArticleDraftPrompt({
-      knownPii: { names: ['An Đỗ'] },
-      messages: [{ direction: 'out', body: 'Dạ shop nhận đổi trả miễn phí trong 7 ngày ạ.' }],
+      knownPii: { names: ['An Đỗ', 'Anh Tu'] },
+      messages: [{ direction: 'out', body: 'Dạ shop nhận đổi trả, giao nhanh từ 2 ngày ạ.' }],
     });
 
-    expect(built.prompt).toContain('nhận đổi trả');
+    expect(built.prompt).toContain('nhận đổi trả, giao nhanh từ 2 ngày');
   });
 
   it('drops a line that still carries a known literal before it reaches the model (#13424)', () => {
