@@ -148,6 +148,47 @@ export function countSkippedConflicts(skipped: readonly SkippedCandidateGroup[])
 }
 
 /**
+ * Reconciles evidence_count and source_refs when new agreeing corrections match an existing pending rule.
+ * Incremental cross-run deduplication is bounded by the EXPENSE_CAT_SOURCE_REFS_MAX (20) retained ref window
+ * (matching the DB CHECK without adding an overflow table/column):
+ * - Never inflates evidence_count from mergedRefs.length alone.
+ * - Clamps added refs by candidate.evidenceCount so malformed/extra refs cannot overcount.
+ * - Stops incrementing on unretained refs once 20 refs are stored so retries cannot inflate tie-breaking scores.
+ * - Still preserves a single run's full candidate.evidenceCount when it exceeds 20.
+ */
+export function reconcileExpenseRuleEvidence(
+  existing: { evidenceCount: number; sourceRefs: readonly string[] },
+  candidate: { evidenceCount: number; sourceRefs: readonly string[] },
+): { evidenceCount: number; sourceRefs: string[] } {
+  const existingRefs: string[] = [];
+  const seen = new Set<string>();
+  for (const ref of existing.sourceRefs) {
+    if (typeof ref !== 'string') continue;
+    const trimmed = ref.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    existingRefs.push(trimmed);
+    if (existingRefs.length >= EXPENSE_CAT_SOURCE_REFS_MAX) break;
+  }
+
+  const mergedRefs = [...existingRefs];
+  for (const ref of candidate.sourceRefs) {
+    if (mergedRefs.length >= EXPENSE_CAT_SOURCE_REFS_MAX) break;
+    if (typeof ref !== 'string') continue;
+    const trimmed = ref.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    mergedRefs.push(trimmed);
+  }
+
+  const existingCount = Math.max(0, existing.evidenceCount);
+  const candidateCount = Math.max(0, candidate.evidenceCount);
+  const addedTrackedRefs = Math.min(Math.max(0, mergedRefs.length - existingRefs.length), candidateCount);
+  const evidenceCount = Math.max(existingCount + addedTrackedRefs, candidateCount);
+  return { evidenceCount, sourceRefs: mergedRefs };
+}
+
+/**
  * Inspects human categorization corrections and yields pending_approval candidate rules
  * strictly when repeated corrections >= minOccurrences agree with zero conflicting overrides.
  */
@@ -339,7 +380,7 @@ export function matchExpenseCategorizationRule(
       if (!linePayee || rule.normalizedPayee !== linePayee) continue;
     }
     if (rule.keyword !== null) {
-      const ruleKw = rule.keyword.trim().toLowerCase();
+      const ruleKw = foldVietnamese(rule.keyword).replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
       if (!ruleKw) continue;
       const inRaw = descriptionContainsKeyword(foldedDesc, ruleKw);
       const inNorm = normalizedDescKeywords.length > 0 && descriptionContainsKeyword(normalizedDescKeywords, ruleKw);

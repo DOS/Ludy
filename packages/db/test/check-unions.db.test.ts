@@ -44,6 +44,15 @@ import {
   ANALYTICS_DATA_SOURCE_LAYERS,
   ANALYTICS_DATA_SOURCE_STATUSES,
   ANALYTICS_REFRESH_CADENCES,
+  MAIL_DRAFT_VISIBILITIES,
+  MAIL_FOLDER_KINDS,
+  MAIL_MAILBOX_PROVIDERS,
+  MAIL_MAILBOX_SCOPES,
+  MAIL_MAILBOX_STATUSES,
+  MAIL_MEMBER_ROLES,
+  MAIL_MESSAGE_DIRECTIONS,
+  MAIL_MESSAGE_STATUSES,
+  MAIL_THREAD_LINK_TARGET_KINDS,
   MESSENGER_CHANNEL_KINDS,
   MESSENGER_CHANNEL_MEMBER_ROLES,
   MESSENGER_MESSAGE_SENDER_KINDS,
@@ -895,7 +904,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger', 'ludy_mail'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -1078,6 +1087,15 @@ const UNIONS = unions({
   'ludy_analytics.data_source.refresh_cadence': ANALYTICS_REFRESH_CADENCES,
   'ludy_analytics.data_source.status': ANALYTICS_DATA_SOURCE_STATUSES,
   'ludy_analytics.saved_view.chart_type': ANALYTICS_CHART_TYPES,
+  'ludy_mail.folder.kind': MAIL_FOLDER_KINDS,
+  'ludy_mail.mailbox_account.provider': MAIL_MAILBOX_PROVIDERS,
+  'ludy_mail.mailbox_account.scope': MAIL_MAILBOX_SCOPES,
+  'ludy_mail.mailbox_account.status': MAIL_MAILBOX_STATUSES,
+  'ludy_mail.mailbox_member.role': MAIL_MEMBER_ROLES,
+  'ludy_mail.message.direction': MAIL_MESSAGE_DIRECTIONS,
+  'ludy_mail.message.draft_visibility': MAIL_DRAFT_VISIBILITIES,
+  'ludy_mail.message.status': MAIL_MESSAGE_STATUSES,
+  'ludy_mail.thread_link.target_kind': MAIL_THREAD_LINK_TARGET_KINDS,
   'ludy_messenger.channel.kind': MESSENGER_CHANNEL_KINDS,
   'ludy_messenger.channel.object_type': MESSENGER_OBJECT_TYPES,
   'ludy_messenger.channel_member.role': MESSENGER_CHANNEL_MEMBER_ROLES,

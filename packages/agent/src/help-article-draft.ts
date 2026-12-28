@@ -45,6 +45,7 @@ const ORDER_PREFIX_CODE_RE =
 const ORDER_LABELED_CODE_RE =
   /(^|[\s,.;:!?()[\]"'/-])(?:mã\s+đơn|ma\s+don|đơn\s+hàng|don\s+hang|mã\s+vận\s+đơn|ma\s+van\s+don|order\s*(?:id|no|number)?)\s*(?:số|so|#|:)?\s*(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]{2,24}/giu;
 const PLACEHOLDER_ECHO_RE = /\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\]/i;
+const PLACEHOLDER_SPLIT_RE = /(\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\])/;
 const STREET_RE =
   /(^|[\s,.;:!?()[\]"'/-])(?:(?:số|Số|so|So)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|Đường|duong|Duong|phố|Phố|pho|Pho|ngõ|Ngõ|ngo|Ngo|hẻm|Hẻm|hem|Hem)\s+\p{L}{2,20}(?:\s+\p{L}{1,20}){0,3}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){1,3})/gu;
 const ADMIN_AREA_RE =
@@ -128,6 +129,41 @@ function foldForMatch(value: string): string {
     .toLowerCase();
 }
 
+// Format characters and blank fillers: invisible, so they may sit inside or between the words of a name.
+const INVISIBLE = '[\\p{Cf}\\u034F\\u115F\\u1160\\u3164\\uFFA0]';
+// One class, one quantifier: overlapping quantifiers backtrack badly on a long invisible run.
+const NAME_GAP = `${INVISIBLE.replace('[', '[\\s')}+`;
+const PHONE_GAP = `${INVISIBLE.replace('[', '[\\s.\\-')}*`;
+const INVISIBLE_RE = new RegExp(INVISIBLE, 'gu');
+const INVISIBLE_BEFORE_MARK_RE = new RegExp(`(?<!${INVISIBLE})${INVISIBLE}+(?=\\p{M})`, 'gu');
+
+// Haystack and needles share one form, so a double space or a decomposed (NFD) accent cannot slip a
+// known literal past the masker (#13424). Invisible characters stay in the haystack as word
+// boundaries (removing them first would glue a name to its neighbours); the needle pattern skips them.
+const composePiiText = (value: string): string =>
+  value
+    .replace(INVISIBLE_BEFORE_MARK_RE, '')
+    .normalize('NFC')
+    // The blank fillers count as letters; a zero-width space is a boundary.
+    .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
+    // U+FEFF also matches \s. A run holding one stays a single U+FEFF: the needles skip it inside a
+    // name, the generic detectors still read it as a space, and no long run reaches their `\s*`.
+    .replace(/\s+/g, (run) => (run.includes('\uFEFF') ? '\uFEFF' : ' '))
+    .trim();
+const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
+
+function normalizeKnownPii(knownPii?: HelpArticleDraftKnownPii): HelpArticleDraftKnownPii | undefined {
+  if (!knownPii) return undefined;
+  const clean = (values: readonly string[] | undefined): string[] => (values ?? []).map(normalizePiiText);
+  return {
+    names: clean(knownPii.names),
+    phones: clean(knownPii.phones),
+    emails: clean(knownPii.emails),
+    addresses: clean(knownPii.addresses),
+    orderCodes: clean(knownPii.orderCodes),
+  };
+}
+
 function replaceKnownLiterals(text: string, values: readonly string[] | undefined, token: string): string {
   if (!values || values.length === 0) return text;
   let out = text;
@@ -141,8 +177,17 @@ function replaceKnownLiterals(text: string, values: readonly string[] | undefine
   }
   const sorted = [...variants].sort((a, b) => b.length - a.length);
   for (const variant of sorted) {
-    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(variant)}(?!\\p{L}|\\p{N})`, 'giu');
-    out = out.replace(pattern, token);
+    const body = variant
+      .split(' ')
+      .map((word) => [...word].map(escapeRegExp).join(`${INVISIBLE}*`))
+      .join(NAME_GAP);
+    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${body}(?!\\p{L}|\\p{N})`, 'giu');
+    // Odd parts are placeholders already in the text: a customer named "Hang" or "Chi" must not
+    // match inside [KHACH_HANG] or [DIA_CHI].
+    out = out
+      .split(PLACEHOLDER_SPLIT_RE)
+      .map((part, i) => (i % 2 === 1 ? part : part.replace(pattern, token)))
+      .join('');
   }
   return out;
 }
@@ -156,8 +201,8 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
     const localDigits = digits.startsWith('84') && digits.length >= 10 ? `0${digits.slice(2)}` : digits;
     for (const d of new Set([digits, localDigits])) {
       if (d.length < 7) continue;
-      const flexible = d.split('').map(escapeRegExp).join('[\\s.-]?');
-      out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'g'), '[SDT]');
+      const flexible = d.split('').map(escapeRegExp).join(PHONE_GAP);
+      out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'gu'), '[SDT]');
     }
   }
   return out;
@@ -169,13 +214,14 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  let out = raw.slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
-  if (knownPii) {
-    out = replaceKnownLiterals(out, knownPii.emails, '[EMAIL]');
-    out = replaceKnownPhones(out, knownPii.phones);
-    out = replaceKnownLiterals(out, knownPii.orderCodes, '[MA_DON]');
-    out = replaceKnownLiterals(out, knownPii.addresses, '[DIA_CHI]');
-    out = replaceKnownLiterals(out, knownPii.names, '[KHACH_HANG]');
+  let out = composePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  const known = normalizeKnownPii(knownPii);
+  if (known) {
+    out = replaceKnownLiterals(out, known.emails, '[EMAIL]');
+    out = replaceKnownPhones(out, known.phones);
+    out = replaceKnownLiterals(out, known.orderCodes, '[MA_DON]');
+    out = replaceKnownLiterals(out, known.addresses, '[DIA_CHI]');
+    out = replaceKnownLiterals(out, known.names, '[KHACH_HANG]');
   }
   out = out
     .replace(URL_RE, '[LINK]')
@@ -192,8 +238,50 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
   return cleanSingleLine(out).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
 }
 
-function containsKnownPii(text: string, knownPii?: HelpArticleDraftKnownPii): boolean {
+function hasWholeWords(text: string, words: string): boolean {
+  return new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(words)}(?!\\p{L}|\\p{N})`, 'u').test(text);
+}
+
+// Last check before dispatch. Placeholders are removed first (a customer named "Hang" is not
+// "[KHACH_HANG]"), and only multi-word names and addresses are matched without accents, so a
+// one-word name does not drop every line with a look-alike word.
+function hasResidualKnownLiteral(scrubbed: string, knownPii?: HelpArticleDraftKnownPii): boolean {
+  const known = normalizeKnownPii(knownPii);
+  if (!known) return false;
+  const rest = scrubbed.replace(new RegExp(PLACEHOLDER_ECHO_RE.source, 'g'), ' ');
+  // An invisible character may sit inside a word or stand for the space between two: check both.
+  return [rest.replace(INVISIBLE_RE, ''), rest.replace(INVISIBLE_RE, ' ')].some((form) =>
+    carriesKnownLiteral(cleanSingleLine(form), known),
+  );
+}
+
+function carriesKnownLiteral(rest: string, known: HelpArticleDraftKnownPii): boolean {
+  const lower = rest.toLowerCase();
+  const folded = foldForMatch(rest);
+  const compact = rest.replace(/[\s.()-]+/g, '');
+  return (
+    [...(known.emails ?? []), ...(known.orderCodes ?? [])].some(
+      (value) => value.length >= 4 && lower.includes(value.toLowerCase()),
+    ) ||
+    (known.phones ?? []).some((phone) => {
+      const digits = phone.replace(/\D+/g, '').replace(/^84(?=\d{8})/, '');
+      return digits.length >= 7 && compact.includes(digits.replace(/^0/, ''));
+    }) ||
+    [...(known.names ?? []), ...(known.addresses ?? [])].some(
+      (value) =>
+        value.includes(' ') &&
+        // With accents, also glued to a neighbour ("anhNguyễn Văn An"); without them, whole words
+        // only, or "An Đỗ" would drop every "nhận đổi".
+        ((foldForMatch(value) !== value.toLowerCase() && lower.includes(value.toLowerCase())) ||
+          hasWholeWords(folded, foldForMatch(value))),
+    )
+  );
+}
+
+function containsKnownPii(raw: string, rawKnownPii?: HelpArticleDraftKnownPii): boolean {
+  const knownPii = normalizeKnownPii(rawKnownPii);
   if (!knownPii) return false;
+  const text = normalizePiiText(raw);
   const foldedText = foldForMatch(text);
   const digitsOnly = text.replace(/\D+/g, '');
 
@@ -221,8 +309,7 @@ function containsKnownPii(text: string, knownPii?: HelpArticleDraftKnownPii): bo
   for (const name of knownPii.names ?? []) {
     const clean = foldForMatch(name.trim());
     if (clean.length < 3) continue;
-    const re = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(clean)}(?!\\p{L}|\\p{N})`, 'u');
-    if (re.test(foldedText)) return true;
+    if (hasWholeWords(foldedText, clean)) return true;
   }
   return false;
 }
@@ -261,7 +348,7 @@ export function buildHelpArticleDraftPrompt(input: HelpArticleDraftFromConversat
   const lines = bounded
     .map((m) => {
       const scrubbed = scrubHelpFaqConversationText(m.body, input.knownPii);
-      if (!scrubbed) return null;
+      if (!scrubbed || hasResidualKnownLiteral(scrubbed, input.knownPii)) return null;
       const role = m.direction === 'in' ? 'Customer' : 'Support';
       return `${role}: ${fenced(scrubbed)}`;
     })
@@ -319,7 +406,10 @@ export async function draftHelpArticleFromConversationWithDy(
 ): Promise<HelpArticleDraftFromConversationCheckResult> {
   const scrubbedNonEmpty = input.messages
     .slice(-HELP_ARTICLE_DRAFT_MESSAGES_MAX)
-    .some((m) => scrubHelpFaqConversationText(m.body, input.knownPii) !== '');
+    .some((m) => {
+      const scrubbed = scrubHelpFaqConversationText(m.body, input.knownPii);
+      return scrubbed !== '' && !hasResidualKnownLiteral(scrubbed, input.knownPii);
+    });
   if (!scrubbedNonEmpty) return { kind: 'refused', code: 'EMPTY' };
 
   const built = buildHelpArticleDraftPrompt(input);

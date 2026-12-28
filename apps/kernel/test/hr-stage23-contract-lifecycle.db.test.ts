@@ -940,4 +940,63 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
     expect(tgSent[0]!.body).toContain('555666777');
     expect(tgSent[0]!.body).not.toContain('Dang Telegram Target');
   });
+
+  it('queues both contract lifecycle reminders when an employee id prefix contains cccd (NV-1ACCCD07) alongside another employee (#13217)', async () => {
+    const today = vietnamToday();
+    const cccdEmpId = '1acccd07-0000-7000-8000-000000000001';
+
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack Contract CCCD Hex', webhookUrl: SLACK_URL },
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, $4, 'Nhan vien Hop dong CCCD Hex', 'active', $5)`,
+      [orgId, cccdEmpId, legalEntityId, deptAdminId, users.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment (
+         org_id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage,
+         contract_end_on, fixed_term_sequence, created_by
+       ) VALUES ($1, $2, $3, $4, 'fixed_term', 'I', 18000000, $5, 1, $6)`,
+      [
+        orgId,
+        legalEntityId,
+        cccdEmpId,
+        addCalendarDaysIso(today, -360)!,
+        addCalendarDaysIso(today, 7)!,
+        users.owner,
+      ],
+    );
+
+    const otherEmp = await createEmployeeWithContract({
+      name: 'Nhan vien Hop dong thu hai',
+      departmentId: deptAdminId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -360)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, 7)!,
+      fixedTermSequence: 1,
+    });
+
+    const sent = await exec<HrContractLifecycleRemindersResult>('owner', 'hr.contract.reminders.send', {});
+    expect(sent.employeesCount).toBe(2);
+    expect(sent.queuedCount).toBe(2);
+    expect(sent.skippedNoChannelCount).toBe(0);
+    expect(sent.skippedRefusedCount).toBe(0);
+    expect(sent.items.map((i) => i.employeeId).sort()).toEqual([cccdEmpId, otherEmp.employeeId].sort());
+
+    const deliveries = await adminPool.query<{ dedupe_key: string; summary_meta: Record<string, unknown> }>(
+      `SELECT dedupe_key, summary_meta
+       FROM ludy_hr.chat_delivery
+       WHERE org_id = $1 AND kind = 'contract_lifecycle_reminder'
+       ORDER BY dedupe_key ASC`,
+      [orgId],
+    );
+    expect(deliveries.rows).toHaveLength(2);
+    const cccdRow = deliveries.rows.find((r) => r.dedupe_key.startsWith(`contract_rem:${cccdEmpId}:`))!;
+    expect(String(cccdRow.summary_meta.title)).toContain('(NV-1ACCCD07)');
+  });
 });
