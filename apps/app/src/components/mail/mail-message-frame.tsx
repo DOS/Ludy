@@ -4,7 +4,7 @@
 // - Renders pre-sanitized preview URL strictly inside <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer">.
 // - Blocks remote images by default with explicit per-message user opt-in banner.
 // - Safe plain-text fallback and sanitized attachment strip.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -13,6 +13,7 @@ import { MailImageOffIcon, MailPaperclipIcon } from './mail-icons.tsx';
 import {
   MAIL_SANDBOX_POLICY,
   formatAttachmentSize,
+  isSafePreviewUrl,
   resolvePreviewUrl,
   sanitizeAttachmentFilename,
 } from './mail-utils.ts';
@@ -44,6 +45,21 @@ export function MailMessageFrame({
   const showRemoteImages = isControlled ? allowRemoteImages : Boolean(allowedMessageIds[message.id]);
 
   const previewUrl = resolvePreviewUrl(message, showRemoteImages);
+  const hasDedicatedImagesUrl =
+    showRemoteImages && isSafePreviewUrl(message.htmlPreviewWithImagesUrl);
+  const frameCacheKey = `${message.id}:${showRemoteImages ? (hasDedicatedImagesUrl ? '1:signed' : '1:fallback') : '0'}`;
+  const [loadedFrame, setLoadedFrame] = useState<{ cacheKey: string; url: string } | null>(() =>
+    previewUrl ? { cacheKey: frameCacheKey, url: previewUrl } : null,
+  );
+  useEffect(() => {
+    if (!previewUrl) return;
+    setLoadedFrame((prev) => {
+      if (prev && prev.cacheKey === frameCacheKey) return prev;
+      return { cacheKey: frameCacheKey, url: previewUrl };
+    });
+  }, [frameCacheKey, previewUrl]);
+  const iframeSrc =
+    loadedFrame && loadedFrame.cacheKey === frameCacheKey ? loadedFrame.url : previewUrl;
   const visibleAttachments = message.attachments.filter((att) => !att.isInline);
 
   const toggleRemoteImages = (nextAllow: boolean) => {
@@ -94,11 +110,11 @@ export function MailMessageFrame({
         </div>
       )}
 
-      {previewUrl ? (
+      {iframeSrc ? (
         <iframe
           data-testid="mail-message-iframe"
           aria-label={`Nội dung email: ${message.subject.trim() || 'Không có tiêu đề'}`}
-          src={previewUrl}
+          src={iframeSrc}
           sandbox={MAIL_SANDBOX_POLICY}
           referrerPolicy="no-referrer"
           loading="lazy"

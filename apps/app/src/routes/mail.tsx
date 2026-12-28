@@ -51,6 +51,7 @@ import {
   mergeComposerFieldChange,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
+  resolveReplyThreadingHeaders,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   type MailComposerSnapshot,
@@ -853,32 +854,14 @@ export function MailPage() {
         effectiveDraft.mode !== 'new'
           ? (effectiveDraft.threadId ?? capturedReply?.threadId ?? activeThreadId)
           : null;
-      const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
-        (m) => m.id !== effectiveDraft.draftId && m.status !== 'draft',
-      );
-      const targetMsg =
-        (effectiveDraft.replyToMessageId
-          ? nonDraftMessages.find(
-              (m) =>
-                m.id === effectiveDraft.replyToMessageId ||
-                m.rfcMessageId === effectiveDraft.replyToMessageId,
-            )
-          : undefined) ?? nonDraftMessages[nonDraftMessages.length - 1];
-      const fallbackRfcInReplyTo =
-        effectiveDraft.replyToMessageId && effectiveDraft.replyToMessageId.startsWith('<')
-          ? effectiveDraft.replyToMessageId
-          : undefined;
-      const inReplyTo =
-        effectiveDraft.mode !== 'new'
-          ? (capturedReply?.inReplyTo ?? targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo)
-          : undefined;
-      const referencesIds =
-        effectiveDraft.mode !== 'new'
-          ? (capturedReply?.referencesIds ??
-            (targetMsg?.rfcMessageId
-              ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
-              : undefined))
-          : undefined;
+      const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
+        mode: effectiveDraft.mode,
+        draftId: effectiveDraft.draftId,
+        replyToMessageId: effectiveDraft.replyToMessageId,
+        resolvedThreadId,
+        capturedReply,
+        loadedThreadDetail: threadDetailQuery.data,
+      });
 
       const attachmentsPayload = effectiveDraft.attachments
         .filter((a): a is typeof a & { sha256: string; storageKey: string } => Boolean(a.sha256 && a.storageKey))
@@ -1674,7 +1657,10 @@ export function MailPage() {
             crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
           }
           searchQuery={searchInput}
-          onSearchChange={setSearchInput}
+          onSearchChange={(query) => {
+            flushComposerDraftEdits();
+            setSearchInput(query);
+          }}
           hasMoreThreads={Boolean(nextCursor)}
           loadingMoreThreads={loadingMore}
           onLoadMoreThreads={() => void handleLoadMoreThreads()}
@@ -1725,9 +1711,11 @@ export function MailPage() {
             markReadMutation.mutate(threadIds);
           }}
           onArchiveThreads={(threadIds) => {
+            flushComposerDraftEdits();
             moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'archive' });
           }}
           onTrashThreads={(threadIds) => {
+            flushComposerDraftEdits();
             moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash' });
           }}
           onComposerDraftChange={(draft) => {
@@ -1747,30 +1735,24 @@ export function MailPage() {
             if (!nextDraft || nextDraft.mode === 'new') {
               composerReplyContextRef.current = null;
             } else {
-              const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
-                (m) => m.id !== nextDraft.draftId && m.status !== 'draft',
-              );
-              const targetMsg =
-                (nextDraft.replyToMessageId
-                  ? nonDraftMessages.find(
-                      (m) =>
-                        m.id === nextDraft.replyToMessageId ||
-                        m.rfcMessageId === nextDraft.replyToMessageId,
-                    )
-                  : undefined) ?? nonDraftMessages[nonDraftMessages.length - 1];
+              const replyThreadId = nextDraft.threadId ?? activeThreadId;
+              const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
+                mode: nextDraft.mode,
+                draftId: nextDraft.draftId,
+                replyToMessageId: nextDraft.replyToMessageId,
+                resolvedThreadId: replyThreadId,
+                capturedReply: null,
+                loadedThreadDetail: threadDetailQuery.data,
+              });
               composerReplyContextRef.current = {
-                threadId: activeThreadId,
-                inReplyTo: targetMsg?.rfcMessageId ?? undefined,
-                referencesIds: targetMsg?.rfcMessageId
-                  ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
-                  : undefined,
+                threadId: replyThreadId,
+                inReplyTo,
+                referencesIds,
               };
             }
             setComposerDraft(nextDraft);
             latestDraftRef.current = nextDraft;
-            if (!nextDraft) {
-              setComposerConflict(null);
-            }
+            setComposerConflict(null);
           }}
           onEditDraft={(messageId) => {
             const serverDraft = threadDetailQuery.data?.messages.find(

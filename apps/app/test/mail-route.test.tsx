@@ -38,6 +38,7 @@ import {
   mergeComposerFieldChange,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
+  resolveReplyThreadingHeaders,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
@@ -384,6 +385,42 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     });
     expect(keyInitial).toBe(keySame);
     expect(keyNewReply).not.toBe(keyInitial);
+
+    // 6. Reply threading headers never leak In-Reply-To / References from another viewed thread.
+    const threadBLoaded = {
+      thread: { id: 'thr-b' },
+      messages: [
+        {
+          id: 'msg-b-1',
+          status: 'received' as const,
+          rfcMessageId: '<secret-thread-b@partner.example>',
+          referencesIds: ['<secret-root-b@partner.example>'],
+        },
+      ],
+    };
+    expect(
+      resolveReplyThreadingHeaders({
+        mode: 'reply',
+        draftId: null,
+        replyToMessageId: null,
+        resolvedThreadId: 'thr-a',
+        capturedReply: { threadId: 'thr-a', inReplyTo: undefined, referencesIds: undefined },
+        loadedThreadDetail: threadBLoaded,
+      }),
+    ).toEqual({ inReplyTo: undefined, referencesIds: undefined });
+    expect(
+      resolveReplyThreadingHeaders({
+        mode: 'reply',
+        draftId: null,
+        replyToMessageId: 'msg-b-1',
+        resolvedThreadId: 'thr-b',
+        capturedReply: null,
+        loadedThreadDetail: threadBLoaded,
+      }),
+    ).toEqual({
+      inReplyTo: '<secret-thread-b@partner.example>',
+      referencesIds: ['<secret-root-b@partner.example>', '<secret-thread-b@partner.example>'],
+    });
   });
 
   it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {

@@ -521,3 +521,60 @@ export function buildAutoMarkReadKey(
 ): string {
   return `${thread.id}:${thread.lastMessageAt}:${thread.messageCount}:${thread.unreadCount}`;
 }
+
+export function resolveReplyThreadingHeaders(input: {
+  mode: MailComposerDraft['mode'];
+  draftId: string | null | undefined;
+  replyToMessageId: string | null | undefined;
+  resolvedThreadId: string | null;
+  capturedReply: {
+    threadId: string | null;
+    inReplyTo: string | undefined;
+    referencesIds: string[] | undefined;
+  } | null;
+  loadedThreadDetail:
+    | {
+        thread: { id: string };
+        messages: readonly Pick<
+          ContractMailMessageView,
+          'id' | 'status' | 'rfcMessageId' | 'referencesIds'
+        >[];
+      }
+    | null
+    | undefined;
+}): { inReplyTo: string | undefined; referencesIds: string[] | undefined } {
+  if (input.mode === 'new') {
+    return { inReplyTo: undefined, referencesIds: undefined };
+  }
+  const matchingCaptured =
+    input.capturedReply &&
+    input.resolvedThreadId !== null &&
+    input.capturedReply.threadId === input.resolvedThreadId
+      ? input.capturedReply
+      : null;
+  const matchingMessages =
+    input.loadedThreadDetail &&
+    input.resolvedThreadId !== null &&
+    input.loadedThreadDetail.thread.id === input.resolvedThreadId
+      ? input.loadedThreadDetail.messages.filter(
+          (m) => m.id !== input.draftId && m.status !== 'draft',
+        )
+      : [];
+  const targetMsg =
+    (input.replyToMessageId
+      ? matchingMessages.find(
+          (m) => m.id === input.replyToMessageId || m.rfcMessageId === input.replyToMessageId,
+        )
+      : undefined) ?? matchingMessages[matchingMessages.length - 1];
+  const fallbackRfcInReplyTo =
+    input.replyToMessageId && input.replyToMessageId.startsWith('<')
+      ? input.replyToMessageId
+      : undefined;
+  const inReplyTo = matchingCaptured?.inReplyTo ?? targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo;
+  const referencesIds =
+    matchingCaptured?.referencesIds ??
+    (targetMsg?.rfcMessageId
+      ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+      : undefined);
+  return { inReplyTo, referencesIds };
+}

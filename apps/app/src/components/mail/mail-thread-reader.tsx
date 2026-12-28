@@ -149,58 +149,7 @@ export function MailThreadReader({
     );
   }
 
-  if (!thread) {
-    if (composerDraft && onSendEmail) {
-      return (
-        <main
-          aria-label="Soạn thư mới"
-          data-testid="mail-thread-reader-pane"
-          className={cn(
-            'flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background p-4 text-foreground',
-            className,
-          )}
-        >
-          {onBack && (
-            <div className="mb-3 lg:hidden">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="max-md:min-h-11"
-                onClick={onBack}
-                data-testid="mail-reader-back-btn"
-              >
-                <MailArrowLeftIcon />
-                <span>Quay lại</span>
-              </Button>
-            </div>
-          )}
-          <MailComposer
-            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
-            initialDraft={composerDraft}
-            signatures={signatures}
-            conflict={composerConflict}
-            aiEnabled={aiEnabled}
-            aiDraftLoading={aiDraftLoading}
-            aiDraftLabel={aiDraftLabel}
-            sending={composerSending}
-            saving={composerSaving}
-            readOnly={!canSend}
-            attachmentSlot={attachmentSlot}
-            onSend={onSendEmail}
-            onSaveDraft={onSaveDraft}
-            onDraftChange={onDraftChange}
-            onReloadDraft={onReloadDraft}
-            onOverwriteDraft={onOverwriteDraft}
-            onAttachFiles={onAttachFiles}
-            onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={undefined}
-            onClose={onCloseComposer}
-          />
-        </main>
-      );
-    }
-
+  if (!thread && !(composerDraft && onSendEmail)) {
     return (
       <main
         aria-label="Nội dung hội thoại email"
@@ -219,16 +168,16 @@ export function MailThreadReader({
     );
   }
 
-  const latestMessageId = thread.messages[thread.messages.length - 1]?.id ?? null;
+  const latestMessageId = thread?.messages[thread.messages.length - 1]?.id ?? null;
   const activeSummaryDetail =
-    aiSummaryDetail && aiSummaryDetail.threadId === thread.id ? aiSummaryDetail : null;
-  const summaryText = activeSummaryDetail?.summary || thread.aiSummary || null;
+    thread && aiSummaryDetail && aiSummaryDetail.threadId === thread.id ? aiSummaryDetail : null;
+  const summaryText = activeSummaryDetail?.summary || thread?.aiSummary || null;
   const hasAiCard =
+    Boolean(thread) &&
     aiEnabled &&
-    Boolean(summaryText || (thread.aiActionItems && thread.aiActionItems.length > 0));
-  const ambiguousOrFailedMessages = thread.messages.filter(
-    (msg) => msg.status === 'ambiguous' || msg.status === 'failed',
-  );
+    Boolean(summaryText || (thread?.aiActionItems && thread.aiActionItems.length > 0));
+  const ambiguousOrFailedMessages =
+    thread?.messages.filter((msg) => msg.status === 'ambiguous' || msg.status === 'failed') ?? [];
 
   const isMessageExpanded = (messageId: string) => {
     if (messageId in expandedMap) return Boolean(expandedMap[messageId]);
@@ -248,11 +197,12 @@ export function MailThreadReader({
 
   return (
     <main
-      aria-label="Nội dung hội thoại email"
+      aria-label={thread ? 'Nội dung hội thoại email' : 'Soạn thư mới'}
       data-testid="mail-thread-reader-pane"
       className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
     >
-      <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
+      {thread ? (
+        <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {onBack && (
@@ -452,8 +402,25 @@ export function MailThreadReader({
         </div>
         {threadLinksSlot}
       </header>
+      ) : onBack ? (
+        <div className="px-4 pt-4 lg:hidden">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={onBack}
+            data-testid="mail-reader-back-btn"
+          >
+            <MailArrowLeftIcon />
+            <span>Quay lại</span>
+          </Button>
+        </div>
+      ) : null}
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {thread && (
+          <>
         {ambiguousOrFailedMessages.map((msg) => (
           <Alert
             key={`status-${msg.id}`}
@@ -736,6 +703,8 @@ export function MailThreadReader({
             );
           })}
         </div>
+          </>
+        )}
 
         {composerDraft && onSendEmail && (
           <MailComposer
@@ -758,7 +727,7 @@ export function MailThreadReader({
             onAttachFiles={onAttachFiles}
             onRemoveAttachment={onRemoveAttachment}
             onRequestAiDraft={
-              composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all'
+              thread && (composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all')
                 ? onRequestAiDraft
                 : undefined
             }

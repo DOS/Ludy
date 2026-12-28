@@ -1066,6 +1066,31 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     ) as unknown as { value: string };
     expect(bodyInputAfterSwitch.value).toBe('Noi dung dang soan chua kip luu');
 
+    // Transitioning thread -> null (e.g. search empties list) -> thread also keeps unsaved edits intact.
+    await rerenderPersist(
+      <MailThreadReader
+        thread={null}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputWhenNull = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputWhenNull.value).toBe('Noi dung dang soan chua kip luu');
+
+    await rerenderPersist(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputRestored = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputRestored.value).toBe('Noi dung dang soan chua kip luu');
+
     // 7. Expanding a collapsed message invokes onMessageExpand so expired preview tickets can re-mint (#13569).
     await domHarness.teardownScopedDom();
     const onMessageExpand = vi.fn();
@@ -1096,5 +1121,48 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
     });
     expect(onMessageExpand).toHaveBeenCalledTimes(1);
+
+    // 8. Proactive background ticket refresh keeps mounted iframe src stable without reloading mid-read,
+    // while toggling remote images switches to the newly signed URL immediately (#13569).
+    await domHarness.teardownScopedDom();
+    const { container: frameContainer, rerender: rerenderFrame } = await mountNode(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t1',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t1');
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-refreshed',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t1');
+    await act(async () => {
+      clickNode(frameContainer.querySelector('button[data-testid="mail-show-remote-images-btn"]')!);
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-refreshed',
+          htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=t2-img&allowRemoteImages=1',
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-img&allowRemoteImages=1');
   });
 });
