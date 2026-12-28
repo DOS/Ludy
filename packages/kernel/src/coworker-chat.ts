@@ -505,6 +505,53 @@ async function isCoworkerBudgetExhausted(
   return rows[0]?.spent === true;
 }
 
+export type CoworkerMcpStatusScope = 'org' | 'member';
+
+export interface CoworkerMcpStatusView {
+  connected: boolean;
+  scope: CoworkerMcpStatusScope;
+}
+
+export const coworkerMcpStatus = defineQuery({
+  name: 'kernel.coworker.mcp_status',
+  input: z.strictObject({}),
+  access: ALL_ROLES,
+  handler: async (ctx): Promise<CoworkerMcpStatusView> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
+      return { connected: false, scope: 'member' };
+    }
+    const scope: CoworkerMcpStatusScope =
+      ctx.role === 'owner' || ctx.role === 'admin' ? 'org' : 'member';
+    // For owners/admins, only count standing company grants applicable to Vy (general org grants or coworker = 'gm'),
+    // so a member's personal MCP grant or another coworker's scoped grant does not falsely mark Vy as connected.
+    const { rows } =
+      scope === 'org'
+        ? await sql<{ connected: boolean }>`
+            SELECT EXISTS (
+              SELECT 1
+              FROM ludy_kernel.mcp_grant_list() g
+              LEFT JOIN ludy_kernel.mcp_grant_kinds() k ON k.id = g.id
+              LEFT JOIN ludy_kernel.mcp_grant_coworkers() c ON c.id = g.id
+              WHERE g.revoked_at IS NULL
+                AND g.expires_at > pg_catalog.clock_timestamp()
+                AND COALESCE(k.kind, 'company') = 'company'
+                AND (c.coworker IS NULL OR c.coworker = 'gm')
+                AND ludy_kernel.mcp_grant_standing(g.id, ${ctx.orgId}::uuid, g.user_id)
+            ) AS connected
+          `.execute(ctx.trx)
+        : await sql<{ connected: boolean }>`
+            SELECT EXISTS (
+              SELECT 1
+              FROM ludy_kernel.mcp_grant_list() g
+              WHERE g.revoked_at IS NULL
+                AND g.expires_at > pg_catalog.clock_timestamp()
+                AND ludy_kernel.mcp_grant_standing(g.id, ${ctx.orgId}::uuid, g.user_id)
+            ) AS connected
+          `.execute(ctx.trx);
+    return { connected: rows[0]?.connected === true, scope };
+  },
+});
+
 export const coworkerEntitlementList = defineQuery({
   name: 'kernel.coworker.entitlement.list',
   input: z.object({ coworkerKey: zCoworkerKey.optional() }),
@@ -2265,6 +2312,7 @@ export const coworkerEntitlementReconcileState = defineQuery({
 export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     coworkerEntitlementList,
+    coworkerMcpStatus,
     coworkerEntitlementManageCheck,
     coworkerEntitlementReconcileState,
     coworkerProvisionRemovalDue,

@@ -44,6 +44,7 @@ import {
   type CoworkerBillingSnapshotPort,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
+  type CoworkerMcpStatusView,
   type CoworkerThreadView,
 } from '@ludy/kernel';
 import { COWORKER_ROSTER, HR_CV_MAX_BYTES, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
@@ -97,7 +98,45 @@ function hasAsciiControlChars(value: string): boolean {
 const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
-const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
+const MAX_RETRY_AFTER_SECONDS = 60;
+const TURN_BUSY_UPSTREAM_CODES = new Set(['session_busy', 'run_not_active']);
+// Allowlist of known machine-readable gateway/stream error codes safe to record in structured server warnings.
+// Upstream gateways may place free-text prose or sensitive identifiers in `error`; anything outside this list is
+// collapsed to `'unrecognized'` so logs never capture tokens, prompts, UUIDs, or PII.
+const KNOWN_UPSTREAM_ERROR_CODES = new Set([
+  'session_busy',
+  'run_not_active',
+  'payment_required',
+  'insufficient_credits',
+  'billing_required',
+  'quota_exceeded',
+  'provision_limit_reached',
+  'app_not_provisionable',
+  'invalid_request',
+  'invalid_grant',
+  'invalid_token',
+  'invalid_client',
+  'unauthorized',
+  'forbidden',
+  'not_found',
+  'session_not_found',
+  'agent_not_found',
+  'rate_limited',
+  'too_many_requests',
+  'timeout',
+  'gateway_timeout',
+  'upstream_error',
+  'upstream_reset',
+  'stream_error',
+  'stream_aborted',
+  'stream_timeout',
+  'internal_error',
+  'service_unavailable',
+  'unprocessable_entity',
+  'unprocessable_payload',
+  'bad_request',
+  'conflict',
+]);
 // Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
 // while preventing a single org from starving other tenants or the background sweep.
 // Enable costs 1 token (POST); disable costs 2 tokens (GET + DELETE). With the sweep capped at 20 calls/min,
@@ -341,7 +380,56 @@ async function readOptionalJsonBody(c: Context): Promise<unknown> {
   }
 }
 
-function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSeconds?: number } {
+function sanitizeUpstreamCode(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const cleaned = trimmed.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64).toLowerCase();
+  if (cleaned.length === 0) return null;
+  return KNOWN_UPSTREAM_ERROR_CODES.has(cleaned) ? cleaned : 'unrecognized';
+}
+
+function isTurnRoute(route: string | undefined): boolean {
+  return (
+    route === 'POST /coworkers/:key/threads/:threadId/messages' ||
+    route === 'POST /coworkers/:key/threads/:threadId/messages (stream)' ||
+    route === 'POST /coworkers/:key/threads/:threadId/interrupt'
+  );
+}
+
+function logExternalAgentError(
+  meta: {
+    route: string;
+    orgId?: string | undefined;
+    coworkerKey?: string | undefined;
+  },
+  error: unknown,
+): void {
+  if (!(error instanceof ExternalAgentHttpError) && !(error instanceof ExternalAgentStreamError)) {
+    return;
+  }
+  const parsedOrgId = zId.safeParse(meta.orgId);
+  const parsedCoworkerKey = zCoworkerKey.safeParse(meta.coworkerKey);
+  const orgIdPrefix = parsedOrgId.success ? parsedOrgId.data.slice(0, 8) : null;
+  const coworkerKey = parsedCoworkerKey.success ? parsedCoworkerKey.data : null;
+  const upstreamStatus = error instanceof ExternalAgentHttpError ? error.status : 'stream';
+  const upstreamCode =
+    error instanceof ExternalAgentHttpError
+      ? sanitizeUpstreamCode(error.errorCode)
+      : sanitizeUpstreamCode(error.code);
+  console.warn('[coworker-chat] external agent error', {
+    route: meta.route,
+    orgIdPrefix,
+    coworkerKey,
+    upstreamStatus,
+    upstreamCode,
+  });
+}
+
+function coworkerChatError(
+  error: unknown,
+  route?: string,
+): { domainError: unknown; retryAfterSeconds?: number } {
   if (error instanceof DomainError) return { domainError: error };
   if (error instanceof ExternalAgentNotConfiguredError) {
     return {
@@ -371,11 +459,40 @@ function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSe
     if (error.status === 401 || error.status === 403) {
       return { domainError: new DomainError('EXTERNAL_AGENT_AUTH_FAILED', 503, 'Không thể xác thực với cổng đồng nghiệp AI') };
     }
+    if (error.status === 402) {
+      return {
+        domainError: new DomainError(
+          'EXTERNAL_AGENT_BILLING_REQUIRED',
+          402,
+          'Tài khoản cổng đồng nghiệp AI đã hết hạn mức hoặc chưa sẵn sàng thanh toán',
+        ),
+      };
+    }
     if (error.status === 404) {
       return { domainError: new DomainError('EXTERNAL_AGENT_NOT_FOUND', 404, 'Không tìm thấy phiên hoặc tác tử AI bên ngoài') };
     }
     if (error.status === 408 || error.status === 504) {
       return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 503, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
+    }
+    if (error.status === 409) {
+      const normalizedCode = error.errorCode?.trim().toLowerCase() ?? null;
+      const isTurnBusy =
+        (normalizedCode !== null && TURN_BUSY_UPSTREAM_CODES.has(normalizedCode)) ||
+        (normalizedCode === null && isTurnRoute(route));
+      if (isTurnBusy) {
+        const retryAfterSeconds =
+          error.retryAfterMs !== null && Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+            ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(error.retryAfterMs / 1000)))
+            : TURN_BUSY_RETRY_SECONDS;
+        return {
+          domainError: new DomainError(
+            'CHAT_TURN_BUSY',
+            409,
+            'Vy đang xử lý lượt trước trong cuộc trò chuyện này, hãy đợi vài giây rồi thử lại',
+          ),
+          retryAfterSeconds,
+        };
+      }
     }
     if (error.status === 429) {
       const retryAfterSeconds =
@@ -464,8 +581,17 @@ function encodeSseFrame(encoder: TextEncoder, event: ExternalAgentStreamEvent): 
   return encoder.encode(`${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
-function respondError(c: Context, problem: (c: Context, error: unknown) => Response, error: unknown): Response {
-  const mapped = coworkerChatError(error);
+function respondError(
+  c: Context,
+  problem: (c: Context, error: unknown) => Response,
+  error: unknown,
+  route: string,
+): Response {
+  logExternalAgentError(
+    { route, orgId: c.req.param('orgId'), coworkerKey: c.req.param('key') },
+    error,
+  );
+  const mapped = coworkerChatError(error, route);
   if (mapped.retryAfterSeconds !== undefined) {
     c.header('retry-after', String(mapped.retryAfterSeconds));
   }
@@ -544,14 +670,24 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
       }
       const orgId = requireParamOrgId(c);
+      const actor = actorOf(user);
       const { entitlements } = await runtime.query<{ entitlements: CoworkerEntitlementView[] }>(
         'kernel.coworker.entitlement.list',
         {},
-        { actor: actorOf(user), orgId },
+        { actor, orgId },
       );
-      return c.json({ enabled: externalAgentEnabled, provisioningEnabled: agentProvisioningEnabled, coworkers: entitlements });
+      const mcpStatus = await runtime
+        .query<CoworkerMcpStatusView>('kernel.coworker.mcp_status', {}, { actor, orgId })
+        .catch((): CoworkerMcpStatusView => ({ connected: false, scope: 'member' }));
+      return c.json({
+        enabled: externalAgentEnabled,
+        provisioningEnabled: agentProvisioningEnabled,
+        coworkers: entitlements,
+        mcpConnected: mcpStatus.connected,
+        mcpStatusScope: mcpStatus.scope,
+      });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers');
     }
   });
 
@@ -652,6 +788,7 @@ export function mountCoworkerChatRoutes(
               error.status === 403 ||
               (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
           if (!isDefinitiveRefusal) {
+            logExternalAgentError({ route: 'PUT /coworkers/:key (provision)', orgId, coworkerKey }, error);
             // Re-read under lock: if a concurrent disable already turned this row disabled while our POST was in flight, mark removal_pending = true so any created agent is cleaned up by the sweep.
             const reconciled = await runtime
               .execute<CoworkerEntitlementView>(
@@ -750,7 +887,8 @@ export function mountCoworkerChatRoutes(
             ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
           });
           removedAgentId = removed.removedAgentId ?? existing?.externalAgentId ?? null;
-        } catch {
+        } catch (error) {
+          logExternalAgentError({ route: 'PUT /coworkers/:key (deprovision)', orgId, coworkerKey }, error);
           // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
           return c.json({ entitlement: disabledRow });
         }
@@ -784,7 +922,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ entitlement });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'PUT /coworkers/:key');
     }
   });
 
@@ -826,7 +964,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ threads });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads');
     }
   });
 
@@ -906,7 +1044,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ thread }, 201);
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'POST /coworkers/:key/threads');
     }
   });
 
@@ -941,7 +1079,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ thread });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'PATCH /coworkers/:key/threads/:threadId');
     }
   });
 
@@ -1148,7 +1286,11 @@ export function mountCoworkerChatRoutes(
                 controller.close();
               } catch (streamError: unknown) {
                 if (!turnAbort.signal.aborted) {
-                  const mapped = coworkerChatError(streamError);
+                  logExternalAgentError(
+                    { route: 'POST /coworkers/:key/threads/:threadId/messages (stream)', orgId, coworkerKey },
+                    streamError,
+                  );
+                  const mapped = coworkerChatError(streamError, 'POST /coworkers/:key/threads/:threadId/messages (stream)');
                   const errCode =
                     mapped.domainError instanceof DomainError
                       ? mapped.domainError.code
@@ -1192,7 +1334,7 @@ export function mountCoworkerChatRoutes(
           throw error;
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/messages');
       }
     },
   );
@@ -1249,7 +1391,7 @@ export function mountCoworkerChatRoutes(
         nextCursor: page.nextCursor,
       });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads/:threadId/events');
     }
   });
 
@@ -1301,7 +1443,7 @@ export function mountCoworkerChatRoutes(
         });
         return c.json(result);
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/interrupt');
       }
     },
   );
@@ -1470,7 +1612,7 @@ export function mountCoworkerChatRoutes(
           releaseExtractSlot();
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/attachments');
       }
     },
   );
@@ -1492,7 +1634,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ attachments });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads/:threadId/attachments');
     }
   });
 
@@ -1515,7 +1657,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.body(null, 204);
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'DELETE /coworkers/:key/threads/:threadId/attachments/:attachmentId');
     }
   });
 
@@ -1720,7 +1862,7 @@ export function mountCoworkerChatRoutes(
           releaseDispatchSlot();
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/attachments/:attachmentId/dispatch');
       }
     },
   );

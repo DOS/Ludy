@@ -21,11 +21,13 @@ import {
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
+import { aiConnectionsVisible } from '../lib/agents.ts';
 import { errorMessage } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import {
   applyStreamEventToChatState,
@@ -98,6 +100,19 @@ const PROMOTABLE_STATUS_CODES = new Set([
   'EXTERNAL_AGENT_NOT_CONFIGURED',
   'COWORKER_NOT_ACTIVE',
 ]);
+
+const RECOVERABLE_THREAD_ERROR_CODES = new Set([
+  'EXTERNAL_AGENT_REJECTED',
+  'EXTERNAL_AGENT_NOT_FOUND',
+]);
+
+function safeShowAiConnections(): boolean {
+  try {
+    return aiConnectionsVisible(getConfig().mcpEnabled);
+  } catch {
+    return false;
+  }
+}
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 const BACKGROUND_PROMPT_MAX_CHARS = 40;
@@ -1768,6 +1783,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     hydratedThreadRef.current !== activeThreadId;
 
   const isEmptyTranscript = chatState.messages.length === 0 && chatState.streamingText === '' && !isStreaming;
+  const actionErrorCode = actionError !== null ? errorCodeOf(actionError) : null;
+  const showMcpDisconnectedBanner =
+    safeShowAiConnections() &&
+    coworkersQuery.data?.mcpConnected === false &&
+    coworkersQuery.data?.mcpStatusScope !== 'member';
 
   const transcriptInner = eventsLoading ? (
     <div className="space-y-2" data-testid="coworker-chat-history-loading">
@@ -2072,6 +2092,38 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             </div>
           ) : null}
 
+          {showMcpDisconnectedBanner ? (
+            <div className={cn(isWorkspace && 'mx-auto w-full max-w-3xl shrink-0 px-4 pt-2 md:px-6')}>
+              <div
+                role="status"
+                data-testid="coworker-chat-mcp-banner"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-medium text-foreground">
+                    {t('mcpDisconnectedTitle', { name: selectedName })}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {t('mcpDisconnectedHint', { name: selectedName })}
+                  </p>
+                </div>
+                <Link
+                  to="/$slug/ai-connections"
+                  params={{ slug }}
+                  onClick={onClose}
+                  data-testid="coworker-chat-mcp-link"
+                  className={cn(
+                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                    'shrink-0 max-md:min-w-11',
+                    PHONE_TARGET,
+                  )}
+                >
+                  {t('mcpDisconnectedAction')}
+                </Link>
+              </div>
+            </div>
+          ) : null}
+
           {/* Transcript log: user/system as plain text; Vy replies via strictly XSS-safe React Markdown (ADR-0018) */}
           <div
             role="log"
@@ -2109,18 +2161,50 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               )}
 
               {chatState.streamError && (
-                <div data-testid="coworker-chat-stream-error">
+                <div
+                  data-testid="coworker-chat-stream-error"
+                  className="flex flex-wrap items-center justify-between gap-2"
+                >
                   <ErrorText>
                     {isKernelErrorCode(chatState.streamError.code)
                       ? errorMessage(new ApiError(chatState.streamError.code, 503, null))
                       : t('errorFallback')}
                   </ErrorText>
+                  {RECOVERABLE_THREAD_ERROR_CODES.has(chatState.streamError.code) ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleStartNewThread}
+                      disabled={createThreadMutation.isPending}
+                      data-testid="coworker-chat-error-new-thread"
+                      className={cn('shrink-0 max-md:min-w-11', PHONE_TARGET)}
+                    >
+                      {t('startNewThreadRecovery')}
+                    </Button>
+                  ) : null}
                 </div>
               )}
 
               {actionError !== null && (
-                <div data-testid="coworker-chat-action-error">
+                <div
+                  data-testid="coworker-chat-action-error"
+                  className="flex flex-wrap items-center justify-between gap-2"
+                >
                   <ErrorText>{errorMessage(actionError)}</ErrorText>
+                  {actionErrorCode !== null && RECOVERABLE_THREAD_ERROR_CODES.has(actionErrorCode) ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleStartNewThread}
+                      disabled={createThreadMutation.isPending}
+                      data-testid="coworker-chat-error-new-thread"
+                      className={cn('shrink-0 max-md:min-w-11', PHONE_TARGET)}
+                    >
+                      {t('startNewThreadRecovery')}
+                    </Button>
+                  ) : null}
                 </div>
               )}
 
