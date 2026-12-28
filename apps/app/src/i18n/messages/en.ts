@@ -60306,7 +60306,7 @@ export const en = {
       RULE_ALREADY_REJECTED: 'This rule has already been rejected. Create a new rule if needed.',
       RULE_APPROVAL_REQUIRED: 'This rule must be approved before it can be enabled.',
       RULE_CREATE_FAILED: 'Could not create the expense categorization rule.',
-      RULE_NOT_FOUND_OR_ACTIVE: 'Only a pending or disabled rule can be rejected.',
+      RULE_NOT_FOUND_OR_ACTIVE: 'Only a pending rule can be rejected.',
       RULE_NOT_PENDING: 'Only a pending rule can be approved.',
       RULE_REGIME_MISMATCH: 'This rule does not match the legal entity active accounting regime.',
       RULE_STATE_CHANGED: 'The rule status changed concurrently. Reload and try again.',

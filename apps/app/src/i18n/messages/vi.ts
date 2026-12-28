@@ -60339,7 +60339,7 @@ export const vi = {
       RULE_ALREADY_REJECTED: 'Quy tắc đã bị từ chối; hãy tạo quy tắc mới nếu cần.',
       RULE_APPROVAL_REQUIRED: 'Quy tắc cần được phê duyệt trước khi bật.',
       RULE_CREATE_FAILED: 'Không thể tạo quy tắc phân loại chi phí.',
-      RULE_NOT_FOUND_OR_ACTIVE: 'Chỉ từ chối được quy tắc đang chờ duyệt hoặc đang tắt.',
+      RULE_NOT_FOUND_OR_ACTIVE: 'Chỉ từ chối được quy tắc đang chờ duyệt.',
       RULE_NOT_PENDING: 'Chỉ duyệt được quy tắc đang chờ duyệt.',
       RULE_REGIME_MISMATCH: 'Quy tắc không khớp chế độ kế toán hiện tại của pháp nhân.',
       RULE_STATE_CHANGED: 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại trang và thử lại.',
