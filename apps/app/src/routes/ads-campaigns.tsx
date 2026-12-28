@@ -15,6 +15,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
+import { AdsAutopilotDraftBuilder } from '../components/ads-autopilot-draft-builder.tsx';
 import { BoostSuggestions } from '../components/ads-boost.tsx';
 import { CampaignAsk, hasWaitingRequest } from '../components/ads-campaign-ask.tsx';
 import { ManageSuggestions } from '../components/ads-manage.tsx';
@@ -214,6 +215,14 @@ export function AdsCampaignsPage() {
               )}
             </Field>
           )}
+          <AdsAutopilotDraftBuilder
+            key={`autopilot:${account.id}`}
+            account={account}
+            aiOn={aiOn}
+            canManage={canManage}
+            pages={pages}
+            onOpenDraft={openThe}
+          />
           {aiOn && <CampaignAsk key={account.id} account={account} focusBrief={search.ask === true && !search.draft} brief={brief} onBrief={setBrief} sourcePostId={start?.sourcePostId ?? null} requests={requests.data ?? []} onOpenDraft={openThe} />}
           {/* The posts the marketing coworker suggests boosting (W3, #3834): a suggestion only. */}
           <BoostSuggestions slug={slug} />

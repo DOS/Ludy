@@ -260,7 +260,8 @@ import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } fro
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { runAdsAutopilotDraft } from './ads-autopilot-draft-ai.ts';
 import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
 import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
@@ -1111,6 +1112,7 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4).
     summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
     analyzeAdsConversionHealth?: (input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>;
+    draftAdsAutopilotCampaign?: (input: AdsAutopilotDraftAgentInput) => Promise<AdsAutopilotDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -16876,6 +16878,23 @@ export function createRpcHandler(
             ticket.release();
           }
         }),
+      ),
+      // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): interactive brief-to-campaign draft and 3-5 multi-variant copy engine
+      // with deterministic AI-off fallback. Read-only preview; never writes DB or spends money without user save + 1-tap human approval.
+      generateAutopilotDraft: os.ads.generateAutopilotDraft.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runAdsAutopilotDraft(
+            {
+              runtime,
+              ...(socialWriter?.draftAdsAutopilotCampaign
+                ? { draft: socialWriter.draftAdsAutopilotCampaign }
+                : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
+            },
+            { orgId, actor },
+            input,
+          ),
+        ),
       ),
       // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
       creativeAssets: os.ads.creativeAssets.handler(({ context, input }) =>

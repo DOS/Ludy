@@ -325,4 +325,29 @@ describe('multi-platform campaign validation (W6d, #9085)', () => {
       expect(res.issues.map((i) => `${i.severity}:${i.code}`), bad).toContain('error:budget_decimals');
     }
   });
+
+  it('blocks private IP, localhost, internal host, and javascript destination URLs and lints prohibited claims and VND floor (#13370)', () => {
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'https://localhost/landing',
+      'https://127.0.0.1/landing',
+      'https://10.0.0.1/landing',
+      'https://192.168.1.5/landing',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/landing',
+      'https://service.internal/landing',
+    ]) {
+      expect(codes({ ...plan, linkUrl: unsafeUrl }), unsafeUrl).toContain('error:link_unsafe');
+    }
+
+    expect(
+      codes({
+        ...plan,
+        variants: [{ headline: 'Cam kết lãi 100%', primaryText: 'MUA NGAY HÔM NAY KẺO LỠ!!!', callToAction: 'learn_more' }],
+      }),
+    ).toEqual(['warning:policy_prohibited_claim', 'warning:policy_excessive_caps']);
+
+    expect(codes({ ...plan, dailyBudget: '24999' })).toContain('warning:vnd_budget_below_floor');
+    expect(codes({ ...plan, dailyBudget: '25000' })).not.toContain('warning:vnd_budget_below_floor');
+  });
 });

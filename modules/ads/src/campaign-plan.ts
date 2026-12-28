@@ -6,11 +6,13 @@
 import { Decimal } from 'decimal.js';
 import {
   ADS_PLAN_LIMITS,
+  ADS_VND_DAILY_FLOOR,
   MAX_INT64_MICROS_STR,
   adProviderBudgetDecimals,
   adProviderCampaignRules,
   hasValidXAgeBucket,
   isSafeAdsHttpsUrl,
+  lintAdsCopyPolicy,
   xTweetLength,
   zAdsCampaignPlan,
   type AdsCampaignPlan,
@@ -148,6 +150,10 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
         warning('messenger_call_to_action', 'variants', { variant: variantNum });
       }
     }
+    const policyHits = lintAdsCopyPolicy(`${variant.headline}\n${variant.primaryText}`);
+    for (const hit of policyHits) {
+      warning(hit, 'variants', { variant: variantNum });
+    }
   }
   if (rules.requiresFacebookPage && draft.pageConnectionId && context.pageOk === false) error('page_not_found', 'pageConnectionId');
 
@@ -166,6 +172,9 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
     } else {
       if (currency !== null) {
         if (budget.decimalPlaces() > decimals) error('budget_decimals', 'dailyBudget', { currency, decimals });
+        if (currency === 'VND' && budget.lt(ADS_VND_DAILY_FLOOR)) {
+          warning('vnd_budget_below_floor', 'dailyBudget', { floor: ADS_VND_DAILY_FLOOR, currency });
+        }
         if (rules.microsMaxInt64) {
           const micros = budget.times(1_000_000);
           if (micros.gt(MAX_INT64_MICROS_STR)) {

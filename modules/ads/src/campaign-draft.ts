@@ -28,7 +28,7 @@ import { canonicalJson, completePlan, flightDays, maxSpendOf, planHash, validate
 import { todayIn } from './domain.ts';
 import { manageStatesOf } from './manage-state.ts';
 import { cancelQueuedLaunches, launchesOfDrafts, lockedLaunch, queueLaunch, refuseOverCaps } from './launch-ledger.ts';
-import { recordAdStyleEditDelta } from './style-profile.ts';
+import { loadAdStyleForOrg, recordAdStyleEditDelta } from './style-profile.ts';
 import { currentSetting, lockedSetting, onlyApproved, refuseOpenRequest } from './write.ts';
 
 // The event the approval writes for the launch job (and the sweep writes again for a launch that waited): the relay turns it into a job of the queue ads-launch.
@@ -682,5 +682,80 @@ async function withManage(ctx: QueryContext, launches: Iterable<AdsLaunchView>):
   }
 }
 
+export interface AdsAutopilotDraftSource {
+  adAccountId: string;
+  adAccountName: string;
+  provider: string;
+  currency: string | null;
+  timeZone: string | null;
+  today: string;
+  writeEnabled: boolean;
+  accountWriteEnabled: boolean;
+  launchesBlocked: boolean;
+  caps: PlanContext['caps'];
+  defaultPageConnectionId: string | null;
+  orgName: string | null;
+  adStyle: Awaited<ReturnType<typeof loadAdStyleForOrg>>;
+  aiPaused: boolean;
+  canSeeCaps: boolean;
+}
+
+export const adsCampaignAutopilotDraftSource = defineQuery({
+  name: 'ads.campaign.autopilot_draft_source',
+  input: z.strictObject({ adAccountId: zId }),
+  access: DRAFTERS,
+  handler: async (ctx: QueryContext, input): Promise<AdsAutopilotDraftSource> => {
+    const account = await accountOf(ctx, input.adAccountId.toLowerCase());
+    const [base, adStyle, orgRow, pageRow, gate] = await Promise.all([
+      contextBase(ctx, account.id),
+      loadAdStyleForOrg(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('name')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      adProviderRequiresFacebookPage(account.provider)
+        ? ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', 'facebook_page')
+            .where('status', '=', 'active')
+            .orderBy('created_at', 'asc')
+            .limit(1)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'ads'))
+          )
+        ) AS blocked
+      `.execute(ctx.trx),
+    ]);
+    return {
+      adAccountId: account.id,
+      adAccountName: account.name,
+      provider: account.provider,
+      currency: account.currency,
+      timeZone: account.timeZone,
+      today: todayIn(account.timeZone ?? 'UTC', new Date()),
+      writeEnabled: base.writeEnabled,
+      accountWriteEnabled: account.writeEnabled,
+      launchesBlocked: base.launchesBlocked,
+      caps: base.caps,
+      defaultPageConnectionId: pageRow?.id ?? null,
+      orgName: orgRow?.name ?? null,
+      adStyle,
+      aiPaused: gate.rows[0]?.blocked === true,
+      canSeeCaps: ctx.role === 'owner' || ctx.role === 'admin',
+    };
+  },
+});
+
 export const campaignCommands = [adsCampaignDraftSave, adsCampaignDraftDiscard, adsCampaignPrepareLaunch, adsCampaignLaunch, adsLaunchCancel];
-export const campaignQueries = [adsCampaignDrafts, adsCampaignDraft];
+export const campaignQueries = [adsCampaignDrafts, adsCampaignDraft, adsCampaignAutopilotDraftSource];
