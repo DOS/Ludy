@@ -248,8 +248,9 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
       "isDrawer\n          ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto border-r border-sidebar-border bg-muted/55 py-1 pr-1.5 dark:bg-background/95'",
     );
     expect(appRailSrc).toContain(
-      "'hidden flex-col bg-sidebar transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0'",
+      "'relative hidden flex-col bg-sidebar z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0'",
     );
+    expect(appRailSrc).toContain("'transition-[width] duration-300 ease-out'");
 
     const orgLayoutSrc = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayoutSrc).toContain('md:h-dvh md:min-h-0 md:overflow-hidden md:bg-sidebar');

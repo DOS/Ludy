@@ -61200,6 +61200,7 @@ export const vi = {
       message: {
         get: 'Xem chi tiết một tin nhắn trong Tin nhắn',
         list: 'Xem danh sách tin nhắn trong kênh',
+        search: 'Tìm kiếm tin nhắn trong Tin nhắn',
         send: 'Gửi tin nhắn trong Tin nhắn',
         vy_reply: 'Ghi nhận phản hồi của đồng nghiệp AI trong Tin nhắn',
         vy_reply_status: 'Kiểm tra trạng thái phản hồi của đồng nghiệp AI trong Tin nhắn',

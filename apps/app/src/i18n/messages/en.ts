@@ -61167,6 +61167,7 @@ export const en = {
       message: {
         get: 'Read a single message in Messenger',
         list: 'List messages in a Messenger channel',
+        search: 'Search messages in Messenger',
         send: 'Send a message in Messenger',
         vy_reply: 'Record an AI coworker reply in Messenger',
         vy_reply_status: 'Check AI coworker reply status in Messenger',

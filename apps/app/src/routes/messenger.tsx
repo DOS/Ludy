@@ -355,7 +355,7 @@ export function MessengerPage() {
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [search.message, messages.length, threadReplies.length]);
+  }, [search.message, activeChannel?.id, messages, threadReplies]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
