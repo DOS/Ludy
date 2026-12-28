@@ -53,6 +53,7 @@ import {
   AUTOPILOT_INNER_TABS,
   buildAutopilotMetrics,
   canManageAutopilotRole,
+  canPrepareAutopilot,
   filterRulesByQuery,
   formatAutopilotRegimeLabel,
   isPeriodLockedOrClosed,
@@ -149,7 +150,12 @@ function AutopilotStepLink({
       );
     case 'cit_proposal':
       return (
-        <Link to="/$slug/accounting/form-01-tndn" params={params} className={STEP_LINK_CLASS}>
+        <Link
+          to="/$slug/accounting"
+          params={params}
+          search={{ tab: 'books' }}
+          className={STEP_LINK_CLASS}
+        >
           {children}
         </Link>
       );
@@ -182,37 +188,48 @@ function AiBriefPanel({
     brief?.ai ??
     (isError
       ? 'failed'
-      : aiAvailability.status === 'budgetStop'
-        ? 'budget'
-        : aiAvailability.status === 'off'
+      : preview.periodLocked || preview.yearClosed
+        ? aiAvailability.status === 'off'
           ? 'off'
-          : preview.readyToLock
-            ? 'quiet'
-            : 'off');
+          : aiAvailability.status === 'budgetStop'
+            ? 'budget'
+            : 'quiet'
+        : aiAvailability.status === 'budgetStop'
+          ? 'budget'
+          : aiAvailability.status === 'off'
+            ? 'off'
+            : preview.readyToLock
+              ? 'quiet'
+              : 'off');
 
   const isAiUsed = effectiveState === 'used' && brief !== undefined && !brief.fallback;
   const tone = resolveAutopilotBriefTone(effectiveState);
 
   const summaryText = brief?.summary
     ? brief.summary
-    : preview.periodLocked || preview.yearClosed
-      ? t('brief.fallbackLocked', {
+    : preview.yearClosed
+      ? t('brief.fallbackYearClosed', {
           month: formatMonthOption(preview.month),
           regime: formatAutopilotRegimeLabel(preview.regime),
         })
-      : preview.readyToLock
-        ? t('brief.fallbackReady', {
+      : preview.periodLocked
+        ? t('brief.fallbackLocked', {
             month: formatMonthOption(preview.month),
             regime: formatAutopilotRegimeLabel(preview.regime),
           })
-        : t('brief.fallbackSummary', {
-            month: formatMonthOption(preview.month),
-            regime: formatAutopilotRegimeLabel(preview.regime),
-            open: String(preview.summary.totalOpenItems),
-            amount: formatMoney(preview.summary.totalEstimatedAmount, locale, preview.currency),
-            eligible: String(preview.summary.draftEligibleCount),
-            pending: String(preview.summary.pendingApprovalCount),
-          });
+        : preview.readyToLock
+          ? t('brief.fallbackReady', {
+              month: formatMonthOption(preview.month),
+              regime: formatAutopilotRegimeLabel(preview.regime),
+            })
+          : t('brief.fallbackSummary', {
+              month: formatMonthOption(preview.month),
+              regime: formatAutopilotRegimeLabel(preview.regime),
+              open: String(preview.summary.totalOpenItems),
+              amount: formatMoney(preview.summary.totalEstimatedAmount, locale, preview.currency),
+              eligible: String(preview.summary.draftEligibleCount),
+              pending: String(preview.summary.pendingApprovalCount),
+            });
 
   return (
     <Card
@@ -838,6 +855,8 @@ export function LyAutopilotControlCenter({
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = org.data?.slug === slug;
   const canManage = orgMatchesSlug && canManageAutopilotRole(org.data?.role);
+  const canPrepare =
+    orgMatchesSlug && canPrepareAutopilot(org.data?.role, org.data?.permissions);
   const bookCurrency = normalizeOrgCurrency(
     orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
   );
@@ -859,12 +878,9 @@ export function LyAutopilotControlCenter({
     orgMatchesSlug &&
     Boolean(previewQuery.data) &&
     aiAvailability.status === 'ready' &&
-    !(
-      previewQuery.data!.readyToLock &&
-      previewQuery.data!.summary.totalOpenItems === 0 &&
-      !previewQuery.data!.periodLocked &&
-      !previewQuery.data!.yearClosed
-    );
+    !previewQuery.data!.periodLocked &&
+    !previewQuery.data!.yearClosed &&
+    !(previewQuery.data!.readyToLock && previewQuery.data!.summary.totalOpenItems === 0);
 
   const briefQuery = useQuery({
     ...orpc.financeCloseAutopilot.brief.queryOptions({ input: { ...scopedInput, lang: locale } }),
@@ -1010,7 +1026,7 @@ export function LyAutopilotControlCenter({
   const periodLockedOrClosed = isPeriodLockedOrClosed(preview);
   const canPrepareNow =
     Boolean(preview) &&
-    canManage &&
+    canPrepare &&
     !periodLockedOrClosed &&
     (preview?.summary.draftEligibleCount ?? 0) > 0 &&
     !prepareMutation.isPending;
@@ -1093,6 +1109,7 @@ export function LyAutopilotControlCenter({
               ? t('metrics.activeRulesHint', { disabled: String(metrics.disabledRulesCount) })
               : t('metrics.loadingHint')
           }
+          active={innerTab === 'rules'}
           className="min-h-[104px]"
           onClick={() => setInnerTab('rules')}
           data-testid="ly-autopilot-metric-active-rules"
@@ -1110,13 +1127,18 @@ export function LyAutopilotControlCenter({
               : t('metrics.autoCategorizedHint')
           }
           deltaTone={metrics.pendingCandidatesCount > 0 ? 'neutral' : 'positive'}
+          active={innerTab === 'rules'}
           className="min-h-[104px]"
           onClick={() => setInnerTab('rules')}
           data-testid="ly-autopilot-metric-auto-categorized"
         />
         <StatCard
           label={t('metrics.aiBudget')}
-          value={aiValueLabel}
+          value={
+            <span className="block text-xl leading-tight sm:text-2xl [overflow-wrap:break-word]">
+              {aiValueLabel}
+            </span>
+          }
           hint={
             metrics.aiStatus === 'off'
               ? t('metrics.aiOffHint')
@@ -1242,7 +1264,7 @@ export function LyAutopilotControlCenter({
                     >
                       {prepareMutation.isPending ? t('pack.preparingCta') : t('pack.prepareCta')}
                     </Button>
-                    {!canManage && (
+                    {!canPrepare && (
                       <p className="text-xs text-subtle-foreground">{t('pack.managerOnlyHint')}</p>
                     )}
                   </div>
@@ -1277,11 +1299,11 @@ export function LyAutopilotControlCenter({
 
               {/* Optional metered AI brief (with deterministic fallback) */}
               <AiBriefPanel
-                brief={briefQuery.data}
+                brief={briefNeeded ? briefQuery.data : undefined}
                 preview={preview}
                 aiAvailability={aiAvailability}
-                isPending={briefQuery.isPending && briefNeeded}
-                isError={briefQuery.isError}
+                isPending={briefNeeded && briefQuery.isPending}
+                isError={briefNeeded && briefQuery.isError}
               />
 
               {/* Close steps list with progressive disclosure */}

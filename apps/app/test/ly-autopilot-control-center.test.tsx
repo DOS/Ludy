@@ -22,6 +22,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
   buildAutopilotMetrics,
   canManageAutopilotRole,
+  canPrepareAutopilot,
   filterRulesByQuery,
   formatAutopilotRegimeLabel,
   isPeriodLockedOrClosed,
@@ -235,6 +236,7 @@ const SAMPLE_RULES: ExpenseCatRuleOut[] = [
 async function renderControlCenter(opts: {
   locale: 'vi' | 'en';
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  permissions?: readonly string[];
   preview?: FinanceCloseAutopilotPreviewResult | null;
   brief?: CloseAutopilotBriefOut | null;
   rules?: ExpenseCatRuleOut[] | null;
@@ -246,6 +248,7 @@ async function renderControlCenter(opts: {
   cache.current.setQueryData(['org', 'get'], {
     slug: 'demo',
     role: opts.role ?? 'owner',
+    permissions: opts.permissions ?? [],
     localizationPack: 'vn',
     baseCurrency: 'VND',
   });
@@ -345,11 +348,16 @@ describe('ly-autopilot pure helpers', () => {
     expect(validateRulePriorityInput('abc')).toEqual({ ok: false, error: 'invalid' });
   });
 
-  it('checks role gating, regime labels, lock state, sorting, and filtering', () => {
+  it('checks role gating, prepare permission, regime labels, lock state, sorting, and filtering', () => {
     expect(canManageAutopilotRole('owner')).toBe(true);
     expect(canManageAutopilotRole('admin')).toBe(true);
     expect(canManageAutopilotRole('member')).toBe(false);
     expect(canManageAutopilotRole('viewer')).toBe(false);
+    expect(canPrepareAutopilot('owner')).toBe(true);
+    expect(canPrepareAutopilot('admin')).toBe(true);
+    expect(canPrepareAutopilot('member', [])).toBe(false);
+    expect(canPrepareAutopilot('member', ['finance.vat.file'])).toBe(true);
+    expect(canPrepareAutopilot('viewer', ['finance.vat.file'])).toBe(false);
     expect(formatAutopilotRegimeLabel('ifrs_sme')).toBe('IFRS for SMEs');
     expect(isPeriodLockedOrClosed({ periodLocked: true, yearClosed: false })).toBe(true);
     expect(stepBadgeVariant('draft_prepared')).toBe('proposal');
@@ -472,6 +480,128 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
     expect(html).toContain(`data-testid="ly-autopilot-toggle-rule-${RULE_ACTIVE_ID}"`);
     expect(html).toContain('data-testid="ly-autopilot-active-rules-mobile"');
     expect(html).not.toContain('Hỏi Ly');
+    // Clickable metric tiles report aria-pressed="true" when the rules tab is active.
+    const activeRulesTile = html.match(/<button\b[^>]*data-testid="ly-autopilot-metric-active-rules"[^>]*>/)?.[0] ?? '';
+    const autoCatTile = html.match(/<button\b[^>]*data-testid="ly-autopilot-metric-auto-categorized"[^>]*>/)?.[0] ?? '';
+    expect(activeRulesTile).toContain('aria-pressed="true"');
+    expect(autoCatTile).toContain('aria-pressed="true"');
+  });
+
+  it('sets aria-pressed="false" on rules metric tiles when close tab is active', async () => {
+    const html = await renderControlCenter({
+      locale: 'vi',
+      preview: SAMPLE_PREVIEW,
+      rules: SAMPLE_RULES,
+      initialInnerTab: 'close',
+    });
+    const activeRulesTile = html.match(/<button\b[^>]*data-testid="ly-autopilot-metric-active-rules"[^>]*>/)?.[0] ?? '';
+    const autoCatTile = html.match(/<button\b[^>]*data-testid="ly-autopilot-metric-auto-categorized"[^>]*>/)?.[0] ?? '';
+    expect(activeRulesTile).toContain('aria-pressed="false"');
+    expect(autoCatTile).toContain('aria-pressed="false"');
+  });
+
+  it('gates prepare button on finance.vat.file for member role', async () => {
+    const deniedHtml = await renderControlCenter({
+      locale: 'vi',
+      role: 'member',
+      permissions: [],
+      preview: SAMPLE_PREVIEW,
+      rules: [],
+    });
+    const deniedBtn = deniedHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
+    expect(deniedBtn).toContain('disabled=""');
+    expect(deniedHtml).not.toContain('finance.vat.file');
+
+    const allowedHtml = await renderControlCenter({
+      locale: 'vi',
+      role: 'member',
+      permissions: ['finance.vat.file'],
+      preview: SAMPLE_PREVIEW,
+      rules: [],
+    });
+    const allowedBtn = allowedHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
+    expect(allowedBtn).not.toContain('disabled=""');
+  });
+
+  it('hides stale cached AI brief when briefNeeded is false (ready, locked, or closed)', async () => {
+    const staleSentinel = 'STALE_BRIEF_SENTINEL_13514';
+    const staleBrief: CloseAutopilotBriefOut = {
+      ai: 'used',
+      summary: staleSentinel,
+      topSteps: [],
+      fallback: false,
+      tainted: true,
+    };
+
+    const readyHtml = await renderControlCenter({
+      locale: 'en',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: null, percent: 10 },
+      preview: {
+        ...SAMPLE_PREVIEW,
+        readyToLock: true,
+        summary: {
+          actionNeededCount: 0,
+          blockedCount: 0,
+          draftEligibleCount: 0,
+          pendingApprovalCount: 0,
+          totalOpenItems: 0,
+          totalEstimatedAmount: '0',
+        },
+        steps: [],
+      },
+      brief: staleBrief,
+      rules: [],
+    });
+    expect(readyHtml).not.toContain(staleSentinel);
+    expect(readyHtml).toContain('data-ai-state="quiet"');
+
+    const lockedHtml = await renderControlCenter({
+      locale: 'en',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: null, percent: 10 },
+      preview: { ...SAMPLE_PREVIEW, periodLocked: true },
+      brief: staleBrief,
+      rules: [],
+    });
+    expect(lockedHtml).not.toContain(staleSentinel);
+    expect(lockedHtml).toContain('Period 11/2026 (TT133) is locked');
+
+    const closedHtml = await renderControlCenter({
+      locale: 'vi',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: null, percent: 10 },
+      preview: { ...SAMPLE_PREVIEW, yearClosed: true },
+      brief: staleBrief,
+      rules: [],
+    });
+    expect(closedHtml).not.toContain(staleSentinel);
+    expect(closedHtml).toContain('Năm tài chính của kỳ 11/2026 (TT133) đã đóng sổ');
+  });
+
+  it('links cit_proposal step to the Books & Period CIT estimate tab instead of form-01-tndn', async () => {
+    const html = await renderControlCenter({
+      locale: 'vi',
+      preview: {
+        ...SAMPLE_PREVIEW,
+        steps: [
+          {
+            key: 'cit_proposal',
+            status: 'action_needed',
+            count: 1,
+            totalAmount: '5000000',
+            currency: 'VND',
+            accountCodes: ['8211', '3334'],
+            eligibleForDraft: true,
+            alreadyPreparedCount: 0,
+            pendingProposalIds: [],
+            blockerCode: null,
+            details: 'Annual CIT accrual proposal ready.',
+          },
+        ],
+      },
+      rules: [],
+    });
+    expect(html).toContain('href="/demo/accounting?tab=books"');
+    expect(html).not.toContain('form-01-tndn');
+    expect(html).toContain('Mở Dự toán thuế TNDN');
   });
 
   it('hides write controls for viewer role', async () => {
@@ -539,10 +669,12 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
     expect(html).not.toContain('href="/demo/portal-invoices');
   });
 
-  it('keeps 1:1 EN/VI i18n key parity and zero em dashes', () => {
+  it('keeps 1:1 EN/VI i18n key parity, plain VI copy without PII jargon, and zero em dashes', () => {
     const enKeys = collectKeyPaths(en.lyAutopilot as unknown as Record<string, unknown>);
     const viKeys = collectKeyPaths(viMessages.lyAutopilot as unknown as Record<string, unknown>);
     expect(enKeys).toEqual(viKeys);
+    expect(viMessages.lyAutopilot.metrics.aiMeteredHint).toBe('Tóm tắt AI từ số liệu ẩn danh');
+    expect(viMessages.lyAutopilot.metrics.aiMeteredHint).not.toContain('PII');
 
     const leaves = [
       ...collectLeafValues(en.lyAutopilot as unknown as Record<string, unknown>),

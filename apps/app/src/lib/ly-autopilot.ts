@@ -42,8 +42,21 @@ export function formatAutopilotRegimeLabel(regime: AccountingRegime): string {
   return AUTOPILOT_REGIME_LABELS[regime] ?? regime.toUpperCase();
 }
 
+export const AUTOPILOT_PREPARE_PERMISSION = 'finance.vat.file' as const;
+
 export function canManageAutopilotRole(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
+}
+
+export function canPrepareAutopilot(
+  role: string | null | undefined,
+  permissions: readonly string[] = [],
+): boolean {
+  return (
+    role === 'owner' ||
+    role === 'admin' ||
+    (role === 'member' && permissions.includes(AUTOPILOT_PREPARE_PERMISSION))
+  );
 }
 
 export function isPeriodLockedOrClosed(

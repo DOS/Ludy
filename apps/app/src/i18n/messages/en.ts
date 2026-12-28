@@ -2127,7 +2127,7 @@ export const en = {
       estimatedTotal: 'Estimated total',
       prepareCta: 'Prepare draft pack',
       preparingCta: 'Preparing drafts…',
-      managerOnlyHint: 'Only owners and admins can generate draft close packs.',
+      managerOnlyHint: 'Only owners, admins, or authorized chief accountants can generate draft close packs.',
     },
     prepare: {
       resultTitle: 'Draft pack prepared',
@@ -2140,6 +2140,7 @@ export const en = {
       advisoryNotice: 'AI summary from zero-PII aggregate facts. Review details before approving any draft.',
       deterministicNotice: 'Generated deterministically from live book counts with zero AI tokens spent.',
       fallbackLocked: 'Period {month} ({regime}) is locked; draft preparation is disabled.',
+      fallbackYearClosed: 'Fiscal year for period {month} ({regime}) is closed; draft preparation is disabled.',
       fallbackReady: 'Period {month} ({regime}) shows 0 open items and is ready for human lock review.',
       fallbackSummary: 'Period {month} ({regime}) has {open} open items ({amount}), {eligible} draft-eligible steps, and {pending} pending approvals.',
       state: {
@@ -2198,7 +2199,7 @@ export const en = {
       },
       cit_proposal: {
         title: 'CIT accrual proposal',
-        link: 'Open CIT Form',
+        link: 'Open CIT Estimate',
       },
       accrual_proposals: {
         title: 'Pending approval proposals',

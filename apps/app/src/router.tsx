@@ -27,6 +27,7 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
+import { parseAccountingOverviewSearch } from './lib/finance-overview.ts';
 import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
 import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
@@ -1348,6 +1349,7 @@ const customersRoute = createRoute({
 const accountingOverviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting',
+  validateSearch: parseAccountingOverviewSearch,
   loader: ({ params }) => {
     const entityId = cachedChosenEntityId(params.slug);
     if (entityId === undefined) return;
