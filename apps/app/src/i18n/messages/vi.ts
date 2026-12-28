@@ -792,6 +792,10 @@ export const vi = {
       coworkerInactive: 'Đồng nghiệp AI {name} chưa được kích hoạt cho tổ chức này. Hãy nhờ quản trị viên bật trong phần Đội ngũ AI.',
     },
     errorFallback: 'Chưa thể kết nối với đồng nghiệp AI lúc này. Hãy thử lại sau.',
+    mcpDisconnectedTitle: '{name} chưa kết nối dữ liệu tổ chức qua MCP',
+    mcpDisconnectedHint: '{name} chưa xem được số liệu, công việc hay khách hàng cho đến khi tổ chức kết nối MCP.',
+    mcpDisconnectedAction: 'Kết nối & MCP',
+    startNewThreadRecovery: 'Bắt đầu cuộc trò chuyện mới',
     attachments: {
       attachButton: 'Đính kèm tệp hoặc ảnh',
       attachHint: 'PDF, XML, DOCX, XLSX, CSV, PNG/JPG/WEBP (tối đa {max} tệp)',
@@ -7223,7 +7227,7 @@ export const vi = {
       },
       compareWith: 'So với kỳ đã duyệt gần nhất: {month} ({status})',
       noPrior: 'Chưa có kỳ lương đã duyệt trước đó trong pháp nhân này; hiển thị số liệu gốc của kỳ hiện tại.',
-      askAi: 'Nhờ Ly tóm tắt 1 dòng',
+      askAi: 'Tạo tóm tắt 1 dòng',
       aiBadge: 'Ly tóm tắt',
       aiStates: {
         off: 'AI đang tắt; hiển thị tóm tắt tự động từ số liệu.',
@@ -7327,7 +7331,7 @@ export const vi = {
         title: 'Ly tóm tắt biến động lương',
         subtitle: 'Chỉ gửi số liệu ẩn danh D1..Dn và E1..En tới AI; tên nhân viên và phòng ban giữ cục bộ.',
         subtitleNoBaseline: 'Chưa có kỳ đối chiếu trước đó; Ly chỉ tóm tắt tổng hợp kỳ hiện tại.',
-        runButton: 'Hỏi Ly tóm tắt biến động',
+        runButton: 'Tạo tóm tắt biến động',
         running: 'Đang tóm tắt...',
         resultHeading: 'Tóm tắt biến động bảng lương',
         nextActionsHeading: 'Gợi ý rà soát cho nhân sự & chủ doanh nghiệp',
@@ -8331,7 +8335,7 @@ export const vi = {
     ly: {
       title: 'Đánh giá sơ bộ cùng Ly',
       subtitle: 'Hồ sơ được ẩn danh trước khi gửi mô hình; bạn luôn tự quyết định tuyển hay từ chối.',
-      run: 'Nhờ Ly đánh giá sơ bộ',
+      run: 'Tạo đánh giá sơ bộ',
       includeNotes: 'Gửi kèm ghi chú phỏng vấn/sàng lọc đã lọc thông tin cá nhân cho Ly (mặc định không gửi)',
       strengths: 'Điểm phù hợp',
       risks: 'Điểm cần lưu ý',
@@ -60317,6 +60321,7 @@ export const vi = {
       EINVOICE_TAX_CODE_NEEDED: 'Hãy nhập mã số thuế cho pháp nhân này trước khi kết nối nhà cung cấp hóa đơn điện tử.',
       EINVOICE_TAX_CODE_MISMATCH: 'Mã số thuế người bán phải là mã số thuế của pháp nhân đã chọn.',
       EINVOICE_CONNECTION_EXISTS: 'Pháp nhân này đã có một kết nối với nhà cung cấp đó cho mã số thuế này.',
+      EINVOICE_LIFECYCLE_EXPORT_BLOCKED: 'Có hóa đơn đã hủy hoặc bị thay thế vẫn đang ghi sổ. Hãy đảo hoặc hủy chứng từ trước khi xuất PMKT.',
       EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Quá nhiều bản ghi lịch sử hóa đơn để kiểm tra đầy đủ trạng thái hủy/thay thế; hãy thu hẹp phạm vi chứng từ xuất.',
       EINVOICE_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối hóa đơn điện tử này.',
       EINVOICE_CONNECTION_LIVE: 'Hãy ngắt kết nối với nhà cung cấp trước khi xóa dòng này.',
@@ -60863,7 +60868,7 @@ export const vi = {
       AI_PAUSED: 'AI đang tạm dừng theo lệnh dừng AI',
       AI_BUSY: 'Vy đang xử lý yêu cầu khác; vui lòng thử lại sau ít phút',
       AI_METER_MISSING: 'Bộ đếm ngân sách AI chưa sẵn sàng',
-      CHAT_TURN_BUSY: 'Bạn đang có cuộc hội thoại đang chạy; hãy chờ hoàn tất hoặc dừng lại',
+      CHAT_TURN_BUSY: 'Đồng nghiệp AI đang xử lý lượt trước trong cuộc trò chuyện này; hãy đợi vài giây hoặc bấm dừng rồi thử lại',
       COWORKER_NOT_ACTIVE: 'Đồng nghiệp AI này chưa được kích hoạt hoặc đang tạm ngưng cho tổ chức',
       ATTACHMENT_EXTRACTING: 'Tệp đính kèm đang được trích xuất, hãy chờ giây lát rồi gửi lại',
       ATTACHMENT_FILE_MISSING: 'Chưa chọn tệp đính kèm để tải lên',
@@ -60873,6 +60878,7 @@ export const vi = {
       ATTACHMENT_UNSUPPORTED_TYPE: 'Định dạng tệp không được hỗ trợ. Chỉ nhận PDF, XML hóa đơn điện tử, DOCX, XLSX, CSV và ảnh PNG, JPEG, WebP',
       EXTRACT_UNAVAILABLE: 'Dịch vụ đọc tệp đính kèm tạm thời không phản hồi, hãy thử lại sau',
       EXTERNAL_AGENT_AUTH_FAILED: 'Không thể xác thực với cổng đồng nghiệp AI',
+      EXTERNAL_AGENT_BILLING_REQUIRED: 'Tài khoản cổng đồng nghiệp AI đã hết hạn mức hoặc chưa sẵn sàng thanh toán',
       EXTERNAL_AGENT_NOT_CONFIGURED: 'Cổng đồng nghiệp AI bên ngoài chưa được cấu hình',
       EXTERNAL_AGENT_NOT_FOUND: 'Không tìm thấy phiên hoặc đồng nghiệp AI bên ngoài',
       EXTERNAL_AGENT_REJECTED: 'Yêu cầu trò chuyện bị cổng đồng nghiệp AI từ chối',
@@ -63261,6 +63267,9 @@ export const vi = {
         target: 'Kiểm tra pháp nhân và mã số thuế của kết nối hóa đơn điện tử',
         unlink: 'Ngắt kết nối nhà cung cấp hóa đơn điện tử',
       },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Kiểm tra trạng thái hóa đơn điện tử trước khi xuất PMKT',
+      },
       export_template: {
         create: 'Tạo mẫu xuất Excel tùy chỉnh',
         delete: 'Xóa mẫu xuất Excel tùy chỉnh',
@@ -65386,6 +65395,7 @@ export const vi = {
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
         },
+        mcp_status: 'Kiểm tra trạng thái kết nối MCP của đồng nghiệp AI',
         messenger_action_approved: 'Ghi nhận phê duyệt đề xuất thao tác của đồng nghiệp AI từ Tin nhắn',
         messenger_proposal: {
           create: 'Tạo đề xuất chờ duyệt cho thao tác của đồng nghiệp AI từ Tin nhắn',

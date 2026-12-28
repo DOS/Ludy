@@ -762,6 +762,10 @@ export const en = {
       coworkerInactive: 'AI coworker {name} is not active for this organization yet. Ask an admin to enable it in AI team settings.',
     },
     errorFallback: 'Could not reach the AI coworker right now. Please try again.',
+    mcpDisconnectedTitle: '{name} is not connected to organization data via MCP',
+    mcpDisconnectedHint: '{name} cannot inspect business figures, tasks, or CRM records until the organization connects MCP.',
+    mcpDisconnectedAction: 'Connections & MCP',
+    startNewThreadRecovery: 'Start new conversation',
     attachments: {
       attachButton: 'Attach file or image',
       attachHint: 'PDF, XML, DOCX, XLSX, CSV, PNG/JPG/WEBP (up to {max} files)',
@@ -7194,7 +7198,7 @@ export const en = {
       },
       compareWith: 'Compared with prior finalized run: {month} ({status})',
       noPrior: 'No prior finalized payroll run in this legal entity yet; showing current baseline figures.',
-      askAi: 'Ask Ly for a 1-line summary',
+      askAi: 'Generate 1-line summary',
       aiBadge: 'Ly summary',
       aiStates: {
         off: 'AI is turned off; showing deterministic summary from figures.',
@@ -7298,7 +7302,7 @@ export const en = {
         title: 'Ly payroll variance digest',
         subtitle: 'Only D1..Dn and E1..En aliases go to AI; employee and department names stay local.',
         subtitleNoBaseline: 'No prior baseline run yet; Ly will summarize the current run totals only.',
-        runButton: 'Ask Ly to summarize variance',
+        runButton: 'Summarize variance',
         running: 'Summarizing...',
         resultHeading: 'Payroll variance digest',
         nextActionsHeading: 'Suggested review steps for HR & owner',
@@ -8302,7 +8306,7 @@ export const en = {
     ly: {
       title: 'Ly preliminary screening',
       subtitle: 'Candidate profile is pseudonymized before sending to the model; people make every hiring decision.',
-      run: 'Ask Ly for screening brief',
+      run: 'Generate screening brief',
       includeNotes: 'Include sanitized screening/interview notes when asking Ly (excluded by default)',
       strengths: 'Strengths',
       risks: 'Risks & gaps',
@@ -60270,6 +60274,7 @@ export const en = {
       EINVOICE_TAX_CODE_NEEDED: 'Enter a tax code for this legal entity before connecting an e-invoice provider.',
       EINVOICE_TAX_CODE_MISMATCH: 'The seller\'s tax code must be the tax code of the legal entity you chose.',
       EINVOICE_CONNECTION_EXISTS: 'This legal entity already has a connection to that provider for this tax code.',
+      EINVOICE_LIFECYCLE_EXPORT_BLOCKED: 'One or more cancelled or replaced invoices still have active approved/posted vouchers. Reverse or void them before exporting.',
       EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Too many invoice lifecycle history rows to verify cancelled or replaced status completely. Narrow the exported voucher range.',
       EINVOICE_CONNECTION_NOT_FOUND: 'This e-invoice connection was not found.',
       EINVOICE_CONNECTION_LIVE: 'Disconnect from the provider before removing this row.',
@@ -60830,7 +60835,7 @@ export const en = {
       AI_PAUSED: 'AI is paused right now.',
       AI_BUSY: 'Vy is handling another request right now; try again in a moment.',
       AI_METER_MISSING: 'The AI budget meter is not ready right now.',
-      CHAT_TURN_BUSY: 'You already have a conversation turn running; wait for it to finish or stop it.',
+      CHAT_TURN_BUSY: 'The previous turn in this conversation is still running; wait a few seconds or stop it before retrying.',
       COWORKER_NOT_ACTIVE: 'This AI coworker is not active or is suspended for the organization.',
       ATTACHMENT_EXTRACTING: 'An attached file is still being read; wait a moment and try again.',
       ATTACHMENT_FILE_MISSING: 'No attachment file was provided.',
@@ -60840,6 +60845,7 @@ export const en = {
       ATTACHMENT_UNSUPPORTED_TYPE: 'Unsupported file type. Allowed types: PDF, e-invoice XML, DOCX, XLSX, CSV, and PNG, JPEG, or WebP images.',
       EXTRACT_UNAVAILABLE: 'The attachment reader service is temporarily unavailable; try again later.',
       EXTERNAL_AGENT_AUTH_FAILED: 'Could not authenticate with the external AI coworker gateway.',
+      EXTERNAL_AGENT_BILLING_REQUIRED: 'The external AI coworker gateway account is out of credits or requires billing setup.',
       EXTERNAL_AGENT_NOT_CONFIGURED: 'The external AI coworker gateway is not configured.',
       EXTERNAL_AGENT_NOT_FOUND: 'The external AI coworker session or agent was not found.',
       EXTERNAL_AGENT_REJECTED: 'The chat request was rejected by the external AI coworker gateway.',
@@ -63228,6 +63234,9 @@ export const en = {
         target: 'Check the entity and tax code of an e-invoice connection',
         unlink: 'Disconnect an e-invoice provider',
       },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Check e-invoice lifecycle status before accounting export',
+      },
       export_template: {
         create: 'Create a custom Excel export template',
         delete: 'Delete a custom Excel export template',
@@ -65336,6 +65345,7 @@ export const en = {
         kill_switch: {
           check: 'Check AI coworker kill switches',
         },
+        mcp_status: 'Check AI coworker MCP connection status',
         messenger_action_approved: 'Record approval of an AI coworker action proposal from Messenger',
         messenger_proposal: {
           create: 'Create an approval proposal for an AI coworker action requested in Messenger',

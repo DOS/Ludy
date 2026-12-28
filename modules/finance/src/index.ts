@@ -1003,6 +1003,7 @@ export const financeQueries: FinanceQueryList = [
   financeBookingDepositVietQrInfo,
   ...paymentReminderQueries,
   ...einvoiceQueries,
+  einvoiceLifecycleExportCheckQuery,
   ...einvoiceCorrectionQueries,
   ...einvoiceNoticeQueries,
   ...supplierBankAccountQueries,
@@ -1167,6 +1168,7 @@ export {
   type VatNonCashCheckItem,
 } from './domain/non-cash-payment.ts';
 export * from './domain/cit-non-cash-decree-441.ts';
+import { einvoiceLifecycleExportCheckQuery } from './einvoice-lifecycle.ts';
 export * from './domain/misa-catalog.ts';
 export * from './domain/closing-dossier.ts';
 export * from './domain/cfo-flash-report.ts';
@@ -1174,13 +1176,16 @@ export { applyMisaCatalogToTemplate } from './misa.ts';
 export { loadMisaCatalogCodeIndex } from './misa-master-catalog.ts';
 export * from './domain/einvoice-lifecycle.ts';
 export {
+  LIFECYCLE_EXPORT_GUARD_QUERY,
   assertLifecycleExportAllowed,
   checkLifecycleExportGate,
+  einvoiceLifecycleExportCheckQuery,
   loadLifecycleStatusesForEntity,
   mergeLifecycleSnapshotBatch,
   type CheckLifecycleExportGateInput,
   type LoadLifecycleStatusesInput,
 } from './einvoice-lifecycle.ts';
+export type { SupplierRiskScanDeps } from './tax-risk-audit.ts';
 export * from './domain/supplier-mst-status.ts';
 export {
   assertLyHiredForDispatch,

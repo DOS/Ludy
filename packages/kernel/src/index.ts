@@ -208,6 +208,7 @@ export {
   coworkerEntitlementReconcile,
   coworkerEntitlementSet,
   coworkerKillSwitchCheck,
+  coworkerMcpStatus,
   coworkerProvisionNotify,
   coworkerProvisionRecord,
   coworkerThreadArchive,
@@ -235,6 +236,8 @@ export {
   type CoworkerEntitlementStatus,
   type CoworkerEntitlementView,
   type CoworkerExternalGrantMode,
+  type CoworkerMcpStatusScope,
+  type CoworkerMcpStatusView,
   type CoworkerThreadView,
 } from './coworker-chat.ts';
 export {
